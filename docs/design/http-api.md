@@ -47,6 +47,8 @@ Send `{}` to verify without a saved head. On success `events` counts the events 
 
 From 0.1-alpha `recovery(id)` returns the stable `task` id and `executions` in start order. One snapshot pairs each outstanding obligation or inspected attempt (`run`, `attempt`) with its `scope`, original `policy` (`null` if unrecorded), `termination_pending` and `cleanup_pending`. The latest `inspection` gives its `cursor`, `evidence`, `outcome` and `risk`. A separate `accepted` gives the decision cursor, who accepted (`by`) and the inspection cursor. Each is `null` before its event. Read the decision event for the retained note. A `verified` policy alone proves no stop.
 
+An ended attempt that still has a holder shows both termination and cleanup pending, even before the runner confirms or its lease expires. A live claim alone is not a recovery obligation.
+
 `acceptRisk(id, { inspection, note })` resolves the run and attempt from that task's event. The [execution decision](runs-and-sandboxes.md#runs-runners-and-workspaces) still checks the latest inspection under lock, even after cancellation. A foreign cursor gives 400 `invalid_cursor`. An inspection that no longer allows acceptance, including an occupied group or a repeat, gives 409 `stale_inspection`. Success returns the `execution.risk_accepted` cursor, head and any masking count. It leaves cleanup and outside effects alone.
 
 ## Requests and compatibility

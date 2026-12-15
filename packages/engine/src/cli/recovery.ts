@@ -115,7 +115,10 @@ export async function recoverExecution(
             `  Owner: nigel task recovery ${reply.task} --accept-risk ${inspection.cursor} --note <reason>`,
           )
       } else io.stdout('  No inspection recorded.')
-      if (inspection?.risk === 'may_still_act')
+      if (
+        (!inspection && terminationPending) ||
+        inspection?.risk === 'may_still_act'
+      )
         io.stdout(`  ${out.attention} Execution may still be active.`)
       if (inspection?.risk === 'detached_work' || policy === 'trusted_local')
         io.stdout(`  ${out.attention} ${detachedRisk}`)

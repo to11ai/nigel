@@ -480,7 +480,9 @@ it.effect(
       Effect.gen(function* () {
         const { task } = yield* createProjectAndTask
         const { run, attempt } = yield* claimed
-        const api = yield* client
+        const port = yield* listener
+        const api = apiClient(port, token)
+        assert.isEmpty((yield* api.recovery(task)).executions)
         const invalid = yield* Effect.flip(
           api.cancel(task, { comment: 'stop\u0000' }),
         )
@@ -508,7 +510,28 @@ it.effect(
           trust: 'person',
           payload: { text: 'stop ***' },
         })
+        const outstanding = (yield* api.recovery(task)).executions
+        assert.lengthOf(outstanding, 1)
+        assert.deepInclude(outstanding[0], {
+          run,
+          attempt,
+          terminationPending: true,
+          cleanupPending: true,
+          inspection: null,
+          accepted: null,
+        })
+        const recovery = yield* Effect.promise(() =>
+          invoke(['recovery', task], {
+            env: { NIGEL_URL: `http://127.0.0.1:${port}`, NIGEL_TOKEN: token },
+          }),
+        )
+        assert.include(
+          recovery.stdout.join('\n'),
+          'Execution may still be active.',
+        )
+        assert.notInclude(recovery.stdout.join('\n'), '--accept-risk')
         assert.isTrue((yield* confirmOver({ run, attempt, activeMs: 42 })).held)
+        assert.isEmpty((yield* api.recovery(task)).executions)
         assert.notEqual((yield* api.task(task)).head.cursor, reply.cursor)
         assert.deepInclude(yield* api.verify(task, reply.head), { fits: true })
         const refused = yield* Effect.flip(api.cancel(task))

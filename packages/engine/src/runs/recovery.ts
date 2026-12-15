@@ -15,7 +15,7 @@ import {
 } from '../store/structure.ts'
 import { eventColumns, eventOf } from '../store/thread.ts'
 import { type TaskContext, withTask } from '../store/with-task.ts'
-import { lockRun, taskOfRun } from './fence.ts'
+import { liveAttempt, lockRun, taskOfRun } from './fence.ts'
 import { runnerInput } from './input.ts'
 
 const execution = { run: Name.run, attempt: Schema.Int }
@@ -39,8 +39,10 @@ export const executionRecovery = ownerInput(
   ({ task }) =>
     Effect.gen(function* () {
       const rows = yield* (yield* Database).query(
-        `select e.*, u.termination_pending, u.cleanup_pending from events e
+        `select e.*, u.termination_pending, u.cleanup_pending, r.state as held_state
+         from events e
          left join unresolved_executions u using (run, attempt)
+         left join runs r on r.id = e.run and r.attempt = e.attempt and r.holder is not null
         where e.task = $1 and e.type in ('run.started', 'execution.inspected',
           'execution.risk_accepted', 'payload.removed') order by e.position`,
         [task],
@@ -52,13 +54,19 @@ export const executionRecovery = ownerInput(
         const key = `${run}:${attempt}`
         if (event.type === 'run.started') {
           const started = payload as PayloadOf<'run.started'>
+          // An ended attempt keeps its holder until confirmation or lease loss.
+          const row = rows[index]
+          const unconfirmed =
+            typeof row?.held_state === 'string' &&
+            !liveAttempt.has(row.held_state)
           executions.set(key, {
             run,
             attempt,
             scope: 'machine',
             policy: started.recovery?.policy ?? null,
-            terminationPending: Boolean(rows[index]?.termination_pending),
-            cleanupPending: Boolean(rows[index]?.cleanup_pending),
+            terminationPending:
+              unconfirmed || Boolean(row?.termination_pending),
+            cleanupPending: unconfirmed || Boolean(row?.cleanup_pending),
             inspection: null,
             accepted: null,
           })
