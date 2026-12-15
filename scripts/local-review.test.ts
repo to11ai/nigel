@@ -134,15 +134,13 @@ const evidence = Object.fromEntries(
   sources.map((source) => [source, `only-${source}!`]),
 )
 
-test('Claude follows an unchanged caller outside graph hints in defective and clean rounds', (t) => {
-  for (const guard of ['', 'if (current) ']) {
-    const { run, build, fake } = fixture(t, `${guard}finish = save\n`)
-    fake(
-      'claude',
-      `
-      if(args[0]==='auth') send({loggedIn:true,authMethod:'claude.ai',subscriptionType:'max'})
-      else {
-        const prompt = fs.readFileSync(0,'utf8')
+for (const builder of ['astra', 'claude'])
+  test(`reviews of ${builder} follow an unchanged caller outside graph hints in defective and clean rounds`, (t) => {
+    for (const guard of ['', 'if (current) ']) {
+      const { run, build, fake } = fixture(t, `${guard}finish = save\n`)
+      const investigate = `
+        if(fs.readdirSync('.').length || prompt.match(/only-\\w+!/g)?.length!==1) process.exit(1)
+        fs.writeFileSync(process.env.HOME+'/repo/caller.ts','changed after measurement')
         const records = prompt.split('\\n')
         const {identity,patch} = JSON.parse(records.at(-3))
         const {trees,mergeBase,suggestions,observations} = JSON.parse(records.at(-1))
@@ -151,26 +149,46 @@ test('Claude follows an unchanged caller outside graph hints in defective and cl
           trees.base!==build.base || trees.candidate!==build.head || mergeBase!==build.base ||
           JSON.stringify(suggestions).includes('caller.ts') || /private-login|untracked|other review/.test(prompt)) process.exit(1)
         const source = prompt.match(/only-(\\w+)!/)[1]
-        const model = args[args.indexOf('--model')+1]
-        if(args[args.indexOf('--effort')+1] !== (source==='comment_review'?'medium':'high')) process.exit(1)
-        const requests = [{tree:'candidate',search:'finish('},{tree:'base',read:'caller.ts'},{tree:'candidate',read:'caller.ts'}]
+        const requests = [{tree:'candidate',search:'finish('},{tree:'base',read:'caller.ts'},{tree:'candidate',read:'caller.ts'},{tree:'base',search:'peer-'+source}]
+        if(observations.some(o=>o.request.search?.startsWith('peer-') && o.request.search!=='peer-'+source)) process.exit(1)
         let result = {request:requests[observations.length]}
-        if(observations.length===3){
-          if(!observations[0].result.includes('caller.ts') || observations.slice(1).some(o=>o.result!=='finish(oldAttempt)\\n')) process.exit(1)
+        if(observations.length===4){
+          if(!observations[0].result.includes('caller.ts') || observations.slice(1,3).some(o=>o.result!=='finish(oldAttempt)\\n')) process.exit(1)
           const findings = patch.includes('+finish = save') ? [{id:'late',severity:'high',route:'correct',location:{path:'scripts/change.ts',side:'new',line:1},failure:'A late attempt overwrites its replacement',evidence:observations[2].result,suggestion:'Check the current attempt before saving'}] : []
           result = {...identity,source,status:'complete',findings,coverage:[{id:'R1',status:'met',evidence:'checked'}]}
-        }
+        }`
+      fake(
+        'claude',
+        `if(args[0]==='auth') send({loggedIn:true,authMethod:'claude.ai',subscriptionType:'max'})
+      else {
+        const prompt = fs.readFileSync(0,'utf8')
+        const model = args[args.indexOf('--model')+1]
+        ${investigate}
+        if(args[args.indexOf('--effort')+1] !== (source==='comment_review'?'medium':'high')) process.exit(1)
         send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{[model]:{inputTokens:3,outputTokens:1}},result:JSON.stringify(result)})
       }`,
-    )
-    const result = run({ source: undefined, evidence }, '--round')
-    assert.equal(result.verdict, guard ? 'pass' : 'correct')
-    assert.deepEqual(result.sessions.standards_review.usage, {
-      inputTokens: 12,
-      outputTokens: 4,
-    })
-  }
-})
+      )
+      fake(
+        'codex',
+        codex(
+          {},
+          {
+            extra: `
+      const prompt = params.input[0].text
+      ${investigate}
+      answer = result
+      send({method:'thread/tokenUsage/updated',params:{threadId,turnId,tokenUsage:{total:{inputTokens:3,outputTokens:1}}}})`,
+          },
+        ),
+      )
+      const result = run({ builder, source: undefined, evidence }, '--round')
+      assert.equal(result.verdict, guard ? 'pass' : 'correct')
+      assert.deepEqual(result.sessions.standards_review.usage, {
+        inputTokens: 15,
+        outputTokens: 5,
+      })
+    }
+  })
 
 test('Claude can search literal whitespace without treating an empty query as a match', (t) => {
   const { run, fake, calls } = fixture(t, 'first\n\t \t\nlast\n')
@@ -285,13 +303,18 @@ test('source requests cannot leave the pinned files or act on the host', (t) => 
     { command: 'true' },
     { write: 'caller.ts' },
   ]) {
-    reply({ request: { tree: 'candidate', ...request } })
+    const value = { request: { tree: 'candidate', ...request } }
+    reply(value)
     assert.equal(run().status, 'incomplete')
+    fake('codex', codex(value))
+    assert.equal(run({ builder: 'claude' }).status, 'incomplete')
   }
   const prompts = calls().filter((call) => typeof call === 'string')
   assert.equal(prompts.length, 8)
+  const turns = calls().filter((call) => call.method === 'turn/start')
+  assert.equal(turns.length, 8)
   assert.doesNotMatch(
-    JSON.stringify(prompts),
+    JSON.stringify([prompts, turns]),
     /private-login|other review|untracked/,
   )
   for (const call of calls().filter((call) => call.args?.includes('-p'))) {
@@ -726,40 +749,64 @@ test('a late zero stops review even for sensitive files, while large text reache
   assert.equal(large.calls()[0].args[0], 'auth')
 })
 
-test('Claude source requests share the whole prompt budget and one deadline', (t) => {
-  for (const limit of ['bytes', 'time', 'interrupted']) {
-    const { fake, run, calls } = fixture(
-      t,
-      undefined,
-      limit === 'time' ? { timeoutMs: 900 } : {},
-    )
-    fake(
-      'claude',
-      `
-      if(args[0]==='auth') send({loggedIn:true,authMethod:'claude.ai',subscriptionType:'max'})
-      else {
-        const records = fs.readFileSync(0,'utf8').split('\\n')
+for (const builder of ['astra', 'claude'])
+  test(`reviews of ${builder} share the whole prompt budget and one deadline across reads`, (t) => {
+    for (const limit of ['bytes', 'time', 'interrupted']) {
+      const { fake, run, calls } = fixture(
+        t,
+        undefined,
+        limit === 'time' ? { timeoutMs: 900 } : {},
+      )
+      const read = `
+        const records = prompt.split('\\n')
         const {identity} = JSON.parse(records.at(-3))
         const {observations} = JSON.parse(records.at(-1))
-        if(${limit === 'interrupted'} && observations.length===2) { process.stdout.write('{'); process.exitCode=1; return }
+        if(${limit === 'interrupted'} && observations.length===2) { process.stdout.write('{'); process.exit(1) }
         if(${limit === 'time'}) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,350)
         const result = observations.length===2 ? {...identity,status:'complete',findings:[]} :
-          {request:{tree:observations.length?'candidate':'base',read:'caller.ts'}}
+          {request:{tree:observations.length?'candidate':'base',read:'caller.ts'}}`
+      fake(
+        'claude',
+        `if(args[0]==='auth') send({loggedIn:true,authMethod:'claude.ai',subscriptionType:'max'})
+      else {
+        const prompt = fs.readFileSync(0,'utf8')
+        ${read}
         send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{'claude-opus-5-5':{inputTokens:7,outputTokens:3}},result:JSON.stringify(result)})
       }`,
-    )
-    const result = run(
-      limit === 'bytes' ? { evidence: '界'.repeat(66000) } : {},
-    )
-    assert.equal(result.status, 'incomplete', limit)
-    assert.equal(result.report, undefined)
-    if (limit === 'bytes') {
-      assert.equal(calls().filter((e) => e.args.includes('-p')).length, 2)
-      assert.deepEqual(result.usage, { inputTokens: 14, outputTokens: 6 })
+      )
+      fake(
+        'codex',
+        codex(
+          {},
+          {
+            extra: `
+      const prompt = params.input[0].text
+      ${read}
+      answer = result
+      send({method:'thread/tokenUsage/updated',params:{threadId,turnId,tokenUsage:{total:{inputTokens:7,outputTokens:3}}}})`,
+          },
+        ),
+      )
+      const result = run({
+        builder,
+        ...(limit === 'bytes' ? { evidence: '界'.repeat(66000) } : {}),
+      })
+      assert.equal(result.status, 'incomplete', limit)
+      assert.equal(result.report, undefined)
+      if (limit === 'bytes') {
+        assert.equal(
+          calls().filter((e) =>
+            builder === 'astra'
+              ? e.args.includes('-p')
+              : e.method === 'turn/start',
+          ).length,
+          2,
+        )
+        assert.deepEqual(result.usage, { inputTokens: 14, outputTokens: 6 })
+      }
+      if (limit === 'interrupted') assert.equal(result.usage, null)
     }
-    if (limit === 'interrupted') assert.equal(result.usage, null)
-  }
-})
+  })
 
 test('a candidate cannot raise the UTF-8 budget or supply an unsupported base setting', (t) => {
   const { run, home, cwd, git, current } = fixture(t)
@@ -892,10 +939,10 @@ function codex(
         ${early}
         reply({turn:{id:turnId}})
         const items = []
+        let answer = ${JSON.stringify(report)}
         ${extra}
-        const report = ${JSON.stringify(report)}
-        if (${round}) report.source = params.input[0].text.match(/only-(\\w+)!/)[1]
-        send({method:'item/completed',params:{threadId,turnId,item:{type:'agentMessage',phase:${JSON.stringify(phase)},text:JSON.stringify(report)}}})
+        if (${round}) answer.source = params.input[0].text.match(/only-(\\w+)!/)[1]
+        send({method:'item/completed',params:{threadId,turnId,item:{type:'agentMessage',phase:${JSON.stringify(phase)},text:JSON.stringify(answer)}}})
         send({method:'turn/completed',params:{threadId,turn:{id:turnId,status:'${status}',error:null,items}}})
       }
     })`
@@ -1005,6 +1052,96 @@ test('a cancelled or rerouted round never retries with another account or return
       launches.every(
         (e) => e.args[0] === 'app-server' && !e.keys.includes('OPENAI_API_KEY'),
       ),
+    )
+  }
+})
+
+test('cancelling an Astra round stops active peers after a pinned read', (t) => {
+  const { fake, run, home } = fixture(t)
+  fake(
+    'codex',
+    codex(
+      { request: { tree: 'candidate', read: 'caller.ts' } },
+      {
+        extra: `
+    const prompt = params.input[0].text
+    if (prompt.includes('finish(oldAttempt)')) {
+      const home = process.env.HOME+'/'
+      const source = prompt.match(/only-(\\w+)!/)[1]
+      fs.writeFileSync(home+source,'')
+      if (source==='security') {
+        const deadline = Date.now()+5000
+        while (!fs.existsSync(home+'standards_review') && Date.now()<deadline)
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10)
+        process.kill(process.ppid,'SIGTERM')
+      }
+      setTimeout(()=>{fs.writeFileSync(home+'survived',''); process.exit(1)},2000)
+      return
+    }`,
+      },
+    ),
+  )
+  const result = run(
+    { builder: 'claude', source: undefined, evidence },
+    '--round',
+  )
+  assert.equal(result.verdict, 'ask')
+  assert.equal(result.reason, 'Review cancelled')
+  assert.ok(existsSync(join(home, 'standards_review')))
+  assert.equal(existsSync(join(home, 'survived')), false)
+})
+
+test('malformed Astra output preserves confirmed counts but never a partial total', (t) => {
+  const { fake, run } = fixture(t)
+  for (const known of [true, false]) {
+    fake(
+      'codex',
+      codex(
+        { request: { tree: 'base', read: 'caller.ts' } },
+        {
+          extra: `
+      const second = params.input[0].text.includes('finish(oldAttempt)')
+      if (!second || ${known}) send({method:'thread/tokenUsage/updated',params:{threadId,turnId,tokenUsage:{total:{inputTokens:7,outputTokens:2}}}})
+      if (second) console.log('private invalid response')`,
+        },
+      ),
+    )
+    const result = run({ builder: 'claude' })
+    assert.equal(result.status, 'incomplete')
+    assert.deepEqual(
+      result.usage,
+      known ? { inputTokens: 14, outputTokens: 4 } : null,
+    )
+    assert.doesNotMatch(JSON.stringify(result), /private invalid response/)
+  }
+})
+
+test('Astra stops on tools or changed access after a pinned read', (t) => {
+  const { build, fake, run, calls } = fixture(t)
+  const report = { ...cleanRound(build), source: 'standards_review' }
+  for (const stop of [
+    `send({method:'item/started',params:{threadId,turnId,item:{type:'commandExecution'}}})`,
+    `send({method:'hook/started',params:{threadId,turnId}})`,
+    `send({method:'thread/settings/updated',params:{threadId,threadSettings:{environments:[{}]}}})`,
+    `send({method:'model/rerouted',params:{threadId,turnId,toModel:'other'}})`,
+    `send({method:'error',params:{threadId,turnId,willRetry:false}})`,
+  ]) {
+    fake(
+      'codex',
+      codex(report, {
+        extra: `
+      const {observations} = JSON.parse(params.input[0].text.split('\\n').at(-1))
+      if (!observations.length) answer = {request:{tree:'candidate',read:'caller.ts'}}
+      else { ${stop} }`,
+      }),
+    )
+    const result = run({ builder: 'claude' })
+    assert.equal(result.status, 'incomplete', stop)
+    assert.equal(result.report, undefined)
+    assert.match(calls().at(-1).params.input[0].text, /finish\(oldAttempt\)/)
+    assert.equal(
+      result.model,
+      stop.includes('rerouted') ? 'other' : 'gpt-6.3-astra',
     )
   }
 })
@@ -1125,6 +1262,7 @@ test('a rejected thread retains its resolved model and receives no evidence', (t
   const { fake, run, calls } = fixture(t)
   for (const change of [
     { model: 'other' },
+    { thread: { ...start.thread, cliVersion: 'unknown' } },
     { sandbox: { type: 'readOnly', networkAccess: true } },
     { instructionSources: ['/rules'] },
     { instructionSources: null },
@@ -1164,6 +1302,11 @@ test('Claude work and explicit Astra reviews use one ephemeral ChatGPT turn with
   assert.equal(requests[3].params.ephemeral, true)
   assert.equal(requests[3].params.model, 'gpt-6.3-astra')
   assert.equal(requests[3].params.sandbox, 'read-only')
+  assert.equal(requests[0].params.capabilities.experimentalApi, true)
+  assert.deepEqual(requests[3].params.environments, [])
+  assert.deepEqual(requests[4].params.environments, [])
+  assert.equal(requests[3].params.config.features.shell_tool, false)
+  assert.equal(requests[3].params.config.features.unified_exec, false)
   assert.match(requests[4].params.input[0].text, /R1/)
   for (const plan of [
     'prolite',
