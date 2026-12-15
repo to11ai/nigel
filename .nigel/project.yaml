@@ -301,8 +301,53 @@ process:
             stops: >-
               !task.results.measure.patchAvailable ||
               task.results.standards_review.status != "complete" || result.status != "complete"
-          conformance:
+          security:
             needs: requirements_review
+            when: >-
+              task.results.triage.security || task.results.measure.security ||
+              task.results.?check_security.pending.orValue(false)
+            agent: security-reviewer
+            reads:
+              [triage, plan, plan_approval, check, measure, no_plan, evaluate]
+            files: []
+            with:
+              BASE_COMMIT: task.results.measure.base
+              HEAD_COMMIT: task.results.measure.head
+              MERGE_BASE: task.results.measure.mergeBase
+              PATCH_AVAILABLE: string(task.results.measure.patchAvailable)
+              BUILD_ENTRY: string(task.visits.build)
+              CHECK_ENTRY: string(task.results.check.entry)
+              BUILD_ROUND: string(task.results.check.round)
+            prompt: >-
+              Apply the Security rule in base/scripts/review-prompts/security.md to the whole patch.
+              Write security.json with source security. Use critical, high, medium or low for each finding.
+            result: review-summary
+            artifacts: [{ file: security.json }]
+            stops: result.status != "complete"
+          check_security:
+            needs: security
+            when: >-
+              task.results.triage.security || task.results.measure.security ||
+              task.results.?check_security.pending.orValue(false)
+            environment: local
+            files: [security.json]
+            with:
+              BASE_COMMIT: task.results.measure.base
+              HEAD_COMMIT: task.results.measure.head
+              MERGE_BASE: task.results.measure.mergeBase
+              BUILD_ENTRY: string(task.visits.build)
+              BUILD_ROUND: string(task.results.check.round)
+            run: node scripts/check-security.ts > "$NIGEL_RESULT_FILE"
+            repeatable: true
+            result:
+              type: object
+              required: [valid, pending]
+              properties:
+                valid: { type: boolean }
+                pending: { type: boolean }
+            stops: "!result.ok || !result.valid"
+          conformance:
+            needs: check_security
             when: task.visits.plan > 0
             agent: conformance-reviewer
             reads: [plan, plan_approval, check, measure]
@@ -331,7 +376,7 @@ process:
             approval: { who: approver, subject: task.results.conformance }
     review_verdict:
       needs: build
-      description: Leave both reports for a person until all required reviews can be judged.
+      description: Leave the reports for a person until all required reviews can be judged.
       environment: stop
       files: [standards.json, requirements.json]
       run: 'echo "Review verdict unavailable"'

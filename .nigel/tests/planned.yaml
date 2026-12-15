@@ -7,7 +7,7 @@ stages:
       base: abcdef0123456789abcdef0123456789abcdef01
   plan:
     - steps: [Document expiry, Give an example]
-      files: [README.md]
+      files: [README.md, SECURITY.md]
       tests: [Check the status code]
       risks: [Confusing missing and expired links]
   plan_review: [{ findings: [] }]
@@ -30,11 +30,12 @@ stages:
         head: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
         mergeBase: abcdef0123456789abcdef0123456789abcdef01
         files:
-          [{ path: README.md, additions: 2, deletions: 0, security: false }]
-        additions: 2
+          - { path: README.md, additions: 2, deletions: 0, security: false }
+          - { path: SECURITY.md, additions: 1, deletions: 0, security: true }
+        additions: 3
         deletions: 0
-        small: true
-        security: false
+        small: false
+        security: true
         specialists: []
         evaluateSkills: false
         patchAvailable: true
@@ -47,6 +48,8 @@ stages:
         reason: No guidance changed
   standards_review: [{ status: complete, summary: No violations. }]
   requirements_review: [{ status: complete, summary: Expiry documented. }]
+  security: [{ status: complete, summary: No disclosure risk. }]
+  check_security: [{ exit_code: 0, result: { valid: true, pending: false } }]
   conformance:
     - base: abcdef0123456789abcdef0123456789abcdef01
       head: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
@@ -70,6 +73,8 @@ outputs:
     - standards.json: '{"source":"standards_review","status":"complete","findings":[]}'
   requirements_review:
     - requirements.json: '{"source":"requirements_review","status":"complete","findings":[]}'
+  security:
+    - security.json: '{"version":2,"source":"security","status":"complete","findings":[]}'
 gates:
   plan_approval: [approve]
 expect:
@@ -89,6 +94,8 @@ expect:
       evaluate,
       standards_review,
       requirements_review,
+      security,
+      check_security,
       conformance,
       deviations,
     ]

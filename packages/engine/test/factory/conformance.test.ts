@@ -65,14 +65,8 @@ it.effect(
   () =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, paused, replay } = yield* start('without-plan')
+        const { id, paused } = yield* start('sensitive')
         assert.equal((yield* paused).stage, 'no_plan')
-        replay({
-          requirements_review: [
-            { status: 'complete', summary: 'Correct wording.' },
-          ],
-          review_verdict: [{ exit_code: 0 }],
-        })
         yield* approve(id, 'no_plan')
         const end = yield* paused
         assert.deepInclude(end, {
@@ -83,6 +77,8 @@ it.effect(
         assert.deepInclude(end.visits, {
           standards_review: 1,
           requirements_review: 1,
+          security: 1,
+          check_security: 1,
         })
         assert.isUndefined(end.visits.conformance)
         assert.isUndefined(end.visits.deviations)
@@ -235,6 +231,8 @@ it.effect(
           measure: 2,
           standards_review: 2,
           requirements_review: 2,
+          security: 1,
+          check_security: 1,
           conformance: 2,
         })
         const second = yield* readOpenGate(id, 'deviations')
@@ -259,7 +257,7 @@ it.effect(
           assert.include(prompt, 'Give an example')
           assert.notMatch(
             prompt,
-            /No violations|Expiry documented|standards\.json|requirements\.json/,
+            /No violations|Expiry documented|No disclosure risk|standards\.json|requirements\.json|security\.json/,
           )
           assert.isUndefined(env.FACTORY_PUSH_TOKEN)
         }

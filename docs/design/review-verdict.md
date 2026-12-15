@@ -69,7 +69,13 @@ For an ASCII identifier such as `withAttempt`, read `references/wi.txt` (the fir
 
 `identity.json` gives each [version 2 report](#version-2-reports) its source and build identity. The task id identifies its original issue requirements (`approval`), independent of plan approval. Supply stable requirement ids with the issue. The `check` action records the `build` visit as `entry`. Each round reaches `check` once, so the action increments the previous check's round within that entry and starts at one on a new entry. Review startup refuses a check from a different entry. Move to `check` to verify the new entry.
 
-Both sessions [read](tasks-and-process.md#the-process) triage, the plan and approval, checks, measurement, permission to proceed without a plan and evaluation. Neither receives task files, builder updates or earlier review results. Each submits a status and short summary. Its edit rule allows only its own report, `standards.json` or `requirements.json`. An incomplete summary stops the build after both reviews. Complete means the reviewer finished, not that the change passed. The [current stop](../roadmap.md#01-nigel-builds-nigel) keeps the reports separate and grants no verdict.
+After both mandatory reviews complete, `security` runs in a fresh session under the [three conditions in step 7](../roadmap.md#01-nigel-builds-nigel). It applies the [Security rule](../../scripts/review-prompts/security.md) from the recorded base.
+
+Each reviewer [reads](tasks-and-process.md#the-process) triage, the plan and approval, checks, measurement, permission to proceed without a plan and evaluation. None receives task files, builder updates or earlier review results. Each submits a status and short summary. Its edit rule allows only its own report, `standards.json`, `requirements.json` or `security.json`. An incomplete summary stops the build after the mandatory pair or at Security. Complete means the reviewer finished, not that the change passed.
+
+When Security runs, [`check_security`](../../scripts/check-security.ts) repeats measurement on the trusted base and checks the report's producer, build identity, changed lines and findings with the local report validator. Missing, stale or invalid evidence needs a decision. Any finding keeps verification pending until a fresh valid Security report has no findings. **Why.** The alpha has no separate disposition for a finding yet. Pending verification selects a review on re-entry. It never starts another round by itself.
+
+When no trigger remains, both stages skip. The [current stop](../roadmap.md#01-nigel-builds-nigel) at `review_verdict` never reads `security.json`. The report remains in the thread for a person. No path grants a verdict.
 
 ## Plan comparison (0.1-alpha)
 
