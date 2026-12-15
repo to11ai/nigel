@@ -25,7 +25,7 @@ function matches(path: string, rules: string[]) {
 }
 
 // Why: Git samples only the beginning of a blob for zero bytes. Scan both sides
-// before accepting a small change. The batch headers and separators contain no zero bytes.
+// before accepting a small change or sending a patch. The batch headers and separators contain no zero bytes.
 async function containsZero(blobs: Set<string>) {
   const child = spawn('git', ['--no-replace-objects', 'cat-file', '--batch'])
   const closed = once(child, 'close')
@@ -38,7 +38,12 @@ async function containsZero(blobs: Set<string>) {
   return found
 }
 
-async function measure(base: string, head: string) {
+export function requireBaseScript(base: string, file: string, path: string) {
+  if (git('cat-file', 'blob', `${base}:${path}`) !== readFileSync(file, 'utf8'))
+    throw new Error(`Run ${path} from the recorded base`)
+}
+
+export async function measure(base: string, head: string) {
   for (const id of [base, head]) {
     if (
       !/^[a-f0-9]{40}$/.test(id) ||
@@ -46,11 +51,7 @@ async function measure(base: string, head: string) {
     )
       throw new Error('Expected a full commit id')
   }
-  if (
-    git('cat-file', 'blob', `${base}:scripts/measure.ts`) !==
-    readFileSync(import.meta.filename, 'utf8')
-  )
-    throw new Error('Run scripts/measure.ts from the recorded base')
+  requireBaseScript(base, import.meta.filename, 'scripts/measure.ts')
   const rules = JSON.parse(
     git('cat-file', 'blob', `${base}:scripts/measure.json`),
   )
@@ -67,27 +68,55 @@ async function measure(base: string, head: string) {
     throw new Error('Invalid measurement rules')
   const mergeBase = git('merge-base', '--all', base, head).trim()
   if (mergeBase.includes('\n')) throw new Error('Multiple merge bases')
-  const report = await changes(mergeBase, head, rules)
-  return { base, head, mergeBase, ...report }
+  const { blobs, ...report } = await changes(mergeBase, head, rules)
+  return { report: { base, head, mergeBase, ...report }, blobs }
+}
+
+function diff(mergeBase: string) {
+  return [
+    ...gitOptions,
+    `--attr-source=${mergeBase}`,
+    'diff',
+    '--diff-algorithm=myers',
+    '--no-renames',
+    '--no-ext-diff',
+    '--no-textconv',
+    '--no-relative',
+    '--ignore-submodules=none',
+  ]
+}
+
+export async function patch({
+  report,
+  blobs,
+}: Awaited<ReturnType<typeof measure>>) {
+  const { mergeBase, head, small } = report
+  if (!small && (await containsZero(blobs))) throw new Error('Binary change')
+  const bytes = execFileSync(
+    'git',
+    [
+      ...diff(mergeBase),
+      '--patch',
+      '--no-color',
+      '--submodule=short',
+      mergeBase,
+      head,
+      '--',
+    ],
+    { env, maxBuffer: 16 * 1024 * 1024 },
+  )
+  return new TextDecoder('utf8', { fatal: true }).decode(bytes)
 }
 
 async function* diffRecords(mergeBase: string, head: string) {
   const child = spawn(
     'git',
     [
-      ...gitOptions,
-      `--attr-source=${mergeBase}`,
-      'diff',
+      ...diff(mergeBase),
       '--raw',
       '--no-abbrev',
       '--numstat',
       '-z',
-      '--diff-algorithm=myers',
-      '--no-renames',
-      '--no-ext-diff',
-      '--no-textconv',
-      '--no-relative',
-      '--ignore-submodules=none',
       mergeBase,
       head,
       '--',
@@ -215,6 +244,7 @@ async function changes(
     ) &&
     !(await containsZero(blobs))
   return {
+    blobs,
     additions,
     deletions,
     small,
@@ -225,6 +255,8 @@ async function changes(
   }
 }
 
-const [base, head] = process.argv.slice(2)
-if (!base || !head) throw new Error('Expected base and head')
-console.log(JSON.stringify(await measure(base, head)))
+if (import.meta.main) {
+  const [base, head] = process.argv.slice(2)
+  if (!base || !head) throw new Error('Expected base and head')
+  console.log(JSON.stringify((await measure(base, head)).report))
+}

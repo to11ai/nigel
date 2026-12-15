@@ -583,6 +583,7 @@ it.effect(
         })
         yield* untilTask(id, () => sessions[0]?.messages.length === 1)
         yield* redirectTask({
+          run,
           task: id,
           writer: 'person',
           actor: alice,

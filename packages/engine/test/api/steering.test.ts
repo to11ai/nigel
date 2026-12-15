@@ -3,7 +3,9 @@ import { Effect, Result } from 'effect'
 import { apiClient } from '../../src/api/client.ts'
 import { ContentCheck } from '../../src/api/content.ts'
 import { apiRoutes, listenForApi } from '../../src/api/server.ts'
+import { moveTask } from '../../src/engine/move.ts'
 import { Admission } from '../../src/runs/admission.ts'
+import { giveBack } from '../../src/runs/give-back.ts'
 import { Database, NoAnswerError } from '../../src/store/database.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { TransactionClock } from '../../src/store/transaction-clock.ts'
@@ -144,13 +146,17 @@ it.effect(
       Effect.gen(function* () {
         const { task } = yield* createProjectAndTask
         const api = yield* client()
-        const refused = yield* Effect.flip(api.redirect(task, { text: 'Stop' }))
+        const refused = yield* Effect.flip(
+          api.redirect(task, { run: 'old', text: 'Stop' }),
+        )
         if (refused._tag !== 'ApiError')
           return assert.fail('Expected a conflict')
         assert.equal(refused.status, 409)
         assert.equal(refused.error.code, 'no_live_run')
         yield* call(yield* claimed, 'ask', { questions: [{ text: 'Port?' }] })
-        const reply = yield* api.redirect(task, { text: `Use ${token}` })
+        const run = (yield* api.task(task)).run?.id
+        assert.isDefined(run)
+        const reply = yield* api.redirect(task, { run, text: `Use ${token}` })
         const events = yield* readThread(yield* Database, task)
         assert.deepInclude(
           events.find((e) => e.cursor === reply.cursor),
@@ -163,6 +169,44 @@ it.effect(
         assert.notEqual(reply.cursor, reply.head.cursor)
         assert.deepEqual(reply.head, (yield* api.task(task)).head)
         assert.deepEqual(reply.masking, { replacements: 1 })
+      }),
+    ),
+)
+
+it.effect(
+  'binds a redirect to a run across attempts but never across replacements',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { task } = yield* createProjectAndTask
+        const api = yield* client()
+        const first = yield* claimed
+        const run = (yield* api.task(task)).run?.id
+        assert.equal(run, first.run)
+        assert.isDefined(run)
+        const input = { run, text: 'Change direction' }
+        yield* giveBack({ run, attempt: first.attempt, activeMs: 0 })
+        const queued = yield* api.task(task)
+        const absent = yield* Effect.flip(api.redirect(task, input))
+        assert.deepInclude(absent, { status: 409 })
+        assert.equal(
+          absent._tag === 'ApiError' && absent.error.code,
+          'no_live_run',
+        )
+        assert.deepEqual((yield* api.task(task)).head, queued.head)
+        const second = yield* claimed
+        assert.equal(second.attempt, 2)
+        yield* api.redirect(task, input)
+        yield* giveBack({ run, attempt: second.attempt, activeMs: 0 })
+        yield* moveTask({ task, stage: 'plan', actor: alice, writer: 'person' })
+        const replacement = yield* claimed
+        assert.notEqual(replacement.run, run)
+        yield* call(replacement, 'ask', { questions: [{ text: 'Port?' }] })
+        const before = yield* api.task(task)
+        const stale = yield* Effect.flip(api.redirect(task, input))
+        assert.deepInclude(stale, { status: 409 })
+        assert.equal(stale._tag === 'ApiError' && stale.error.code, 'stale_run')
+        assert.deepEqual((yield* api.task(task)).head, before.head)
       }),
     ),
 )
@@ -214,7 +258,9 @@ it.effect(
           ['text', Effect.flip(api.answer(task, 1, { text: ' ' }))],
           [
             'text',
-            Effect.flip(api.redirect(task, { text: 'é'.repeat(32769) })),
+            Effect.flip(
+              api.redirect(task, { run: 'old', text: 'é'.repeat(32769) }),
+            ),
           ],
         ] as const) {
           const failure = yield* action
@@ -247,7 +293,11 @@ it('refuses caller identity, trust and owner before reaching the engine', async 
           authorization: `Bearer ${token}`,
           'content-type': 'application/json',
         },
-        body: JSON.stringify({ [field]: true, text: 'Check' }),
+        body: JSON.stringify({
+          [field]: true,
+          text: 'Check',
+          run: route === 'redirect' ? 'target' : undefined,
+        }),
       })
       assert.equal(response.status, 422)
       assert.include((await response.json()).error, {
@@ -256,6 +306,17 @@ it('refuses caller identity, trust and owner before reaching the engine', async 
       })
     }
   }
+  const missing = await app.request('/tasks/example/redirect', {
+    method: 'POST',
+    headers: {
+      host: '127.0.0.1:4321',
+      authorization: `Bearer ${token}`,
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({ text: 'Stop' }),
+  })
+  assert.equal(missing.status, 422)
+  assert.equal((await missing.json()).error.field, 'run')
 })
 
 it.effect(

@@ -27,9 +27,16 @@ stages:
         security: false
         specialists: []
         evaluateSkills: false
+  evaluate:
+    - exit_code: 0
+      result:
+        base: abcdef0123456789abcdef0123456789abcdef01
+        head: bcdef0123456789abcdef0123456789abcdef012
+        status: skipped
+        reason: No guidance or skill evaluation inputs changed
   standards_review: [{ exit_code: 0 }]
 expect:
-  path: [triage, build, implement, check, measure, standards_review]
+  path: [triage, build, implement, check, measure, evaluate, standards_review]
   state: needs_decision
   stage: standards_review
   reason: not_passed

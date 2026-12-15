@@ -54,7 +54,7 @@ export const defaults = {
     reconnectMs: 1000,
     maxReconnectMs: 15_000,
   },
-  inspection: { replyBytes: 64 * 1024 * 1024 },
+  inspection: { replyBytes: 64 * 1024 * 1024, recentTasks: 20 },
   verificationReplyBytes: 4 * 1024 * 1024,
   mcp: { bodyBytes: 8 * 1024 * 1024, outstanding: 4 },
   plugins: { cleanupMs: 15_000 },
