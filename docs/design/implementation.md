@@ -557,6 +557,7 @@ nigel task reject <id> <gate> [--digest <digest>] [--note <text>] [-f | --follow
 nigel task signal <id> <gate> --digest <digest> (--payload <json> | --payload-file <path>)
 nigel task move <id> <stage> [--comment <text>]                     # the comment is needed when the move closes an open gate
 nigel task retry <id> [--failure <cursor>] [--comment <text>] [-y | --yes] [-f | --follow]
+nigel task recovery <id> [--accept-risk <cursor> --note <text>]
 nigel task raise <id> --duration <duration> [--comment <text>] [-f | --follow]
 nigel task result <id> <stage> --result <json> --comment <text>
 nigel task cancel <id> [--comment <text>] [-y | --yes]
@@ -590,6 +591,10 @@ Keep the [creation reference](http-api.md#creation-references) out of routine ou
 When a dependency uses `project#number`, warn in text before sending that a rename can change which task it names. On an uncertain write, tell the caller in text and JSON to establish the original task ids for `--needs` before repeating the input.
 
 Print `api#42` when given a name, or the stable task id when given a project id. **Why.** The creation reply does not include a project name. Distinguish a replay from a new task. JSON returns the creation reply. In text, offer `nigel task tail <id> -f` with the stable task id. With `-f` or `--follow`, print the confirmed result before starting that feed instead. A watch failure (1) or interruption (130) leaves the creation confirmed. Offer only a watch command for the same task. Refuse either follow flag with `--json` before writing.
+
+### Inspecting local recovery in 0.1-alpha
+
+From 0.1-alpha `task recovery` shows [local execution recovery](http-api.md#local-execution-recovery) even after cancellation. Show the residual risk separately from a verified stop. Only `--accept-risk` with the inspected cursor and `--note` sends a decision. Never choose a cursor or retry for the owner. On an uncertain reply inspect again. JSON returns the inspection view or the decision receipt with `accepted: true` and the `inspection` cursor.
 
 ### Raising the active time limit in 0.1-alpha
 
