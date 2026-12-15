@@ -10,6 +10,7 @@ import {
   object,
   requiredReviews,
   review,
+  reviewBuild,
   runReview,
   selected,
   text,
@@ -399,6 +400,46 @@ async function plan(base: string, head: string) {
   return { measurement, sources, templates, paths, excluded }
 }
 
+// Why: Git quotes patch paths. The same ordered, no-renames diff supplies
+// raw names, with one name for both headers of a file type change.
+function changedLines(change: string, files: { path: string }[]) {
+  const ranges: { path: string; side: string; line: number; end: number }[] = []
+  let file = -1
+  let header = ''
+  let old = 0
+  let next = 0
+  let inHunk = false
+  for (const [row] of change.matchAll(/[^\n]*\n/g)) {
+    if (row.startsWith('diff --git ')) {
+      if (row !== header) file++
+      header = row
+      inHunk = false
+      continue
+    }
+    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(row)
+    if (hunk) {
+      old = Number(hunk[1])
+      next = Number(hunk[2])
+      inHunk = true
+    } else if (inHunk && (row[0] === ' ' || row === '\n')) {
+      old++
+      next++
+    } else if (inHunk && (row[0] === '-' || row[0] === '+')) {
+      const path = files[file]?.path
+      if (!path) throw new Error('Missing measured path')
+      const side = row[0] === '-' ? 'old' : 'new'
+      const line = side === 'old' ? old++ : next++
+      const last = ranges.at(-1)
+      if (last?.path === path && last.side === side && last.end + 1 === line)
+        last.end = line
+      else ranges.push({ path, side, line, end: line })
+    }
+  }
+  if (file + 1 !== files.length)
+    throw new Error('Patch differs from measurement')
+  return ranges
+}
+
 async function prepare(input: unknown, roundMode: boolean) {
   if (!object(input) || !object(input.current)) return
   const { builder, source, current, evidence } = input
@@ -435,12 +476,21 @@ async function prepare(input: unknown, roundMode: boolean) {
   } = await plan(base, head)
   if (excluded.length || JSON.stringify(measured) !== JSON.stringify(sources))
     return
+  const change = await patch(measurement)
+  const { mergeBase, files } = measurement.report
+  const measuredBuild = {
+    mergeBase,
+    promptVersion: base,
+    changedLines: changedLines(change, files),
+  }
+  const build: Record<string, unknown> = { ...current, ...measuredBuild }
   return {
-    current,
+    current: build,
+    measuredBuild,
     reviewer,
     briefs,
     templates,
-    change: await patch(measurement),
+    change,
   }
 }
 
@@ -452,9 +502,8 @@ async function local(
   evidence: string,
   receipt: Receipt,
 ) {
-  const { base, head, entry, round, approval, requirements, deferrals } =
-    current
-  const identity = { version: 1, source, entry, round, base, head, approval }
+  const { requirements, deferrals } = current
+  const identity = { version: 2, source, ...reviewBuild(current) }
   const coverage =
     source === 'requirements_review' ? { requirements, deferrals } : undefined
   const prompt = [
@@ -565,11 +614,12 @@ async function run(input: unknown) {
     ),
   )
   const sessions = Object.fromEntries(results)
-  if (!roundMode) return Object.values(sessions)[0]
+  if (!roundMode)
+    return { ...Object.values(sessions)[0], ...request.measuredBuild }
   if (cancelled) return { verdict: 'ask', reason: 'Review cancelled', sessions }
   const reports = Object.fromEntries(
     results.map(([source, session]) => [source, session.report]),
   )
   const { verdict, counts, reason } = review({ current, reports })
-  return { verdict, counts, reason, sessions }
+  return { verdict, counts, reason, sessions, ...request.measuredBuild }
 }

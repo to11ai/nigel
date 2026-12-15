@@ -30,7 +30,7 @@ function check(input: unknown, reviewer?: string) {
     binding.every(([field, value]) => record[field] === value)
   if (
     !object(answers) ||
-    answers.version !== 1 ||
+    answers.version !== 2 ||
     !revision(answerHead) ||
     !matches(answers)
   )
@@ -74,7 +74,7 @@ function check(input: unknown, reviewer?: string) {
   if (decisions.size) return
   if (reviewer)
     return {
-      version: 1,
+      version: 2,
       ...build,
       answerHead,
       source: reviewer,
