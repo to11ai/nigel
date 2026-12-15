@@ -1,0 +1,113 @@
+import { join } from 'node:path'
+import { assert, it } from '@effect/vitest'
+import { Effect } from 'effect'
+import { startCase } from '../../src/cases/agent.ts'
+import { checkSuite } from '../../src/definition/cases.ts'
+import { Database } from '../../src/store/database.ts'
+import { removePayload } from '../../src/store/removal.ts'
+import { readThread } from '../../src/store/thread.ts'
+import { eventsOf, signal } from '../helpers/engine.ts'
+import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import { fixtures } from '../helpers/fixtures.ts'
+import { applyFiles } from '../helpers/snapshots.ts'
+import { alice, withStore } from '../helpers/store.ts'
+
+const edit = Effect.fnUntraced(function* (holdRelease: boolean) {
+  const { suite, problems } = yield* checkSuite(join(fixtures, 'editorial'))
+  assert.isDefined(suite, JSON.stringify(problems))
+  const [article] = suite.cases
+  assert.isDefined(article)
+  const { project } = yield* applyFiles(suite.files)
+  const { release, ...review } = article.gates
+  const run = yield* startCase(
+    project,
+    holdRelease ? { ...article, gates: review } : article,
+  )
+  const { sandboxes, sessions } = yield* runWithFakes(run.script, {
+    overrides: run.form,
+    answer: (_, command) => run.answer(command),
+  })
+  for (const gate of ['review:1', 'review:2']) {
+    yield* untilTask(run.id, (task) => task.gates[gate] !== undefined)
+    yield* run.observe()
+  }
+  const task = yield* untilTask(
+    run.id,
+    (task) => task.gates['release:1'] !== undefined,
+  )
+  assert.include(sessions[0]?.messages[0], 'Explain how solar panels work.')
+  assert.equal(task.gates['review:1']?.state, 'rejected')
+  assert.equal(task.gates['review:2']?.state, 'approved')
+  const drafts = (yield* readThread(yield* Database, run.id)).filter(
+    (e) =>
+      e.type === 'artifact.added' &&
+      (e.payload as { path: string }).path === 'article.md',
+  )
+  assert.lengthOf(drafts, 3)
+  const [first, approved, replacement] = drafts
+  assert.isDefined(approved)
+  assert.deepInclude(approved.payload, { replaces: first?.cursor })
+  assert.deepInclude(replacement?.payload, { replaces: approved.cursor })
+  const publisher = () =>
+    sandboxes.find((sandbox) =>
+      sandbox.commands.some(({ env }) => env.NIGEL_STAGE === 'publish'),
+    )
+  return { run, article, publisher, approved }
+})
+
+it.effect(
+  'publish receives only the approved draft after another revision',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { run, article, publisher } = yield* edit(false)
+        yield* run.observe()
+        yield* untilTask(run.id, (task) => task.state === 'finished')
+        assert.deepStrictEqual(yield* run.observe(), {
+          expected: article.expect,
+          actual: article.expect,
+          problems: [],
+        })
+        const box = publisher()
+        assert.isDefined(box)
+        const folder = box.commands.at(-1)?.env.NIGEL_FILES
+        assert.isDefined(folder)
+        assert.deepStrictEqual(
+          box.files.get(`${folder}/article.md`),
+          new TextEncoder().encode(
+            'Solar cells turn sunlight into electricity. ☀\n',
+          ),
+        )
+        assert.isFalse(box.files.has(`${folder}/notes.txt`))
+      }),
+    ),
+)
+
+it.effect(
+  'removing the approved draft stops publication despite the replacement',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { run, approved, publisher } = yield* edit(true)
+        yield* removePayload(
+          run.id,
+          approved.cursor,
+          'Withdraw the article.',
+          alice,
+        )
+        yield* signal(run.id, 'release', {})
+        const task = yield* untilTask(
+          run.id,
+          (task) =>
+            task.state === 'needs_decision' || task.state === 'finished',
+        )
+        assert.isUndefined(publisher())
+        assert.equal(task.state, 'needs_decision')
+        assert.deepStrictEqual((yield* eventsOf(run.id)).at(-1)?.payload, {
+          stage: 'publish',
+          reason: 'file_fault',
+          files: [{ fault: 'missing', paths: ['approved_by: review'] }],
+        })
+      }),
+    ),
+)
