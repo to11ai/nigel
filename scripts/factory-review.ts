@@ -1,6 +1,12 @@
 import { isUtf8 } from 'node:buffer'
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+  copyFileSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { join } from 'node:path'
 import { measure, patch, requireBaseScript } from './measure.ts'
 
@@ -24,7 +30,14 @@ function write(path: string, text: string) {
   writeFileSync(join(workspace, path), text, { flag: 'wx' })
 }
 
-if (process.env.HANDOFF === 'true') {
+if (process.env.HANDOFF === 'false') {
+  const files = process.env.NIGEL_FILES
+  if (!source || !files) throw Error('Missing review workspace')
+  // Why: optional selectors restore the last file even when preparation skipped.
+  rmSync(join(files, `${source.replace('_review', '')}-handoff.json`), {
+    force: true,
+  })
+} else if (process.env.HANDOFF === 'true') {
   const { NIGEL_FILES: files, NIGEL_FILE_CATALOGUE: metadata } = process.env
   if (!source || !files || !metadata) throw Error('Missing handoff inputs')
   const name = source.replace('_review', '')

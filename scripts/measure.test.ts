@@ -330,8 +330,14 @@ test('the factory checks the whole revision and returns each answer only to its 
         },
       ],
     })
+    assert.equal(run('prepare_standards').valid, false)
+    assert.equal(run().verdict, 'ask')
+    Object.assign(env, { FOLLOW_UPS_CONFIRMED: 'true' })
+    assert.equal(run('prepare_standards').valid, reference !== 'untracked')
     assert.equal(run().verdict, reference === 'untracked' ? 'ask' : 'pass')
+    Object.assign(env, { FOLLOW_UPS_CONFIRMED: 'false' })
   }
+  Object.assign(env, { FOLLOW_UPS_CONFIRMED: 'true' })
   env.REQUIREMENTS = 'requirements:owner,deadline'
   assert.equal(run().verdict, 'ask')
 })

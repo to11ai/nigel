@@ -45,7 +45,8 @@ function previous() {
   return {
     current: batch.current,
     reports: batch.reports,
-    followUps: batch.followUps,
+    followUps:
+      process.env.FOLLOW_UPS_CONFIRMED === 'true' ? batch.proposed : [],
     answers,
     answerHead: head,
   }
@@ -109,17 +110,14 @@ const verdictForBuild = async () => {
   const { verdict, counts, findings, reason } = review({ current, reports })
   if (!findings) return { verdict, reason, sources: [] }
   const sources = [...new Set(findings.map((f) => f.source))]
-  const followUps = findings
+  const proposed = findings
     .filter((f) => f.severity === 'medium' || f.severity === 'low')
     .map(({ source, id }) => ({
       source,
       id,
       reference: `${approval}/${BUILD_ENTRY}/${BUILD_ROUND}/${source}/${id}`,
     }))
-  writeFileSync(
-    'findings.json',
-    JSON.stringify({ current, reports, followUps }),
-  )
+  writeFileSync('findings.json', JSON.stringify({ current, reports, proposed }))
   return { verdict, counts, sources }
 }
 

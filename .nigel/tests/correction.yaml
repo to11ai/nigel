@@ -99,7 +99,14 @@ stages:
         }
     - { exit_code: 0, result: { verdict: ask, sources: [] } }
   correct: [{ exit_code: 0 }]
-  answer: [{ status: complete, summary: One correction and a dispute }]
+  answer:
+    [
+      {
+        status: complete,
+        summary: One correction and a dispute,
+        followUps: false,
+      },
+    ]
   prepare_standards: [{ exit_code: 0, result: { valid: true, visit: 2 } }]
   prepare_requirements: [{ exit_code: 0, result: { valid: true, visit: 2 } }]
   prepare_security: [{ exit_code: 0, result: { valid: true, visit: 2 } }]

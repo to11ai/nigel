@@ -214,6 +214,14 @@ it.effect(
           assert.isEmpty(spec.secrets)
           const cwd = mkdtempSync(join(repo, 'workspace-'))
           const result = join(cwd, 'result.json')
+          const files = join(cwd, 'inputs')
+          if (stage === 'standards_review') {
+            mkdirSync(files)
+            writeFileSync(
+              join(files, 'standards-handoff.json'),
+              'Earlier answer',
+            )
+          }
           const options = {
             cwd,
             encoding: 'utf8' as const,
@@ -225,6 +233,7 @@ it.effect(
               GIT_CONFIG_COUNT: '1',
               GIT_CONFIG_KEY_0: `url.${repo}.insteadOf`,
               GIT_CONFIG_VALUE_0: 'https://github.com/to11ai/nigel.git',
+              NIGEL_FILES: files,
               NIGEL_RESULT_FILE: result,
             },
           }
@@ -347,6 +356,10 @@ it.effect(
           const read = (path: string) =>
             readFileSync(join(options.cwd, path), 'utf8')
           assert.isFalse(existsSync(join(options.cwd, 'base/.git')))
+          assert.isFalse(
+            existsSync(join(options.env.NIGEL_FILES, 'standards-handoff.json')),
+          )
+          assert.isFalse(existsSync(join(options.cwd, 'handoff.json')))
           assert.isFalse(existsSync(join(options.cwd, 'base/README.md')))
           assert.equal(read('base/identity.json'), 'existing identity')
           assert.equal(read('base/change.patch'), 'existing patch')

@@ -49,12 +49,19 @@ stages:
   review_verdict:
     - { exit_code: 0, result: { verdict: pass, sources: [standards_review] } }
     - { exit_code: 0, result: { verdict: pass, sources: [] } }
-  answer: [{ status: complete, summary: Tracked wording separately. }]
+  answer:
+    [
+      {
+        status: complete,
+        summary: Tracked wording separately.,
+        followUps: true,
+      },
+    ]
   prepare_standards: [{ exit_code: 0, result: { valid: true, visit: 2 } }]
   publish_request: [{ exit_code: 0 }]
 outputs:
   review_verdict:
-    - findings.json: '{"followUps":[{"id":"wording"}]}'
+    - findings.json: '{"proposed":[{"id":"wording"}]}'
     - findings.json: "{}"
   answer:
     - answers.json: '{"version":2,"items":[{"id":"wording","disposition":"follow_up"}]}'
@@ -68,6 +75,8 @@ outputs:
     - requirements.json: '{"findings":[]}'
     - requirements.json: |
         {"version":2,"source":"requirements_review","entry":1,"round":1,"approval":"issue","base":"abcdef0123456789abcdef0123456789abcdef01","promptVersion":"abcdef0123456789abcdef0123456789abcdef01","mergeBase":"abcdef0123456789abcdef0123456789abcdef01","head":"bcdef0123456789abcdef0123456789abcdef012","status":"complete","findings":[],"coverage":[{"id":"spelling","status":"met","evidence":"README example uses approval."}]}
+gates:
+  confirm_follow_ups: [approve]
 expect:
   path:
     [
@@ -82,6 +91,7 @@ expect:
       requirements_review,
       review_verdict,
       answer,
+      confirm_follow_ups,
       prepare_standards,
       standards_review,
       requirements_review,

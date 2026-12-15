@@ -248,11 +248,25 @@ process:
                     CHECK_ENTRY: string(task.results.check.entry)
                     BUILD_ROUND: string(task.results.check.round)
                   prompt: Answer every finding in NIGEL_FILES/findings.json against the checked head. Write answers.json.
-                  result: review-summary
+                  result:
+                    type: object
+                    additionalProperties: false
+                    required: [status, summary, followUps]
+                    properties:
+                      status: { type: string, enum: [complete, incomplete] }
+                      summary: { type: string, maxLength: 1000, pattern: '\S' }
+                      followUps: { type: boolean }
                   artifacts: [{ file: answers.json }]
                   stops: result.status != "complete"
-                prepare_standards:
+                confirm_follow_ups:
                   needs: answer
+                  when: task.results.?review_verdict.sources.orValue([]).size() > 0 && task.results.?answer.followUps.orValue(false)
+                  description: Approve only if every follow_up answer matches a saved follow-up in this task’s thread.
+                  approval:
+                    { who: approver, files: [findings.json, answers.json] }
+                  stops: result.rejected
+                prepare_standards:
+                  needs: confirm_follow_ups
                   when: '"standards_review" in task.results.?review_verdict.sources.orValue([])'
                   environment: local
                   files: [findings.json, answers.json]
@@ -260,6 +274,7 @@ process:
                     BASE_COMMIT: task.results.measure.base
                     HEAD_COMMIT: task.results.measure.head
                     VISIT: string(task.visits.standards_review + 1)
+                    FOLLOW_UPS_CONFIRMED: string(task.results.?answer.followUps.orValue(false) && task.results.?confirm_follow_ups.approved.orValue(false))
                   run: node scripts/factory-verdict.ts > "$NIGEL_RESULT_FILE"
                   repeatable: true
                   artifacts: [{ file: standards-handoff.json }]
@@ -274,6 +289,7 @@ process:
                     BASE_COMMIT: task.results.measure.base
                     HEAD_COMMIT: task.results.measure.head
                     VISIT: string(task.visits.requirements_review + 1)
+                    FOLLOW_UPS_CONFIRMED: string(task.results.?answer.followUps.orValue(false) && task.results.?confirm_follow_ups.approved.orValue(false))
                   run: node scripts/factory-verdict.ts > "$NIGEL_RESULT_FILE"
                   repeatable: true
                   artifacts: [{ file: requirements-handoff.json }]
@@ -288,6 +304,7 @@ process:
                     BASE_COMMIT: task.results.measure.base
                     HEAD_COMMIT: task.results.measure.head
                     VISIT: string(task.visits.security + 1)
+                    FOLLOW_UPS_CONFIRMED: string(task.results.?answer.followUps.orValue(false) && task.results.?confirm_follow_ups.approved.orValue(false))
                   run: node scripts/factory-verdict.ts > "$NIGEL_RESULT_FILE"
                   repeatable: true
                   artifacts: [{ file: security-handoff.json }]
@@ -434,6 +451,7 @@ process:
                     REQUIREMENTS: task.labels[?0].orValue("")
                     SECURITY_REQUIRED: string(task.results.?check_security.review.orValue(0) == task.visits.standards_review)
                     RETURNING: string(task.results.?review_verdict.sources.orValue([]).size() > 0)
+                    FOLLOW_UPS_CONFIRMED: string(task.results.?answer.followUps.orValue(false) && task.results.?confirm_follow_ups.approved.orValue(false))
                   run: node scripts/factory-verdict.ts > "$NIGEL_RESULT_FILE"
                   repeatable: true
                   artifacts: [{ file: findings.json }]
