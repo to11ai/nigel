@@ -7,11 +7,13 @@ import { commentTask } from '../../src/engine/comment.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { moveTask } from '../../src/engine/move.ts'
 import { handInResult } from '../../src/engine/retry.ts'
+import { readSteering } from '../../src/engine/steering.ts'
 import { appendEvents } from '../../src/runs/append.ts'
 import { heartbeat } from '../../src/runs/heartbeat.ts'
 import { Database } from '../../src/store/database.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread, threadHead } from '../../src/store/thread.ts'
+import { invoke } from '../cli/task.ts'
 import {
   applyProcess,
   approve,
@@ -351,40 +353,82 @@ it.effect(
 )
 
 it.effect(
-  'counts queued and pending steering but excludes receipts and removed messages',
+  'shows the same steering evidence through HTTP and task show across a lost lease',
   () =>
     withStore(() =>
       Effect.gen(function* () {
         const { task } = yield* createProjectAndTask
-        const api = yield* client()
+        const port = yield* listenForApi('local', yield* Database)
+        const api = apiClient(port, 'local')
+        const env = {
+          NIGEL_URL: `http://127.0.0.1:${port}`,
+          NIGEL_TOKEN: 'local',
+        }
         const { run, attempt } = yield* claimed
         const beat = { run, attempt, activeMs: 10 }
         const comment = (text: string) =>
           commentTask({ task, actor: alice, writer: 'person', text })
+        const check = Effect.fnUntraced(function* (
+          outstanding: number,
+          unconfirmedAtAttemptEnd: number,
+          states: string[],
+        ) {
+          const messages = yield* readSteering({ task })
+          const expected = { outstanding, unconfirmedAtAttemptEnd, messages }
+          assert.deepEqual((yield* api.task(task)).steering, expected)
+          const show = (flag: string) =>
+            Effect.promise(() => invoke(['show', task, flag], { env }))
+          const json = yield* show('--json')
+          assert.equal(json.code, 0)
+          assert.deepEqual(
+            JSON.parse(json.stdout.join('\n')).steering,
+            expected,
+          )
+          const human = yield* show('-v')
+          assert.equal(human.code, 0)
+          const lines = human.stdout.join('\n').split('\n')
+          assert.deepEqual(
+            lines.filter((line) => line.includes(`${run} #`)),
+            states.map(
+              (state, i) =>
+                `  ${run} #${i + 1} comment: ${state}  ${messages[i]?.events[0]}`,
+            ),
+          )
+          assert.notInclude(lines.join('\n'), 'Private comment')
+        })
+        yield* check(0, 0, [])
         yield* comment('First')
         yield* comment('Second')
-        yield* heartbeat({ attempts: [beat] })
-        yield* heartbeat({
-          attempts: [{ ...beat, confirmed: [{ id: 1, way: 'during_turn' }] }],
-        })
         yield* comment('Third')
-        assert.deepEqual((yield* api.task(task)).steering, {
-          outstanding: 2,
-          unconfirmedAtAttemptEnd: 0,
+        // Discard the reply. Offering all three confirms none of them.
+        yield* heartbeat({ attempts: [beat] })
+        yield* check(3, 0, ['pending', 'pending', 'pending'])
+        yield* heartbeat({
+          attempts: [
+            {
+              ...beat,
+              confirmed: [
+                { id: 2, way: 'next_turn' },
+                { id: 1, way: 'during_turn' },
+              ],
+            },
+          ],
         })
+        const delivered = [
+          'delivered during the turn',
+          'delivered in the next turn',
+        ]
+        yield* comment('Private comment')
+        yield* check(2, 0, [...delivered, 'pending', 'queued'])
         yield* passing('75 seconds')
-        assert.deepEqual((yield* api.task(task)).steering, {
-          outstanding: 0,
-          unconfirmedAtAttemptEnd: 2,
-        })
+        assert.deepInclude(yield* claimed, { run, attempt: 2 })
+        const ended = 'unconfirmed at attempt end'
+        yield* check(0, 2, [...delivered, ended, ended])
         const last = (yield* readThread(yield* Database, task)).findLast(
           (e) => e.type === 'comment.added',
         )
         yield* removePayload(task, last?.cursor ?? '', 'Private', alice)
-        assert.deepEqual((yield* api.task(task)).steering, {
-          outstanding: 0,
-          unconfirmedAtAttemptEnd: 1,
-        })
+        yield* check(0, 1, [...delivered, ended, 'removed'])
       }),
     ),
 )
