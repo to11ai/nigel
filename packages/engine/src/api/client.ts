@@ -716,12 +716,18 @@ export function apiClient(port: number, token: string) {
     verify,
     wait,
     gate,
-    decideGate: (id: string, name: string, input: typeof Decision.Type) =>
+    decideGate: (
+      id: string,
+      name: string,
+      input: typeof Decision.Type,
+      onDispatch?: () => void,
+    ) =>
       write(
         `${gatePath(id, name)}/decision`,
         GateReply,
         defaults.health.replyBytes,
         Schema.encodeSync(Decision)(input),
+        onDispatch,
       ),
     signalGate: (id: string, name: string, input: typeof Signal.Type) =>
       write(

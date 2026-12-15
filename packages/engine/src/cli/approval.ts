@@ -64,13 +64,11 @@ export const readApproval = Effect.fnUntraced(function* (
   return { opening, files }
 })
 
-const review = Effect.fnUntraced(function* (
-  io: CliIo,
-  id: string,
+export const review = Effect.fnUntraced(function* (
+  client: Effect.Success<ReturnType<typeof configuredClient>>,
+  task: Task,
   gate: string,
 ) {
-  const client = yield* configuredClient(io.env ?? {})
-  const task = yield* snapshot(client, id)
   const approval = checkApproval(task, gate)
   if ('code' in approval) return yield* Effect.fail(approval)
   const { opening } = yield* readApproval(client, task.id, approval)
@@ -85,7 +83,7 @@ const review = Effect.fnUntraced(function* (
   }
 })
 
-function renderReview(
+export function renderReview(
   value: Effect.Success<ReturnType<typeof review>>,
   out: Style,
 ) {
@@ -149,9 +147,13 @@ export async function showApproval(
   out: Style,
   err: Style,
 ) {
-  const result = await Effect.runPromiseExit(review(io, id, gate), {
-    signal: io.signal,
-  })
+  const result = await Effect.runPromiseExit(
+    Effect.gen(function* () {
+      const client = yield* configuredClient(io.env ?? {})
+      return yield* review(client, yield* snapshot(client, id), gate)
+    }),
+    { signal: io.signal },
+  )
   if (Exit.isFailure(result))
     return reportReadFailure(
       result.cause,
