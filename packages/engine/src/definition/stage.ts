@@ -274,6 +274,12 @@ export const WrittenAgentStage = Schema.Struct({
         'The names of further skills under skills/ that the run gets, as text.',
     }),
   ),
+  reads: Schema.optionalKey(
+    Schema.Array(Text).annotate({
+      description:
+        'The stages whose context the agent receives. Omit for ordinary visibility or use [] for no earlier entries. This does not change needs.',
+    }),
+  ),
   ...variables,
   ...stageFiles,
   ...outcome,
@@ -469,6 +475,7 @@ function keysOfOtherKinds(
     if (own.has(key)) continue
     const kinds = stageKinds.filter((other) => keysOfKind[other].includes(key))
     problems[key] = {
+      ...(key === 'reads' && { code: 'invalid_reads' }),
       message: `${quoted(key)} is for a stage with ${listed(kinds.map(quoted), 'or')}`,
     }
   }
