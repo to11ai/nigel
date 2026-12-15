@@ -729,12 +729,18 @@ export function apiClient(port: number, token: string) {
         Schema.encodeSync(Decision)(input),
         onDispatch,
       ),
-    signalGate: (id: string, name: string, input: typeof Signal.Type) =>
+    signalGate: (
+      id: string,
+      name: string,
+      input: typeof Signal.Type,
+      onDispatch?: () => void,
+    ) =>
       write(
         `${gatePath(id, name)}/signal`,
         GateReply,
         defaults.health.replyBytes,
         Schema.encodeSync(Signal)(input),
+        onDispatch,
       ),
     download,
     events,

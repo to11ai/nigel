@@ -108,6 +108,39 @@ const verify = {
   ],
   commands: [],
 }
+const signal = {
+  name: 'signal',
+  description: 'Report an external event at an inspected signal gate',
+  arguments: [
+    taskId,
+    { name: 'gate', type: 'gate name', required: true, default: null },
+  ],
+  options: [
+    ...globalOptions,
+    {
+      ...flag('--digest', 'Require the opening digest from task show'),
+      type: 'digest',
+      default: null,
+    },
+    {
+      ...flag('--payload', 'Supply the complete JSON evidence'),
+      type: 'json',
+      default: null,
+    },
+    {
+      ...flag(
+        '--payload-file',
+        'Read JSON from <path>; use - for standard input',
+      ),
+      type: 'path',
+      default: null,
+    },
+  ],
+  examples: [
+    `nigel task signal api#42 published --digest ${'ab'.repeat(32)} --payload-file evidence.json`,
+  ],
+  commands: [],
+}
 const list = {
   name: 'list',
   description: `List the ${defaults.inspection.recentTasks} newest tasks across projects, newest first`,
@@ -586,6 +619,7 @@ const task = {
     skip,
     postComment,
     redirect,
+    signal,
     retry,
     raise,
     cancel,
@@ -637,6 +671,8 @@ export function parse(argv: string[], tty = false) {
   let cursor: string | undefined
   let approval: string | undefined
   let digest: string | undefined
+  let payload: string | undefined
+  let payloadFile: string | undefined
   let note: string | undefined
   let output: string | undefined
   let current: Command = root
@@ -720,6 +756,25 @@ export function parse(argv: string[], tty = false) {
           else if (/^\d+$/u.test(value) && Number.isSafeInteger(Number(value)))
             lines = Number(value)
           else error ??= 'Expected a non-negative whole number after --lines.'
+        }
+      } else if (
+        current === signal &&
+        ['--digest', '--payload', '--payload-file'].includes(arg)
+      ) {
+        const value = argv[i + 1]
+        if (
+          !value ||
+          value.includes('\0') ||
+          (value.startsWith('-') &&
+            value !== '-' &&
+            !(arg === '--payload' && /^-\d/u.test(value)))
+        )
+          error ??= `Expected a value after ${arg}.`
+        else {
+          i++
+          if (arg === '--digest') digest = value
+          else if (arg === '--payload') payload = value
+          else payloadFile = value
         }
       } else if (
         ['--cursor', '--approval', '--digest', '--output', '-o'].includes(arg)
@@ -868,6 +923,7 @@ export function parse(argv: string[], tty = false) {
   const singleTask =
     decision ||
     current === wait ||
+    current === signal ||
     current === verify ||
     current === tail ||
     current === show ||
@@ -913,6 +969,14 @@ export function parse(argv: string[], tty = false) {
   }
   if (args.length > current.arguments.length) error ??= 'Too many arguments.'
   else if (singleTask || numbered || walk) {
+    if (current === signal) {
+      if (second === undefined ? execute : !stageNamePattern.test(second))
+        error ??= 'Expected a gate name.'
+      if (digest === undefined ? execute : !/^[0-9a-f]{64}$/u.test(digest))
+        error ??= 'Provide the full lowercase SHA-256 digest with --digest.'
+      if ((payload && payloadFile) || (execute && !payload && !payloadFile))
+        error ??= 'Choose exactly one of --payload or --payload-file.'
+    }
     if (current === raise && execute && duration === undefined)
       error ??= 'Provide the new total with --duration.'
     if (
@@ -994,6 +1058,9 @@ export function parse(argv: string[], tty = false) {
                 : `[<${a.name}>]`,
         )),
     ...(current === raise ? ['--duration <duration>'] : []),
+    ...(current === signal
+      ? ['--digest <digest> (--payload <json> | --payload-file <path>)']
+      : []),
     '[options]',
   ].join(' ')
   const help = {
@@ -1016,6 +1083,10 @@ export function parse(argv: string[], tty = false) {
       ],
     }),
     ...(current === download && download.constraints),
+    ...(current === signal && {
+      requiredOptions: ['--digest'],
+      exactlyOneOf: ['--payload', '--payload-file'],
+    }),
     ...(decision && { requiredWithoutPrompt: ['--digest'] }),
     ...((current === retry || current === raise || decision) && {
       incompatible: [['--follow', '--json']],
@@ -1073,6 +1144,10 @@ export function parse(argv: string[], tty = false) {
     gate: decision ? second : undefined,
     note,
     digest,
+    report:
+      current === signal && second && digest
+        ? { gate: second, digest, payload, payloadFile }
+        : undefined,
     output,
     stage: current === resultShow ? second : undefined,
     comment: message ? second : comment,

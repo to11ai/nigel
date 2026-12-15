@@ -45,7 +45,7 @@ export function explanation(reason: string) {
 export function actions(task: Task) {
   const next: string[] = []
   if (task.questions.length) next.push(`Owner: nigel task answer ${task.id}`)
-  for (const { role, gate, removed, kind } of task.gates) {
+  for (const { role, gate, removed, kind, digest } of task.gates) {
     if (removed)
       next.push(
         `Owner: the subject was removed. Cancellation is the only option: nigel task cancel ${task.id}`,
@@ -53,7 +53,7 @@ export function actions(task: Task) {
     else if (/^[a-zA-Z_][a-zA-Z_0-9-]*$/u.test(gate)) {
       if (kind === 'signal')
         next.push(
-          `${role}: report the external signal with nigel task signal ${task.id} ${gate} --digest <digest> --payload-file <path>`,
+          `${role}: report the external signal with nigel task signal ${task.id} ${gate} --digest ${/^[0-9a-f]{64}$/u.test(digest) ? digest : '<digest>'} --payload-file <path>`,
         )
       else next.push(`${role}: nigel task approval show ${task.id} ${gate}`)
     }

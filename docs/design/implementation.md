@@ -552,7 +552,7 @@ nigel task comment <id> [<text> | --body-file <path>]
 nigel task redirect <id> [<text> | --body-file <path>] [--run <run-id>] [-y | --yes] [-f | --follow]
 nigel task approve <id> <gate> [--digest <digest>] [--note <text>] [-f | --follow]
 nigel task reject <id> <gate> [--digest <digest>] [--note <text>] [-f | --follow]
-nigel task signal <id> <gate> --digest <digest> --payload <json>
+nigel task signal <id> <gate> --digest <digest> (--payload <json> | --payload-file <path>)
 nigel task move <id> <stage> [--comment <text>]                     # the comment is needed when the move closes an open gate
 nigel task retry <id> [--failure <cursor>] [--comment <text>] [-y | --yes] [-f | --follow]
 nigel task raise <id> --duration <duration> [--comment <text>] [-f | --follow]
@@ -624,6 +624,10 @@ For a cancellation comment starting with a dash, use `nigel task cancel api#42 -
 From 0.1-alpha `task show --json` gives the [retry target](http-api.md) as `failure`. `task retry` reads the stable id, failure and reason together. Require a supplied `--failure` to match before prompting. Send the inspected cursor and optional nonblank comment once. Never switch failures, even with `--yes`. For `run_failed:outcome_unknown`, warn that the action may already have taken effect. Check the outside system first. Require [confirmation](cli-style.md#confirm-the-requested-action) or `--yes`. Other retries need no prompt.
 
 Report the queued run only when the reply names it. For `engine_fault` the engine schedules the failed background operation again without repeating the stage. JSON includes the receipt, stable `id`, `failure`, `reason`, any warning and `outcome` (`queued`, `not_queued` or `rearmed`). If the reply is uncertain, inspect the thread before trying again. Reject `--follow` with `--json` before connecting. Otherwise print the confirmed outcome before following from the initiating cursor. A watch failure (1) or interruption (130) leaves that result standing. Offer only `task tail` to resume.
+
+From 0.1-alpha `task show` includes the full opening digest in the suggested `task signal` command. Supply exactly one JSON payload inline or from a UTF-8 file. Only `--payload-file -` reads standard input. Invalid JSON is a usage error. Send the value unchanged to the [signal gate](http-api.md#gate-inspection-and-answers). The command never infers a merge. A stale digest requires fresh inspection. After a lost reply, inspect the thread before trying again. Never replay the write automatically.
+
+On success print the answer cursor and `nigel task verify <id> --head <cursor>:<hash>` with the stable task id and the resulting head. **Why.** The process can advance beyond the answer in the same transaction. JSON returns `id`, `gate`, the answer `cursor`, the structured `head` and any masking notice.
 
 `task verify` splits `--head` at the last colon. It requires a nonempty cursor and 64 hexadecimal digits, which it sends in lowercase. The server checks the cursor. A consistent thread does not prove the claims in it. Report the checked event count and list output deleted by retention separately. A mismatch exits with 1 and names the first cursor, field and event type when known. JSON keeps the [verification verdict](http-api.md), adds the requested `id` and includes `headMatches` only when the check reached a supplied head. An earlier event mismatch leaves that comparison unknown.
 
