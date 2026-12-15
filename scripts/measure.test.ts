@@ -76,6 +76,14 @@ function evaluationRepository(t: TestContext) {
   return { cwd, write, git, commit, path, base, check, measure }
 }
 
+test('review templates require integrity review and evaluation', (t) => {
+  const { write, commit, base, check, measure } = evaluationRepository(t)
+  write('scripts/review-prompts/standards_review.md', 'Proposed rule')
+  const head = commit()
+  assert.deepEqual(measure(base, head).specialists, ['integrity_review'])
+  assert.deepEqual(check(head, {}, 2).cases, ['handoffs', 'redirect-v1'])
+})
+
 test('the build checks observed routing and both review outcomes even on a move', (t) => {
   const { cwd, write, git, commit, path, base, check } = evaluationRepository(t)
   write('README.md', 'Documentation')

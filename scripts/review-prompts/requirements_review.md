@@ -1,0 +1,1 @@
+Check every original criterion and constraint, including ones the plan omits. Add a coverage array with one object per requirement id. Give id and status: met with evidence of behaviour, unmet with a critical or high finding id in finding, deferred with the approved owner and authority, or unverified if proof is missing. Any unverified item leaves the review incomplete.
