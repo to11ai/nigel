@@ -687,14 +687,11 @@ it.effect.each(['same heartbeat', 'held', 'pending'])(
         const form = yield* inProcess
         const tools = yield* Deferred.make<EngineTools>()
         const release = yield* Deferred.make<void>()
+        const confirmed = yield* Deferred.make<void>()
         const insert = yield* Deferred.make<'insert' | 'reject' | 'cancel'>()
         const { sessions, beats } = yield* runWithFakes(
           (turn) =>
-            turn === 1
-              ? [{ type: 'hang' }]
-              : turn === 2
-                ? [{ type: 'wait', duration: 3000 }]
-                : [submit],
+            turn === 1 ? [{ type: 'hang' }] : turn === 2 ? [] : [submit],
           {
             injectMidTurn: true,
             harness: {
@@ -706,10 +703,28 @@ it.effect.each(['same heartbeat', 'held', 'pending'])(
               start: (spec) =>
                 Effect.andThen(
                   Deferred.succeed(tools, spec.tools),
-                  fake.start(spec),
+                  // The engine refuses the reminder's result until the
+                  // heartbeat confirms delivery, even after the turn ends.
+                  fake.start({
+                    ...spec,
+                    tools: {
+                      ...spec.tools,
+                      call: (name, args) =>
+                        Effect.andThen(
+                          Deferred.await(confirmed),
+                          spec.tools.call(name, args),
+                        ),
+                    },
+                  }),
                 ),
             }),
             overrides: {
+              heartbeat: (beat) =>
+                beat.attempts[0]?.confirmed?.some((m) => m.id === 2)
+                  ? Effect.tap(Effect.delay(form.heartbeat(beat), 4000), () =>
+                      Deferred.succeed(confirmed, undefined),
+                    )
+                  : form.heartbeat(beat),
               callTool: (input) =>
                 Effect.tap(form.callTool(input), () => Deferred.await(release)),
             },
@@ -723,7 +738,8 @@ it.effect.each(['same heartbeat', 'held', 'pending'])(
         yield* Effect.forkChild(
           (yield* Deferred.await(tools)).call(submit.name, submit.args),
         )
-        yield* untilTask(id, (t) => t.runs[run]?.result != null)
+        yield* untilTask(id, (t) => t.runs[run]?.result != null, 'hold')
+        yield* beats.at(-1)?.settled ?? Effect.void
         if (timing !== 'pending') yield* comment(id, 'Keep it small.')
         if (timing === 'held')
           yield* untilTask(id, () => beats.some((b) => b.steering.length === 1))
@@ -734,6 +750,14 @@ it.effect.each(['same heartbeat', 'held', 'pending'])(
           text: 'Try again.',
         })
         yield* untilTask(id, () => sessions[0]?.interrupts === 1)
+        assert.deepStrictEqual(
+          beats.find((b) => b.steering.length)?.steering.map((m) => m.kind),
+          timing === 'same heartbeat' ? ['comment', 'redirect'] : ['comment'],
+        )
+        assert.lengthOf(
+          sessions[0]?.attempts ?? [],
+          timing === 'pending' ? 2 : 1,
+        )
         yield* Deferred.succeed(insert, 'cancel')
         // The foreground stopped in time. Only the engine reply is late.
         yield* TestClock.adjust(16000)
@@ -743,6 +767,19 @@ it.effect.each(['same heartbeat', 'held', 'pending'])(
         yield* Deferred.succeed(release, undefined)
         const done = yield* untilTask(id, (t) => t.state === 'finished')
         assert.strictEqual(done.runs[run]?.state, 'succeeded')
+        assert.deepStrictEqual(
+          (yield* eventsOf(id))
+            .filter((e) => e.type === 'steering.delivered')
+            .map((e) => e.payload),
+          [
+            {
+              messages: [
+                { id: 1, kind: 'comment', way: 'next_turn' },
+                { id: 2, kind: 'redirect', way: 'next_turn' },
+              ],
+            },
+          ],
+        )
         assert.strictEqual(sessions[0]?.interrupts, 1)
         assert.strictEqual(
           sessions[0]?.messages[1],
