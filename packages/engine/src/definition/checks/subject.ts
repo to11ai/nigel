@@ -81,7 +81,12 @@ function find(read: ReadDefinition, approval: GraphStage): Subject | undefined {
     if (named === undefined) return undefined
     return { stage: named, field: written.field, at: written.at, named: true }
   }
-  if (stage.approval?.subject !== undefined) return undefined
+  if (
+    stage.approval?.subject !== undefined ||
+    stage.approval?.files !== undefined ||
+    read.notRead(file, `${path}/approval/files`)
+  )
+    return undefined
   const [need, ...more] = needs ?? []
   if (need?.stage === undefined || more.length > 0) return undefined
   if (need.stage.level !== level) return undefined

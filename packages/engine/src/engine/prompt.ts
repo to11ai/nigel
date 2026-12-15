@@ -397,6 +397,15 @@ export const filesOf = Effect.fnUntraced(function* (
   })
 })
 
+export const catalogueOf = Effect.fnUntraced(function* (
+  tx: Statements,
+  task: string,
+) {
+  return (yield* filesOf(tx, task)).flatMap(({ file, stage, event, trust }) =>
+    file ? [{ ...file, stage, cursor: event.cursor, trust }] : [],
+  )
+})
+
 /**
  * The end of the output of the run that handed in the latest result of an
  * action: the last `defaults.prompt.outputChars` characters of the newest
@@ -1002,7 +1011,8 @@ export const promptParts = Effect.fnUntraced(function* (
       `select distinct g.subject_stage as stage
          from gates g join tasks t on t.id = g.task
         where g.task = $1 and g.state = 'approved' and g.subject is not null
-          and g.subject = case when g.subject_field is null
+          and case when cardinality(g.file_cursors) = 0 then g.subject else g.subject -> 'result' end
+                          = case when g.subject_field is null
                                then t.results -> g.subject_stage
                                else t.results -> g.subject_stage
                                               -> g.subject_field end`,

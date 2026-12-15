@@ -59,6 +59,24 @@ test('one stage accepts 200 file selectors and refuses the next, including optio
   ])
 })
 
+test('a files-only start needs no result and has the same selector limit', async () => {
+  const check = async (count: number) =>
+    (
+      await validated(
+        'planning',
+        `    planning:
+      approval:
+        who: owner
+        files: [${"'clips/**', ".repeat(count)}]
+`,
+      )
+    ).problems.filter(({ level }) => level === 'error')
+  expect(await check(200)).toEqual([])
+  expect(await check(201)).toMatchObject([
+    { code: 'limit', path: '/process/stages/planning/approval/files' },
+  ])
+})
+
 describe('a process at the limit of its stages', () => {
   test('each whole-map read gives one fault even with many hidden producers', async () => {
     const stages = Array.from(

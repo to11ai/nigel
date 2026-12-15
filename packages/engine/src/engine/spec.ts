@@ -82,7 +82,7 @@ export function matchesPath(selector: string) {
   return Result.getOrThrow(compilePattern(`^${source}$`)).test
 }
 
-const selectInputs = Effect.fnUntraced(function* (
+export const selectInputs = Effect.fnUntraced(function* (
   stage: string,
   selectors: AgentStage['files'],
   paths: ReadonlyArray<string>,

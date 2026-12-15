@@ -149,33 +149,29 @@ export const Artifact = Schema.Record(Schema.String, Schema.Unknown)
   )
 export type Artifact = typeof Artifact.Type
 
+const fileSelector = Schema.Union([
+  Text,
+  Schema.Struct({
+    path: Text.annotate({
+      description: 'A task path or pattern, such as clips/*.mp4.',
+    }),
+    optional: Schema.Boolean.annotate({
+      description: 'Allow no match. Every matching file is still selected.',
+    }),
+  }),
+])
+const selectorLimit = Schema.isMaxLength(definitionLimits.fileSelectors, {
+  code: 'limit',
+  message: `A stage can name at most ${definitionLimits.fileSelectors} file selectors.`,
+})
+
 // The inputs and outputs of a stage that runs.
 const stageFiles = {
   files: Schema.optionalKey(
-    Schema.Array(
-      Schema.Union([
-        Text,
-        Schema.Struct({
-          path: Text.annotate({
-            description: 'A task path or pattern to copy, such as clips/*.mp4.',
-          }),
-          optional: Schema.Boolean.annotate({
-            description:
-              'Allow no match. Every matching file must still be copied.',
-          }),
-        }),
-      ]),
-    )
-      .check(
-        Schema.isMaxLength(definitionLimits.fileSelectors, {
-          code: 'limit',
-          message: `A stage can name at most ${definitionLimits.fileSelectors} file selectors.`,
-        }),
-      )
-      .annotate({
-        description:
-          'Task paths to copy. Omit for all visible files or give [] for none. * matches within a component and ** spans directories.',
-      }),
+    Schema.Array(fileSelector).check(selectorLimit).annotate({
+      description:
+        'Task paths to copy. Omit for all visible files or give [] for none. * matches within a component and ** spans directories.',
+    }),
   ),
   artifacts: listOf(Artifact).pipe(
     Schema.annotateEncoded({
@@ -340,11 +336,17 @@ export const WrittenApprovalStage = Schema.Struct({
         description: `How long the gate waits, a duration such as 72h. Without it the gate waits ${durationText(definitionLimits.gateTimeout)}.`,
       }),
     ),
+    files: Schema.optionalKey(
+      Schema.NonEmptyArray(fileSelector).check(selectorLimit).annotate({
+        description:
+          'Task paths or patterns to approve. Bind at least one matching version when the gate opens.',
+      }),
+    ),
     subject: Schema.optionalKey(
       Subject.pipe(
         Schema.annotateEncoded({
           description:
-            'The result that the approval is about, as task.results.<stage> or task.results.<stage>.<field>. It names a result and is not an expression. Without it the approval is about the result of the one stage that it needs.',
+            'The result that the approval is about, as task.results.<stage> or task.results.<stage>.<field>. It names a result and is not an expression. Without subject or files the approval is about the result of the one stage that it needs.',
         }),
       ),
     ),
