@@ -25,6 +25,7 @@ import { catalogue } from '../runner/catalogue.ts'
 import { defaults } from '../store/defaults.ts'
 import { conversation } from './acp-conversation.ts'
 import { acpPermissions } from './acp-permissions.ts'
+import { acpPrompts } from './acp-prompts.ts'
 import { openAcpStdio } from './acp-stdio.ts'
 import type { ClaudeInstallation } from './claude-code.ts'
 import {
@@ -139,8 +140,7 @@ function handshake(
 ) {
   const writer = output.getWriter()
   // Why: the SDK keeps waiting after malformed lines and unmatched replies.
-  // During negotiation there is only one outstanding client request.
-  let pending: { method: string; id: number; setsMode: boolean } | undefined
+  const requests = new Map<number, { method: string; setsMode: boolean }>()
   let modeAnswered = false
   let prompted = false
   const wire = ndJsonStream(
@@ -151,13 +151,12 @@ function handshake(
           throw failure('protocol', 'Unreadable ACP frame.')
         if (frame.method === 'session/prompt') prompted = true
         if (frame.method && frame.id !== undefined)
-          pending = {
+          requests.set(frame.id, {
             method: frame.method,
-            id: frame.id,
             setsMode:
               frame.method === 'session/set_config_option' &&
               frame.params.configId === 'mode',
-          }
+          })
         return writer.write(bytes)
       },
     }),
@@ -167,8 +166,9 @@ function handshake(
     new TransformStream<AnyMessage, AnyMessage>({
       transform(frame, controller) {
         if (!('method' in frame)) {
-          if (!pending || frame.id !== pending.id)
-            throw failure('protocol', 'Unexpected ACP response id.')
+          const { id } = frame
+          const pending = typeof id === 'number' && requests.get(id)
+          if (!pending) throw failure('protocol', 'Unexpected ACP response id.')
           const result = 'result' in frame ? frame.result : undefined
           if (
             pending.method === 'initialize' &&
@@ -181,7 +181,7 @@ function handshake(
           // Why: a configuration update can follow the reply in the same
           // read, before the fiber awaiting the reply resumes.
           if (pending.setsMode && 'result' in frame) modeAnswered = true
-          pending = undefined
+          requests.delete(id)
         } else if (frame.method === 'session/update') checkUpdate(frame.params)
         controller.enqueue(frame)
       },
@@ -228,32 +228,34 @@ export const startAcpSession = Effect.fnUntraced(function* (
   let root: string | undefined
   const wire = handshake(input, output, gone, version)
   let fault: HarnessStartError | undefined
-  const echo = yield* Deferred.make<string>()
-  let firstKey: string | undefined
   let exited = false
-  let unread = 0
+  let buffered = 0
   const { collect, finish, retainedBytes } = conversation(rootTools, names)
   type Item = UpdateSessionNotification | HarnessEvent
   const events = yield* Queue.unbounded<
     { item: Item; bytes: number; delivered: number },
     Cause.Done
   >()
-  function enqueue(item: Item) {
-    if (fault) return
-    // Why bytes: the SDK dispatches the next frame without awaiting this
-    // handler. A pending offer per frame would still grow without bound.
-    const bytes = Buffer.byteLength(JSON.stringify(item))
-    if (unread + retainedBytes() + bytes > DEFAULT_MAX_MESSAGE_BYTES) {
+  function reserve(bytes: number) {
+    if (buffered + retainedBytes() + bytes > DEFAULT_MAX_MESSAGE_BYTES) {
       fault = failure(
         'protocol',
         `Buffered ACP conversation exceeded ${DEFAULT_MAX_MESSAGE_BYTES} bytes.`,
       )
       connection.close(fault)
-      return
+      return false
     }
-    // Why: a reader can reach an early idle after the first prompt was echoed.
-    const delivered = Deferred.isDoneUnsafe(echo) ? 1 : 0
-    if (Queue.offerUnsafe(events, { item, bytes, delivered })) unread += bytes
+    buffered += bytes
+    return true
+  }
+  function enqueue(item: Item) {
+    if (fault) return
+    // Why bytes: the SDK dispatches the next frame without awaiting this
+    // handler. A pending offer per frame would still grow without bound.
+    const bytes = Buffer.byteLength(JSON.stringify(item))
+    // Why: a reader can reach an early idle after later prompts were echoed.
+    const delivered = prompts.delivered()
+    if (reserve(bytes)) Queue.offerUnsafe(events, { item, bytes, delivered })
   }
   const permissions = acpPermissions(spec.tools.tools, enqueue)
   const sessionError = (cause: unknown) => {
@@ -304,20 +306,31 @@ export const startAcpSession = Effect.fnUntraced(function* (
       enqueue(params)
       if (fault) return
       if (SessionUpdate.isToolCallUpdate(update)) permissions.update(update)
-      if (
-        wire.prompted() &&
-        (SessionUpdate.isUserMessage(update) ||
-          SessionUpdate.isUserMessageChunk(update))
-      )
-        Deferred.doneUnsafe(echo, Effect.succeed(update.messageId))
+      prompts.update(update)
     })
     .connect(wire)
+  const prompts = acpPrompts(
+    (message, key) =>
+      connection.agent.request('session/prompt', {
+        sessionId,
+        idempotencyKey: key,
+        prompt: [{ type: 'text', text: message }],
+      }),
+    (cause) => {
+      if (!connection.signal.aborted)
+        connection.close(
+          failure('protocol', 'Invalid ACP prompt response.', cause),
+        )
+    },
+    reserve,
+  )
   const disposed = failure('not_started', 'The ACP session was closed.')
   void connection.closed.then(() => {
     const cause = connection.signal.reason
     root = undefined
     permissions.close()
     if (cause !== disposed) fault ??= rejected(cause)
+    prompts.close(fault && sessionError(fault))
     Queue.endUnsafe(events)
   })
   yield* Effect.addFinalizer(() =>
@@ -447,60 +460,89 @@ export const startAcpSession = Effect.fnUntraced(function* (
     startImmediately: true,
   })
   const closed = Effect.promise(() => connection.closed)
-  const prompt = yield* Deferred.make<{ message: string; key: string }>()
-  let withdrawn = false
-  // Why: a caller can stop waiting after the wrapper has taken the prompt.
-  const receipt = yield* Effect.forkScoped(
-    Effect.gen(function* () {
-      const { message, key } = yield* Deferred.await(prompt)
-      if (withdrawn) return 'not_delivered' as const
-      if (fault) return yield* sessionError(fault)
-      if (exited) return yield* sessionError(gone)
-      const content =
-        !append && spec.instructions
-          ? `${spec.instructions}\n\n${message}`
-          : message
-      // Why: disabling slash commands can swallow the prompt instead of forwarding it.
-      const text = content.trimStart().startsWith('/')
-        ? `Literal text follows:\n${content}`
-        : content
-      const reply = yield* Effect.tryPromise({
-        try: () =>
-          connection.agent.request('session/prompt', {
-            sessionId,
-            idempotencyKey: key,
-            prompt: [{ type: 'text', text }],
-          }),
-        catch: sessionError,
-      })
-      const id = yield* Effect.raceFirst(
-        Deferred.await(echo),
-        Effect.flatMap(closed, () =>
-          Effect.fail(sessionError(connection.signal.reason)),
-        ),
-      )
-      if (id !== reply.messageId)
-        return yield* new HarnessError({
-          reason: 'protocol',
-          message: 'The first prompt echo did not match the receipt.',
-          cause: undefined,
-        })
-      return 'next_turn' as const
-    }),
-  )
+  const prefix = !append && spec.instructions ? `${spec.instructions}\n\n` : ''
   const send = Effect.fnUntraced(function* (message: string, key: string) {
-    if (firstKey === key) return yield* Fiber.join(receipt)
+    const saved = prompts.saved(key)
+    if (saved) return yield* Deferred.await(saved)
     if (fault) return yield* sessionError(fault)
+    if (connection.signal.reason === disposed) return 'not_delivered' as const
+    if (exited) return yield* sessionError(gone)
     const discovered = discovery.pollUnsafe()
-    if (firstKey !== undefined || !discovered || !Exit.isSuccess(discovered))
+    if (!discovered || !Exit.isSuccess(discovered))
       return 'not_delivered' as const
-    firstKey = key
-    Deferred.doneUnsafe(prompt, Effect.succeed({ message, key }))
-    return yield* Effect.onInterrupt(Fiber.join(receipt), () =>
-      Effect.sync(() => {
-        withdrawn = true
+    if (!reserve(64 + Buffer.byteLength(key))) return yield* sessionError(fault)
+    const answer = prompts.begin(key)
+    // Why: only one prompt can carry the fallback instructions. If it is
+    // refused, the next prompt must carry them instead.
+    while (prefix && !prompts.delivered()) {
+      const first = prompts.firstPending()
+      if (!first) break
+      yield* Deferred.await(first).pipe(
+        Effect.onInterrupt(() => Deferred.succeed(answer, 'not_delivered')),
+      )
+      if (Deferred.isDoneUnsafe(answer)) return yield* Deferred.await(answer)
+    }
+    const content = prompts.delivered() ? message : prefix + message
+    // Why: disabling slash commands can swallow the prompt instead of forwarding it.
+    const text = content.trimStart().startsWith('/')
+      ? `Literal text follows:\n${content}`
+      : content
+    return yield* prompts.send(text, key, answer)
+  })
+  const scope = yield* Effect.scope
+  const cancel = Effect.tryPromise({
+    try: () => {
+      const sent = connection.agent.notify('session/cancel', { sessionId })
+      permissions.close()
+      return sent
+    },
+    catch: (cause) =>
+      new HarnessError({
+        reason: 'harness_gone',
+        message: 'Could not interrupt Claude Code.',
+        cause,
       }),
+  })
+  const cancelTurn = Effect.fnUntraced(function* (turn: number) {
+    yield* cancel
+    yield* Effect.forkIn(
+      Effect.gen(function* () {
+        yield* Effect.sleep(defaults.harness.cancelWaitMs)
+        if (
+          exited ||
+          connection.signal.aborted ||
+          prompts.currentTurn() !== turn
+        )
+          return
+        yield* Effect.catch(cancel, (error) =>
+          Effect.sync(() =>
+            connection.close(failure('not_started', error.message, error)),
+          ),
+        )
+      }),
+      scope,
+      { startImmediately: true },
     )
+  })
+  let interrupted:
+    | { turn: number; sent: Fiber.Fiber<void, HarnessError> }
+    | undefined
+  const interrupt = Effect.fnUntraced(function* () {
+    const turn = prompts.currentTurn()
+    if (turn === undefined) return yield* cancel
+    if (interrupted?.turn === turn) {
+      const result = interrupted.sent.pollUnsafe()
+      if (!result || Exit.isSuccess(result)) {
+        permissions.close()
+        return yield* Fiber.join(interrupted.sent)
+      }
+    }
+    // Why: the runner can stop waiting while the first write is still in flight.
+    const sent = yield* Effect.forkIn(cancelTurn(turn), scope, {
+      startImmediately: true,
+    })
+    interrupted = { turn, sent }
+    yield* Fiber.join(sent)
   })
   return {
     raw,
@@ -514,7 +556,7 @@ export const startAcpSession = Effect.fnUntraced(function* (
     }),
     events: Stream.fromQueue(events).pipe(
       Stream.map(({ item, bytes, delivered }) => {
-        unread -= bytes
+        buffered -= bytes
         if ('update' in item)
           return item.sessionId === sessionId
             ? collect(item.update, delivered)
@@ -530,20 +572,7 @@ export const startAcpSession = Effect.fnUntraced(function* (
       ),
     ),
     send,
-    interrupt: () =>
-      Effect.tryPromise({
-        try: () => {
-          const sent = connection.agent.notify('session/cancel', { sessionId })
-          permissions.close()
-          return sent
-        },
-        catch: (cause) =>
-          new HarnessError({
-            reason: 'harness_gone',
-            message: 'Could not interrupt Claude Code.',
-            cause,
-          }),
-      }),
+    interrupt,
     decidePermission: (id, decision) =>
       Effect.sync(() => permissions.decide(id, decision)),
   }

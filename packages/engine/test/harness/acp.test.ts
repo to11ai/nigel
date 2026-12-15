@@ -16,6 +16,7 @@ import {
   Sink,
   Stream,
 } from 'effect'
+import { TestClock } from 'effect/testing'
 import { startAcpSession } from '../../src/harness/acp.ts'
 import { openAcpStdio } from '../../src/harness/acp-stdio.ts'
 import type {
@@ -37,6 +38,7 @@ import {
   SandboxError,
 } from '../../src/sandbox/types.ts'
 import { connect } from '../helpers/mcp.ts'
+import { steeringContract } from './steering.ts'
 
 const localSandbox = Effect.gen(function* () {
   const root = yield* Effect.acquireRelease(
@@ -99,6 +101,11 @@ const scriptedSession = Effect.fnUntraced(function* (
   const stdout = yield* Queue.unbounded<Uint8Array, SandboxError | Cause.Done>()
   const end = yield* Deferred.make<ProcessEnd>()
   const replies = yield* Queue.unbounded<{ id: string; result: unknown }>()
+  const submissions = yield* Queue.unbounded<{
+    id: number
+    key: string
+    message: string
+  }>()
   const send = (...frames: object[]) =>
     Queue.offer(
       stdout,
@@ -122,6 +129,7 @@ const scriptedSession = Effect.fnUntraced(function* (
     },
   })
   let pending: number | undefined
+  let cancels = 0
   const stdin = Sink.forEach(
     Effect.fnUntraced(function* (bytes: Uint8Array) {
       const { method, id, params, result } = JSON.parse(
@@ -155,7 +163,10 @@ const scriptedSession = Effect.fnUntraced(function* (
                 : {
                     session: {
                       mcp: { http },
-                      systemPrompt: scenario === 'minimal' ? undefined : {},
+                      systemPrompt:
+                        scenario === 'minimal' || scenario === 'fallback'
+                          ? undefined
+                          : {},
                     },
                   },
           },
@@ -258,8 +269,19 @@ const scriptedSession = Effect.fnUntraced(function* (
         }
       } else if (method === 'session/cancel') {
         assert.deepStrictEqual(params, { sessionId: 'root' })
+        cancels++
       } else if (method === 'session/prompt') {
         prompts.push(params.prompt[0].text)
+        if (scenario === 'steering' || scenario === 'fallback') {
+          assert.strictEqual(params.prompt.length, 1)
+          assert.strictEqual(params.prompt[0].type, 'text')
+          yield* Queue.offer(submissions, {
+            id,
+            key: params.idempotencyKey,
+            message: params.prompt[0].text,
+          })
+          return
+        }
         assert.deepStrictEqual(params, {
           sessionId: 'root',
           idempotencyKey: 'first',
@@ -306,7 +328,7 @@ const scriptedSession = Effect.fnUntraced(function* (
         assert.strictEqual(options.settings.disableBundledSkills, true)
         assert.deepStrictEqual(
           params.systemPrompt,
-          scenario === 'minimal'
+          scenario === 'minimal' || scenario === 'fallback'
             ? undefined
             : {
                 mode: 'append',
@@ -386,6 +408,8 @@ const scriptedSession = Effect.fnUntraced(function* (
   )
   return {
     ...session,
+    submissions,
+    cancels: () => cancels,
     sendFrame: send,
     update: (update: object, sessionId = 'root') =>
       send({ method: 'session/update', params: { sessionId, update } }),
@@ -451,6 +475,510 @@ const chunk = (messageId: string, value: string) => ({
 })
 const idle = { sessionUpdate: 'state_update', state: 'idle' }
 const running = { ...idle, state: 'running' }
+
+const steeringPeer = Effect.gen(function* () {
+  const session = yield* scriptedSession('steering', {
+    ...tools,
+    connected: Effect.void,
+  })
+  assert.isDefined(session.ready)
+  yield* session.ready
+  return session
+})
+
+it.effect('repeats an ignored cancel once while insertion is pending', () =>
+  Effect.gen(function* () {
+    const session = yield* steeringPeer
+    const pending = yield* Effect.forkScoped(session.send('Start', 'first'))
+    const { id } = yield* Queue.take(session.submissions)
+    yield* session.update(running)
+    const sync = Effect.gen(function* () {
+      yield* session.sendFrame(request('sync', {}))
+      assert.strictEqual((yield* session.reply).id, 'sync')
+    })
+    yield* sync
+    const waiter = yield* Effect.forkScoped(session.interrupt(), {
+      startImmediately: true,
+    })
+    yield* Fiber.interrupt(waiter)
+    yield* session.interrupt()
+    yield* session.update(idle, 'child')
+    yield* session.update({ ...idle, state: 'requires_action' })
+    yield* TestClock.adjust(1999)
+    yield* sync
+    assert.strictEqual(session.cancels(), 1)
+    yield* TestClock.adjust(1)
+    yield* sync
+    assert.strictEqual(session.cancels(), 2)
+    yield* TestClock.adjust(4000)
+    yield* sync
+    assert.strictEqual(session.cancels(), 2)
+    yield* session.sendFrame({
+      id,
+      error: { code: -32800, message: 'cancelled' },
+    })
+    assert.strictEqual(yield* Fiber.join(pending), 'not_delivered')
+  }),
+)
+
+it.effect.each(['idle', 'restart', 'close'])(
+  'disarms a pending cancel on %s without waiting for delivery',
+  (boundary) =>
+    Effect.gen(function* () {
+      const scope = yield* Scope.fork(yield* Effect.scope)
+      const session = yield* Scope.provide(scope)(steeringPeer)
+      const pending = yield* Effect.forkScoped(session.send('Start', 'first'))
+      yield* Queue.take(session.submissions)
+      yield* session.update(running)
+      const events = yield* Queue.unbounded<HarnessEvent>()
+      yield* Effect.forkScoped(
+        Stream.runForEach(session.events, (event) =>
+          Queue.offer(events, event),
+        ),
+      )
+      for (const id of ['write', 'again']) {
+        yield* session.sendFrame(request(id, bash))
+        const event = yield* Queue.take(events)
+        if (event.type !== 'permission')
+          return assert.fail(`Unexpected ${event.type}`)
+        yield* session.interrupt()
+        yield* session.decidePermission(event.id, 'allow')
+        assert.deepStrictEqual(yield* session.reply, { id, result: cancelled })
+      }
+      assert.isUndefined(pending.pollUnsafe())
+      if (boundary !== 'close') {
+        yield* session.update({
+          ...idle,
+          stopReason: 'cancelled',
+          background: [{ type: 'tool_call', toolCallId: 'job' }],
+        })
+        if (boundary === 'restart') yield* session.update(running)
+        yield* session.sendFrame(request('sync', {}))
+        yield* session.reply
+        assert.deepStrictEqual(yield* Queue.take(events), gap)
+        assert.deepStrictEqual(yield* Queue.take(events), {
+          type: 'turn_end',
+          reason: 'cancelled',
+          delivered: 0,
+          unprompted: true,
+          background: ['job'],
+        })
+      } else yield* Scope.close(scope, Exit.void)
+      yield* TestClock.adjust(3000)
+      if (boundary !== 'close') {
+        yield* session.sendFrame(request('sync', {}))
+        yield* session.reply
+        yield* Scope.close(scope, Exit.void)
+      }
+      assert.strictEqual(session.cancels(), 1)
+      assert.strictEqual(yield* Fiber.join(pending), 'not_delivered')
+    }),
+)
+
+it.effect(
+  'interrupting a held fallback send retires its key before dispatch',
+  () =>
+    Effect.gen(function* () {
+      const session = yield* scriptedSession('fallback', {
+        ...tools,
+        connected: Effect.void,
+      })
+      assert.isDefined(session.ready)
+      yield* session.ready
+      const first = yield* Effect.forkScoped(session.send('Start', 'first'))
+      const { id } = yield* Queue.take(session.submissions)
+      const held = session.send('Discard', 'held')
+      const owner = yield* Effect.forkScoped(held, { startImmediately: true })
+      const repeat = yield* Effect.forkScoped(held, { startImmediately: true })
+      yield* Fiber.interrupt(owner)
+      yield* session.update({ sessionUpdate: 'user_message', messageId: 'one' })
+      yield* session.sendFrame({ id, result: { messageId: 'one' } })
+      assert.strictEqual(yield* Fiber.join(first), 'next_turn')
+      assert.strictEqual(yield* Fiber.join(repeat), 'not_delivered')
+      assert.strictEqual(yield* held, 'not_delivered')
+      assert.strictEqual(yield* Queue.size(session.submissions), 0)
+    }),
+)
+
+it.effect.each(['steering', 'fallback'])(
+  'keeps later sends literal without repeating standing instructions (%s)',
+  (scenario) =>
+    Effect.gen(function* () {
+      const session = yield* scriptedSession(scenario, {
+        ...tools,
+        connected: Effect.void,
+      })
+      assert.isDefined(session.ready)
+      yield* session.ready
+      const command = ' \t/init @note\n  λ'
+      const refused = yield* Effect.forkScoped(
+        session.send('Discard', 'discard'),
+      )
+      const attempt = yield* Queue.take(session.submissions)
+      assert.strictEqual(
+        attempt.message,
+        scenario === 'fallback' ? 'Check\n\nDiscard' : 'Discard',
+      )
+      const start = yield* Effect.forkScoped(session.send('Start', 'first'), {
+        startImmediately: true,
+      })
+      yield* session.sendFrame({
+        id: attempt.id,
+        error: { code: -32800, message: 'cancelled' },
+      })
+      assert.strictEqual(yield* Fiber.join(refused), 'not_delivered')
+      for (const [key, message, expected, way] of [
+        [
+          'first',
+          'Start',
+          scenario === 'fallback' ? 'Check\n\nStart' : 'Start',
+          'next_turn',
+        ],
+        ['note', command, `Literal text follows:\n${command}`, 'during_turn'],
+        ['later', command, `Literal text follows:\n${command}`, 'next_turn'],
+      ] as const) {
+        const pending =
+          key === 'first'
+            ? start
+            : yield* Effect.forkScoped(session.send(message, key))
+        const sent = yield* Queue.take(session.submissions)
+        assert.strictEqual(sent.key, key)
+        assert.strictEqual(sent.message, expected)
+        if (key === 'first')
+          assert.strictEqual(
+            yield* session.send('Discard', 'discard'),
+            'not_delivered',
+          )
+        yield* session.update({
+          sessionUpdate: 'user_message',
+          messageId: key,
+          content: [text(sent.message)],
+        })
+        if (key === 'first') yield* session.update(running)
+        if (key === 'note')
+          yield* session.update({ ...idle, stopReason: 'end_turn' })
+        yield* session.sendFrame({ id: sent.id, result: { messageId: key } })
+        assert.strictEqual(yield* Fiber.join(pending), way)
+      }
+      yield* session.finish
+      assert.deepStrictEqual(yield* beforeLoss(session), [
+        { type: 'usage', partial: true },
+        { type: 'turn_end', reason: 'end', delivered: 2, background: [] },
+      ])
+    }),
+)
+
+it.effect.each(['close', 'disconnect'])(
+  'a saved answer survives %s without admitting new keys',
+  (end) =>
+    Effect.gen(function* () {
+      const scope = yield* Scope.fork(yield* Effect.scope)
+      const session = yield* Scope.provide(scope)(steeringPeer)
+      const send = session.send('one', 'a')
+      const pending = yield* Effect.forkScoped(send)
+      const { id } = yield* Queue.take(session.submissions)
+      yield* session.update({ sessionUpdate: 'user_message', messageId: 'one' })
+      yield* session.sendFrame({ id, result: { messageId: 'one' } })
+      assert.strictEqual(yield* Fiber.join(pending), 'next_turn')
+      const other = session.send('two', 'b')
+      if (end === 'close') {
+        yield* Scope.close(scope, Exit.void)
+        assert.strictEqual(yield* other, 'not_delivered')
+      } else {
+        yield* session.finish
+        yield* beforeLoss(session)
+        assert.strictEqual((yield* Effect.flip(other)).reason, 'harness_gone')
+      }
+      assert.strictEqual(yield* send, 'next_turn')
+      assert.strictEqual(yield* Queue.size(session.submissions), 0)
+    }),
+)
+
+it.effect.each([-32800, -32603])(
+  'a rejection (%i) cannot retract the only root insertion',
+  (code) =>
+    Effect.gen(function* () {
+      const session = yield* steeringPeer
+      const first = yield* Effect.forkScoped(session.send('one', 'a'))
+      const { id } = yield* Queue.take(session.submissions)
+      yield* session.update({ sessionUpdate: 'user_message', messageId: 'one' })
+      yield* session.sendFrame({
+        id,
+        error: { code, message: 'no', data: { lifecycle: 'refused' } },
+      })
+      assert.strictEqual(
+        (yield* Effect.flip(Fiber.join(first))).reason,
+        'protocol',
+      )
+      yield* beforeLoss(session, 'protocol')
+    }),
+)
+
+it.effect(
+  'rejecting a concurrent send preserves an earlier echo for its own receipt',
+  () =>
+    Effect.gen(function* () {
+      const session = yield* steeringPeer
+      const first = yield* Effect.forkScoped(session.send('one', 'a'))
+      const a = yield* Queue.take(session.submissions)
+      const second = yield* Effect.forkScoped(session.send('two', 'b'))
+      const b = yield* Queue.take(session.submissions)
+      yield* session.update({ sessionUpdate: 'user_message', messageId: 'one' })
+      yield* session.sendFrame({
+        id: b.id,
+        error: { code: -32800, message: 'cancelled' },
+      })
+      assert.strictEqual(yield* Fiber.join(second), 'not_delivered')
+      yield* session.sendFrame({ id: a.id, result: { messageId: 'one' } })
+      assert.strictEqual(yield* Fiber.join(first), 'next_turn')
+    }),
+)
+
+it.live('saved refusals count against the ACP conversation limit', () =>
+  Effect.gen(function* () {
+    const session = yield* steeringPeer
+    yield* Effect.forkScoped(Stream.runDrain(session.raw))
+    for (let i = 0; i < 64; i++) {
+      const key = String(i).padStart(255, 'x')
+      const pending = yield* Effect.forkScoped(session.send('one', key))
+      const { id } = yield* Queue.take(session.submissions)
+      yield* session.sendFrame({
+        id,
+        error: { code: -32800, message: 'cancelled' },
+      })
+      assert.strictEqual(yield* Fiber.join(pending), 'not_delivered')
+    }
+    // The retained summary leaves 16 KiB. The keys alone use 16,320 bytes.
+    const part = 'x'.repeat(1024 * 1024)
+    const block = {
+      sessionUpdate: 'compaction_summary_chunk',
+      compactionId: 'summary',
+    }
+    for (let i = 0; i < 31; i++)
+      yield* session.update({ ...block, content: text(part) })
+    yield* session.update({ ...block, content: text(part.slice(16384)) })
+    yield* session.finish
+    assert.isEmpty(yield* beforeLoss(session, 'protocol'))
+  }),
+)
+
+it.effect('a single insertion cannot confirm two outstanding keys', () =>
+  Effect.gen(function* () {
+    const session = yield* steeringPeer
+    const first = yield* Effect.forkScoped(session.send('one', 'a'))
+    const a = yield* Queue.take(session.submissions)
+    const second = yield* Effect.forkScoped(session.send('two', 'b'))
+    const b = yield* Queue.take(session.submissions)
+    const messageId = 'same'
+    yield* session.update({
+      sessionUpdate: 'user_message',
+      messageId,
+      content: [text('one')],
+    })
+    yield* session.sendFrame({ id: a.id, result: { messageId } })
+    assert.strictEqual(yield* Fiber.join(first), 'next_turn')
+    yield* session.sendFrame({ id: b.id, result: { messageId } })
+    assert.strictEqual(
+      (yield* Effect.flip(Fiber.join(second))).reason,
+      'protocol',
+    )
+  }),
+)
+
+it.effect.each([-32800, -32602])(
+  'a rejected prompt (%i) consumes no insertion and never replays',
+  (code) =>
+    Effect.gen(function* () {
+      const session = yield* steeringPeer
+      const pending = yield* Effect.forkScoped(session.send('one', 'a'))
+      const { id } = yield* Queue.take(session.submissions)
+      yield* session.sendFrame({ id, error: { code, message: 'no' } })
+      assert.strictEqual(yield* Fiber.join(pending), 'not_delivered')
+      assert.strictEqual(yield* session.send('one', 'a'), 'not_delivered')
+      const next = yield* Effect.forkScoped(session.send('two', 'b'))
+      const b = yield* Queue.take(session.submissions)
+      assert.strictEqual(b.key, 'b')
+      yield* session.update({ sessionUpdate: 'user_message', messageId: 'two' })
+      yield* session.sendFrame({ id: b.id, result: { messageId: 'two' } })
+      assert.strictEqual(yield* Fiber.join(next), 'next_turn')
+    }),
+)
+
+it.effect.each(['receipt', 'echo'])(
+  'close releases duplicate waiters with only the %s and never replays the key',
+  (evidence) =>
+    Effect.gen(function* () {
+      const scope = yield* Scope.fork(yield* Effect.scope)
+      const session = yield* Scope.provide(scope)(steeringPeer)
+      const note = session.send('one', 'a')
+      const first = yield* Effect.forkScoped(note)
+      const { id } = yield* Queue.take(session.submissions)
+      const repeat = yield* Effect.forkScoped(note)
+      if (evidence === 'receipt')
+        yield* session.sendFrame({ id, result: { messageId: 'one' } })
+      yield* session.update(
+        { sessionUpdate: 'user_message', messageId: 'one' },
+        evidence === 'receipt' ? 'child' : 'root',
+      )
+      yield* session.sendFrame(request('sync', {}))
+      yield* session.reply
+      assert.isUndefined(first.pollUnsafe())
+      assert.isUndefined(repeat.pollUnsafe())
+      yield* Scope.close(scope, Exit.void)
+      for (const wait of [Fiber.join(first), Fiber.join(repeat), note])
+        assert.strictEqual(yield* wait, 'not_delivered')
+      assert.strictEqual(yield* Queue.size(session.submissions), 0)
+    }),
+)
+
+steeringContract(
+  Effect.fnUntraced(function* (scenario) {
+    const session = yield* steeringPeer
+    const requests: string[][] = []
+    const history: string[] = []
+    const infer = () => requests.push([...history])
+    const keys: string[] = []
+    const drained = yield* Queue.unbounded<void>()
+    let ended = false
+    let snapshots = 0
+    const stop = Effect.gen(function* () {
+      snapshots++
+      yield* session.update({ ...idle, stopReason: 'end_turn' })
+    })
+    let acknowledge: Effect.Effect<void> = Effect.void
+    let insert: Effect.Effect<void> = Effect.void
+    yield* Effect.forkScoped(
+      Stream.runForEach(
+        Stream.fromQueue(session.submissions),
+        ({ id, key, message }) =>
+          Effect.gen(function* () {
+            keys.push(key)
+            if (key === 'rejected') {
+              yield* session.sendFrame({
+                id,
+                error: {
+                  code: -32603,
+                  data: { lifecycle: 'refused' },
+                  message: 'refused',
+                },
+              })
+              return
+            }
+            const messageId = `user-${id}`
+            const echo = Effect.gen(function* () {
+              history.push(message)
+              yield* session.update({
+                sessionUpdate: 'user_message',
+                messageId,
+                content: [text(message)],
+              })
+            })
+            const reply = Effect.asVoid(
+              session.sendFrame({ id, result: { messageId } }),
+            )
+            if (key === 'boundary' || (scenario === 'tool' && key === 'note')) {
+              yield* reply
+              insert = echo
+              return
+            }
+            yield* echo
+            if (key === 'note') {
+              acknowledge = reply
+              return
+            }
+            yield* reply
+            if (key !== 'prompt' && key !== 'redirect') return
+            yield* session.update(running)
+            infer()
+            if (key === 'redirect') return
+            if (
+              scenario === 'tool' ||
+              scenario === 'duplicate idle' ||
+              scenario === 'late reply' ||
+              scenario === 'ignored interrupt'
+            )
+              yield* session.sendFrame(
+                update({ ...bash, status: 'in_progress' }),
+              )
+            if (scenario === 'generation') {
+              yield* session.update(chunk('agent', 'Checking'))
+            }
+            if (scenario === 'permission') {
+              yield* session.sendFrame(request('decision', bash))
+            }
+          }),
+      ),
+    )
+    return {
+      session: {
+        ...session,
+        events: Stream.tap(session.events, (event) =>
+          event.type === 'notice' && event.text === 'drained'
+            ? Queue.offer(drained, undefined)
+            : Effect.void,
+        ),
+      },
+      requests,
+      settle: Effect.gen(function* () {
+        if (ended) return
+        // Round-trip an unidentified request behind pending sends, then
+        // wait for the event reader to pass the peer's last update.
+        yield* Effect.yieldNow
+        yield* session.sendFrame(request('sync', {}))
+        const reply = yield* session.reply
+        if (scenario === 'late reply' && session.cancels() && !snapshots) {
+          snapshots++
+          yield* session.update({ ...idle, stopReason: 'cancelled' })
+        }
+        if (reply.id === 'decision') {
+          assert.deepStrictEqual(reply.result, {
+            outcome: { outcome: 'selected', optionId: 'a' },
+          })
+          yield* stop
+          yield* session.reply
+        }
+        yield* session.update({
+          sessionUpdate: 'notice',
+          severity: 'info',
+          title: 'drained',
+        })
+        yield* Queue.take(drained)
+      }),
+      idleSnapshots: Effect.sync(() => snapshots),
+      acknowledge: Effect.suspend(() => acknowledge),
+      insert: Effect.gen(function* () {
+        yield* insert
+        yield* session.update(running)
+        infer()
+      }),
+      release: Effect.gen(function* () {
+        if (scenario === 'exit') {
+          ended = true
+          yield* session.finish
+          return
+        }
+        if (
+          scenario === 'tool' ||
+          (scenario === 'duplicate idle' && !snapshots)
+        )
+          yield* session.sendFrame(update({ status: 'completed' }))
+        if (scenario === 'tool') {
+          assert.deepStrictEqual(keys, ['prompt', 'note'])
+          yield* insert
+          infer()
+          infer()
+          return
+        }
+        if (scenario === 'duplicate idle' && !snapshots)
+          assert.deepStrictEqual(keys, ['prompt', 'boundary'])
+        infer()
+        yield* stop
+        if (scenario === 'duplicate idle' && snapshots === 1) yield* stop
+      }),
+      finish: stop,
+    }
+  }),
+)
 
 const beforeLoss = Effect.fnUntraced(function* (
   session: Session,

@@ -15,6 +15,7 @@ import { decide } from './decision.ts'
 import { downloadFile } from './download.ts'
 import { listTasks } from './list.ts'
 import { raiseTask } from './raise.ts'
+import { recoverExecution } from './recovery.ts'
 import {
   jsonLine,
   renderCase,
@@ -135,6 +136,8 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     (name === 'comment' || name === 'redirect')
   )
     return sendMessage(name, id, parsed, io, json, out, err, usage)
+  if (!showHelp && id !== undefined && name === 'recovery')
+    return recoverExecution(id, parsed, io, out, err)
   if (!showHelp && id !== undefined && name === 'retry')
     return retryTask(id, parsed, io, out, err, usage)
   if (!showHelp && id !== undefined && parsed.duration !== undefined)

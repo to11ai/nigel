@@ -1,12 +1,11 @@
 import { createServer, type ServerResponse } from 'node:http'
 import { assert, it } from '@effect/vitest'
-import { Deferred, Effect, Queue, Sink, Stream } from 'effect'
+import { Deferred, Effect, Queue, Stream } from 'effect'
 import { startAcpSession } from '../../src/harness/acp.ts'
 import { claudeCodeAdapter } from '../../src/harness/claude-code.ts'
 import type { EngineTools, HarnessEvent } from '../../src/harness/types.ts'
 import { catalogue } from '../../src/runner/catalogue.ts'
 import { listenForTools } from '../../src/runner/http-tools.ts'
-import type { Sandbox } from '../../src/sandbox/types.ts'
 import { freshSandbox, listen } from './loopback.ts'
 
 const model = Effect.gen(function* () {
@@ -68,10 +67,8 @@ const start = Effect.fnUntraced(function* (
   tools: EngineTools,
   model?: string,
   literal?: 'append' | 'fallback' | 'control',
-  drive?: (sandbox: Sandbox) => Sandbox,
 ) {
-  const fresh = yield* freshSandbox
-  const sandbox = drive ? drive(fresh) : fresh
+  const sandbox = yield* freshSandbox
   if (literal) yield* sandbox.writeFile('note', Buffer.from('private orchard'))
   const adapter = yield* claudeCodeAdapter(startAcpSession)
   const session = yield* adapter.start({
@@ -112,57 +109,6 @@ const start = Effect.fnUntraced(function* (
   })
   yield* Effect.forkScoped(Stream.runDrain(session.raw))
   return session
-})
-
-// The adapter supports the first prompt. Drive further turns on the same
-// wire and consume only the replies to the test's own requests.
-const driver = Effect.gen(function* () {
-  const input = yield* Queue.unbounded<Uint8Array>()
-  let sessionId: string
-  function forward(bytes: Uint8Array) {
-    const frame = JSON.parse(Buffer.from(bytes).toString())
-    if (frame.method === 'session/prompt') sessionId = frame.params.sessionId
-    return Queue.offer(input, bytes)
-  }
-  const drive = (sandbox: Sandbox): Sandbox => ({
-    ...sandbox,
-    spawn: Effect.fnUntraced(function* (command, options) {
-      const peer = yield* sandbox.spawn(command, options)
-      yield* Effect.forkScoped(Stream.run(Stream.fromQueue(input), peer.stdin))
-      return {
-        ...peer,
-        stdin: Sink.forEach(forward),
-        stdout: peer.stdout.pipe(
-          Stream.decodeText(),
-          Stream.splitLines,
-          Stream.filter(
-            (line) => !String(JSON.parse(line).id).startsWith('test-'),
-          ),
-          Stream.map((line) => `${line}\n`),
-          Stream.encodeText,
-        ),
-      }
-    }),
-  })
-  const write = (frame: object) =>
-    Queue.offer(
-      input,
-      Buffer.from(`${JSON.stringify({ jsonrpc: '2.0', ...frame })}\n`),
-    )
-  return {
-    drive,
-    prompt: (text: string) =>
-      write({
-        id: `test-${text}`,
-        method: 'session/prompt',
-        params: {
-          sessionId,
-          idempotencyKey: text,
-          prompt: [{ type: 'text', text }],
-        },
-      }),
-    cancel: () => write({ method: 'session/cancel', params: { sessionId } }),
-  }
 })
 
 it.live(
@@ -224,14 +170,7 @@ it.live(
       })
       const open = yield* listenForTools()
       const tools = yield* open(() => Effect.die('unexpected call'))
-      const wire = yield* driver
-      const session = yield* start(
-        endpoint.url,
-        tools,
-        'sonnet',
-        undefined,
-        wire.drive,
-      )
+      const session = yield* start(endpoint.url, tools, 'sonnet')
       assert.isDefined(session.ready)
       yield* session.ready
       const events = yield* Queue.unbounded<HarnessEvent>()
@@ -246,18 +185,22 @@ it.live(
           const event = yield* Queue.take(events)
           if (event.type === 'usage') reports.push(event)
           if (event.type === 'turn_end')
-            return { reason: event.reason, reports }
+            return { reason: event.reason, delivered: event.delivered, reports }
         }
       })
       // Keep the whole exchange below the wrapper's title request threshold.
-      yield* session.send('A', 'first')
+      assert.strictEqual(yield* session.send('A', 'first'), 'next_turn')
       const first = yield* read
-      yield* wire.prompt('B')
+      assert.strictEqual(yield* session.send('B', 'second'), 'next_turn')
       const second = yield* read
-      yield* wire.prompt('C')
+      assert.strictEqual(yield* session.send('C', 'third'), 'next_turn')
       yield* Deferred.await(third)
-      yield* wire.cancel()
+      yield* session.interrupt()
       const last = yield* read
+      assert.deepStrictEqual(
+        [first.delivered, second.delivered, last.delivered],
+        [1, 2, 3],
+      )
       assert.deepStrictEqual(
         [first.reason, second.reason, last.reason],
         ['end', 'end', 'cancelled'],
