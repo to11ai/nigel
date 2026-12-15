@@ -95,7 +95,11 @@ export async function patch({
   blobs,
 }: Awaited<ReturnType<typeof measure>>) {
   const { mergeBase, head, small } = report
-  if (!small && (await containsZero(blobs))) throw new Error('Binary change')
+  if (
+    report.files.some((file) => file.additions === null) ||
+    (!small && (await containsZero(blobs)))
+  )
+    throw new Error('Binary change')
   const bytes = execFileSync(
     'git',
     [
@@ -275,5 +279,10 @@ async function changes(
 if (import.meta.main) {
   const [base, head] = process.argv.slice(2)
   if (!base || !head) throw new Error('Expected base and head')
-  console.log(JSON.stringify((await measure(base, head)).report))
+  const measured = await measure(base, head)
+  const patchAvailable = await patch(measured).then(
+    () => true,
+    () => false,
+  )
+  console.log(JSON.stringify({ ...measured.report, patchAvailable }))
 }
