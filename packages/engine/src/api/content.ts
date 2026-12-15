@@ -139,7 +139,7 @@ export class ContentCheck extends Context.Service<
             status: 422,
             code: 'secret_in_input',
             field: unsafe,
-            message: 'Remove the secret and use nigel secret set.',
+            message: 'Remove the secret from the input.',
           })
         if (possible !== undefined)
           return yield* new ContentError({
@@ -147,7 +147,7 @@ export class ContentCheck extends Context.Service<
             code: 'possible_secret',
             field: possible,
             message:
-              'Possible secret. Use nigel secret set or repeat with keep_possible_secrets: true.',
+              'Possible secret. Remove it or repeat with keep_possible_secrets: true.',
           })
         return { content, ...(replacements && { masking: { replacements } }) }
       }),
