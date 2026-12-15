@@ -18,6 +18,7 @@ import {
   renderProblem,
   type Terminal,
 } from './render.ts'
+import { retryTask } from './retry.ts'
 import { showTask } from './show.ts'
 import { tailTask } from './tail.ts'
 import { checkLocal, reportValidation, SecretListingError } from './validate.ts'
@@ -109,6 +110,8 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       out,
       err,
     )
+  if (!showHelp && id !== undefined && name === 'retry')
+    return retryTask(id, parsed, io, out, err, usage)
   if (!showHelp && id !== undefined && name === 'cancel') {
     const yes = flags.has('--yes')
     if (!yes && (json || io.ci || !io.tty || !io.readLine))

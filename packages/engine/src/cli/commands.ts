@@ -295,10 +295,39 @@ const result = {
 const commentOption = {
   ...flag(
     '--comment',
-    'Save <text> with the cancellation. Use --comment -- <text> for a leading dash.',
+    'Save <text> with the change. Use --comment -- <text> for a leading dash.',
   ),
   type: 'text',
   default: null,
+}
+const retry = {
+  name: 'retry',
+  description:
+    'Retry one inspected failure. Check the outside system first if the outcome is unknown.',
+  arguments: [taskId],
+  options: [
+    ...globalOptions,
+    {
+      ...flag(
+        '--failure',
+        'Require this failure cursor (default: inspect the current failure)',
+      ),
+      type: 'cursor',
+      default: null,
+    },
+    commentOption,
+    flag(
+      '--yes',
+      'Confirm a possible duplicate effect without prompting',
+      '-y',
+    ),
+    flag('--follow', 'Watch after retrying (incompatible with --json)', '-f'),
+  ],
+  examples: [
+    'nigel task retry api#42',
+    'nigel task retry api#42 --failure e7.12345678 --comment "Checked" -f',
+  ],
+  commands: [],
 }
 const cancel = {
   name: 'cancel',
@@ -336,6 +365,7 @@ const task = {
     wait,
     answer,
     skip,
+    retry,
     cancel,
   ],
 }
@@ -369,6 +399,7 @@ export function parse(argv: string[], tty = false) {
   let timeout: number | undefined
   let bodyFile: string | undefined
   let comment: string | undefined
+  let failure: string | undefined
   let project: string | undefined
   let lines: number | undefined
   let after: string | undefined
@@ -453,9 +484,18 @@ export function parse(argv: string[], tty = false) {
         if (timeout === undefined)
           error ??= 'Expected a duration such as 30s after --timeout.'
         else i++
+      } else if (current === retry && arg === '--failure') {
+        failure = argv[i + 1]
+        if (
+          !failure?.trim() ||
+          failure.startsWith('-') ||
+          failure.includes('\0')
+        )
+          error ??= 'Expected a cursor after --failure.'
+        else i++
       } else if (arg === commentOption.name) {
-        if (current !== cancel) {
-          error ??= 'Use --comment after task cancel.'
+        if (current !== cancel && current !== retry) {
+          error ??= 'Use --comment after task cancel or task retry.'
           continue
         }
         if (argv[i + 1] === '--') {
@@ -509,10 +549,13 @@ export function parse(argv: string[], tty = false) {
     current === files ||
     current === download ||
     current === cancel ||
+    current === retry ||
     current === resultShow
   const execute = !flags.has('--help') && !flags.has('--version')
   if (args.length > current.arguments.length) error ??= 'Too many arguments.'
   else if (singleTask || numbered || walk) {
+    if (current === retry && flags.has('--follow') && flags.has('--json'))
+      error ??= 'Cannot use --follow with --json.'
     if (current === tail) {
       if (
         ['--from-start', '--after', '--lines'].filter((f) => flags.has(f))
@@ -585,6 +628,7 @@ export function parse(argv: string[], tty = false) {
     options,
     requiredTogether: [],
     ...(current === download && download.constraints),
+    ...(current === retry && { incompatible: [['--follow', '--json']] }),
     ...(current === answer && {
       interactiveOnlyWithout: 'number',
       exactlyOneOfWhen: 'number',
@@ -620,6 +664,7 @@ export function parse(argv: string[], tty = false) {
     output,
     stage: current === resultShow ? second : undefined,
     comment,
+    failure,
     submission:
       numbered && value !== undefined
         ? { id: value, question: Number(second), text, bodyFile }

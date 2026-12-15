@@ -33,6 +33,7 @@ import {
   Raise,
   Recovered,
   Recovery,
+  Retry,
   Signal,
   Steering,
   SteeringText,
@@ -632,8 +633,8 @@ export function apiClient(port: number, token: string) {
   return {
     raise: (id: string, input: typeof Raise.Type) =>
       recover(id, 'raise', Schema.encodeSync(Raise)(input)),
-    retry: (id: string, input: typeof Recovery.Type = {}) =>
-      recover(id, 'retry', Schema.encodeSync(Recovery)(input)),
+    retry: (id: string, input: typeof Retry.Type, onDispatch?: () => void) =>
+      recover(id, 'retry', Schema.encodeSync(Retry)(input), onDispatch),
     cancel: (
       id: string,
       input: typeof Recovery.Type = {},

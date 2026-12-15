@@ -552,7 +552,7 @@ nigel task approve <id> <gate> [--digest <digest>] [--note <text>]   # without a
 nigel task reject <id> <gate> [--digest <digest>] [--note <text>]
 nigel task signal <id> <gate> --digest <digest> --payload <json>
 nigel task move <id> <stage> [--comment <text>]                     # the comment is needed when the move closes an open gate
-nigel task retry <id> [--comment <text>]
+nigel task retry <id> [--failure <cursor>] [--comment <text>] [-y | --yes] [-f | --follow]
 nigel task raise <id> --duration <duration> [--comment <text>]      # the new limit of the active time of the task
 nigel task result <id> <stage> --result <json> --comment <text>
 nigel task cancel <id> [--comment <text>] [-y | --yes]
@@ -596,6 +596,10 @@ An interruption before the client starts sending the definition body reports `in
 An interruption before the client starts sending the cancellation body reports `interrupted`, including while waiting for `100 Continue`. Once upload starts, if the write may have committed without a matching receipt, report `outcome_unknown` and suggest `task wait` on the stable id before trying again. Never repeat the write automatically.
 
 For a cancellation comment starting with a dash, use `nigel task cancel api#42 --yes --comment -- "- duplicate"`. After `--`, even `--yes` is literal text. Without the separator, `--comment --yes` lacks a comment and fails before connecting.
+
+From 0.1-alpha `task show --json` gives the [retry target](http-api.md) as `failure`. `task retry` reads the stable id, failure and reason together. Require a supplied `--failure` to match before prompting. Send the inspected cursor and optional nonblank comment once. Never switch failures, even with `--yes`. For `run_failed:outcome_unknown`, warn that the action may already have taken effect. Check the outside system first. Require [confirmation](cli-style.md#confirm-the-requested-action) or `--yes`. Other retries need no prompt.
+
+Report the queued run only when the reply names it. For `engine_fault` the engine schedules the failed background operation again without repeating the stage. JSON includes the receipt, stable `id`, `failure`, `reason`, any warning and `outcome` (`queued`, `not_queued` or `rearmed`). If the reply is uncertain, inspect the thread before trying again. Reject `--follow` with `--json` before connecting. Otherwise print the confirmed outcome before following from the initiating cursor. A watch failure (1) or interruption (130) leaves that result standing. Offer only `task tail` to resume.
 
 `task wait` prints the [last observation](http-api.md#live-reads-and-waits) once, with its reason and any next action. It prints no activity feed. `--timeout` takes a positive whole number with unit `ms`, `s`, `m`, `h` or `d`. Without it the client waits indefinitely. JSON keeps the observation, including the stable task id in `head.task`, and adds the requested `id`, `next` and `timedOut`. A timeout keeps the observed state. Wrong usage exits with 1. Interrupting the wait leaves the task alone.
 
