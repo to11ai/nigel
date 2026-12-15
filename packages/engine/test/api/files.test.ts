@@ -1,15 +1,20 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, it } from '@effect/vitest'
 import { Effect, Stream } from 'effect'
 import { apiClient } from '../../src/api/client.ts'
+import { ContentCheck } from '../../src/api/content.ts'
 import { apiRoutes, listenForApi } from '../../src/api/server.ts'
+import { runCli } from '../../src/cli/run.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { localBlobs } from '../../src/runner/blobs.ts'
+import { Admission } from '../../src/runs/admission.ts'
 import { Database } from '../../src/store/database.ts'
+import type { PayloadOf } from '../../src/store/event-types.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
+import { TransactionClock } from '../../src/store/transaction-clock.ts'
 import { withTask } from '../../src/store/with-task.ts'
 import { memoryBlobs } from '../helpers/blobs.ts'
 import { applyProcess, newTask } from '../helpers/engine.ts'
@@ -17,6 +22,189 @@ import { claimed, report } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
 const token = 'local-control'
+
+it.effect(
+  'inspects, downloads and decides the opening even after a path changes',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(`process:
+  start: edit
+  stages:
+    edit:
+      loop:
+        stages:
+          record:
+            run: record
+            environment: docker-node
+            artifacts: [{ file: out/audio.bin }, { file: clip }, { file: draft }]
+          review:
+            needs: record
+            approval:
+              who: owner
+              files: [clip, 'out/**', 'out/*.bin']
+`)
+        const root = yield* Effect.acquireRelease(
+          Effect.promise(() => mkdtemp(join(tmpdir(), 'nigel-review-'))),
+          (dir) =>
+            Effect.promise(() => rm(dir, { recursive: true, force: true })),
+        )
+        const blobs = localBlobs(root)
+        const db = yield* Database
+        const port = yield* listenForApi(token, db, {
+          blobs,
+          writes: {
+            user: alice,
+            clock: yield* TransactionClock,
+            admission: yield* Admission,
+            content: ContentCheck.local(
+              Effect.sync(() => ({
+                token,
+                stored: new Map(),
+                declared: [],
+                environment: {},
+              })),
+            ),
+          },
+        })
+        const client = apiClient(port, token)
+        const cli = (...args: string[]) =>
+          Effect.promise(async () => {
+            const stdout: string[] = []
+            const stderr: string[] = []
+            const code = await runCli(['task', ...args, '--json'], {
+              env: {
+                NIGEL_URL: `http://127.0.0.1:${port}`,
+                NIGEL_TOKEN: token,
+              },
+              stdout: (line) => stdout.push(line),
+              stderr: (line) => stderr.push(line),
+            })
+            assert.equal(code, 0, stderr.join('\n') + stdout.join('\n'))
+            return JSON.parse(stdout.join('\n'))
+          })
+        yield* cli('create', '--project', project, '--title', 'Review cut')
+        const { id } = yield* client.task('issue-to-pr#1')
+        const bytes = Buffer.from([0, 255, 128, 13, 10])
+        const digest = yield* blobs.put(id, Stream.succeed(bytes))
+        const empty = yield* blobs.put(id, Stream.empty)
+        const produce = () =>
+          Effect.gen(function* () {
+            yield* report(yield* claimed, {
+              state: 'succeeded',
+              result: { ok: true, exit_code: 0 },
+              files: ['out/audio.bin', 'clip', 'draft'].map((path) => ({
+                path,
+                size: bytes.length,
+                digest,
+              })),
+            })
+          })
+        yield* produce()
+        const snapshot = yield* client.task(id)
+        const [audio, clip] = snapshot.files
+        assert.isDefined(audio)
+        assert.isDefined(clip)
+        assert.deepStrictEqual(
+          snapshot.files.map((f) => f.path),
+          ['out/audio.bin', 'clip', 'draft'],
+        )
+        const first = yield* cli('approval', 'show', id, 'review')
+        assert.equal(first.subjectReference, null)
+        assert.deepStrictEqual(first.subject, { files: [audio, clip] })
+        assert.equal(first.fileCount, 2)
+        yield* withTask(id, ({ append }) =>
+          append({
+            type: 'artifact.added',
+            actor: alice,
+            payload: {
+              stage: 'record',
+              path: 'clip',
+              size: 0,
+              digest: empty,
+              replaces: clip.cursor,
+            },
+          }),
+        )
+        assert.equal(
+          (yield* client.task(id)).files.find((f) => f.path === 'clip')?.size,
+          0,
+        )
+        const output = join(root, 'evidence')
+        yield* cli(
+          'download',
+          id,
+          '--approval',
+          'review',
+          '--digest',
+          first.digest,
+          '-o',
+          output,
+        )
+        for (const path of ['out/audio.bin', 'clip']) {
+          assert.deepStrictEqual(
+            yield* Effect.promise(() => readFile(join(output, path))),
+            bytes,
+          )
+        }
+        yield* cli('reject', id, 'review', '--digest', first.digest)
+        yield* produce()
+        const second = yield* cli('approval', 'show', id, 'review')
+        assert.notEqual(second.digest, first.digest)
+        assert.equal(second.subject.files[0].digest, audio.digest)
+        assert.notEqual(second.subject.files[0].cursor, audio.cursor)
+        const stale = yield* Effect.flip(
+          client.decideGate(id, 'review', {
+            decision: 'approved',
+            digest: first.digest,
+          }),
+        )
+        if (stale._tag !== 'ApiError') return assert.fail('expected refusal')
+        assert.equal(stale.error.code, 'digest_mismatch')
+        yield* cli('approve', id, 'review', '--digest', second.digest)
+        const thread = yield* readThread(db, id)
+        assert.deepStrictEqual(
+          thread
+            .filter((e) => e.type === 'gate.opened')
+            .map((e) => (e.payload as PayloadOf<'gate.opened'>).files),
+          [
+            [audio.cursor, clip.cursor],
+            second.subject.files.map((f: { cursor: string }) => f.cursor),
+          ],
+        )
+        assert.deepStrictEqual(
+          thread
+            .filter((e) => e.type === 'gate.answered')
+            .map((e) => {
+              const { digest, shown } = e.payload as PayloadOf<'gate.answered'>
+              return [digest, shown]
+            }),
+          [
+            [first.digest, 'none'],
+            [second.digest, 'none'],
+          ],
+        )
+        const removed = yield* removePayload(
+          id,
+          audio.cursor,
+          'Remove first recording',
+          alice,
+        )
+        assert.isTrue(removed.removed)
+        assert.deepInclude(removed.emptied, {
+          what: 'gate_subject',
+          gate: 'review',
+          entry: 1,
+        })
+        assert.notDeepInclude(removed.emptied, {
+          what: 'gate_subject',
+          gate: 'review',
+          entry: 2,
+        })
+      }),
+    ),
+)
+
 const recording = Effect.gen(function* () {
   const { project } = yield* applyProcess(`process:
   start: record

@@ -111,6 +111,24 @@ test('required delegation needs a qualified harness of the agent’s type', asyn
 })
 
 describe('the files that a stage declares', () => {
+  test('an approval requires a nonempty list of valid selectors when files is present', async () => {
+    const approval = async (files: string) =>
+      changeOnly(
+        await changed(
+          'project.yaml',
+          'timeout: 72h',
+          `timeout: 72h, files: ${files}`,
+        ),
+      )
+    const path = `${plan}_approval/approval/files`
+    expect(found((await approval("['out/**', '../bad']")).problems)).toEqual([
+      `error file_selector project.yaml ${path}/1`,
+    ])
+    expect((await approval('[]')).problems.map((p) => p.path)).toEqual([
+      `${path}/0`,
+    ])
+  })
+
   test('checks selectors at the path, allowing only component and recursive stars', async () => {
     const { problems } = await changeOnly(
       await changed(

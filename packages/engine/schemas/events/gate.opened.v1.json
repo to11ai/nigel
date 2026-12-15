@@ -38,6 +38,14 @@
       "pattern": "^[0-9a-f]{64}$",
       "description": "The digest of the task, the gate, the entry, the subject and the salt of the gate, which an answer carries."
     },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^e[0-9a-z]+\\.[0-9a-f]{8}$"
+      },
+      "description": "The attachment cursors the decision covers in thread order. This does not say a person viewed the files."
+    },
     "subject": {
       "type": "object",
       "properties": {
