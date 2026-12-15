@@ -1,11 +1,11 @@
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { assert, it } from '@effect/vitest'
-import { Effect } from 'effect'
+import { Effect, Fiber } from 'effect'
 import { listenForApi } from '../../src/api/server.ts'
 import { runCli } from '../../src/cli/run.ts'
 import { createTask } from '../../src/engine/create.ts'
-import { moveTask } from '../../src/engine/move.ts'
+import { cancelTask, moveTask } from '../../src/engine/move.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { withTask } from '../../src/store/with-task.ts'
@@ -18,16 +18,25 @@ import {
 } from '../helpers/engine.ts'
 import { alice, comment, withStore } from '../helpers/store.ts'
 
-function tail(port: number, args: string[], tty = false) {
+function tail(
+  port: number,
+  args: string[],
+  tty = false,
+  stop?: AbortController,
+) {
   return Effect.promise(async () => {
     const stdout: string[] = []
     const stderr: string[] = []
     const code = await runCli(['task', 'tail', 'issue-to-pr#1', ...args], {
       env: { NIGEL_URL: `http://127.0.0.1:${port}`, NIGEL_TOKEN: 'local' },
+      signal: stop?.signal,
       tty,
       ascii: true,
       columns: 48,
-      stdout: (s) => stdout.push(s),
+      stdout: (s) => {
+        stdout.push(s)
+        if (s.includes('paused')) stop?.abort()
+      },
       stderr: (s) => stderr.push(s),
     })
     return { code, stdout, stderr, text: stdout.join('\n') }
@@ -230,19 +239,34 @@ it.effect(
         at: '2026-01-01T00:00:00.000Z',
       }
       const paths: string[] = []
+      const live = { ...future, cursor: 'second', v: 2 }
+      const last = { ...future, cursor: 'last' }
+      const frame = (event: typeof future) =>
+        `id: ${event.cursor}\ndata: ${JSON.stringify(event)}\n\n`
+      let following = false
       const server = createServer((req, res) => {
         paths.push(req.url ?? '')
+        if (following && req.url?.includes('/stream')) {
+          res.writeHead(200, { 'content-type': 'text/event-stream' })
+          res.end(
+            paths.length === 2
+              ? frame(live) + frame(last).slice(0, -1)
+              : frame(last) + 'event: end\ndata: {}\n\n',
+          )
+          return
+        }
         const first = paths.length === 1
         res.writeHead(200, { 'content-type': 'application/json' })
         res.end(
           JSON.stringify({
-            through: 'last',
+            task: future.task,
+            through: following ? 'opaque' : 'last',
             actions: [],
             events: [
               first ? future : { ...future, cursor: 'last', actor: null },
             ],
             next_cursor: first ? 'opaque' : 'last',
-            has_more: first,
+            has_more: first && !following,
           }),
         )
       }).listen(0, '127.0.0.1')
@@ -267,7 +291,209 @@ it.effect(
       assert.equal(broken.code, 1)
       assert.deepEqual(broken.stdout, [])
       assert.lengthOf(broken.stderr, 1)
+      paths.length = 0
+      following = true
+      const feed = yield* tail(addr.port, ['--json', '-f'])
+      assert.equal(feed.code, 0)
+      assert.deepEqual(feed.stderr, [])
+      assert.deepEqual(
+        feed.stdout.map((line) => JSON.parse(line)),
+        [future, live, last],
+      )
+      assert.deepEqual(
+        paths.slice(1),
+        ['opaque', 'second'].map(
+          (cursor) => `/tasks/${future.task}/events/stream?after=${cursor}`,
+        ),
+      )
     }),
+)
+
+it.effect(
+  'drains activity committed after the initial snapshot exactly once',
+  () =>
+    withStore(({ app }) =>
+      Effect.gen(function* () {
+        const { task } = yield* createProjectAndTask
+        const old = yield* comment(task, 'earlier')
+        const port = yield* listenForApi('local', app)
+        const started = Promise.withResolvers<void>()
+        const output: string[] = []
+        const feed = yield* Effect.forkChild(
+          Effect.promise((signal) =>
+            runCli(['task', 'tail', task, '-n', '0', '-f'], {
+              env: {
+                NIGEL_URL: `http://127.0.0.1:${port}`,
+                NIGEL_TOKEN: 'local',
+              },
+              signal,
+              stdout: (line) => {
+                output.push(line)
+                started.resolve()
+              },
+              stderr: (line) => assert.fail(line),
+            }),
+          ),
+        )
+        yield* Effect.promise(() => started.promise)
+        const next = yield* comment(task, 'handoff')
+        yield* cancelTask({ task, writer: 'person', actor: alice })
+        assert.equal(yield* Fiber.join(feed), 0)
+        assert.notInclude(output.join('\n'), old.cursor)
+        assert.lengthOf(
+          output.filter((line) => line.includes(next.cursor)),
+          1,
+        )
+        assert.include(output.join('\n'), 'task.cancelled')
+      }),
+    ),
+)
+
+it.effect('follows from zero through waits and resumes only the watch', () =>
+  withStore(({ app }) =>
+    Effect.gen(function* () {
+      const { task } = yield* createProjectAndTask
+      const old = yield* comment(task, 'old')
+      const port = yield* listenForApi('local', app)
+      const requests: string[] = []
+      const frame = (type: string, cursor: string, reason?: string) =>
+        `id: ${cursor}\ndata: ${JSON.stringify({ ...old, type, cursor, payload: { text: '? Continue?\x1b', number: 3, reason } })}\n\n`
+      let mode = 'disconnect'
+      let recovery: string
+      const server = createServer(async (req, res) => {
+        requests.push(`${req.method} ${req.url}`)
+        if (!req.url?.includes('/stream')) {
+          const response = await fetch(`http://127.0.0.1:${port}${req.url}`, {
+            headers: { Authorization: 'Bearer local' },
+          })
+          res.writeHead(response.status, { 'content-type': 'application/json' })
+          res.end(await response.text())
+          return
+        }
+        res.writeHead(200, { 'content-type': 'text/event-stream' })
+        if (mode === 'disconnect') {
+          mode = 'broken'
+          res.end(
+            frame('gate.opened', 'gate') +
+              frame('question.asked', 'question') +
+              frame('task.needs_decision', 'decision') +
+              frame('future.kind', 'unknown'),
+          )
+        } else if (mode === 'broken')
+          res.end(frame('comment.added', 'new') + 'id: bad\ndata: {}\n\n')
+        else if (mode === 'recover') res.write(recovery)
+        else {
+          res.write(
+            frame('question.asked', 'before') +
+              frame('task.moved', 'move') +
+              frame('question.asked', 'ask') +
+              frame('question.answered', 'paused') +
+              'id: unfinished\ndata: {',
+          )
+        }
+      }).listen(0, '127.0.0.1')
+      yield* Effect.addFinalizer(() =>
+        Effect.promise(() => server[Symbol.asyncDispose]()),
+      )
+      yield* Effect.promise(() => once(server, 'listening'))
+      const addr = server.address()
+      if (!addr || typeof addr === 'string') throw Error('No port')
+      const result = yield* tail(addr.port, ['--follow', '-n', '0'])
+      assert.equal(result.code, 1)
+      assert.include(result.text, 'Question 3:\n  | ? Continue?�')
+      assert.include(result.text, 'task.needs_decision')
+      assert.notInclude(result.text, 'future.kind')
+      assert.notInclude(result.text, '  | old')
+      assert.include(result.text, 'comment.added')
+      assert.deepEqual(
+        requests.slice(-2),
+        [old.cursor, 'unknown'].map(
+          (c) => `GET /tasks/${task}/events/stream?after=${c}`,
+        ),
+      )
+      assert.match(
+        result.stderr.join('\n'),
+        /Connection lost.*reconnected.*Watch failed.*incompatible_reply/is,
+      )
+      assert.include(
+        result.stderr.join('\n'),
+        `nigel task tail ${task} -f --after new`,
+      )
+      const broken = yield* tail(addr.port, ['--json', '-n', '0', '-f'])
+      assert.equal(broken.code, 1)
+      assert.lengthOf(broken.stdout, 1)
+      assert.equal(JSON.parse(broken.text).cursor, 'new')
+      assert.lengthOf(broken.stderr, 1)
+      assert.equal(
+        JSON.parse(broken.stderr.join('')).error.code,
+        'incompatible_reply',
+      )
+      mode = 'stop'
+      const stopped = yield* tail(
+        addr.port,
+        ['-f'],
+        false,
+        new AbortController(),
+      )
+      assert.equal(stopped.code, 130)
+      assert.include(stopped.text, '  | old')
+      assert.include(stopped.stderr.join('\n'), 'Last known state: open')
+      assert.include(
+        stopped.stderr.join('\n'),
+        `nigel task tail ${task} -f --after paused`,
+      )
+      const interrupted = yield* tail(
+        addr.port,
+        ['--json', '-n', '0', '-f'],
+        false,
+        new AbortController(),
+      )
+      assert.equal(interrupted.code, 130)
+      assert.deepEqual(interrupted.stderr, [])
+      assert.equal(
+        requests.at(-1),
+        `GET /tasks/${task}/events/stream?after=${old.cursor}`,
+      )
+      assert.deepEqual(
+        interrupted.stdout.map((line) => JSON.parse(line).cursor),
+        ['before', 'move', 'ask', 'paused'],
+      )
+      mode = 'recover'
+      const decision = (reason: string, event: string) =>
+        frame('task.needs_decision', 'decision', reason) +
+        frame(event, 'recovery')
+      const waiting =
+        frame('question.asked', 'ask') + frame('gate.opened', 'gate')
+      for (const [events, expected] of [
+        [decision('engine_fault', 'background.armed'), 'blocked'],
+        [decision('budget_time', 'budget.raised'), 'open'],
+        [decision('engine_fault', 'budget.raised'), 'needs_decision'],
+        [decision('budget_time', 'background.armed'), 'needs_decision'],
+        [waiting + frame('question.answered', 'answer'), 'waiting'],
+        [waiting + frame('question.skipped', 'skip'), 'waiting'],
+        [
+          waiting +
+            frame('question.skipped', 'skip') +
+            frame('gate.answered', 'answer'),
+          'open',
+        ],
+      ] as const) {
+        recovery = events + frame('comment.added', 'paused')
+        const resumed = yield* tail(
+          addr.port,
+          ['-f'],
+          false,
+          new AbortController(),
+        )
+        assert.equal(resumed.code, 130)
+        assert.include(
+          resumed.stderr.join('\n'),
+          `Last known state: ${expected}.`,
+        )
+      }
+      assert.isTrue(requests.every((request) => request.startsWith('GET ')))
+    }),
+  ),
 )
 
 it.effect('explains where the process went after a failed check', () =>
@@ -299,6 +525,29 @@ it.effect('explains where the process went after a failed check', () =>
   ),
 )
 
+it.effect('offers only a watch on initial failure', () =>
+  Effect.gen(function* () {
+    const server = createServer().listen(0, '127.0.0.1')
+    yield* Effect.promise(() => once(server, 'listening'))
+    const addr = server.address()
+    if (!addr || typeof addr === 'string') throw Error('No port')
+    yield* Effect.promise(() => server[Symbol.asyncDispose]())
+    const failure = yield* tail(addr.port, ['-f'])
+    assert.equal(failure.code, 1)
+    assert.deepEqual(failure.stdout, [])
+    assert.include(failure.stderr.join('\n'), 'Watch failed')
+    assert.equal(
+      failure.stderr.at(-1),
+      '  Resume: nigel task tail issue-to-pr#1 -f',
+    )
+    const json = yield* tail(addr.port, ['--json', '-f'])
+    assert.equal(json.code, 1)
+    assert.deepEqual(json.stdout, [])
+    assert.lengthOf(json.stderr, 1)
+    assert.equal(JSON.parse(json.stderr.join('')).error.code, 'unavailable')
+  }),
+)
+
 it.effect('rejects conflicting modes before connection', () =>
   Effect.gen(function* () {
     const help = yield* tail(0, ['--help', '--json'])
@@ -310,6 +559,7 @@ it.effect('rejects conflicting modes before connection', () =>
     )
     for (const args of [
       ['--raw', '--json'],
+      ['-f', '--follow'],
       ['--raw'],
       ['--lines', '1', '--after', 'x'],
       ['--from-start', '-n', '0'],

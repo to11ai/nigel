@@ -23,6 +23,7 @@ import { showTask } from './show.ts'
 import { tailTask } from './tail.ts'
 import { checkLocal, reportValidation, SecretListingError } from './validate.ts'
 import { waitForTask } from './wait.ts'
+import { walkQuestions } from './walk.ts'
 
 export interface CliIo extends Terminal {
   env?: NodeJS.ProcessEnv
@@ -65,6 +66,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     comment,
     project,
     submission,
+    walk,
   } = parsed
   const json = flags.has('--json')
   const noColor = io.noColor || flags.has('--no-color')
@@ -119,9 +121,17 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   }
   if (!showHelp && id !== undefined)
     return waitForTask(id, timeout, io, json, out, err)
+  if (!showHelp && walk) {
+    const input = io.stdin ?? process.stdin
+    if (json || io.ci || !io.tty || !('isTTY' in input && input.isTTY))
+      return usage(
+        'Provide a question number and answer outside an interactive terminal.',
+      )
+    return walkQuestions(walk, input, io, out, err, usage)
+  }
   if (!showHelp && name === 'list') return listTasks(io, json, out, err)
   if (!showHelp && submission)
-    return submitQuestion(submission, io, json, out, err, usage)
+    return (await submitQuestion(submission, io, json, out, err, usage)).status
   if (showHelp || dir === undefined) {
     io.stdout(json ? jsonLine(help) : renderHelp(help, out))
     return 0

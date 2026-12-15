@@ -27,12 +27,12 @@ export async function readBody(
   )
 }
 
-export async function editBody(io: CliIo) {
+export async function editBody(io: CliIo, kind: 'answer' | 'comment') {
   const { env = {}, signal } = io
   const editor = env.VISUAL || env.EDITOR
   if (!editor) return { message: 'Set VISUAL or EDITOR to an executable.' }
   await using dir = await mkdtempDisposable(join(tmpdir(), 'nigel-'))
-  const path = join(dir.path, 'comment.txt')
+  const path = join(dir.path, `${kind}.txt`)
   await writeFile(path, '', { mode: 0o600, signal })
   signal?.throwIfAborted()
   const variables: Record<string, string> = {}
@@ -104,18 +104,14 @@ export async function editBody(io: CliIo) {
   if (result.kind === 'signaled') {
     if (result.signal === 'SIGINT') return 130
     if (result.signal === 'SIGTERM') return 143
-    return {
-      message: `The editor stopped (${result.signal}). No comment sent.`,
-    }
+    return { message: `Editor stopped by ${result.signal}.` }
   }
   if (result.code === 130 || result.code === 143) return result.code
   if (result.code !== 0)
-    return {
-      message: `The editor failed (exit ${result.code}). No comment sent.`,
-    }
+    return { message: `Editor exited with status ${result.code}.` }
   try {
     return await readBody(path, io)
   } catch {
-    return { message: 'Cannot read the edited draft. Save it as UTF-8.' }
+    return { message: 'Cannot read the draft as UTF-8.' }
   }
 }

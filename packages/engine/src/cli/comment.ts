@@ -68,10 +68,14 @@ export async function postComment(
           message: 'End of input. No comment sent.',
         })
       if (text === '/edit') {
-        const draft = await editBody(io)
+        const draft = await editBody(io, 'comment')
         if (io.signal?.aborted) return interrupted()
         if (typeof draft === 'number') return interrupted(draft)
-        if (typeof draft === 'object') return fail({ code: 'failed', ...draft })
+        if (typeof draft === 'object')
+          return fail({
+            code: 'failed',
+            message: `${draft.message} No comment sent.`,
+          })
         text = draft
       }
     }

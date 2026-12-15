@@ -183,6 +183,17 @@ export const TaskList = Schema.Struct({
   ).check(Schema.isMaxLength(defaults.inspection.recentTasks)),
 })
 
+export const FileManifest = Schema.Array(
+  Schema.Struct({
+    path: text,
+    digest: text,
+    size: integer,
+    stage: text,
+    cursor: text,
+    trust: text,
+  }),
+)
+
 export const TaskDetail = Schema.Struct({
   used: Schema.Struct({
     activeMs: integer,
@@ -282,16 +293,7 @@ export const TaskDetail = Schema.Struct({
       waitsForPlace: Schema.NullOr(Schema.Boolean),
     }).pipe(Schema.encodeKeys({ waitsForPlace: 'waits_for_place' })),
   ),
-  files: Schema.Array(
-    Schema.Struct({
-      path: text,
-      digest: text,
-      size: integer,
-      stage: text,
-      cursor: text,
-      trust: text,
-    }),
-  ),
+  files: FileManifest,
   timeLimitMs: Schema.NullOr(integer),
   head,
   streamCursor: text,
@@ -377,10 +379,12 @@ export const Page = Schema.Struct({
 
 // Validate the envelope without projecting away fields added by a newer writer.
 const envelope = Schema.toEncoded(Evidence)
+export const EventEnvelope = Schema.declare<typeof envelope.Type>(
+  Schema.is(envelope),
+)
 export const ActivityPage = Schema.Struct({
-  events: Schema.Array(
-    Schema.declare<typeof envelope.Type>(Schema.is(envelope)),
-  ),
+  task: Schema.NonEmptyString,
+  events: Schema.Array(EventEnvelope),
   actions: Schema.Array(Schema.String),
   through: Schema.NonEmptyString,
   nextCursor: Schema.NullOr(Schema.String),

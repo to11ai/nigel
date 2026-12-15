@@ -68,7 +68,7 @@ it('distinguishes editor failures from editor-first interruptions without postin
   assert.include((await edit()).stderr.join(''), 'VISUAL or EDITOR')
   assert.include((await edit(editor)).stderr.join(''), 'Cannot start')
   for (const [script, code, message] of [
-    ['exit 3', 1, 'exit 3'],
+    ['exit 3', 1, 'Editor exited with status 3'],
     [`printf '\\377' > "$1"`, 1, 'UTF-8'],
     ['exit 130', 130, 'interrupted'],
     ['kill -TERM $$', 143, 'interrupted'],
