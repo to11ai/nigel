@@ -356,8 +356,103 @@ process:
                   artifacts: [{ file: requirements-handoff.json }]
                   result: prepared
                   stops: "!result.ok || !result.valid"
-                prepare_security:
+                prepare_adversarial:
                   needs: prepare_requirements
+                  when: '"adversarial_review" in task.results.?review_verdict.sources.orValue([])'
+                  environment: local
+                  files: [findings.json, answers.json]
+                  with:
+                    BASE_COMMIT: task.results.measure.base
+                    HEAD_COMMIT: task.results.measure.head
+                    VISIT: string(task.visits.adversarial_review + 1)
+                    FOLLOW_UPS_CONFIRMED: >-
+                      string(has(task.results.approved_follow_ups) && task.results.approved_follow_ups.ok &&
+                        task.results.approved_follow_ups.approval == task.visits.confirm_follow_ups &&
+                        task.results.approved_follow_ups.findings == task.visits.review_verdict &&
+                        task.results.approved_follow_ups.answers == task.visits.answer)
+                  run: node scripts/factory-verdict.ts > "$NIGEL_RESULT_FILE"
+                  repeatable: true
+                  artifacts: [{ file: adversarial-handoff.json }]
+                  result: prepared
+                  stops: "!result.ok || !result.valid"
+                prepare_ux:
+                  needs: prepare_adversarial
+                  when: '"ux_review" in task.results.?review_verdict.sources.orValue([])'
+                  environment: local
+                  files: [findings.json, answers.json]
+                  with:
+                    BASE_COMMIT: task.results.measure.base
+                    HEAD_COMMIT: task.results.measure.head
+                    VISIT: string(task.visits.ux_review + 1)
+                    FOLLOW_UPS_CONFIRMED: >-
+                      string(has(task.results.approved_follow_ups) && task.results.approved_follow_ups.ok &&
+                        task.results.approved_follow_ups.approval == task.visits.confirm_follow_ups &&
+                        task.results.approved_follow_ups.findings == task.visits.review_verdict &&
+                        task.results.approved_follow_ups.answers == task.visits.answer)
+                  run: node scripts/factory-verdict.ts > "$NIGEL_RESULT_FILE"
+                  repeatable: true
+                  artifacts: [{ file: ux-handoff.json }]
+                  result: prepared
+                  stops: "!result.ok || !result.valid"
+                prepare_comment:
+                  needs: prepare_ux
+                  when: '"comment_review" in task.results.?review_verdict.sources.orValue([])'
+                  environment: local
+                  files: [findings.json, answers.json]
+                  with:
+                    BASE_COMMIT: task.results.measure.base
+                    HEAD_COMMIT: task.results.measure.head
+                    VISIT: string(task.visits.comment_review + 1)
+                    FOLLOW_UPS_CONFIRMED: >-
+                      string(has(task.results.approved_follow_ups) && task.results.approved_follow_ups.ok &&
+                        task.results.approved_follow_ups.approval == task.visits.confirm_follow_ups &&
+                        task.results.approved_follow_ups.findings == task.visits.review_verdict &&
+                        task.results.approved_follow_ups.answers == task.visits.answer)
+                  run: node scripts/factory-verdict.ts > "$NIGEL_RESULT_FILE"
+                  repeatable: true
+                  artifacts: [{ file: comment-handoff.json }]
+                  result: prepared
+                  stops: "!result.ok || !result.valid"
+                prepare_ci_security:
+                  needs: prepare_comment
+                  when: '"ci_security_review" in task.results.?review_verdict.sources.orValue([])'
+                  environment: local
+                  files: [findings.json, answers.json]
+                  with:
+                    BASE_COMMIT: task.results.measure.base
+                    HEAD_COMMIT: task.results.measure.head
+                    VISIT: string(task.visits.ci_security_review + 1)
+                    FOLLOW_UPS_CONFIRMED: >-
+                      string(has(task.results.approved_follow_ups) && task.results.approved_follow_ups.ok &&
+                        task.results.approved_follow_ups.approval == task.visits.confirm_follow_ups &&
+                        task.results.approved_follow_ups.findings == task.visits.review_verdict &&
+                        task.results.approved_follow_ups.answers == task.visits.answer)
+                  run: node scripts/factory-verdict.ts > "$NIGEL_RESULT_FILE"
+                  repeatable: true
+                  artifacts: [{ file: ci_security-handoff.json }]
+                  result: prepared
+                  stops: "!result.ok || !result.valid"
+                prepare_integrity:
+                  needs: prepare_ci_security
+                  when: '"integrity_review" in task.results.?review_verdict.sources.orValue([])'
+                  environment: local
+                  files: [findings.json, answers.json]
+                  with:
+                    BASE_COMMIT: task.results.measure.base
+                    HEAD_COMMIT: task.results.measure.head
+                    VISIT: string(task.visits.integrity_review + 1)
+                    FOLLOW_UPS_CONFIRMED: >-
+                      string(has(task.results.approved_follow_ups) && task.results.approved_follow_ups.ok &&
+                        task.results.approved_follow_ups.approval == task.visits.confirm_follow_ups &&
+                        task.results.approved_follow_ups.findings == task.visits.review_verdict &&
+                        task.results.approved_follow_ups.answers == task.visits.answer)
+                  run: node scripts/factory-verdict.ts > "$NIGEL_RESULT_FILE"
+                  repeatable: true
+                  artifacts: [{ file: integrity-handoff.json }]
+                  result: prepared
+                  stops: "!result.ok || !result.valid"
+                prepare_security:
+                  needs: prepare_integrity
                   when: '"security" in task.results.?review_verdict.sources.orValue([])'
                   environment: local
                   files: [findings.json, answers.json]
@@ -441,8 +536,173 @@ process:
                   stops: >-
                     !task.results.measure.patchAvailable ||
                     task.results.standards_review.status != "complete" || result.status != "complete"
-                security:
+                adversarial_review:
                   needs: requirements_review
+                  when: >-
+                    "adversarial_review" in task.results.measure.specialists ||
+                    "adversarial_review" in task.results.?review_verdict.sources.orValue([])
+                  agent: adversarial-reviewer
+                  reads:
+                    [
+                      triage,
+                      plan,
+                      plan_approval,
+                      check,
+                      measure,
+                      no_plan,
+                      evaluate,
+                      prepare_adversarial,
+                    ]
+                  files: [{ path: adversarial-handoff.json, optional: true }]
+                  with:
+                    HANDOFF: string(task.results.?prepare_adversarial.visit.orValue(0) == task.visits.adversarial_review)
+                    BASE_COMMIT: task.results.measure.base
+                    HEAD_COMMIT: task.results.measure.head
+                    MERGE_BASE: task.results.measure.mergeBase
+                    PATCH_AVAILABLE: string(task.results.measure.patchAvailable)
+                    BUILD_ENTRY: string(task.visits.build)
+                    CHECK_ENTRY: string(task.results.check.entry)
+                    BUILD_ROUND: string(task.results.check.round)
+                  prompt: >-
+                    Apply base/scripts/review-prompts/adversarial_review.md to the whole patch.
+                    Write adversarial.json with source adversarial_review.
+                  result: review-summary
+                  artifacts: [{ file: adversarial.json }]
+                  stops: result.status != "complete"
+                ux_review:
+                  needs: adversarial_review
+                  when: >-
+                    "ux_review" in task.results.measure.specialists ||
+                    "ux_review" in task.results.?review_verdict.sources.orValue([])
+                  agent: ux-reviewer
+                  reads:
+                    [
+                      triage,
+                      plan,
+                      plan_approval,
+                      check,
+                      measure,
+                      no_plan,
+                      evaluate,
+                      prepare_ux,
+                    ]
+                  files: [{ path: ux-handoff.json, optional: true }]
+                  with:
+                    HANDOFF: string(task.results.?prepare_ux.visit.orValue(0) == task.visits.ux_review)
+                    BASE_COMMIT: task.results.measure.base
+                    HEAD_COMMIT: task.results.measure.head
+                    MERGE_BASE: task.results.measure.mergeBase
+                    PATCH_AVAILABLE: string(task.results.measure.patchAvailable)
+                    BUILD_ENTRY: string(task.visits.build)
+                    CHECK_ENTRY: string(task.results.check.entry)
+                    BUILD_ROUND: string(task.results.check.round)
+                  prompt: >-
+                    Apply base/scripts/review-prompts/ux_review.md to the whole patch.
+                    Write ux.json with source ux_review.
+                  result: review-summary
+                  artifacts: [{ file: ux.json }]
+                  stops: result.status != "complete"
+                comment_review:
+                  needs: ux_review
+                  when: >-
+                    "comment_review" in task.results.measure.specialists ||
+                    "comment_review" in task.results.?review_verdict.sources.orValue([])
+                  agent: comment-reviewer
+                  reads:
+                    [
+                      triage,
+                      plan,
+                      plan_approval,
+                      check,
+                      measure,
+                      no_plan,
+                      evaluate,
+                      prepare_comment,
+                    ]
+                  files: [{ path: comment-handoff.json, optional: true }]
+                  with:
+                    HANDOFF: string(task.results.?prepare_comment.visit.orValue(0) == task.visits.comment_review)
+                    BASE_COMMIT: task.results.measure.base
+                    HEAD_COMMIT: task.results.measure.head
+                    MERGE_BASE: task.results.measure.mergeBase
+                    PATCH_AVAILABLE: string(task.results.measure.patchAvailable)
+                    BUILD_ENTRY: string(task.visits.build)
+                    CHECK_ENTRY: string(task.results.check.entry)
+                    BUILD_ROUND: string(task.results.check.round)
+                  prompt: >-
+                    Apply base/scripts/review-prompts/comment_review.md to the whole patch.
+                    Write comment.json with source comment_review.
+                  result: review-summary
+                  artifacts: [{ file: comment.json }]
+                  stops: result.status != "complete"
+                ci_security_review:
+                  needs: comment_review
+                  when: >-
+                    "ci_security_review" in task.results.measure.specialists ||
+                    "ci_security_review" in task.results.?review_verdict.sources.orValue([])
+                  agent: ci-security-reviewer
+                  reads:
+                    [
+                      triage,
+                      plan,
+                      plan_approval,
+                      check,
+                      measure,
+                      no_plan,
+                      evaluate,
+                      prepare_ci_security,
+                    ]
+                  files: [{ path: ci_security-handoff.json, optional: true }]
+                  with:
+                    HANDOFF: string(task.results.?prepare_ci_security.visit.orValue(0) == task.visits.ci_security_review)
+                    BASE_COMMIT: task.results.measure.base
+                    HEAD_COMMIT: task.results.measure.head
+                    MERGE_BASE: task.results.measure.mergeBase
+                    PATCH_AVAILABLE: string(task.results.measure.patchAvailable)
+                    BUILD_ENTRY: string(task.visits.build)
+                    CHECK_ENTRY: string(task.results.check.entry)
+                    BUILD_ROUND: string(task.results.check.round)
+                  prompt: >-
+                    Apply base/scripts/review-prompts/ci_security_review.md to the whole patch.
+                    Write ci_security.json with source ci_security_review.
+                  result: review-summary
+                  artifacts: [{ file: ci_security.json }]
+                  stops: result.status != "complete"
+                integrity_review:
+                  needs: ci_security_review
+                  when: >-
+                    "integrity_review" in task.results.measure.specialists ||
+                    "integrity_review" in task.results.?review_verdict.sources.orValue([])
+                  agent: integrity-reviewer
+                  reads:
+                    [
+                      triage,
+                      plan,
+                      plan_approval,
+                      check,
+                      measure,
+                      no_plan,
+                      evaluate,
+                      prepare_integrity,
+                    ]
+                  files: [{ path: integrity-handoff.json, optional: true }]
+                  with:
+                    HANDOFF: string(task.results.?prepare_integrity.visit.orValue(0) == task.visits.integrity_review)
+                    BASE_COMMIT: task.results.measure.base
+                    HEAD_COMMIT: task.results.measure.head
+                    MERGE_BASE: task.results.measure.mergeBase
+                    PATCH_AVAILABLE: string(task.results.measure.patchAvailable)
+                    BUILD_ENTRY: string(task.visits.build)
+                    CHECK_ENTRY: string(task.results.check.entry)
+                    BUILD_ROUND: string(task.results.check.round)
+                  prompt: >-
+                    Apply base/scripts/review-prompts/integrity_review.md to the whole patch.
+                    Write integrity.json with source integrity_review.
+                  result: review-summary
+                  artifacts: [{ file: integrity.json }]
+                  stops: result.status != "complete"
+                security:
+                  needs: integrity_review
                   when: >-
                     task.results.triage.security || task.results.measure.security ||
                     task.results.?check_security.pending.orValue(false)
@@ -504,6 +764,11 @@ process:
                   files:
                     - standards.json
                     - requirements.json
+                    - { path: adversarial.json, optional: true }
+                    - { path: ux.json, optional: true }
+                    - { path: comment.json, optional: true }
+                    - { path: ci_security.json, optional: true }
+                    - { path: integrity.json, optional: true }
                     - { path: security.json, optional: true }
                     - { path: findings.json, optional: true }
                     - { path: answers.json, optional: true }

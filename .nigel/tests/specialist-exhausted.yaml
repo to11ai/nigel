@@ -1,0 +1,113 @@
+task: { title: Clarify the test comment, labels: ["requirements:wording"] }
+stages:
+  triage:
+    - kind: change
+      small: true
+      security: false
+      base: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  implement:
+    - head: dddddddddddddddddddddddddddddddddddddddd
+    - head: eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+    - head: ffffffffffffffffffffffffffffffffffffffff
+    - head: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  check:
+    - exit_code: 1
+      result:
+        classification: regression
+        entry: 1
+        round: 1
+        base: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        head: dddddddddddddddddddddddddddddddddddddddd
+        reports: { head: { tail: Stale reference } }
+    - exit_code: 1
+      result:
+        classification: regression
+        entry: 1
+        round: 2
+        base: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        head: eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+        reports: { head: { tail: Stale reference } }
+    - exit_code: 1
+      result:
+        classification: regression
+        entry: 1
+        round: 3
+        base: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        head: ffffffffffffffffffffffffffffffffffffffff
+        reports: { head: { tail: Stale reference } }
+    - exit_code: 0
+      result:
+        classification: passed
+        entry: 1
+        round: 4
+        base: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        head: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+        tree: cccccccccccccccccccccccccccccccccccccccc
+  measure:
+    - exit_code: 0
+      result:
+        base: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        head: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+        mergeBase: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        files: [{ path: packages/engine/test/example.test.ts }]
+        additions: 1
+        deletions: 1
+        small: true
+        security: false
+        specialists: [comment_review]
+        evaluateSkills: false
+        patchAvailable: true
+  evaluate:
+    - exit_code: 0
+      result:
+        base: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        head: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+        status: skipped
+        reason: No skill changes
+  standards_review: [{ status: complete, summary: No violations }]
+  requirements_review: [{ status: complete, summary: Wording corrected }]
+  comment_review:
+    [{ status: complete, summary: The new example reverses the approval rule }]
+  review_verdict:
+    [{ exit_code: 0, result: { verdict: correct, sources: [comment_review] } }]
+  correct: [{ exit_code: 0 }]
+outputs:
+  standards_review: [{ standards.json: '{"findings":[]}' }]
+  requirements_review: [{ requirements.json: '{"findings":[]}' }]
+  comment_review:
+    [
+      {
+        comment.json: '{"findings":[{"id":"owner","severity":"high","route":"correct"}]}',
+      },
+    ]
+  review_verdict:
+    [
+      {
+        findings.json: '{"reports":{"comment_review":{"findings":[{"id":"owner"}]}}}',
+      },
+    ]
+expect:
+  path:
+    [
+      triage,
+      build,
+      implement,
+      check,
+      implement,
+      check,
+      implement,
+      check,
+      implement,
+      check,
+      measure,
+      evaluate,
+      reviews,
+      standards_review,
+      requirements_review,
+      comment_review,
+      review_verdict,
+      correct,
+    ]
+  state: needs_decision
+  stage: build
+  reason: not_passed

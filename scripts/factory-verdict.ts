@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { changedLines, measure, patch, requireBaseScript } from './measure.ts'
-import { object, requiredReviews, review } from './review.ts'
+import { object, requiredReviews, review, specialistSources } from './review.ts'
 import { checkAnswers } from './review-answers.ts'
 
 const {
@@ -67,6 +67,16 @@ const verdictForBuild = async () => {
   if (measured.report.mergeBase !== MERGE_BASE)
     throw Error('Merge base changed')
   const securityRequired = SECURITY_REQUIRED === 'true'
+  const input = RETURNING === 'true' ? previous() : undefined
+  // Why: removing a triggering path can itself be the proposed correction.
+  const specialists = [...measured.report.specialists]
+  if (input) {
+    const { findings } = review(input)
+    if (!findings) return
+    for (const { source } of findings)
+      if (specialistSources.includes(source) && !specialists.includes(source))
+        specialists.push(source)
+  }
   const current = {
     approval,
     base,
@@ -77,14 +87,14 @@ const verdictForBuild = async () => {
     round: Number(BUILD_ROUND),
     changedLines: changedLines(await patch(measured), measured.report.files),
     securityRequired,
-    specialists: [],
+    specialists,
     requirements: REQUIREMENTS?.startsWith('requirements:')
       ? REQUIREMENTS.slice('requirements:'.length).split(',')
       : [],
   }
   const reports: Record<string, unknown> = {}
   const replies = []
-  for (const source of requiredReviews([], securityRequired)) {
+  for (const source of requiredReviews(specialists, securityRequired)) {
     const report = read(source, `${source.replace('_review', '')}.json`)
     reports[source] = report
     if (report?.replies !== undefined) {
@@ -96,7 +106,6 @@ const verdictForBuild = async () => {
     }
   }
   if (RETURNING === 'true') {
-    const input = previous()
     if (!input || checkAnswers({ ...input, replies })?.status !== 'complete')
       return
     if (
