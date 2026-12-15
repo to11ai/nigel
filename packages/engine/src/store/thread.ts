@@ -153,7 +153,9 @@ const activityTypes = [
   'condition.evaluated',
   'payload.removed',
 ] satisfies (keyof typeof eventTypes)[]
-const activity = activityTypes.map((type) => `${type}:${eventTypes[type].v}`)
+export const activity = activityTypes.map(
+  (type) => `${type}:${eventTypes[type].v}`,
+)
 
 interface PageOptions extends Pick<ReadOptions, 'after' | 'class'> {
   view?: 'activity' | 'all' | undefined

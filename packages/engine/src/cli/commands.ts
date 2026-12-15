@@ -154,7 +154,7 @@ const recentCount = 20
 const tail = {
   name: 'tail',
   description:
-    'Read recent task activity and exit. Choose one of --lines, --after or --from-start.',
+    'Read recent task activity. Choose one of --lines, --after or --from-start.',
   arguments: [taskId],
   options: [
     ...globalOptions.map((o) =>
@@ -177,13 +177,22 @@ const tail = {
       default: null,
     },
     flag('--from-start', 'Read all retained history'),
+    flag(
+      '--follow',
+      'Watch until drained. Ctrl+C stops watching (exit 130)',
+      '-f',
+    ),
     flag('--verbose', 'Include command output and internal events', '-v'),
     flag(
       '--raw',
       'Print stored text directly on redirected stdout only, without --json',
     ),
   ],
-  examples: ['nigel task tail api#42', 'nigel task tail api#42 -n 5 --json'],
+  examples: [
+    'nigel task tail api#42',
+    'nigel task tail api#42 -n 5 --json',
+    'nigel task tail api#42 -n 0 -f',
+  ],
   commands: [],
 }
 const files = {
