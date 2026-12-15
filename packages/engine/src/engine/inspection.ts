@@ -21,6 +21,7 @@ import { foldEvents } from './fold.ts'
 import { graphOf } from './graph.ts'
 import { ownerInput } from './input.ts'
 import { filesOf, structured } from './prompt.ts'
+import { retryFailure } from './retry.ts'
 import { steeringOf } from './steering.ts'
 
 export const recentTasks = Effect.gen(function* () {
@@ -330,6 +331,13 @@ export const inspectTask = ownerInput(
         if (!row || !head)
           return yield* Effect.die('Missing task or process head')
         const project = String(row.project)
+        const failure = yield* retryFailure(
+          tx,
+          id,
+          row.state === 'needs_decision' && typeof row.reason === 'string'
+            ? row.reason
+            : undefined,
+        )
         const definitionVersion = Number(row.definition_version)
         const loaded = yield* loadDefinition(tx, project, definitionVersion)
         const needs = yield* tx.query(
@@ -390,6 +398,7 @@ export const inspectTask = ownerInput(
           labels: row.labels as string[],
           state: row.state as TaskState,
           reason: row.reason as string | null,
+          ...(failure && { failure }),
           stage: row.stage as string | null,
           visits: row.visits as Record<string, number>,
           needs: needs.map((n) => ({

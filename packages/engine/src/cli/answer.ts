@@ -1,6 +1,3 @@
-import { readFile } from 'node:fs/promises'
-import { addAbortSignal } from 'node:stream'
-import { buffer } from 'node:stream/consumers'
 import { Cause, Effect, Exit, Option, Schema } from 'effect'
 import type {
   ApiError,
@@ -10,6 +7,7 @@ import type {
 } from '../api/client.ts'
 import { Closure, LateComment } from '../api/contract.ts'
 import { Actor } from '../store/event.ts'
+import { readBody } from './body.ts'
 import { configuredClient, readFault } from './client.ts'
 import type { parse } from './commands.ts'
 import { jsonLine, type renderer, summary } from './render.ts'
@@ -137,17 +135,7 @@ export async function submitQuestion(
   if (signal?.aborted) return interrupted(false)
   if (bodyFile) {
     try {
-      const bytes =
-        bodyFile === '-'
-          ? await buffer(
-              signal
-                ? addAbortSignal(signal, io.stdin ?? process.stdin)
-                : (io.stdin ?? process.stdin),
-            )
-          : await readFile(bodyFile, { signal })
-      text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
-        bytes,
-      )
+      text = await readBody(bodyFile, io)
     } catch (error) {
       if (error instanceof Error && error.name === 'AbortError')
         return interrupted(false)

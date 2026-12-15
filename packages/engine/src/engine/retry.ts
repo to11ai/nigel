@@ -13,6 +13,7 @@ import {
 } from '../runs/end.ts'
 import { formErrors, type ResultError } from '../runs/result-form.ts'
 import { noFields } from '../runs/tool-call.ts'
+import type { Statements } from '../store/database.ts'
 import type { PayloadOf } from '../store/event-types.ts'
 import { newId } from '../store/ids.ts'
 import { InputActor, Name, StoredJson, Text } from '../store/input.ts'
@@ -29,12 +30,30 @@ import { walk } from './walk.ts'
 /** A retry of the stage at which a task needs a decision. */
 export const TaskRetry = Schema.Struct({
   task: Name.task,
+  failure: Text,
   /** Masked by the layer that calls, before it calls. */
   comment: Schema.optional(Text),
   writer: Writer,
   actor: InputActor,
 })
 export type TaskRetry = typeof TaskRetry.Type
+
+// Why the decision event: comments advance the head, and a replacement
+// failure can have exactly the same reason as the one it replaces.
+export const retryFailure = Effect.fnUntraced(function* (
+  tx: Statements,
+  task: string,
+  reason: string | undefined,
+) {
+  if (reason !== 'engine_fault' && !reason?.startsWith('run_failed:')) return
+  const [event] = yield* tx.query(
+    `select cursor from events where task = $1 and type = 'task.needs_decision'
+       order by position desc limit 1`,
+    [task],
+  )
+  if (!event) return yield* Effect.die('Missing decision event')
+  return String(event.cursor)
+})
 
 /** A result that an owner found outside, for the stage of the task. */
 export const TaskResult = Schema.Struct({
@@ -62,12 +81,16 @@ export const retryTask = ownerInput(TaskRetry, (input) =>
     Effect.gen(function* () {
       const { tx, task, append, save } = context
       const reason = yield* decisionReason(context)
+      const failure = yield* retryFailure(tx, task.id, reason)
+      if (!failure || failure !== input.failure)
+        return yield* refuseState(
+          context,
+          reason,
+          'a retry of the inspected failure',
+        )
       if (reason === 'engine_fault') {
         const cursor = yield* armFailed(context, input)
         return yield* changeEvidence(context, cursor)
-      }
-      if (!reason?.startsWith('run_failed:')) {
-        return yield* refuseState(context, reason, 'a retry')
       }
       const run = yield* failedRun(context, yield* readState(tx, task.id))
       yield* tx.query('update runs set retried = true where id = $1', [run.id])
