@@ -163,7 +163,7 @@ From 0.1-alpha `GET /tasks/:id/gates/:name` returns the complete open gate: `gat
 
 ## Downloading a file version
 
-From 0.1-alpha the `cursor` of `artifact.added` identifies one file version within its task. The catalogue and approval manifest give the path, size, producing stage, cursor and content digest. `GET /tasks/:id/files/:cursor` streams only that committed attachment. Never resolve a download by digest, latest path, provider URL or workspace location.
+From 0.1-alpha the `cursor` of `artifact.added` identifies one file version within its task. The catalogue and approval manifest give the path, size, producing stage, cursor and content digest. `GET /tasks/:id/files/:cursor` streams only that committed attachment. Reject query fields with 422 `invalid_input` before opening storage. Never resolve a download by digest, latest path, provider URL or workspace location.
 
 Return 200 with `application/octet-stream`, exact `Content-Length` (including zero), `Content-Disposition: attachment`, `Cache-Control: private, no-store` and the [board's download headers](people-and-boards.md#boards). Derive a strong `ETag` from the immutable attachment identity and content digest. Release database locks before streaming. Respect backpressure and stop on disconnect.
 

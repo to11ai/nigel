@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
+import { existsSync } from 'node:fs'
 import { mkdtempDisposable, open, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -10,13 +11,18 @@ import { Effect } from 'effect'
 import { apiClient } from '../../src/api/client.ts'
 import { ContentCheck } from '../../src/api/content.ts'
 import { listenForApi } from '../../src/api/server.ts'
+import { createTask } from '../../src/engine/create.ts'
 import type { Step } from '../../src/harness/fake.ts'
+import { localBlobs } from '../../src/runner/blobs.ts'
 import { Admission } from '../../src/runs/admission.ts'
+import { localSandboxProvider } from '../../src/sandbox/local.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { TransactionClock } from '../../src/store/transaction-clock.ts'
 import { memoryBlobs } from '../helpers/blobs.ts'
+import { applyProcess, newTask } from '../helpers/engine.ts'
 import { runWithFakes, untilTask } from '../helpers/execution.ts'
 import { fixtures } from '../helpers/fixtures.ts'
+import { claimed, report } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
 import { local } from './task.ts'
 
@@ -49,6 +55,95 @@ async function command(
   assert.equal(code, status, `${args.join(' ')}\n${result.stdout}\n${stderr}`)
   return result
 }
+
+it.effect(
+  'downloads both versions of a binary after their workspaces disappear',
+  () =>
+    withStore(({ app }) =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(`process:
+  start: record
+  stages:
+    record:
+      run: record
+      environment: docker-node
+      artifacts: [{ file: clip.bin }]
+    replace:
+      needs: record
+      run: replace
+      environment: docker-node
+      artifacts: [{ file: clip.bin }]
+`)
+        const { id } = yield* createTask(newTask(project))
+        const dir = yield* Effect.acquireRelease(
+          Effect.promise(() => mkdtempDisposable(join(tmpdir(), 'retained-'))),
+          (dir) => Effect.promise(() => dir.remove()),
+        )
+        const root = join(dir.path, 'store')
+        const provider = yield* localSandboxProvider({
+          root: join(dir.path, 'boxes'),
+        })
+        const versions = [
+          Buffer.alloc(256 * 1024 + 7, Buffer.from([0, 255, 128, 42])),
+          Buffer.alloc(0),
+        ]
+        for (const bytes of versions) {
+          const run = yield* claimed
+          const workspace = yield* Effect.scoped(
+            Effect.gen(function* () {
+              const box = yield* provider.create({ id: run.run })
+              const path = 'clip.bin'
+              yield* box.writeFile(path, bytes)
+              const digest = yield* localBlobs(root).put(
+                id,
+                box.readTaskFile(path, bytes.length),
+              )
+              yield* report(run, {
+                state: 'succeeded',
+                result: { ok: true, exit_code: 0 },
+                files: [{ path, digest, size: bytes.length }],
+              })
+              return box.workspace
+            }),
+          )
+          assert.isFalse(existsSync(workspace))
+        }
+        const port = yield* listenForApi(token, app, {
+          blobs: localBlobs(root),
+        })
+        const events = (yield* readThread(app, id)).filter(
+          (e) => e.type === 'artifact.added',
+        )
+        assert.lengthOf(events, 2)
+        for (const [index, bytes] of versions.entries()) {
+          const cursor = events[index]?.cursor
+          assert.isDefined(cursor)
+          const destination = join(dir.path, cursor)
+          const { stdout } = yield* Effect.promise(() =>
+            command(`http://127.0.0.1:${port}`, [
+              'task',
+              'download',
+              id,
+              '--cursor',
+              cursor,
+              '-o',
+              destination,
+              '--json',
+            ]),
+          )
+          assert.deepInclude(JSON.parse(stdout), {
+            cursor,
+            size: bytes.length,
+            verified: true,
+          })
+          assert.isTrue(
+            bytes.equals(yield* Effect.promise(() => readFile(destination))),
+          )
+        }
+      }),
+    ),
+  30000,
+)
 
 function draft(greeting: string): Step[] {
   const path = 'greeting.txt'
