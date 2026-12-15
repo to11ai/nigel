@@ -9,8 +9,10 @@ import { applyDefinition } from './apply.ts'
 import { cancelTask } from './cancel.ts'
 import { parse, release } from './commands.ts'
 import { sendMessage } from './comment.ts'
+import { createTask } from './create.ts'
 import { downloadFile } from './download.ts'
 import { listTasks } from './list.ts'
+import { raiseTask } from './raise.ts'
 import {
   jsonLine,
   renderCase,
@@ -19,6 +21,7 @@ import {
   renderProblem,
   type Terminal,
 } from './render.ts'
+import { retryTask } from './retry.ts'
 import { showTask } from './show.ts'
 import { tailTask } from './tail.ts'
 import { checkLocal, reportValidation, SecretListingError } from './validate.ts'
@@ -98,6 +101,8 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     io.stdout(json ? jsonLine(release) : `${release.name} ${release.version}`)
     return 0
   }
+  if (!showHelp && parsed.creation)
+    return createTask(parsed.creation, parsed, io, out, err, usage)
   if (!showHelp && id !== undefined && name === 'tail')
     return tailTask(id, parsed, io, out, err)
   if (!showHelp && id !== undefined && name === 'download')
@@ -117,6 +122,10 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     (name === 'comment' || name === 'redirect')
   )
     return sendMessage(name, id, parsed, io, json, out, err, usage)
+  if (!showHelp && id !== undefined && name === 'retry')
+    return retryTask(id, parsed, io, out, err, usage)
+  if (!showHelp && id !== undefined && parsed.duration !== undefined)
+    return raiseTask(id, parsed.duration, parsed, io, out, err)
   if (!showHelp && id !== undefined && name === 'cancel') {
     const yes = flags.has('--yes')
     if (!yes && (json || io.ci || !io.tty || !io.readLine))

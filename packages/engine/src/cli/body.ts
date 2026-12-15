@@ -29,7 +29,7 @@ export async function readBody(
 
 export async function editBody(
   io: CliIo,
-  kind: 'answer' | 'comment' | 'redirect',
+  kind: 'answer' | 'comment' | 'description' | 'redirect',
 ) {
   const { env = {}, signal } = io
   const editor = env.VISUAL || env.EDITOR

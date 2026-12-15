@@ -247,8 +247,17 @@ describe('a zero character in text that enters the engine', () => {
             ],
             ['arm', 'comment', armActions({ task, comment: zero, ...who })],
             ['arm', 'actor', armActions({ task, ...who, actor: nameless })],
-            ['retry', 'comment', retryTask({ task, comment: zero, ...who })],
-            ['retry', 'actor', retryTask({ task, ...who, actor: nameless })],
+            ['retry', 'failure', retryTask({ task, failure: zero, ...who })],
+            [
+              'retry',
+              'comment',
+              retryTask({ task, failure: '1', comment: zero, ...who }),
+            ],
+            [
+              'retry',
+              'actor',
+              retryTask({ task, failure: '1', ...who, actor: nameless }),
+            ],
             ['by hand', 'comment', handInResult({ ...byHand, comment: zero })],
             ['by hand', 'actor', handInResult({ ...byHand, actor: nameless })],
             [
@@ -695,7 +704,7 @@ describe('a zero character in text that enters the engine', () => {
             redirectTask({ run: 'run', task: zero, text: 'Stop.', ...who }),
           ],
           ['arm', armActions({ task: zero, ...who })],
-          ['retry', retryTask({ task: zero, ...who })],
+          ['retry', retryTask({ task: zero, failure: '1', ...who })],
           [
             'by hand',
             handInResult({

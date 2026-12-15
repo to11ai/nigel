@@ -1856,11 +1856,21 @@ it.effect.each(['idle', 'idle split', 'receipt'] as const)(
         yield* beats.at(-1)?.settled ?? Effect.void
         yield* comment(id, 'Second.')
         const by = { task: id, actor: alice, writer: 'person' } as const
+        // The first redirect starts a 15-second deadline. Hold the clock
+        // while Postgres returns each heartbeat, including the split offer.
+        const nextBeat = Effect.fnUntraced(function* (messages: number) {
+          const count = beats.length
+          yield* TestClock.adjust(1000)
+          yield* untilTask(
+            id,
+            () => beats[count]?.steering.length === messages,
+            'hold',
+          )
+        })
         yield* redirectTask({ run, ...by, text: 'Change.' })
-        if (first === 'idle split')
-          yield* untilTask(id, () => beats.some((b) => b.steering.length === 3))
+        if (first === 'idle split') yield* nextBeat(3)
         yield* redirectTask({ run, ...by, text: 'Again.' })
-        yield* untilTask(id, () => beats.some((b) => b.steering.length === 4))
+        yield* nextBeat(4)
         assert.strictEqual(
           beats.some((b) => b.steering.length === 3),
           first === 'idle split',
@@ -1870,7 +1880,7 @@ it.effect.each(['idle', 'idle split', 'receipt'] as const)(
         if (inserted) yield* Deferred.succeed(idle, undefined)
         else yield* Deferred.succeed(insert, 'cancel')
         const deadline = (yield* Clock.currentTimeMillis) + 11000
-        yield* untilTask(id, () => (beats.at(-1)?.at ?? 0) >= deadline)
+        while ((beats.at(-1)?.at ?? 0) < deadline) yield* nextBeat(4)
         assert.lengthOf(sessions[0]?.attempts ?? [], 2)
         if (inserted) {
           const late = yield* (yield* Deferred.await(tools)).call(

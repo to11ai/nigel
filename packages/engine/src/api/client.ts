@@ -34,6 +34,7 @@ import {
   Recovered,
   Recovery,
   Redirect,
+  Retry,
   Signal,
   Steering,
   SteeringText,
@@ -631,10 +632,10 @@ export function apiClient(port: number, token: string) {
     return body
   })
   return {
-    raise: (id: string, input: typeof Raise.Type) =>
-      recover(id, 'raise', Schema.encodeSync(Raise)(input)),
-    retry: (id: string, input: typeof Recovery.Type = {}) =>
-      recover(id, 'retry', Schema.encodeSync(Recovery)(input)),
+    raise: (id: string, input: typeof Raise.Type, onDispatch?: () => void) =>
+      recover(id, 'raise', Schema.encodeSync(Raise)(input), onDispatch),
+    retry: (id: string, input: typeof Retry.Type, onDispatch?: () => void) =>
+      recover(id, 'retry', Schema.encodeSync(Retry)(input), onDispatch),
     cancel: (
       id: string,
       input: typeof Recovery.Type = {},
@@ -687,16 +688,21 @@ export function apiClient(port: number, token: string) {
         Schema.encodeSync(Apply)(input),
         onDispatch,
       ),
-    createTask: ({
-      creationRef,
-      keepPossibleSecrets,
-      ...fields
-    }: typeof CreateTask.Type) =>
-      write('/tasks', Creation, defaults.creationReplyBytes, {
-        ...fields,
-        creation_ref: creationRef,
-        keep_possible_secrets: keepPossibleSecrets,
-      }),
+    createTask: (
+      { creationRef, keepPossibleSecrets, ...fields }: typeof CreateTask.Type,
+      onDispatch?: () => void,
+    ) =>
+      write(
+        '/tasks',
+        Creation,
+        defaults.creationReplyBytes,
+        {
+          ...fields,
+          creation_ref: creationRef,
+          keep_possible_secrets: keepPossibleSecrets,
+        },
+        onDispatch,
+      ),
     health: read('/health', Health, defaults.health.replyBytes),
     listTasks: () => read('/tasks', TaskList, defaults.inspection.replyBytes),
     task: (id: string) =>
