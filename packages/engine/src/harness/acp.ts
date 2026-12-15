@@ -56,6 +56,7 @@ function rejected(cause: unknown) {
 }
 
 const requestedMode = 'default'
+const rootTools = ['Read', 'Write', 'Edit', 'Bash']
 
 function selectOption(options: SessionConfigOption[], id: string) {
   const [option, duplicate] = options.filter((item) => item.configId === id)
@@ -202,10 +203,14 @@ export const startAcpSession = Effect.fnUntraced(function* (
   spec: SessionSpec,
 ): Effect.fn.Return<Session, HarnessStartError, Scope.Scope> {
   const names = new Set(spec.tools.tools.map((tool) => tool.name))
-  if (catalogue().some((tool) => !names.has(tool.name)))
+  const expected = catalogue()
+  if (
+    spec.tools.tools.length !== expected.length ||
+    expected.some((tool) => !names.has(tool.name))
+  )
     return yield* failure(
       'tool_server',
-      'The engine tool catalogue is incomplete.',
+      'The engine tool catalogue does not match the root tools.',
     )
   const { input, output, raw, disconnected } = yield* openAcpStdio(
     installation,
@@ -225,7 +230,7 @@ export const startAcpSession = Effect.fnUntraced(function* (
   let fault: HarnessStartError | undefined
   let exited = false
   let buffered = 0
-  const { collect, retainedBytes } = conversation()
+  const { collect, finish, retainedBytes } = conversation(rootTools, names)
   type Item = UpdateSessionNotification | HarnessEvent
   const events = yield* Queue.unbounded<
     { item: Item; bytes: number; delivered: number },
@@ -361,10 +366,33 @@ export const startAcpSession = Effect.fnUntraced(function* (
       'protocol',
       'The ACP wrapper does not support HTTP MCP.',
     )
+  const append = hello.capabilities.session.systemPrompt
   const { sessionId, configOptions = [] } = yield* Effect.tryPromise({
     try: async () => {
       const session = await connection.agent.request('session/new', {
         cwd: spec.sandbox.workspace,
+        _meta: {
+          claudeCode: {
+            options: {
+              settingSources: [],
+              strictMcpConfig: true,
+              promptSuggestions: false,
+              tools: rootTools,
+              settings: {
+                autoMemoryEnabled: false,
+                disableBundledSkills: true,
+                disableSkillShellExecution: true,
+              },
+            },
+          },
+        },
+        systemPrompt:
+          append && spec.instructions
+            ? {
+                mode: 'append',
+                content: [{ type: 'text', text: spec.instructions }],
+              }
+            : undefined,
         mcpServers: [
           {
             type: 'http',
@@ -432,6 +460,7 @@ export const startAcpSession = Effect.fnUntraced(function* (
     startImmediately: true,
   })
   const closed = Effect.promise(() => connection.closed)
+  let prefix = !append && spec.instructions ? `${spec.instructions}\n\n` : ''
   const send = Effect.fnUntraced(function* (message: string, key: string) {
     const saved = prompts.saved(key)
     if (saved) return yield* Deferred.await(saved)
@@ -442,16 +471,14 @@ export const startAcpSession = Effect.fnUntraced(function* (
     if (!discovered || !Exit.isSuccess(discovered))
       return 'not_delivered' as const
     if (!reserve(64 + Buffer.byteLength(key))) return yield* sessionError(fault)
-    return yield* prompts.send(message, key)
+    const content = prefix + message
+    prefix = ''
+    // Why: disabling slash commands can swallow the prompt instead of forwarding it.
+    const text = content.trimStart().startsWith('/')
+      ? `Literal text follows:\n${content}`
+      : content
+    return yield* prompts.send(text, key)
   })
-  const unsupported = () =>
-    Effect.fail(
-      new HarnessError({
-        reason: 'protocol',
-        message: 'This ACP session does not support this operation.',
-        cause: undefined,
-      }),
-    )
   return {
     raw,
     ready: Effect.gen(function* () {
@@ -472,9 +499,7 @@ export const startAcpSession = Effect.fnUntraced(function* (
         return [...collect(undefined), item]
       }),
       Stream.flattenIterable,
-      Stream.concat(
-        Stream.suspend(() => Stream.fromIterable(collect(undefined))),
-      ),
+      Stream.concat(Stream.suspend(() => Stream.fromIterable(finish()))),
       Stream.concat(
         Stream.suspend(() =>
           fault ? Stream.fail(sessionError(fault)) : Stream.empty,
@@ -482,7 +507,20 @@ export const startAcpSession = Effect.fnUntraced(function* (
       ),
     ),
     send,
-    interrupt: unsupported,
+    interrupt: () =>
+      Effect.tryPromise({
+        try: () => {
+          const sent = connection.agent.notify('session/cancel', { sessionId })
+          permissions.close()
+          return sent
+        },
+        catch: (cause) =>
+          new HarnessError({
+            reason: 'harness_gone',
+            message: 'Could not interrupt Claude Code.',
+            cause,
+          }),
+      }),
     decidePermission: (id, decision) =>
       Effect.sync(() => permissions.decide(id, decision)),
   }

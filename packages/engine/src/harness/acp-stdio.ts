@@ -34,9 +34,11 @@ export const openAcpStdio = Effect.fnUntraced(function* (
         ...env,
         CLAUDE_CONFIG_DIR: sandbox.config,
         CLAUDE_CODE_EXECUTABLE: installation.executable,
+        CLAUDE_CODE_DISABLE_ATTACHMENTS: '1',
         CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: 'false',
         CLAUDE_CODE_DISABLE_TERMINAL_TITLE: '1',
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+        ENABLE_TOOL_SEARCH: 'false',
       },
     })
     .pipe(Scope.provide(processScope), Effect.mapError(notStarted))

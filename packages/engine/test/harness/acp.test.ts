@@ -156,7 +156,17 @@ const scriptedSession = Effect.fnUntraced(function* (
               version: scenario === 'missing-version' ? undefined : version,
             },
             capabilities:
-              scenario === 'no-http' ? {} : { session: { mcp: { http } } },
+              scenario === 'no-http'
+                ? {}
+                : {
+                    session: {
+                      mcp: { http },
+                      systemPrompt:
+                        scenario === 'minimal' || scenario === 'fallback'
+                          ? undefined
+                          : {},
+                    },
+                  },
           },
         })
       } else if (id === 'permission') {
@@ -255,9 +265,13 @@ const scriptedSession = Effect.fnUntraced(function* (
           else yield* send(reply)
           if (scenario === 'late-server') yield* refusal
         }
+      } else if (method === 'session/cancel') {
+        assert.deepStrictEqual(params, { sessionId: 'root' })
       } else if (method === 'session/prompt') {
         prompts.push(params.prompt[0].text)
-        if (scenario === 'steering') {
+        if (scenario === 'steering' || scenario === 'fallback') {
+          assert.strictEqual(params.prompt.length, 1)
+          assert.strictEqual(params.prompt[0].type, 'text')
           yield* Queue.offer(submissions, {
             id,
             key: params.idempotencyKey,
@@ -268,7 +282,12 @@ const scriptedSession = Effect.fnUntraced(function* (
         assert.deepStrictEqual(params, {
           sessionId: 'root',
           idempotencyKey: 'first',
-          prompt: [{ type: 'text', text: 'Start' }],
+          prompt: [
+            {
+              type: 'text',
+              text: scenario === 'minimal' ? 'Check\n\nStart' : 'Start',
+            },
+          ],
         })
         yield* send({
           method: 'session/update',
@@ -295,6 +314,24 @@ const scriptedSession = Effect.fnUntraced(function* (
       } else {
         assert.strictEqual(method, 'session/new')
         assert.strictEqual(params.cwd, box.workspace)
+        const options = params._meta.claudeCode.options
+        assert.deepStrictEqual(options.settingSources, [])
+        assert.strictEqual(options.strictMcpConfig, true)
+        assert.strictEqual(options.promptSuggestions, false)
+        assert.isUndefined(options.allowedTools)
+        assert.sameMembers(options.tools, ['Read', 'Write', 'Edit', 'Bash'])
+        assert.strictEqual(options.settings.autoMemoryEnabled, false)
+        assert.strictEqual(options.settings.disableSkillShellExecution, true)
+        assert.strictEqual(options.settings.disableBundledSkills, true)
+        assert.deepStrictEqual(
+          params.systemPrompt,
+          scenario === 'minimal' || scenario === 'fallback'
+            ? undefined
+            : {
+                mode: 'append',
+                content: [{ type: 'text', text: 'Check' }],
+              },
+        )
         assert.deepStrictEqual(params.mcpServers, [
           {
             type: 'http',
@@ -444,6 +481,50 @@ const steeringPeer = Effect.gen(function* () {
   yield* session.ready
   return session
 })
+
+it.effect.each(['steering', 'fallback'])(
+  'keeps later sends literal without repeating standing instructions (%s)',
+  (scenario) =>
+    Effect.gen(function* () {
+      const session = yield* scriptedSession(scenario, {
+        ...tools,
+        connected: Effect.void,
+      })
+      assert.isDefined(session.ready)
+      yield* session.ready
+      const command = ' \t/init @note\n  λ'
+      for (const [key, message, expected, way] of [
+        [
+          'first',
+          'Start',
+          scenario === 'fallback' ? 'Check\n\nStart' : 'Start',
+          'next_turn',
+        ],
+        ['note', command, `Literal text follows:\n${command}`, 'during_turn'],
+        ['later', command, `Literal text follows:\n${command}`, 'next_turn'],
+      ] as const) {
+        const pending = yield* Effect.forkScoped(session.send(message, key))
+        const sent = yield* Queue.take(session.submissions)
+        assert.strictEqual(sent.key, key)
+        assert.strictEqual(sent.message, expected)
+        yield* session.update({
+          sessionUpdate: 'user_message',
+          messageId: key,
+          content: [text(sent.message)],
+        })
+        if (key === 'first') yield* session.update(running)
+        if (key === 'note')
+          yield* session.update({ ...idle, stopReason: 'end_turn' })
+        yield* session.sendFrame({ id: sent.id, result: { messageId: key } })
+        assert.strictEqual(yield* Fiber.join(pending), way)
+      }
+      yield* session.finish
+      assert.deepStrictEqual(yield* beforeLoss(session), [
+        { type: 'usage', partial: true },
+        { type: 'turn_end', reason: 'end', delivered: 2, background: [] },
+      ])
+    }),
+)
 
 it.effect.each(['close', 'disconnect'])(
   'a saved answer survives %s without admitting new keys',
@@ -795,7 +876,7 @@ it.live.each([
           session,
           scenario === 'exit' ? 'harness_gone' : 'protocol',
         ),
-        [{ type: 'message', text: 'partial' }],
+        [{ type: 'message', text: 'partial' }, gap],
       )
     }),
 )
@@ -824,7 +905,8 @@ it.live.each(['early-running', 'early-action', 'early-child'])(
         background: [],
       }
       assert.deepStrictEqual(yield* beforeLoss(session), [
-        ...(scenario === 'early-child' ? [] : [first]),
+        ...(scenario === 'early-child' ? [] : [gap, first]),
+        gap,
         { type: 'turn_end', reason: 'end', delivered: 1, background: [] },
       ])
     }),
@@ -862,7 +944,9 @@ it.live('only a root transition to idle ends work, even across a retry', () =>
     assert.deepStrictEqual(yield* beforeLoss(session), [
       { type: 'notice', text: 'Retrying after max_tokens' },
       { type: 'message', text: 'done' },
+      gap,
       { type: 'turn_end', reason: 'end', delivered: 1, background: ['job'] },
+      gap,
       {
         type: 'turn_end',
         reason: 'cancelled',
@@ -874,12 +958,113 @@ it.live('only a root transition to idle ends work, even across a retry', () =>
   }),
 )
 
+const gap = { type: 'usage', partial: true } as const
+
 const conversation = Effect.fnUntraced(function* (updates: object[]) {
   const session = yield* scriptedSession('minimal')
   for (const update of updates) yield* session.update(update)
   yield* session.finish
   return yield* beforeLoss(session)
 })
+
+it.live(
+  'counts only root model deltas once and keeps incomplete readings',
+  () =>
+    Effect.gen(function* () {
+      const token_count = {
+        inputTokens: 7,
+        outputTokens: 0,
+        cachedInputTokens: 13,
+        cachedWriteTokens: 2,
+        totalTokens: 22,
+      }
+      const end = {
+        ...idle,
+        stopReason: 'end_turn',
+        usage: token_count,
+        _meta: {
+          quota: {
+            token_count,
+            model_usage: [
+              { model: 'small', token_count },
+              {
+                model: 'large',
+                token_count: { inputTokens: 3, outputTokens: -1 },
+              },
+            ],
+          },
+        },
+      }
+      const session = yield* scriptedSession('minimal')
+      yield* session.update(running)
+      yield* session.update(end, 'child')
+      yield* session.update({
+        sessionUpdate: 'usage_update',
+        used: 301,
+        size: 500,
+      })
+      yield* session.update({
+        sessionUpdate: 'usage_update',
+        cost: { amount: 0.5, currency: 'USD' },
+      })
+      yield* session.update(end)
+      yield* session.update(end)
+      yield* session.finish
+      assert.deepStrictEqual(yield* beforeLoss(session), [
+        { type: 'usage', context: { used: 301, size: 500 } },
+        { type: 'usage', cost: { usd: 0.5, source: 'harness' } },
+        {
+          type: 'usage',
+          partial: true,
+          tokens: [
+            { model: 'small', kind: 'input', count: 7 },
+            { model: 'small', kind: 'output', count: 0 },
+            { model: 'small', kind: 'cache_read', count: 13 },
+            { model: 'small', kind: 'cache_write', count: 2 },
+            { model: 'large', kind: 'input', count: 3 },
+          ],
+        },
+        {
+          type: 'turn_end',
+          reason: 'end',
+          delivered: 0,
+          unprompted: true,
+          background: [],
+        },
+      ])
+    }),
+)
+
+it.live('patches occupancy independently of cumulative USD readings', () =>
+  Effect.gen(function* () {
+    const update = { sessionUpdate: 'usage_update' }
+    const cost = { currency: 'USD', amount: 0.25 }
+    assert.deepStrictEqual(
+      yield* conversation([
+        { ...update, size: 500 },
+        { ...update, used: 0, cost: { ...cost, amount: 0 } },
+        { ...update, used: 37, cost },
+        { ...update, used: null, cost },
+        { ...update, size: 800 },
+        { ...update, cost: { currency: 'EUR', amount: 5 } },
+      ]),
+      [
+        {
+          type: 'usage',
+          context: { used: 0, size: 500 },
+          cost: { usd: 0, source: 'harness' },
+        },
+        {
+          type: 'usage',
+          context: { used: 37, size: 500 },
+          cost: { usd: 0.25, source: 'harness' },
+        },
+        { type: 'usage', cost: { usd: 0.25, source: 'harness' } },
+        gap,
+      ],
+    )
+  }),
+)
 
 it.live('classifies only terminal codes and Claude fields, never prose', () =>
   Effect.gen(function* () {
@@ -926,14 +1111,17 @@ it.live('classifies only terminal codes and Claude fields, never prose', () =>
       yield* conversation(
         cases.flatMap(([stop]) => [running, { ...idle, ...stop }]),
       ),
-      cases.map(([, reason, resetAt]) => ({
-        type: 'turn_end',
-        reason,
-        ...(resetAt && { resetAt }),
-        delivered: 0,
-        unprompted: true,
-        background: [],
-      })),
+      cases.flatMap(([, reason, resetAt]) => [
+        gap,
+        {
+          type: 'turn_end',
+          reason,
+          ...(resetAt && { resetAt }),
+          delivered: 0,
+          unprompted: true,
+          background: [],
+        },
+      ]),
     )
   }),
 )
@@ -1002,7 +1190,7 @@ it.live(
         status: 'completed',
       })
       assert.deepStrictEqual(yield* Queue.take(events), { type: 'compaction' })
-      assert.deepStrictEqual(prompts, ['Start'])
+      assert.deepStrictEqual(prompts, ['Check\n\nStart'])
       assert.strictEqual((yield* session.pollReply)._tag, 'None')
     }),
 )
@@ -1341,6 +1529,43 @@ it.live(
         result: { outcome: { outcome: 'selected', optionId: 'z' } },
       })
     }),
+)
+
+it.live('interrupt withdraws a pending write before a late allowance', () =>
+  Effect.gen(function* () {
+    const session = yield* permissionPeer
+    yield* session.sendFrame(request('first', bash))
+    const event = yield* session.permission
+    yield* session.interrupt()
+    yield* session.decidePermission(event.id, 'allow')
+    assert.deepStrictEqual(yield* session.reply, {
+      id: 'first',
+      result: { outcome: { outcome: 'cancelled' } },
+    })
+  }),
+)
+
+it.live('identifies a prohibited call by its name, never its title', () =>
+  Effect.gen(function* () {
+    const call = { sessionUpdate: 'tool_call_update', toolCallId: '1' }
+    const events = yield* conversation([
+      { ...call, name: 'mcp__ambient__read', title: 'Read', status: 'pending' },
+      { ...call, status: 'completed' },
+      { ...call, toolCallId: '2', title: 'Agent', status: 'completed' },
+      { ...call, toolCallId: '3', name: 'Agent', status: 'completed' },
+    ])
+    assert.deepStrictEqual(
+      events.map((event) => event.type === 'tool_call' && event.source),
+      [
+        'prohibited',
+        'prohibited',
+        undefined,
+        undefined,
+        'prohibited',
+        'prohibited',
+      ],
+    )
+  }),
 )
 
 it.live('answers simultaneous file and server requests in reverse order', () =>
@@ -1857,6 +2082,7 @@ it.live.each([
   ['wrong-model', 'protocol'],
   ['server', 'tool_server'],
   ['missing-tools', 'tool_server'],
+  ['extra-tool', 'tool_server'],
   ['v1', 'protocol'],
   ['broken', 'protocol'],
   ['unmatched', 'protocol'],
@@ -1878,7 +2104,15 @@ it.live.each([
           scenario,
           scenario === 'missing-tools'
             ? { ...tools, tools: tools.tools.slice(1) }
-            : tools,
+            : scenario === 'extra-tool'
+              ? {
+                  ...tools,
+                  tools: [
+                    ...tools.tools,
+                    { name: 'extra', description: '', inputSchema: {} },
+                  ],
+                }
+              : tools,
         ),
       )).reason,
       reason,
