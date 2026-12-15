@@ -283,6 +283,26 @@ const result = {
   examples: resultShow.examples,
   commands: [resultShow],
 }
+const approvalShow = {
+  name: 'show',
+  description:
+    'Review the complete approval subject and its exact file versions',
+  arguments: [
+    taskId,
+    { name: 'gate', type: 'gate name', required: true, default: null },
+  ],
+  options: globalOptions,
+  examples: ['nigel task approval show api#42 review'],
+  commands: [],
+}
+const approvalCommands = {
+  name: 'approval',
+  description: 'Inspect open approvals',
+  arguments: [],
+  options: globalOptions,
+  examples: approvalShow.examples,
+  commands: [approvalShow],
+}
 const commentOption = {
   ...flag(
     '--comment',
@@ -321,6 +341,7 @@ const task = {
     list,
     show,
     result,
+    approvalCommands,
     files,
     download,
     tail,
@@ -500,6 +521,7 @@ export function parse(argv: string[], tty = false) {
     current === files ||
     current === download ||
     current === cancel ||
+    current === approvalShow ||
     current === resultShow
   const execute = !flags.has('--help') && !flags.has('--version')
   if (args.length > current.arguments.length) error ??= 'Too many arguments.'
@@ -537,10 +559,13 @@ export function parse(argv: string[], tty = false) {
         error ??= 'Use -o - only with redirected stdout and without --json.'
     }
     if (
-      current === resultShow &&
+      (current === resultShow || current === approvalShow) &&
       (second === undefined ? execute : !stageNamePattern.test(second))
     )
-      error ??= 'Expected a stage name.'
+      error ??=
+        current === approvalShow
+          ? 'Expected a gate name.'
+          : 'Expected a stage name.'
     if (
       numbered &&
       (second === undefined ? execute : !/^[1-9]\d{0,9}$/u.test(second))
@@ -606,7 +631,7 @@ export function parse(argv: string[], tty = false) {
     id: singleTask ? value : undefined,
     path: current === download ? second : undefined,
     cursor,
-    approval,
+    approval: current === approvalShow ? second : approval,
     digest,
     output,
     stage: current === resultShow ? second : undefined,

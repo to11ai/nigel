@@ -6,6 +6,7 @@ import { runSuite } from '../cases/suite.ts'
 import { checkSuite } from '../definition/cases.ts'
 import { submitQuestion } from './answer.ts'
 import { applyDefinition } from './apply.ts'
+import { showApproval } from './approval.ts'
 import { cancelTask } from './cancel.ts'
 import { parse, release } from './commands.ts'
 import { downloadFile } from './download.ts'
@@ -100,6 +101,8 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     return tailTask(id, parsed, io, out, err)
   if (!showHelp && id !== undefined && name === 'download')
     return downloadFile(id, parsed, io, out, err)
+  if (!showHelp && id !== undefined && parsed.approval)
+    return showApproval(id, parsed.approval, io, json, out, err)
   if (!showHelp && id !== undefined && (name === 'show' || name === 'files'))
     return showTask(
       id,
