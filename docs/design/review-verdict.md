@@ -39,6 +39,16 @@ The JSON result gives `durationMs`, the observed `model` and `usage` (`inputToke
 
 Claude output is limited to 16 MiB per stream. When Claude lists several models, sum their usage if all counts are known, leave the model unknown and mark the review incomplete. **Why.** The counts alone cannot distinguish an auxiliary call from a different model writing the answer.
 
+### Claude source access
+
+The runner reads regular files at `current.base` and `current.head` into separate maps, once per round. The patch still starts at the measured merge base. A supplied `current.mergeBase` must match. Git reads the object ids without replacements or lazy fetching. Missing objects, submodules, invalid UTF-8, binary content or more than 64 MiB of Git batch output per tree stop the review. Links never enter the maps.
+
+Claude can return one `request` instead of a report. It names the `base` or `candidate` tree and either `read` with an exact path or `search` with literal text to find matching paths. The runner answers from the maps only. It never passes reviewer input to Git, a shell or the filesystem. The [import graph](../../scripts/affected-graph.ts) suggests candidate callers and tests. For example, search for the function that finishes a lease, then read an unchanged caller in both trees to check whether a late attempt can still save its result. Suggestions do not limit the search. No minimum number of reads applies.
+
+Each answer goes only to that reviewer in a fresh one-turn print call with the original brief, patch and accumulated observations. Allow 16 requests and 32 MiB per input. Sum known usage across calls, otherwise report unknown. A refused request, missing file or exceeded limit leaves the review incomplete. For a controlled single-review comparison only, use `--patch-only`. The result goes under `comparison` with status `comparison`, which cannot pass report validation.
+
+**Trusted host only.** The operator trusts Git and the installed client, keeps the temporary directory outside projects and checks that both committed trees and briefs are safe to send. The client needs its login. The reviewer gets no client tools, workspace, history or login files. Candidate guidance is source data only, never installed as instructions. Safe mode, disabled tools and strict MCP configuration enforce the client boundary. Require one initialization record with empty tool, MCP server, skill and plugin lists and reject tool use. These checks cannot contain a client that ignores its flags. The [scripted rounds](../../scripts/local-review.test.ts) exercise the protocol, not the installed client's isolation, subscription or judgment. Verify those separately before live use. The Astra adapter still receives the patch and brief only.
+
 ## One local round
 
 Run `node scripts/local-review.ts --round < request.json` from the same trusted checkout. Omit `source` and supply `evidence` as an object keyed by source. The trusted caller supplies a separate brief under the rules for one review. The command checks that every selected source has a nonblank brief before starting any session. Extra briefs and supplied reports do not count.

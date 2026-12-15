@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -32,6 +33,9 @@ function fixture(t: TestContext, change = 'measured change\n') {
   git('config', 'user.email', 'alice@example.org')
   for (const file of ['scripts/measure.ts', 'scripts/measure.json'])
     copyFileSync(file, join(cwd, file))
+  writeFileSync(join(cwd, 'caller.ts'), 'finish(oldAttempt)\n')
+  symlinkSync('../login', join(cwd, 'outside'))
+  writeFileSync(join(home, 'login'), 'private-login')
   git('add', '.')
   git('commit', '-qm', 'base')
   const base = git('rev-parse', 'HEAD')
@@ -48,7 +52,7 @@ function fixture(t: TestContext, change = 'measured change\n') {
     securityRequired: true,
     specialists: ['comment_review', 'integrity_review'],
   }
-  function fake(name: string, code: string) {
+  function fake(name: string, code: string, tools: string[] = []) {
     writeFileSync(
       join(home, name),
       `#!${process.execPath}
@@ -57,6 +61,7 @@ function fixture(t: TestContext, change = 'measured change\n') {
       const send = value => console.log(JSON.stringify(value))
       const log = value => fs.appendFileSync(process.env.HOME+'/calls',JSON.stringify(value)+'\\n')
       log({args,cwd:process.cwd(),keys:Object.keys(process.env)})
+      if(args.includes('stream-json')) send({type:'system',subtype:'init',tools:${JSON.stringify(tools)},mcp_servers:[],plugins:[],skills:[]})
       ${code}`,
       { mode: 0o755 },
     )
@@ -89,7 +94,7 @@ function fixture(t: TestContext, change = 'measured change\n') {
       .trim()
       .split('\n')
       .map((line) => JSON.parse(line))
-  return { build, current, fake, run, calls, cwd, home }
+  return { build, current, fake, run, calls, cwd, home, git }
 }
 
 const sources = [
@@ -102,6 +107,148 @@ const sources = [
 const evidence = Object.fromEntries(
   sources.map((source) => [source, `only-${source}!`]),
 )
+
+test('Claude follows an unchanged caller outside graph hints in defective and clean rounds', (t) => {
+  for (const guard of ['', 'if (current) ']) {
+    const { run, build, fake } = fixture(t, `${guard}finish = save\n`)
+    fake(
+      'claude',
+      `
+      if(args[0]==='auth') send({loggedIn:true,authMethod:'claude.ai',subscriptionType:'max'})
+      else {
+        const prompt = fs.readFileSync(0,'utf8')
+        const {trees,mergeBase,suggestions,observations} = JSON.parse(prompt.split('\\n').at(-1))
+        const build = ${JSON.stringify(build)}
+        if(trees.base!==build.base || trees.candidate!==build.head || mergeBase!==build.base ||
+          JSON.stringify(suggestions).includes('caller.ts') || /private-login|untracked|other review/.test(prompt)) process.exit(1)
+        const source = prompt.match(/only-(\\w+)!/)[1]
+        const model = args[args.indexOf('--model')+1]
+        const requests = [{tree:'candidate',search:'finish('},{tree:'base',read:'caller.ts'},{tree:'candidate',read:'caller.ts'}]
+        let result = {request:requests[observations.length]}
+        if(observations.length===3){
+          if(!observations[0].result.includes('caller.ts') || observations.slice(1).some(o=>o.result!=='finish(oldAttempt)\\n')) process.exit(1)
+          const findings = prompt.includes('+finish = save') ? [{id:'late',severity:'high',route:'correct',evidence:observations[2].result}] : []
+          result = {version:1,...build,source,status:'complete',findings,coverage:[{id:'R1',status:'met',evidence:'checked'}]}
+        }
+        send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{[model]:{inputTokens:3,outputTokens:1}},result:JSON.stringify(result)})
+      }`,
+    )
+    const result = run({ source: undefined, evidence }, '--round')
+    assert.equal(result.verdict, guard ? 'pass' : 'correct')
+    assert.deepEqual(result.sessions.standards_review.usage, {
+      inputTokens: 12,
+      outputTokens: 4,
+    })
+  }
+})
+
+test('Claude sees the approved base separately from the patch origin and candidate graph', (t) => {
+  const { git, cwd, current, fake, run, calls } = fixture(t)
+  writeFileSync(join(cwd, 'caller.ts'), 'approved base only')
+  git('commit', '-qam', 'advance base')
+  const base = git('rev-parse', 'HEAD')
+  git('checkout', '-qf', current.head)
+  const src = join(cwd, 'packages/engine/src')
+  mkdirSync(src, { recursive: true })
+  mkdirSync(join(cwd, 'packages/engine/test'))
+  writeFileSync(
+    join(cwd, 'packages/engine/test/save.test.ts'),
+    "import { save } from '../src/save.ts'",
+  )
+  writeFileSync(join(src, 'save.ts'), 'export const save = true')
+  writeFileSync(join(cwd, 'CLAUDE.md'), 'candidate instruction')
+  git('add', '.')
+  git('commit', '-qm', 'candidate')
+  const head = git('rev-parse', 'HEAD')
+  git('checkout', '-q', base)
+  fake(
+    'claude',
+    `if(args[0]==='auth') send({loggedIn:true,authMethod:'claude.ai',subscriptionType:'max'})
+    else {
+      const prompt = fs.readFileSync(0,'utf8')
+      log({prompt,empty:fs.readdirSync('.').length===0})
+      const {observations} = JSON.parse(prompt.split('\\n').at(-1))
+      const request = {tree:observations.length?'candidate':'base',read:'caller.ts'}
+      send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{'claude-opus-5-5':{}},result:JSON.stringify(observations.length===2?{status:'incomplete'}:{request})})
+    }`,
+  )
+  assert.equal(
+    run({ current: { ...current, base, head } }).status,
+    'incomplete',
+  )
+  const prompts = calls().filter((call) => call.prompt)
+  assert.equal(prompts.length, 3)
+  assert.ok(prompts.every((call) => call.empty))
+  assert.match(prompts[0].prompt, /\+candidate instruction/)
+  assert.doesNotMatch(prompts[0].prompt, /approved base only/)
+  const context = JSON.parse(prompts[2].prompt.split('\n').at(-1))
+  assert.equal(context.mergeBase, current.base)
+  assert.deepEqual(context.suggestions, ['packages/engine/test/save.test.ts'])
+  assert.deepEqual(
+    context.observations.map((o: { result: string }) => o.result),
+    ['approved base only', 'finish(oldAttempt)\n'],
+  )
+})
+
+test('source requests cannot leave the pinned files or act on the host', (t) => {
+  const { run, fake, calls, home, build, current } = fixture(t)
+  const report = {
+    ...build,
+    version: 1,
+    source: 'standards_review',
+    status: 'complete',
+    findings: [],
+  }
+  function reply(value: unknown, tools: string[] = []) {
+    fake(
+      'claude',
+      `if(args[0]==='auth') send({loggedIn:true,authMethod:'claude.ai',subscriptionType:'max'})
+    else {
+      log(fs.readFileSync(0,'utf8'))
+      send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{'claude-opus-5-5':{}},result:${JSON.stringify(JSON.stringify(value))}})
+    }`,
+      tools,
+    )
+  }
+  for (const request of [
+    { read: 'outside' },
+    { read: '../login' },
+    { read: join(home, 'login') },
+    { read: '.git/config' },
+    { read: 'missing.ts' },
+    { tree: 'HEAD~1', read: 'caller.ts' },
+    { command: 'true' },
+    { write: 'caller.ts' },
+  ]) {
+    reply({ request: { tree: 'candidate', ...request } })
+    assert.equal(run().status, 'incomplete')
+  }
+  const prompts = calls().filter((call) => typeof call === 'string')
+  assert.equal(prompts.length, 8)
+  assert.doesNotMatch(
+    JSON.stringify(prompts),
+    /private-login|other review|untracked/,
+  )
+  for (const call of calls().filter((call) => call.args?.includes('-p'))) {
+    assert.ok(
+      call.args.includes('--safe-mode') &&
+        call.args.includes('--strict-mcp-config'),
+    )
+    assert.equal(call.args[call.args.indexOf('--tools') + 1], '')
+  }
+  reply(report, ['Read'])
+  assert.equal(run().status, 'incomplete')
+  reply(report)
+  assert.equal(
+    run({ current: { ...current, mergeBase: build.head } }).status,
+    'incomplete',
+  )
+  const comparison = run({}, '--patch-only')
+  assert.equal(comparison.status, 'comparison')
+  assert.equal(comparison.report, undefined)
+  assert.deepEqual(comparison.comparison, { ...report, status: 'comparison' })
+  assert.doesNotMatch(calls().at(-1), /"trees"|"observations"/)
+})
 
 test('all measured reviews overlap, see only their own brief and finish in reverse order', (t) => {
   const { build, current, fake, run, calls } = fixture(t)
