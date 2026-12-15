@@ -408,6 +408,47 @@ const approvalShow = {
   examples: ['nigel task approval show api#42 review'],
   commands: [],
 }
+function decisionCommand(name: 'approve' | 'reject', action: string) {
+  return {
+    name,
+    description: `${action} the exact opening after review or by digest`,
+    arguments: approvalShow.arguments,
+    options: [
+      ...globalOptions,
+      {
+        ...flag(
+          '--digest',
+          'Full lowercase opening digest instead of review (required without a prompt)',
+        ),
+        type: 'digest',
+        default: null,
+      },
+      {
+        ...flag(
+          '--note',
+          name === 'reject'
+            ? 'Optional reason (prompt offers /edit)'
+            : 'Optional approval note',
+        ),
+        type: 'text',
+        default: null,
+      },
+      flag(
+        '--follow',
+        'Watch after the decision (incompatible with --json)',
+        '-f',
+      ),
+    ],
+    examples: [
+      `nigel task ${name} api#42 review`,
+      `nigel task ${name} api#42 review --digest ${'ab'.repeat(32)} --json`,
+    ],
+    commands: [],
+  }
+}
+const approve = decisionCommand('approve', 'Approve')
+const reject = decisionCommand('reject', 'Reject')
+
 const approvalCommands = {
   name: 'approval',
   description: 'Inspect open approvals',
@@ -567,6 +608,8 @@ const task = {
     show,
     result,
     approvalCommands,
+    approve,
+    reject,
     files,
     download,
     tail,
@@ -630,6 +673,7 @@ export function parse(argv: string[], tty = false) {
   let digest: string | undefined
   let payload: string | undefined
   let payloadFile: string | undefined
+  let note: string | undefined
   let output: string | undefined
   let current: Command = root
   let command = release.name
@@ -735,7 +779,10 @@ export function parse(argv: string[], tty = false) {
       } else if (
         ['--cursor', '--approval', '--digest', '--output', '-o'].includes(arg)
       ) {
-        if (current !== download) {
+        if (
+          current !== download &&
+          !(arg === '--digest' && (current === approve || current === reject))
+        ) {
           error ??= `Use ${arg} after task download.`
           continue
         }
@@ -809,8 +856,17 @@ export function parse(argv: string[], tty = false) {
         if (duration === undefined)
           error ??= 'Expected a duration such as 30s after --duration.'
         else i++
-      } else if (arg === commentOption.name) {
-        if (current !== cancel && current !== retry && current !== raise) {
+      } else if (arg === commentOption.name || arg === '--note') {
+        if (arg === '--note' && current !== approve && current !== reject) {
+          error ??= 'Use --note after task approve or task reject.'
+          continue
+        }
+        if (
+          arg === commentOption.name &&
+          current !== cancel &&
+          current !== retry &&
+          current !== raise
+        ) {
           error ??= 'Use --comment after task cancel, task retry or task raise.'
           continue
         }
@@ -818,14 +874,18 @@ export function parse(argv: string[], tty = false) {
           literal = true
           i++
         }
-        comment = argv[i + 1]
+        const value = argv[i + 1]
         if (
-          !comment?.trim() ||
-          (!literal && comment.startsWith('-')) ||
-          comment.includes('\0')
+          !value?.trim() ||
+          (!literal && value.startsWith('-')) ||
+          value.includes('\0')
         )
-          error ??= 'Expected nonblank text after --comment.'
-        else i++
+          error ??= `Expected nonblank text after ${arg}.`
+        else {
+          if (arg === '--note') note = value
+          else comment = value
+          i++
+        }
       } else if (arg === projectOption.name) {
         if (current !== apply) {
           error ??= 'Use --project after apply.'
@@ -859,7 +919,9 @@ export function parse(argv: string[], tty = false) {
   const walk = current === answer && second === undefined && !bodyFile
   const numbered = (current === answer && !walk) || current === skip
   const message = current === postComment || current === redirect
+  const decision = current === approve || current === reject
   const singleTask =
+    decision ||
     current === wait ||
     current === signal ||
     current === verify ||
@@ -918,7 +980,7 @@ export function parse(argv: string[], tty = false) {
     if (current === raise && execute && duration === undefined)
       error ??= 'Provide the new total with --duration.'
     if (
-      (current === retry || current === raise) &&
+      (current === retry || current === raise || decision) &&
       flags.has('--follow') &&
       flags.has('--json')
     )
@@ -955,12 +1017,14 @@ export function parse(argv: string[], tty = false) {
       if (output === '-' && (tty || flags.has('--json')))
         error ??= 'Use -o - only with redirected stdout and without --json.'
     }
+    if (decision && digest && !/^[0-9a-f]{64}$/u.test(digest))
+      error ??= 'Expected a full lowercase SHA-256 digest after --digest.'
     if (
-      (current === resultShow || current === approvalShow) &&
+      (current === resultShow || current === approvalShow || decision) &&
       (second === undefined ? execute : !stageNamePattern.test(second))
     )
       error ??=
-        current === approvalShow
+        current === approvalShow || decision
           ? 'Expected a gate name.'
           : 'Expected a stage name.'
     if (
@@ -1023,7 +1087,8 @@ export function parse(argv: string[], tty = false) {
       requiredOptions: ['--digest'],
       exactlyOneOf: ['--payload', '--payload-file'],
     }),
-    ...((current === retry || current === raise) && {
+    ...(decision && { requiredWithoutPrompt: ['--digest'] }),
+    ...((current === retry || current === raise || decision) && {
       incompatible: [['--follow', '--json']],
     }),
     ...(current === postComment && {
@@ -1076,6 +1141,8 @@ export function parse(argv: string[], tty = false) {
     path: current === download ? second : undefined,
     cursor,
     approval: current === approvalShow ? second : approval,
+    gate: decision ? second : undefined,
+    note,
     digest,
     report:
       current === signal && second && digest

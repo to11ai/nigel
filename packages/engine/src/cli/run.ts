@@ -11,6 +11,7 @@ import { cancelTask } from './cancel.ts'
 import { parse, release } from './commands.ts'
 import { sendMessage } from './comment.ts'
 import { createTask } from './create.ts'
+import { decide } from './decision.ts'
 import { downloadFile } from './download.ts'
 import { listTasks } from './list.ts'
 import { raiseTask } from './raise.ts'
@@ -112,6 +113,13 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     return downloadFile(id, parsed, io, out, err)
   if (!showHelp && id !== undefined && parsed.approval)
     return showApproval(id, parsed.approval, io, json, out, err)
+  if (!showHelp && id !== undefined && parsed.gate) {
+    if (!parsed.digest && (json || io.ci || !io.tty || !io.readLine))
+      return usage(
+        'Without a prompt, provide --digest from task approval show.',
+      )
+    return decide(id, parsed.gate, parsed, io, out, err)
+  }
   if (!showHelp && id !== undefined && (name === 'show' || name === 'files'))
     return showTask(
       id,

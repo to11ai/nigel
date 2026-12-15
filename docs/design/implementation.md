@@ -550,8 +550,8 @@ nigel task answer <id> <number> --body-file <path>
 nigel task skip <id> <number>
 nigel task comment <id> [<text> | --body-file <path>]
 nigel task redirect <id> [<text> | --body-file <path>] [--run <run-id>] [-y | --yes] [-f | --follow]
-nigel task approve <id> <gate> [--digest <digest>] [--note <text>]   # without a digest it prints the subject and asks
-nigel task reject <id> <gate> [--digest <digest>] [--note <text>]
+nigel task approve <id> <gate> [--digest <digest>] [--note <text>] [-f | --follow]
+nigel task reject <id> <gate> [--digest <digest>] [--note <text>] [-f | --follow]
 nigel task signal <id> <gate> --digest <digest> (--payload <json> | --payload-file <path>)
 nigel task move <id> <stage> [--comment <text>]                     # the comment is needed when the move closes an open gate
 nigel task retry <id> [--failure <cursor>] [--comment <text>] [-y | --yes] [-f | --follow]
@@ -656,6 +656,10 @@ For each retained result, `task show` gives the `task result show` command with 
 `task approval show` is read-only. Match the [opening](http-api.md#gate-inspection-and-answers) to the task snapshot by stable task id, gate, entry and digest. Identify the task, gate, entry and subject source. Quote the complete subject field by field, including the full manifest with version cursors and digests. Show the opening digest as secondary text. When the approval covers files, explain that it covers those exact versions and offer the digest-pinned download to a new `evidence` directory. Require neither a download nor confirmation. A removed subject gives `subject_removed` (exit 1) without offering a decision.
 
 JSON keeps the opening and adds `reference`, `subjectReference`, `fileCount` and `download` (the command or `null`). Only a positive bound file count identifies a manifest. **Why.** A result field named `files` alone does not bind any version.
+
+Without `--digest`, `task approve` and `task reject` show that same review and [confirm the decision](cli-style.md#confirm-the-requested-action). Accept a nonblank `--note` on either. Before confirming rejection without a note, offer an optional reason with `/edit`. An empty reason omits the note. Require no other acknowledgement. An explicit digest skips the review and prompts and is required outside interactive use. Record `board: cli` for both forms, with `shown: client` for the guided review and `shown: none` otherwise.
+
+Send the inspected digest once to the stable task id. On `digest_mismatch`, direct the person to inspect the current opening. On `subject_removed`, offer no decision. If the reply is lost, inspect the thread before trying again. Print the confirmed decision, any masking, the committed head and `nigel task verify <stable id> --head <cursor>:<hash>`. JSON adds the requested `id`, gate, decision and digest to the [receipt](http-api.md#gate-inspection-and-answers). Reject `--json` with either spelling of follow before connecting. Otherwise follow from the answer cursor after printing the receipt. A watch failure (1) or interruption (130) leaves the receipt standing. Offer only `task tail` to resume.
 
 ### Answering open questions in 0.1-alpha
 
