@@ -318,7 +318,8 @@ export async function startDatabase(folder: Folder) {
               }),
         ),
       )
-      return yield* unreadableTasks(yield* Database.connect(pg.appUrl))
+      const app = yield* Database.connect(pg.appUrl)
+      return yield* app.transaction(unreadableTasks)
     }).pipe(Effect.scoped)
     const faults = await Effect.runPromise(
       Effect.raceFirst(

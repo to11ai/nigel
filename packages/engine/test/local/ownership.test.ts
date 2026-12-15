@@ -119,6 +119,59 @@ it('keeps committed migrations and reports every unreadable task before retry', 
   })
 }, 20000)
 
+it('stops PostgreSQL when the ownership session drops during a blocked migration read', async () => {
+  await deployment(async (folder) => {
+    const file = join(folder.path, 'pg', 'postmaster.pid')
+    const pg = await startPostgres(folder)
+    try {
+      await query(
+        pg.ownerUrl,
+        `create view migrations as
+        select 'paused' as name, '' as sha256 from pg_sleep(10)`,
+      )
+    } finally {
+      await pg.stop()
+    }
+    const starting = tryStart(folder).then(
+      () => 'started',
+      (error: Error) => error.message,
+    )
+    try {
+      await expect
+        .poll(
+          async () => {
+            const address = new URL(pg.ownerUrl)
+            const port = (await readFile(file, 'utf8')).split('\n')[3]
+            if (!port) return []
+            address.port = port
+            return query(
+              address.href,
+              `select pg_terminate_backend(pid) as dropped from pg_locks
+          where locktype = 'advisory' and granted and exists (
+            select 1 from pg_stat_activity where wait_event = 'PgSleep'
+          )`,
+            )
+          },
+          { timeout: 5000 },
+        )
+        .toEqual([{ dropped: true }])
+      await expect
+        .poll(
+          async () =>
+            readFile(file).then(
+              () => 'running',
+              (error) => error.code,
+            ),
+          { timeout: 3000 },
+        )
+        .toBe('ENOENT')
+      assert.equal(await starting, 'Lost PostgreSQL ownership during startup')
+    } finally {
+      await starting
+    }
+  })
+}, 20000)
+
 it('refuses a live owner, reports loss and replaces only a proven abandoned server', async () => {
   await deployment(async (folder) => {
     const db = await startDatabase(folder)
