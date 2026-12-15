@@ -10,12 +10,16 @@ import {
   Fiber,
   Queue,
   Schedule,
+  Scheduler,
   Scope,
   Sink,
   Stream,
 } from 'effect'
 import { startAcpSession } from '../../src/harness/acp.ts'
 import { openAcpStdio } from '../../src/harness/acp-stdio.ts'
+import type { EngineTools } from '../../src/harness/types.ts'
+import { catalogue } from '../../src/runner/catalogue.ts'
+import { listenForTools } from '../../src/runner/http-tools.ts'
 import { fakeSandboxProvider } from '../../src/sandbox/fake.ts'
 import { localSandboxProvider } from '../../src/sandbox/local.ts'
 import {
@@ -23,6 +27,7 @@ import {
   type Sandbox,
   SandboxError,
 } from '../../src/sandbox/types.ts'
+import { connect } from '../helpers/mcp.ts'
 
 const localSandbox = Effect.gen(function* () {
   const root = yield* Effect.acquireRelease(
@@ -39,31 +44,73 @@ const installation = {
   wrapperVersion: '0.117.1',
 }
 
-const start = (box: Sandbox) =>
+const tools: EngineTools = {
+  address: 'http://localhost/mcp',
+  token: 'test',
+  tools: catalogue(),
+  connected: Effect.never,
+  call: () => Effect.die('unexpected call'),
+}
+
+const start = (box: Sandbox, engine = tools, model?: string) =>
   startAcpSession(installation, {
     sandbox: box,
     env: { ATTEMPT: 'acp' },
     delegation: false,
     instructions: 'Check',
-    tools: {
-      address: 'http://localhost/mcp',
-      token: 'test',
-      tools: [],
-      connected: Effect.never,
-      call: () => Effect.die('unexpected call'),
-    },
+    tools: engine,
+    ...(model && { model }),
   })
 
-const scriptedSession = Effect.fnUntraced(function* (scenario: string) {
+function options(mode: string, model = 'small') {
+  return (
+    [
+      ['mode', mode, ['auto', 'default']],
+      ['model', model, ['small', 'large']],
+    ] as const
+  ).map(([configId, currentValue, values]) => ({
+    type: 'select',
+    configId,
+    name: configId,
+    currentValue,
+    options: values.map((value) => ({ value, name: value })),
+  }))
+}
+
+const scriptedSession = Effect.fnUntraced(function* (
+  scenario: string,
+  engine = tools,
+  prompts: string[] = [],
+  beforeReply: Effect.Effect<void> = Effect.void,
+) {
+  const model = scenario === 'minimal' ? undefined : 'large'
+  let current = 'small'
   const provider = yield* fakeSandboxProvider({ name: 'peer' })
   const box = yield* provider.create({ id: 'acp' })
   const stdout = yield* Queue.unbounded<Uint8Array, SandboxError | Cause.Done>()
   const end = yield* Deferred.make<ProcessEnd>()
-  const send = (frame: object) =>
+  const send = (...frames: object[]) =>
     Queue.offer(
       stdout,
-      Buffer.from(`${JSON.stringify({ jsonrpc: '2.0', ...frame })}\n`),
+      Buffer.from(
+        frames
+          .map((frame) => `${JSON.stringify({ jsonrpc: '2.0', ...frame })}\n`)
+          .join(''),
+      ),
     )
+  const refusal = send({
+    method: 'session/update',
+    params: {
+      sessionId: 'root',
+      update: {
+        sessionUpdate: 'notice',
+        severity: 'warning',
+        title: 'MCP server "nigel" failed to start',
+        description:
+          'Its tools are unavailable in this session. Run /mcp for the error.',
+      },
+    },
+  })
   let pending: number | undefined
   const stdin = Sink.forEach(
     Effect.fnUntraced(function* (bytes: Uint8Array) {
@@ -98,7 +145,88 @@ const scriptedSession = Effect.fnUntraced(function* (scenario: string) {
         })
       } else if (id === 'permission') {
         assert.deepStrictEqual(result, { outcome: { outcome: 'cancelled' } })
-        yield* send({ id: pending, result: { sessionId: 'root' } })
+        if (scenario === 'server') yield* refusal
+        yield* send({
+          id: pending,
+          result: { sessionId: 'root', configOptions: options('auto') },
+        })
+      } else if (method === 'session/set_config_option') {
+        if (params.configId === 'model') {
+          assert.deepStrictEqual(params, {
+            sessionId: 'root',
+            configId: 'model',
+            type: 'id',
+            value: 'large',
+          })
+          if (scenario !== 'wrong-model') current = params.value
+          yield* send({
+            id,
+            result: { configOptions: options('auto', current) },
+          })
+        } else {
+          assert.deepStrictEqual(params, {
+            sessionId: 'root',
+            configId: 'mode',
+            type: 'id',
+            value: 'default',
+          })
+          const reply = {
+            id,
+            result: {
+              configOptions: options(
+                scenario === 'refused' ? 'auto' : 'default',
+                current,
+              ),
+            },
+          }
+          if (
+            scenario === 'drift' ||
+            scenario === 'model-drift' ||
+            scenario === 'before-mode'
+          ) {
+            const snapshot = {
+              method: 'session/update',
+              params: {
+                sessionId: 'root',
+                update: {
+                  sessionUpdate: 'config_option_update',
+                  configOptions:
+                    scenario === 'model-drift'
+                      ? options('default', 'small')
+                      : options('auto', current),
+                },
+              },
+            }
+            if (scenario === 'before-mode') yield* send(snapshot, reply)
+            else yield* send(reply, snapshot)
+          } else if (scenario === 'denied')
+            yield* send({ id, error: { code: -32602, message: 'refused' } })
+          else yield* send(reply)
+          if (scenario === 'late-server') yield* refusal
+        }
+      } else if (method === 'session/prompt') {
+        prompts.push(params.prompt[0].text)
+        assert.deepStrictEqual(params, {
+          sessionId: 'root',
+          idempotencyKey: 'first',
+          prompt: [{ type: 'text', text: 'Start' }],
+        })
+        yield* send({
+          method: 'session/update',
+          params: {
+            sessionId: 'root',
+            update: {
+              sessionUpdate: 'user_message',
+              messageId: 'one',
+              content: params.prompt,
+            },
+          },
+        })
+        yield* beforeReply
+        yield* send({
+          id,
+          result: { messageId: scenario === 'mismatch' ? 'two' : 'one' },
+        })
       } else {
         assert.strictEqual(method, 'session/new')
         assert.strictEqual(params.cwd, box.workspace)
@@ -106,8 +234,10 @@ const scriptedSession = Effect.fnUntraced(function* (scenario: string) {
           {
             type: 'http',
             name: 'nigel',
-            url: 'http://localhost/mcp',
-            headers: [{ name: 'Authorization', value: 'Bearer test' }],
+            url: engine.address,
+            headers: [
+              { name: 'Authorization', value: `Bearer ${engine.token}` },
+            ],
           },
         ])
         if (scenario === 'gone') {
@@ -152,19 +282,25 @@ const scriptedSession = Effect.fnUntraced(function* (scenario: string) {
       }
     }),
   )
-  return yield* start({
-    ...box,
-    spawn: Effect.fnUntraced(function* (...args: Parameters<Sandbox['spawn']>) {
-      const peer = yield* box.spawn(...args)
-      yield* Effect.addFinalizer(() => Queue.end(stdout))
-      return {
-        ...peer,
-        stdin,
-        stdout: Stream.fromQueue(stdout),
-        end: Deferred.await(end),
-      }
-    }),
-  })
+  return yield* start(
+    {
+      ...box,
+      spawn: Effect.fnUntraced(function* (
+        ...args: Parameters<Sandbox['spawn']>
+      ) {
+        const peer = yield* box.spawn(...args)
+        yield* Effect.addFinalizer(() => Queue.end(stdout))
+        return {
+          ...peer,
+          stdin,
+          stdout: Stream.fromQueue(stdout),
+          end: Deferred.await(end),
+        }
+      }),
+    },
+    engine,
+    model,
+  )
 })
 
 it.live(
@@ -180,11 +316,155 @@ it.live(
       const text = Buffer.concat(yield* Fiber.join(raw)).toString()
       assert.include(text, 'session/request_permission')
       assert.include(text, 'state_update')
-      assert.include(text, '"result":{"sessionId":"root"}')
+      assert.include(
+        text,
+        JSON.stringify({ sessionId: 'root', configOptions: options('auto') }),
+      )
+    }),
+)
+
+it.live.each(['refused', 'denied'])(
+  'a %s mode names the requested and observed values',
+  (scenario) =>
+    Effect.gen(function* () {
+      assert.include(yield* Effect.flip(scriptedSession(scenario)), {
+        reason: 'mode_not_confirmed',
+        requestedMode: 'default',
+        foundMode: 'auto',
+      })
+    }),
+)
+
+it.live.each(['before', 'after'])(
+  'only this attempt’s discovery %s start returns permits the first prompt',
+  (when) =>
+    Effect.gen(function* () {
+      const open = yield* listenForTools()
+      const attempt = yield* open(tools.call)
+      const other = yield* open(tools.call)
+      const client = yield* connect(attempt.address, attempt.token)
+      const previous = yield* connect(other.address, other.token)
+      yield* Effect.promise(() => previous.listTools())
+      const list = Effect.promise(() => client.listTools())
+      if (when === 'before') yield* list
+      const prompts: string[] = []
+      const session = yield* scriptedSession('send', attempt, prompts)
+      if (when === 'after') {
+        assert.strictEqual(
+          yield* session.send('Early', 'early'),
+          'not_delivered',
+        )
+        assert.isEmpty(prompts)
+        yield* list
+      }
+      yield* attempt.connected
+      assert.isDefined(session.ready)
+      yield* session.ready
+      assert.strictEqual(yield* session.send('Start', 'first'), 'next_turn')
+      assert.strictEqual(yield* session.send('Start', 'first'), 'next_turn')
+      assert.deepStrictEqual(prompts, ['Start'])
+    }),
+)
+
+it.live(
+  'cancelling the first waiter preserves the answer for the same key',
+  () =>
+    Effect.gen(function* () {
+      const received = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const prompts: string[] = []
+      const session = yield* scriptedSession(
+        'send',
+        { ...tools, connected: Effect.void },
+        prompts,
+        Effect.andThen(
+          Deferred.succeed(received, undefined),
+          Deferred.await(release),
+        ),
+      )
+      const waiting = yield* Effect.forkChild(session.send('Start', 'first'))
+      yield* Deferred.await(received)
+      yield* Fiber.interrupt(waiting)
+      yield* Deferred.succeed(release, undefined)
+      assert.strictEqual(yield* session.send('Start', 'first'), 'next_turn')
+      assert.deepStrictEqual(prompts, ['Start'])
+    }),
+)
+
+it.live('completed discovery cannot hide an observed server refusal', () =>
+  Effect.gen(function* () {
+    const session = yield* scriptedSession('late-server', {
+      ...tools,
+      connected: Effect.void,
+    })
+    yield* Effect.flip(Stream.runDrain(session.events))
+    assert.isDefined(session.ready)
+    assert.strictEqual(
+      (yield* Effect.flip(session.ready)).reason,
+      'tool_server',
+    )
+  }),
+)
+
+it.live('a refusal while waiting for discovery fails readiness', () =>
+  Effect.gen(function* () {
+    const session = yield* scriptedSession('late-server')
+    assert.isDefined(session.ready)
+    assert.strictEqual(
+      (yield* Effect.flip(session.ready)).reason,
+      'tool_server',
+    )
+  }),
+)
+
+it.live(
+  'a receipt for a different user message does not confirm the prompt',
+  () =>
+    Effect.gen(function* () {
+      const session = yield* scriptedSession('mismatch', {
+        ...tools,
+        connected: Effect.void,
+      })
+      assert.strictEqual(
+        (yield* Effect.flip(session.send('Start', 'first'))).reason,
+        'protocol',
+      )
+    }),
+)
+
+it.live('a snapshot before mode confirmation does not prove drift', () =>
+  Effect.gen(function* () {
+    const session = yield* scriptedSession('before-mode', {
+      ...tools,
+      connected: Effect.void,
+    }).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 1))
+    assert.strictEqual(yield* session.send('Start', 'first'), 'next_turn')
+  }),
+)
+
+it.live.each(['drift', 'model-drift'])(
+  '%s fails the stream and bars the first prompt',
+  (scenario) =>
+    Effect.gen(function* () {
+      const session = yield* scriptedSession(scenario, {
+        ...tools,
+        connected: Effect.void,
+      }).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 1))
+      assert.strictEqual(
+        (yield* Effect.flip(Stream.runDrain(session.events))).reason,
+        'protocol',
+      )
+      assert.strictEqual(
+        (yield* Effect.flip(session.send('Start', 'first'))).reason,
+        'protocol',
+      )
     }),
 )
 
 it.live.each([
+  ['wrong-model', 'protocol'],
+  ['server', 'tool_server'],
+  ['missing-tools', 'tool_server'],
   ['v1', 'protocol'],
   ['broken', 'protocol'],
   ['unmatched', 'protocol'],
@@ -201,7 +481,14 @@ it.live.each([
 ] as const)('%s fails startup with %s', ([scenario, reason]) =>
   Effect.gen(function* () {
     assert.strictEqual(
-      (yield* Effect.flip(scriptedSession(scenario))).reason,
+      (yield* Effect.flip(
+        scriptedSession(
+          scenario,
+          scenario === 'missing-tools'
+            ? { ...tools, tools: tools.tools.slice(1) }
+            : tools,
+        ),
+      )).reason,
       reason,
     )
   }),

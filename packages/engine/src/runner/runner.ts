@@ -808,6 +808,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               notice('Could not store the raw transcript of this attempt.'),
             ),
           }
+          if (session.ready) yield* restore(session.ready)
           if (discovery) yield* restore(Fiber.join(discovery))
           return { session, tools }
         }),
