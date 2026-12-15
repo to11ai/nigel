@@ -525,12 +525,17 @@ const emptyCopies = Effect.fnUntraced(function* (
   payload: Members,
 ) {
   const emptied: Array<EmptiedCopy> = []
-  if (type === 'task.created') {
-    yield* tx.query(`update tasks set title = '' where id = $1`, [task])
+  if (
+    type === 'task.created' ||
+    (type === 'artifact.added' && payload.stage === '@input')
+  ) {
     yield* tx.query(
       'update creation_references set creation_digest = null where task = $1',
       [task],
     )
+  }
+  if (type === 'task.created') {
+    yield* tx.query(`update tasks set title = '' where id = $1`, [task])
     emptied.push({ what: 'title' })
     const body = yield* tx.query(
       `update tasks set inputs = jsonb_set(inputs, '{body}', '""')

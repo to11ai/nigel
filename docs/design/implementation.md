@@ -383,7 +383,7 @@ The table gives the file limits for 0.1-alpha and 0.1. In 0.2 they rise to **5 G
 | Recent tasks across all projects | 20 |
 | Verification client reply including retention | 4 MiB |
 | HTTP body to apply a definition | 32 MiB |
-| HTTP body to create a task | 2 MiB |
+| HTTP JSON to create a task, including [upload metadata](http-api.md#streamed-task-inputs) but excluding file bytes | 2 MiB |
 | HTTP body to signal a gate | 1 MiB |
 | Any other HTTP control body | 512 KiB |
 | Title and body of a new task | 1 KiB and 256 KiB respectively, in UTF-8 |
@@ -535,7 +535,7 @@ nigel validate [<dir>] [--strict] [--verbose]
 nigel test [<dir>]                           # runs the cases of a definition with the fakes
 nigel apply [<dir>] [--project <id or name>] # --project names the project to apply to, and a new name renames it
 nigel task create                            # guided creation at a terminal
-nigel task create --project <id or name> --title <text> [--body <text> | --body-file <path>] [--label <label>]... [--start <stage>] [--needs <id>]... [--creation-ref <uuid>] [-f | --follow]
+nigel task create --project <id or name> --title <text> [--body <text> | --body-file <path>] [--file <task-path>=<local-source>]... [--label <label>]... [--start <stage>] [--needs <id>]... [--creation-ref <uuid>] [-f | --follow]
 nigel task list [--project <name>] [--state <state>]   # filters from 0.1
 nigel task show <id> [--verbose]
 nigel task files <id> [--verbose]
@@ -579,6 +579,8 @@ Show connection loss and recovery on stderr only in text mode. Ctrl+C stops watc
 Check flags before prompting. With both `--project` and `--title`, submit without prompting. Otherwise, at an [interactive terminal](cli-style.md#keep-the-terminal-usable-between-commands), keep the supplied arguments and ask for the missing project and title. Suggest the project name from the local `.nigel/project.yaml` only when asking. Offer an optional description with `/edit` if no body was supplied. Review the inputs and [confirm creation](cli-style.md#confirm-the-requested-action). Labels, dependencies and a starting stage need flags. Outside guided mode, missing required arguments are usage errors.
 
 Guided creation keeps complete lines pasted across prompts. An unfinished line at EOF never confirms creation.
+
+From 0.1 split `--file` at the first `=`. Use a regular local file for each source. Show the mappings at guided confirmation. To recover a lost reply, repeat the same [task paths and bytes in the same order](http-api.md#creation-references).
 
 For a value starting with a dash, put its option last, as in `nigel task create --project api --title -- "- Plan"`. The [literal argument rule](#help-and-arguments-in-01-alpha) applies to the rest of the command.
 

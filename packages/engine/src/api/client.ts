@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { type IncomingMessage, request } from 'node:http'
+import { pipeline } from 'node:stream/promises'
 import { Effect, Option, Schema, Stream } from 'effect'
 import { gateDigest } from '../engine/digest.ts'
 import { defaults } from '../store/defaults.ts'
@@ -40,6 +41,7 @@ import {
   SteeringText,
   TaskDetail,
   TaskList,
+  uploadType,
   Verdict,
   type Verify,
 } from './contract.ts'
@@ -141,7 +143,32 @@ export class OutcomeUnknownError extends Schema.TaggedError<OutcomeUnknownError>
   { message: Schema.String },
 ) {}
 
-type Post = { input: unknown; onSend?: () => void }
+export interface InputFile {
+  path: string
+  size: number
+  bytes: AsyncIterable<Uint8Array> | Iterable<Uint8Array>
+}
+type Post = {
+  input: unknown
+  onSend?: () => void
+  files?: readonly InputFile[] | undefined
+}
+
+async function* uploadBody(metadata: string, files: readonly InputFile[]) {
+  const prefix = Buffer.alloc(4)
+  prefix.writeUInt32BE(Buffer.byteLength(metadata))
+  yield prefix
+  yield Buffer.from(metadata)
+  for (const file of files) {
+    let left = file.size
+    for await (const chunk of file.bytes) {
+      left -= chunk.length
+      if (left < 0) throw new Error('Input grew during upload.')
+      yield chunk
+    }
+    if (left) throw new Error('Incomplete input file.')
+  }
+}
 
 export function apiClient(port: number, token: string) {
   const exchange = Effect.fnUntraced(function* (
@@ -160,7 +187,15 @@ export function apiClient(port: number, token: string) {
     let received = false
     const receive = Effect.tryPromise({
       try: async (signal) => {
-        const body = JSON.stringify(post?.input)
+        const files = post?.files?.length ? post.files : undefined
+        const body = JSON.stringify(
+          files
+            ? {
+                task: post?.input,
+                files: files.map(({ path, size }) => ({ path, size })),
+              }
+            : post?.input,
+        )
         const onSend = post?.onSend
         const waitForContinue = onSend !== undefined && body !== undefined
         const response = await new Promise<IncomingMessage>(
@@ -176,10 +211,12 @@ export function apiClient(port: number, token: string) {
                 agent: false,
                 headers: {
                   Authorization: `Bearer ${token}`,
-                  ...(body !== undefined && {
-                    'Content-Type': 'application/json',
-                    'Content-Length': Buffer.byteLength(body),
-                  }),
+                  ...(files
+                    ? { 'Content-Type': uploadType }
+                    : body !== undefined && {
+                        'Content-Type': 'application/json',
+                        'Content-Length': Buffer.byteLength(body),
+                      }),
                   ...(waitForContinue && { Expect: '100-continue' }),
                 },
               },
@@ -189,7 +226,8 @@ export function apiClient(port: number, token: string) {
             if (waitForContinue) {
               req.once('continue', () => {
                 onSend()
-                req.end(body)
+                if (files) pipeline(uploadBody(body, files), req).catch(reject)
+                else req.end(body)
               })
               req.flushHeaders()
             } else {
@@ -395,13 +433,18 @@ export function apiClient(port: number, token: string) {
     limit: number,
     input: unknown,
     onDispatch?: () => void,
+    files?: readonly InputFile[],
   ) {
     let started = false
     const onSend = () => {
       started = true
       onDispatch?.()
     }
-    const result = yield* read(path, schema, limit, { input, onSend }).pipe(
+    const result = yield* read(path, schema, limit, {
+      input,
+      onSend,
+      files,
+    }).pipe(
       Effect.mapError((error) =>
         started &&
         (error._tag !== 'ApiError' || error.error.code === 'outcome_unknown')
@@ -689,7 +732,12 @@ export function apiClient(port: number, token: string) {
         onDispatch,
       ),
     createTask: (
-      { creationRef, keepPossibleSecrets, ...fields }: typeof CreateTask.Type,
+      {
+        creationRef,
+        keepPossibleSecrets,
+        files,
+        ...fields
+      }: typeof CreateTask.Type & { files?: readonly InputFile[] },
       onDispatch?: () => void,
     ) =>
       write(
@@ -702,6 +750,7 @@ export function apiClient(port: number, token: string) {
           keep_possible_secrets: keepPossibleSecrets,
         },
         onDispatch,
+        files,
       ),
     health: read('/health', Health, defaults.health.replyBytes),
     listTasks: () => read('/tasks', TaskList, defaults.inspection.replyBytes),

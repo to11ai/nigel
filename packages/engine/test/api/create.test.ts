@@ -1,17 +1,24 @@
 import { once } from 'node:events'
+import { mkdtempDisposable, readdir } from 'node:fs/promises'
 import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { assert, it } from '@effect/vitest'
-import { Effect } from 'effect'
+import { Effect, Stream } from 'effect'
 import { apiClient } from '../../src/api/client.ts'
 import { ContentCheck } from '../../src/api/content.ts'
 import { apiRoutes, listenForApi } from '../../src/api/server.ts'
+import { fileActions } from '../../src/engine/background.ts'
 import { cancelTask } from '../../src/engine/move.ts'
+import { BlobError, localBlobs } from '../../src/runner/blobs.ts'
 import { Admission } from '../../src/runs/admission.ts'
 import { Database, NoAnswerError } from '../../src/store/database.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { TransactionClock } from '../../src/store/transaction-clock.ts'
+import { memoryBlobs } from '../helpers/blobs.ts'
 import { applyProcess, chain } from '../helpers/engine.ts'
+import { claim, claimed } from '../helpers/runner.ts'
 import { applyFiles, fixtureFiles, named } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
@@ -40,6 +47,219 @@ const client = (stored?: Map<string, string>) =>
     )
     return apiClient(port, token)
   })
+
+it.effect(
+  'keeps both inputs before entry and replays only the original bytes',
+  () =>
+    withStore(({ app }) =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(chain)
+        const blobs = memoryBlobs()
+        const api = apiClient(
+          yield* listenForApi(token, app, {
+            ...(yield* options()),
+            blobs,
+            actions: yield* fileActions,
+          }),
+          token,
+        )
+        const inputs = [
+          Buffer.from([0, 255, 13]),
+          Buffer.alloc(2 ** 21 + 7, 128),
+        ] as const
+        const files = inputs.map((bytes, i) => ({
+          path: `input/${i}`,
+          size: bytes.length,
+          bytes: [bytes],
+        }))
+        const input = { project, title: 'Plan', creationRef, files }
+        const { id } = yield* api.createTask(input)
+        assert.deepInclude(yield* api.createTask(input), { id, replayed: true })
+        const events = yield* readThread(app, id)
+        assert.deepEqual(
+          events.map((e) => e.type),
+          [
+            'task.created',
+            'artifact.added',
+            'artifact.added',
+            'stage.entered',
+            'run.queued',
+          ],
+        )
+        const { spec } = yield* claimed
+        assert.deepEqual(
+          spec.files.map((f) => f.path),
+          ['input/0', 'input/1'],
+        )
+        for (const [i, file] of spec.files.entries()) {
+          assert.deepInclude(events[i + 1], {
+            actor: alice,
+            trust: 'person',
+            payload: { ...file, stage: '@input' },
+          })
+          assert.deepInclude(spec.catalogue[i], {
+            stage: '@input',
+            trust: 'person',
+            available: true,
+          })
+          const stream = yield* blobs.read(id, file.digest)
+          assert.isDefined(stream)
+          const expected = inputs[i]
+          assert.isDefined(expected)
+          assert.isTrue(
+            Buffer.concat(yield* Stream.runCollect(stream)).equals(expected),
+          )
+        }
+        inputs[1].fill(42)
+        const conflict = yield* Effect.flip(api.createTask(input))
+        assert.equal(
+          conflict._tag === 'ApiError' && conflict.error.code,
+          'creation_conflict',
+        )
+        assert.isDefined(events[1])
+        yield* removePayload(id, events[1].cursor, 'Private', alice)
+        const removed = yield* Effect.flip(api.createTask(input))
+        assert.equal(
+          removed._tag === 'ApiError' && removed.error.code,
+          'creation_input_removed',
+        )
+      }),
+    ),
+)
+
+it.effect(
+  'rejects incomplete sets and discards private uploads before replying',
+  () =>
+    withStore(({ app }) =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(chain)
+        const root = yield* Effect.acquireDisposable(
+          Effect.promise(() => mkdtempDisposable(join(tmpdir(), 'uploads-'))),
+        )
+        const blobs = localBlobs(root.path)
+        const actions = yield* fileActions
+        let full = false
+        const routes = apiRoutes(4321, token, app, {
+          ...(yield* options()),
+          actions,
+          blobs: {
+            ...blobs,
+            checkSpace: (size) =>
+              full && size === token.length
+                ? Effect.fail(
+                    new BlobError({
+                      code: 'ENOSPC',
+                      message: 'full',
+                      cause: null,
+                    }),
+                  )
+                : blobs.checkSpace(size),
+          },
+        })
+        const send = async (
+          path: string,
+          last: Uint8Array | ReadableStream,
+          credential = token,
+        ) => {
+          const metadata = Buffer.from(
+            JSON.stringify({
+              task: { project, title: 'Plan' },
+              files: [
+                { path: 'clip', size: 1 },
+                { path, size: token.length },
+              ],
+            }),
+          )
+          const prefix = Buffer.alloc(4)
+          prefix.writeUInt32BE(metadata.length)
+          const first = Buffer.concat([prefix, metadata, Buffer.of(255)])
+          const body =
+            last instanceof Uint8Array
+              ? Buffer.concat([first, last])
+              : last.pipeThrough(
+                  new TransformStream({
+                    start(controller) {
+                      controller.enqueue(first)
+                    },
+                  }),
+                )
+          const init = {
+            method: 'POST',
+            headers: {
+              host: '127.0.0.1:4321',
+              authorization: `Bearer ${credential}`,
+              'content-type': 'application/vnd.nigel.task',
+            },
+            body,
+            duplex: 'half',
+          }
+          return routes.request('/tasks', init)
+        }
+        const clean = Effect.gen(function* () {
+          assert.isUndefined(yield* claim())
+          assert.deepEqual(yield* Effect.promise(() => readdir(root.path)), [])
+        })
+        const bytes = Buffer.alloc(token.length)
+        assert.equal(
+          (yield* Effect.promise(() => send('audio', bytes, 'wrong'))).status,
+          401,
+        )
+        for (const path of [
+          'clip',
+          'clip/audio',
+          '../audio',
+          '/audio',
+          'x'.repeat(501),
+        ])
+          assert.equal(
+            (yield* Effect.promise(() => send(path, bytes))).status,
+            422,
+          )
+        yield* clean
+        const waiting = Promise.withResolvers<void>()
+        let controller: ReadableStreamDefaultController | undefined
+        const second = new ReadableStream(
+          {
+            start(c) {
+              controller = c
+            },
+            pull() {
+              waiting.resolve()
+            },
+          },
+          { highWaterMark: 0 },
+        )
+        const pending = send('audio', second)
+        yield* Effect.promise(() => waiting.promise)
+        assert.isUndefined(yield* claim())
+        yield* blobs.recover(actions)
+        controller?.error(new Error('interrupted'))
+        assert.equal((yield* Effect.promise(() => pending)).status, 422)
+        yield* clean
+        for (const invalid of [
+          Buffer.from(token),
+          bytes.subarray(1),
+          Buffer.alloc(token.length + 1),
+        ]) {
+          assert.equal(
+            (yield* Effect.promise(() => send('audio', invalid))).status,
+            422,
+          )
+          yield* clean
+        }
+        full = true
+        assert.equal(
+          (yield* Effect.promise(() => send('audio', bytes))).status,
+          503,
+        )
+        yield* clean
+        full = false
+        const response = yield* Effect.promise(() => send('audio', bytes))
+        assert.equal(response.status, 201)
+        assert.equal((yield* Effect.promise(() => response.json())).number, 1)
+      }),
+    ),
+)
 
 it.effect('concurrent creations take one number and queue one run', () =>
   withStore(({ app }) =>

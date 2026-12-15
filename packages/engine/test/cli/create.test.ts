@@ -1,13 +1,15 @@
-import { mkdir, mkdtempDisposable, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtempDisposable, readdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
-import { json, text } from 'node:stream/consumers'
+import { buffer, json, text } from 'node:stream/consumers'
 import { assert, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import { ContentCheck } from '../../src/api/content.ts'
 import { apiRoutes, listenForApi } from '../../src/api/server.ts'
+import { fileActions } from '../../src/engine/background.ts'
 import { cancelTask } from '../../src/engine/move.ts'
+import { localBlobs } from '../../src/runner/blobs.ts'
 import { Admission } from '../../src/runs/admission.ts'
 import { TransactionClock } from '../../src/store/transaction-clock.ts'
 import { createProjectAndTask } from '../helpers/engine.ts'
@@ -165,7 +167,22 @@ it.effect(
     withStore(({ app }) =>
       Effect.gen(function* () {
         const { project, task: dependency } = yield* createProjectAndTask
+        const dir = yield* Effect.acquireDisposable(
+          Effect.promise(() => mkdtempDisposable(join(tmpdir(), 'inputs-'))),
+        )
+        const source = join(dir.path, 'local=clip')
+        yield* Effect.promise(() =>
+          writeFile(source, Buffer.from([255, 0, 43])),
+        )
+        const mappings = [
+          '--file',
+          `clip=${source}`,
+          '--file',
+          `alias=${source}`,
+        ]
         const options = {
+          actions: yield* fileActions,
+          blobs: localBlobs(dir.path),
           writes: {
             user: alice,
             clock: yield* TransactionClock,
@@ -192,9 +209,9 @@ it.effect(
                 headers: {
                   host: '127.0.0.1:4321',
                   authorization: req.headers.authorization ?? '',
-                  'content-type': 'application/json',
+                  'content-type': req.headers['content-type'] ?? '',
                 },
-                body: await text(req),
+                body: await buffer(req),
               })
               const body = await response.text()
               if (writes === 1) {
@@ -219,6 +236,7 @@ it.effect(
                 '--title',
                 title,
                 '--json',
+                ...mappings,
                 ...extra,
               ],
               { env: { NIGEL_URL: server.url, NIGEL_TOKEN: token } },
@@ -260,6 +278,14 @@ it.effect(
           'creation_conflict',
         )
         assert.equal(writes, 3)
+        const retained = yield* Effect.promise(() =>
+          readdir(dir.path, { recursive: true, withFileTypes: true }),
+        )
+        const objects = retained.filter(
+          (entry) => entry.isFile() && entry.name !== 'local=clip',
+        )
+        assert.lengthOf(objects, 1)
+        assert.equal(objects[0]?.parentPath, join(dir.path, original))
         yield* cancelTask({ task: original, writer: 'person', actor: alice })
         const port = yield* listenForApi(token, app, options)
         const followed = yield* Effect.promise(() =>
@@ -270,6 +296,7 @@ it.effect(
               project,
               '--title',
               'Plan',
+              ...mappings,
               ...recovery,
               '-f',
             ],

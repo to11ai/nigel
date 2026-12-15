@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { createReadStream } from 'node:fs'
+import { readFile, stat } from 'node:fs/promises'
 import { Cause, Effect, Exit, Option } from 'effect'
+import type { InputFile } from '../api/client.ts'
 import { fileNamePattern } from '../definition/forms.ts'
 import { readYaml } from '../definition/yaml.ts'
 import { defaults } from '../store/defaults.ts'
@@ -115,6 +117,26 @@ export async function createTask(
           message: 'Creation declined. No change sent.',
         })
   if (signal?.aborted) return stopped()
+  const files: InputFile[] = []
+  for (const { path, source } of input.files) {
+    const info = await stat(source).catch(() => undefined)
+    if (signal.aborted) return stopped()
+    if (!info?.isFile() || info.size > defaults.tools.fileBytes)
+      return fail({
+        code: 'invalid_input',
+        message:
+          'Check that each --file source is a regular file within the size limit.',
+      })
+    files.push({
+      path,
+      size: info.size,
+      bytes: {
+        async *[Symbol.asyncIterator]() {
+          yield* createReadStream(source, { signal })
+        },
+      },
+    })
+  }
   if (bodyFile) {
     try {
       body = await readBody(bodyFile, io)
@@ -204,6 +226,8 @@ export async function createTask(
     io.stdout(`Task title:\n${out.quoteLines(title)}`)
     if (body) io.stdout(`Description:\n${out.quoteLines(body)}`)
     if (start) io.stdout(`  Start: ${start}`)
+    for (const { path, source } of input.files)
+      io.stdout(`File:\n${out.quoteLines(`${path}=${source}`)}`)
     for (const label of labels) io.stdout(`Label:\n${out.quoteLines(label)}`)
     for (const need of needs) io.stdout(`  Needs: ${summary(need)}`)
     for (;;) {
@@ -242,6 +266,7 @@ export async function createTask(
             project,
             title,
             creationRef,
+            files,
             ...(body !== undefined && { body }),
             ...(start && { start }),
             ...(labels.length && { labels }),

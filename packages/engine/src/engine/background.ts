@@ -163,7 +163,11 @@ export const fileActions = Effect.gen(function* () {
           where task = $1 and kind = 'delete_file' and file_digest = any($2::text[])`,
           [task, [...candidates]],
         ),
-      ).pipe(Effect.provideContext(context))
+      ).pipe(
+        Effect.provideContext(context),
+        // A failed or replayed creation never inserted its upload id.
+        Effect.catchTag('NotFoundError', () => Effect.succeed([])),
+      )
       for (const row of kept) candidates.delete(String(row.digest))
       for (const digest of candidates)
         yield* remove(task, digest).pipe(

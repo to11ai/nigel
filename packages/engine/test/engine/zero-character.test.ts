@@ -116,6 +116,7 @@ describe('a zero character in text that enters the engine', () => {
           const ways = [
             ['title', { title: zero }],
             ['creationRef', { creationRef: zero }],
+            ['files', { files: { uploadId: zero, entries: [] } }],
             ['body', { body: zero }],
             ['labels', { labels: ['bug', zero] }],
             ['actor', { actor: nameless }],

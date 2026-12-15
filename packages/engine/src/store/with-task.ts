@@ -220,6 +220,8 @@ export function withTask<A, E>(
 
 /** What a new task is created with. */
 export interface NewTaskFields {
+  /** The control plane allocates the id before streaming task inputs. */
+  readonly uploadId?: string | undefined
   readonly title: string
   readonly inputs: TaskInputs
   readonly labels: ReadonlyArray<string>
@@ -313,7 +315,7 @@ export function withNewTask<A, E>(
                 )
               }
               const number = Number(locked.last_number) + 1
-              const id = yield* newId('tsk', at)
+              const id = fields.uploadId ?? (yield* newId('tsk', at))
               yield* tx.query(
                 'update projects set last_number = $2 where id = $1',
                 [locked.id, number],

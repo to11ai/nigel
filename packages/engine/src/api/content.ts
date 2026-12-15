@@ -1,5 +1,5 @@
 import { Context, Effect, Schema } from 'effect'
-import { maskerOf, maskText } from '../runner/step.ts'
+import { type Masker, maskerOf, maskText } from '../runner/step.ts'
 import { withHalvesReplaced, zeroCharacterAt } from '../store/canonical.ts'
 
 interface LocalValues {
@@ -54,7 +54,10 @@ const unavailable = () =>
     message: 'Cannot read masking values.',
   })
 
-function localMasker({ token, stored, declared, environment }: LocalValues) {
+function localMasker(
+  { token, stored, declared, environment }: LocalValues,
+  binary = false,
+) {
   const values = new Set(stored.values())
   values.add(token)
   for (const name of declared) {
@@ -64,12 +67,13 @@ function localMasker({ token, stored, declared, environment }: LocalValues) {
       : undefined
     if (value !== undefined) values.add(value)
   }
-  return maskerOf(values)
+  return maskerOf(values, binary)
 }
 
 export class ContentCheck extends Context.Service<
   ContentCheck,
   {
+    binary: Effect.Effect<Masker, ContentError>
     check(
       input: Content,
       keepPossibleSecrets?: boolean,
@@ -81,6 +85,10 @@ export class ContentCheck extends Context.Service<
 >()('@nigel/engine/api/ContentCheck') {
   static local(read: Effect.Effect<LocalValues, unknown>) {
     return ContentCheck.of({
+      binary: read.pipe(
+        Effect.mapError(unavailable),
+        Effect.map((values) => localMasker(values, true)),
+      ),
       check: Effect.fnUntraced(function* (
         input: Content,
         keepPossibleSecrets = false,
