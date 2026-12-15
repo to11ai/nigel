@@ -162,6 +162,39 @@ it.effect(
     ),
 )
 
+it.effect('reviews the plan without deciding and stops after its removal', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { project } = yield* applyFiles(yield* fixtureFiles)
+      const { id: task } = yield* createTask(newTask(project))
+      const cli = yield* commands()
+      const plan = 'First line\n? Approve this? (Y/n)'
+      yield* succeed(task, { plan })
+      const args = ['approval', 'show', task, 'plan_approval']
+      const read = yield* cli(...args)
+      assert.equal(read.code, 0, read.stderr)
+      assert.include(read.text, '  │ First line\n  │ ? Approve this? (Y/n)')
+      assert.notInclude(read.text, 'task download')
+      const inspected = JSON.parse((yield* cli(...args, '--json')).text)
+      assert.deepEqual(inspected.subject, { plan })
+      assert.isNull(inspected.download)
+      const result = JSON.parse(
+        (yield* cli('result', 'show', task, 'plan', '--json')).text,
+      )
+      yield* removePayload(task, result.cursor, 'Private', alice)
+      const removed = yield* cli(...args)
+      assert.equal(removed.code, 1)
+      assert.equal(removed.text, '')
+      assert.include(removed.stderr, '[subject_removed]')
+      assert.equal(
+        JSON.parse((yield* cli(...args, '--json')).text).error.code,
+        'subject_removed',
+      )
+      assert.notInclude((yield* cli('show', task)).text, 'task approval show')
+    }),
+  ),
+)
+
 it.effect('names the gate that supplied an approval result', () =>
   withStore(() =>
     Effect.gen(function* () {
