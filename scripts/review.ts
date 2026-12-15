@@ -1,4 +1,5 @@
 import { readFileSync, writeFileSync } from 'node:fs'
+import { isDeepStrictEqual } from 'node:util'
 
 export function object(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -123,23 +124,70 @@ export function reviewBuild(current: Record<string, unknown>) {
   return { entry, round, head, base, approval, mergeBase, promptVersion }
 }
 
+export type Family = 'claude' | 'astra'
+
+export function reviewRoute(input: unknown) {
+  if (!object(input)) return
+  const { builder, riskPaths } = input
+  if (!Array.isArray(riskPaths) || !riskPaths.every(text)) return
+  const reviewer =
+    builder === 'unknown'
+      ? input.reviewer
+      : builder === 'astra'
+        ? 'claude'
+        : builder === 'claude'
+          ? 'astra'
+          : undefined
+  if (reviewer !== 'claude' && reviewer !== 'astra') return
+  const families: Family[] = riskPaths.length ? ['claude', 'astra'] : [reviewer]
+  return {
+    builder,
+    reviewer,
+    riskPaths,
+    reason: riskPaths.length
+      ? 'high risk'
+      : builder === 'unknown'
+        ? 'explicit choice'
+        : 'model inversion',
+    families,
+  } as const
+}
+
 export function review(input: unknown) {
   if (!object(input) || !object(input.current) || !object(input.reports))
     return { verdict: 'ask', reason: 'Missing review input' }
   const { current, reports } = input
-  const sources = selected(current)
-  if (!sources) return { verdict: 'ask', reason: 'Invalid current build' }
+  const roles = selected(current)
+  if (!roles) return { verdict: 'ask', reason: 'Invalid current build' }
+  const route = reviewRoute(current.route)
+  if (
+    !isDeepStrictEqual(current.route, route) ||
+    (route && current.securityRequired && !route.riskPaths.length)
+  )
+    return { verdict: 'ask', reason: 'Invalid review route' }
+  const sources = []
   const counts = { critical: 0, high: 0, medium: 0, low: 0 }
   const routes = new Set<string>()
   const findings = []
-  for (const source of sources) {
-    const checked = checkReport(current, source, reports[source])
-    if (typeof checked === 'string') return { verdict: 'ask', reason: checked }
-    for (const finding of checked) {
-      const { severity, route } = finding
-      findings.push({ source, ...finding })
-      counts[severity]++
-      if (severity === 'critical' || severity === 'high') routes.add(route)
+  for (const role of roles) {
+    for (const family of route?.families ?? [undefined]) {
+      const source = family ? `${family}:${role}` : role
+      sources.push(source)
+      const report = reports[source]
+      if (!object(report) || report.family !== family)
+        return { verdict: 'ask', reason: `Missing or incomplete ${source}` }
+      const checked = checkReport(current, role, report)
+      if (typeof checked === 'string')
+        return {
+          verdict: 'ask',
+          reason: family ? `${source}: ${checked}` : checked,
+        }
+      for (const finding of checked) {
+        const { severity, route } = finding
+        findings.push({ source, ...finding })
+        counts[severity]++
+        if (severity === 'critical' || severity === 'high') routes.add(route)
+      }
     }
   }
   const verdict =

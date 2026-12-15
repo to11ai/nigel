@@ -36,6 +36,7 @@ function fixture(t: TestContext, change = 'measured change\n', limits = {}) {
   for (const file of [
     'scripts/measure.ts',
     'scripts/measure.json',
+    'scripts/verification-inputs.ts',
     'scripts/local-review.ts',
     'scripts/review.ts',
     'scripts/review-source.ts',
@@ -134,11 +135,10 @@ const evidence = Object.fromEntries(
   sources.map((source) => [source, `only-${source}!`]),
 )
 
-for (const builder of ['astra', 'claude'])
-  test(`reviews of ${builder} follow an unchanged caller outside graph hints in defective and clean rounds`, (t) => {
-    for (const guard of ['', 'if (current) ']) {
-      const { run, build, fake } = fixture(t, `${guard}finish = save\n`)
-      const investigate = `
+test('Claude and Astra follow an unchanged caller outside graph hints in defective and clean rounds', (t) => {
+  for (const guard of ['', 'if (current) ']) {
+    const { run, build, fake } = fixture(t, `${guard}finish = save\n`)
+    const investigate = `
         if(fs.readdirSync('.').length || prompt.match(/only-\\w+!/g)?.length!==1) process.exit(1)
         fs.writeFileSync(process.env.HOME+'/repo/caller.ts','changed after measurement')
         const records = prompt.split('\\n')
@@ -149,17 +149,18 @@ for (const builder of ['astra', 'claude'])
           trees.base!==build.base || trees.candidate!==build.head || mergeBase!==build.base ||
           JSON.stringify(suggestions).includes('caller.ts') || /private-login|untracked|other review/.test(prompt)) process.exit(1)
         const source = prompt.match(/only-(\\w+)!/)[1]
-        const requests = [{tree:'candidate',search:'finish('},{tree:'base',read:'caller.ts'},{tree:'candidate',read:'caller.ts'},{tree:'base',search:'peer-'+source}]
-        if(observations.some(o=>o.request.search?.startsWith('peer-') && o.request.search!=='peer-'+source)) process.exit(1)
+        const marker = 'peer-'+args[0]+':'+source
+        const requests = [{tree:'candidate',search:'finish('},{tree:'base',read:'caller.ts'},{tree:'candidate',read:'caller.ts'},{tree:'base',search:marker}]
+        if(observations.some(o=>o.request.search?.startsWith('peer-') && o.request.search!==marker)) process.exit(1)
         let result = {request:requests[observations.length]}
         if(observations.length===4){
           if(!observations[0].result.includes('caller.ts') || observations.slice(1,3).some(o=>o.result!=='finish(oldAttempt)\\n')) process.exit(1)
           const findings = patch.includes('+finish = save') ? [{id:'late',severity:'high',route:'correct',location:{path:'scripts/change.ts',side:'new',line:1},failure:'A late attempt overwrites its replacement',evidence:observations[2].result,suggestion:'Check the current attempt before saving'}] : []
           result = {...identity,source,status:'complete',findings,coverage:[{id:'R1',status:'met',evidence:'checked'}]}
         }`
-      fake(
-        'claude',
-        `if(args[0]==='auth') send({loggedIn:true,authMethod:'claude.ai',subscriptionType:'max'})
+    fake(
+      'claude',
+      `if(args[0]==='auth') send({loggedIn:true,authMethod:'claude.ai',subscriptionType:'max'})
       else {
         const prompt = fs.readFileSync(0,'utf8')
         const model = args[args.indexOf('--model')+1]
@@ -167,28 +168,33 @@ for (const builder of ['astra', 'claude'])
         if(args[args.indexOf('--effort')+1] !== (source==='comment_review'?'medium':'high')) process.exit(1)
         send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{[model]:{inputTokens:3,outputTokens:1}},result:JSON.stringify(result)})
       }`,
-      )
-      fake(
-        'codex',
-        codex(
-          {},
-          {
-            extra: `
+    )
+    fake(
+      'codex',
+      codex(
+        {},
+        {
+          extra: `
       const prompt = params.input[0].text
       ${investigate}
       answer = result
       send({method:'thread/tokenUsage/updated',params:{threadId,turnId,tokenUsage:{total:{inputTokens:3,outputTokens:1}}}})`,
-          },
-        ),
-      )
-      const result = run({ builder, source: undefined, evidence }, '--round')
-      assert.equal(result.verdict, guard ? 'pass' : 'correct')
-      assert.deepEqual(result.sessions.standards_review.usage, {
+        },
+      ),
+    )
+    const result = run({ source: undefined, evidence }, '--round')
+    assert.equal(result.verdict, guard ? 'pass' : 'correct')
+    for (const family of ['claude', 'astra']) {
+      const session = result.sessions[`${family}:standards_review`]
+      assert.equal(session.report.family, family)
+      assert.equal(session.report.findings.length, guard ? 0 : 1)
+      assert.deepEqual(session.usage, {
         inputTokens: 15,
         outputTokens: 5,
       })
     }
-  })
+  }
+})
 
 test('Claude can search literal whitespace without treating an empty query as a match', (t) => {
   const { run, fake, calls } = fixture(t, 'first\n\t \t\nlast\n')
@@ -401,6 +407,31 @@ test('Claude accepts the offline safe-mode built-ins only without capabilities',
   )
 })
 
+test('risk follows moved and deleted inputs under the base rules', (t) => {
+  const { cwd, git, run } = fixture(t)
+  const paths = [
+    'CODEOWNERS',
+    'packages/engine/src/store/task.ts',
+    'packages/engine/src/sandbox/run.ts',
+    'packages/engine/src/engine/digest.ts',
+    'packages/engine/test/check.ts',
+    'scripts/merge-decision.ts',
+  ]
+  for (const path of paths) {
+    mkdirSync(join(cwd, path, '..'), { recursive: true })
+    writeFileSync(join(cwd, path), path)
+  }
+  git('add', ...paths)
+  git('commit', '-qm', 'inputs')
+  const base = git('rev-parse', 'HEAD')
+  git('mv', 'CODEOWNERS', 'notes.md')
+  git('rm', ...paths.slice(1))
+  git('commit', '-qm', 'remove')
+  const head = git('rev-parse', 'HEAD')
+  git('checkout', '-q', base)
+  assert.deepEqual(run({}, '--preview', base, head).riskPaths, paths.sort())
+})
+
 test('lease preview explains the full selection without dispatch or private text', (t) => {
   const { cwd, home, git, run, build } = fixture(t)
   const path = 'packages/engine/src/runs/leases.ts'
@@ -410,6 +441,7 @@ test('lease preview explains the full selection without dispatch or private text
   git('commit', '-qm', 'lease')
   const head = git('rev-parse', 'HEAD')
   const plan = run({}, '--preview', build.base, head)
+  assert.deepEqual(plan.riskPaths, [path])
   assert.deepEqual(plan.selected, [
     'standards_review',
     'requirements_review',
@@ -625,8 +657,84 @@ test('a deleted guard can anchor a finding but adjacent context and supplied coo
   }
 })
 
+test('routine rounds invert known authorship and label an explicit choice', (t) => {
+  const { current, cwd, git, run, fake, build } = fixture(t)
+  writeFileSync(join(cwd, 'README.md'), 'guide')
+  git('add', 'README.md')
+  git('commit', '-qm', 'guide')
+  const head = git('rev-parse', 'HEAD')
+  const options = {
+    current: { ...current, head, securityRequired: false, specialists: [] },
+    source: undefined,
+    evidence,
+  }
+  fake('codex', codex(cleanRound({ ...build, head }), { round: true }))
+  cleanClaude(fake, { ...build, head })
+  assert.deepEqual(
+    run({ ...options, builder: 'unknown' }, '--round').sessions,
+    {},
+  )
+  for (const [builder, reviewer, expected] of [
+    ['astra', 'astra', 'claude'],
+    ['claude', 'claude', 'astra'],
+    ['unknown', 'astra', 'astra'],
+    ['unknown', 'claude', 'claude'],
+  ]) {
+    const result = run({ ...options, builder, reviewer }, '--round')
+    assert.equal(result.verdict, 'pass')
+    assert.equal(
+      result.route.reason,
+      builder === 'unknown' ? 'explicit choice' : 'model inversion',
+    )
+    assert.deepEqual(Object.keys(result.sessions), [
+      `${expected}:standards_review`,
+      `${expected}:requirements_review`,
+    ])
+  }
+})
+
+function cleanClaude(
+  fake: ReturnType<typeof fixture>['fake'],
+  build: ReturnType<typeof fixture>['build'],
+  findings: object[] = [],
+) {
+  fake(
+    'claude',
+    `if(args[0]==='auth') send({loggedIn:true,authMethod:'claude.ai',subscriptionType:'max'})
+    else {
+      const prompt=fs.readFileSync(0,'utf8')
+      const source=prompt.match(/only-(\\w+)!/)[1]
+      const model=args[args.indexOf('--model')+1]
+      send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{[model]:{}},result:JSON.stringify({...${JSON.stringify({ ...cleanRound(build), findings })},source})})
+    }`,
+  )
+}
+
 test('all measured reviews overlap, see only their own brief and finish in reverse order', (t) => {
   const { build, current, fake, run, calls } = fixture(t)
+  const keys = sources.flatMap((source) => [
+    `claude:${source}`,
+    `astra:${source}`,
+  ])
+  const barrier = `
+      const keys = ${JSON.stringify(keys)}
+      const home = process.env.HOME+'/'
+      const index = keys.indexOf(key)
+      fs.writeFileSync(home+index,'')
+      const deadline = Date.now()+10000
+      while(!keys.every((_,i)=>fs.existsSync(home+i)) || (index+1<keys.length && !fs.existsSync(home+(index+1)+'.done'))) {
+        if(Date.now()>deadline) process.exit(1)
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10)
+      }`
+  const finish = `log({finished:key});fs.writeFileSync(home+index+'.done','')`
+  fake(
+    'codex',
+    codex(cleanRound(build), {
+      round: true,
+      extra: `const key='astra:'+params.input[0].text.match(/only-(\\w+)!/)[1];${barrier}`,
+      finish,
+    }),
+  )
   const deferrals = [
     { id: 'R1', owner: 'alice', authority: 'approved-exception' },
   ]
@@ -637,45 +745,52 @@ test('all measured reviews overlap, see only their own brief and finish in rever
     else {
       const prompt = fs.readFileSync(0,'utf8')
       const source = prompt.match(/only-(\\w+)!/)[1]
-      const sources = ${JSON.stringify(sources)}
-      const home = process.env.HOME+'/'
+      const key='claude:'+source
       log({source,prompt,dir:process.cwd(),effort:args[args.indexOf('--effort')+1]})
-      fs.writeFileSync(home+source,'')
-      const next = sources[sources.indexOf(source)+1]
-      const deadline = Date.now()+5000
-      while(!sources.every(s=>fs.existsSync(home+s)) || (next && !fs.existsSync(home+next+'.done'))) {
-        if(Date.now()>deadline) process.exit(1)
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10)
-      }
+      ${barrier}
       const model = args[args.indexOf('--model')+1]
       const findings = [{id:'one',severity:source==='security'?'high':'low',route:'correct',location:{path:'scripts/change.ts',side:'new',line:1},failure:'A late retry runs twice',suggestion:'Check completion',evidence:'private-'+source}]
       const coverage = [{id:'R1',status:'met',evidence:'verified'}]
       send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{[model]:source==='security'?{inputTokens:93,outputTokens:7}:{}},result:JSON.stringify({version:2,...${JSON.stringify(build)},source,status:'complete',findings,coverage})})
-      log({finished:source})
-      fs.writeFileSync(home+source+'.done','')
+      ${finish}
     }`,
   )
   const result = run(
     {
       current: { ...current, deferrals },
       source: undefined,
-      evidence,
+      evidence: Object.fromEntries(
+        keys.map((key) => [
+          key,
+          `only-${key.slice(key.indexOf(':') + 1)}! prior-${key}`,
+        ]),
+      ),
       narrative: 'builder account',
     },
     '--round',
   )
   assert.equal(result.verdict, 'correct')
   assert.deepEqual(result.counts, { critical: 0, high: 1, medium: 0, low: 4 })
-  assert.deepEqual(Object.keys(result.sessions), sources)
+  assert.equal(result.route.reason, 'high risk')
+  assert.deepEqual(result.route.riskPaths, ['scripts/change.ts'])
+  assert.deepEqual(Object.keys(result.sessions), keys)
   const events = calls()
   assert.deepEqual(
     events.flatMap((e) => e.finished ?? []),
-    sources.toReversed(),
+    keys.toReversed(),
   )
   const dirs = new Set()
   for (const source of sources) {
     const { prompt, dir, effort } = events.find((e) => e.source === source)
-    const session = result.sessions[source]
+    const astra = events.find(
+      (e) =>
+        e.method === 'turn/start' &&
+        e.params.input[0].text.includes(evidence[source]),
+    ).params.input[0].text
+    assert.deepEqual(astra.match(/prior-[\w:]+/g), [`prior-astra:${source}`])
+    assert.deepEqual(prompt.match(/prior-[\w:]+/g), [`prior-claude:${source}`])
+    const session = result.sessions[`claude:${source}`]
+    assert.equal(result.sessions[`astra:${source}`].model, 'gpt-6.3-astra')
     const narrow = source === 'comment_review'
     assert.equal(effort, narrow ? 'medium' : 'high')
     assert.equal(session.settingsVersion, build.base)
@@ -704,9 +819,130 @@ test('all measured reviews overlap, see only their own brief and finish in rever
     assert.equal(prompt.includes('"R1"'), source === 'requirements_review')
     assert.match(prompt, /\+measured change/)
     assert.doesNotMatch(prompt, /private-|other review|builder account/)
-    assert.equal(result.sessions[source].report.source, source)
+    assert.equal(session.report.source, source)
   }
   assert.equal(dirs.size, sources.length)
+})
+
+test('the two families can dispute the same id without sharing an answer', (t) => {
+  const { build, current, fake, run, calls } = fixture(t)
+  const finding = {
+    id: 'one',
+    severity: 'low',
+    route: 'correct',
+    location: { path: 'scripts/change.ts', side: 'new', line: 1 },
+    failure: 'A retry repeats the job',
+    suggestion: 'Check completion',
+    evidence: 'private-astra',
+  }
+  fake(
+    'codex',
+    codex({ ...cleanRound(build), findings: [finding] }, { round: true }),
+  )
+  cleanClaude(fake, build, [
+    { ...finding, evidence: 'private-claude', severity: 'high' },
+  ])
+  const result = run(
+    {
+      source: undefined,
+      evidence,
+      builder: 'unknown',
+      reviewer: 'astra',
+      current: { ...current, route: { riskPaths: [] } },
+    },
+    '--round',
+  )
+  assert.equal(result.verdict, 'correct')
+  assert.deepEqual(result.counts, { critical: 0, high: 5, medium: 0, low: 5 })
+  for (const call of calls().filter((call) => call.method === 'turn/start'))
+    assert.doesNotMatch(call.params.input[0].text, /private-|other review/)
+  const reports = Object.fromEntries(
+    Object.entries(result.sessions).map(([key, session]) => [
+      key,
+      (session as { report: unknown }).report,
+    ]),
+  )
+  const disputed = 'astra:security'
+  const other = 'claude:security'
+  const items = Object.keys(reports).map((source) =>
+    source === disputed
+      ? {
+          source,
+          id: 'one',
+          disposition: 'not_applicable',
+          evidence: 'already checked',
+        }
+      : {
+          source,
+          id: 'one',
+          disposition: 'fixed',
+          correction: 'guard',
+          verification: 'retry',
+        },
+  )
+  const binding = { ...build, answerHead: build.head }
+  const input = {
+    current: {
+      ...current,
+      ...build,
+      changedLines: result.changedLines,
+      route: result.route,
+    },
+    reports,
+    answerHead: build.head,
+    answers: { ...binding, version: 2, items },
+  }
+  function replay(command: string, data: unknown, ...args: string[]) {
+    return JSON.parse(
+      execFileSync(
+        process.execPath,
+        [`scripts/review-${command}.ts`, ...args],
+        { input: JSON.stringify(data), encoding: 'utf8', env: {} },
+      ),
+    )
+  }
+  assert.deepEqual(replay('answers', input), {
+    status: 'review',
+    sources: [disputed],
+  })
+  const prepared = replay('answers', input, disputed)
+  assert.equal(prepared.findings.length, 1)
+  assert.equal(prepared.findings[0].evidence, 'private-astra')
+  assert.doesNotMatch(
+    JSON.stringify(replay('answers', input, other)),
+    /private-astra|already checked/,
+  )
+  const reply = {
+    ...binding,
+    source: disputed,
+    id: 'one',
+    decision: 'accepted',
+    evidence: 'already checked',
+  }
+  assert.equal(
+    replay('answers', { ...input, replies: [reply] }).status,
+    'complete',
+  )
+  assert.equal(
+    replay('answers', { ...input, replies: [{ ...reply, source: other }] })
+      .status,
+    'ask',
+  )
+  assert.equal(replay('verdict', input).verdict, 'correct')
+  for (const replacement of [undefined, reports[disputed]])
+    assert.equal(
+      replay('verdict', {
+        ...input,
+        reports: { ...reports, [other]: replacement },
+      }).verdict,
+      'ask',
+    )
+  const route = { ...result.route, riskPaths: [] }
+  assert.equal(
+    replay('verdict', { ...input, current: { ...input.current, route } })
+      .verdict,
+    'ask',
+  )
 })
 
 test('a missing brief stops dispatch and no partial round can pass', (t) => {
@@ -715,6 +951,13 @@ test('a missing brief stops dispatch and no partial round can pass', (t) => {
     run({ source: undefined, evidence: briefs }, '--round')
   assert.equal(round({ ...evidence, security: '' }).verdict, 'ask')
   assert.equal(existsSync(join(home, 'calls')), false)
+  cleanClaude(fake, build)
+  const missing = round()
+  assert.equal(missing.verdict, 'ask')
+  assert.equal(missing.counts, undefined)
+  assert.equal(missing.sessions['claude:security'].status, 'complete')
+  assert.equal(missing.sessions['astra:security'].status, 'incomplete')
+  fake('codex', codex(cleanRound(build), { round: true }))
   for (const action of [
     '',
     'process.exit(1)',
@@ -735,7 +978,8 @@ test('a missing brief stops dispatch and no partial round can pass', (t) => {
     const result = round()
     assert.equal(result.verdict, action ? 'ask' : 'pass')
     assert.equal(existsSync(join(home, 'survived')), false)
-    if (action) assert.equal(result.sessions.security.report, undefined)
+    if (action)
+      assert.equal(result.sessions['claude:security'].report, undefined)
   }
 })
 
@@ -906,6 +1150,7 @@ function codex(
     account = 'chatgpt',
     status = 'completed',
     extra = '',
+    finish = '',
     early = '',
     initialized = '',
     response,
@@ -916,6 +1161,7 @@ function codex(
     account?: string
     status?: string
     extra?: string
+    finish?: string
     early?: string
     initialized?: string
     response?: unknown
@@ -944,6 +1190,7 @@ function codex(
         if (${round}) answer.source = params.input[0].text.match(/only-(\\w+)!/)[1]
         send({method:'item/completed',params:{threadId,turnId,item:{type:'agentMessage',phase:${JSON.stringify(phase)},text:JSON.stringify(answer)}}})
         send({method:'turn/completed',params:{threadId,turn:{id:turnId,status:'${status}',error:null,items}}})
+        ${finish}
       }
     })`
 }
@@ -958,8 +1205,22 @@ function cleanRound(build: ReturnType<typeof fixture>['build']) {
   }
 }
 
+test('a single reviewer cannot supply a family stamp', (t) => {
+  const { fake, run, build } = fixture(t)
+  fake(
+    'codex',
+    codex({
+      ...cleanRound(build),
+      source: 'standards_review',
+      family: 'claude',
+    }),
+  )
+  assert.equal(run({ builder: 'claude' }).report.family, undefined)
+})
+
 test('Codex must resolve the requested effort before receiving evidence', (t) => {
   const { fake, run, calls, build } = fixture(t)
+  cleanClaude(fake, build)
   const options = { builder: 'claude', source: undefined, evidence }
   const report = cleanRound(build)
   fake(
@@ -971,21 +1232,25 @@ test('Codex must resolve the requested effort before receiving evidence', (t) =>
   )
   const result = run(options, '--round')
   assert.equal(result.verdict, 'pass')
-  assert.equal(result.sessions.security.model, 'gpt-6.3-astra')
-  assert.ok(result.sessions.security.durationMs > 0)
-  assert.deepEqual(result.sessions.security.usage, {
+  const security = result.sessions['astra:security']
+  assert.equal(security.model, 'gpt-6.3-astra')
+  assert.ok(security.durationMs > 0)
+  assert.deepEqual(security.usage, {
     inputTokens: 71,
     outputTokens: 5,
   })
-  assert.equal(result.sessions.comment_review.usage, null)
-  assert.equal(result.sessions.comment_review.confirmedEffort, 'medium')
-  assert.equal(result.sessions.security.confirmedEffort, 'high')
+  assert.equal(result.sessions['astra:comment_review'].usage, null)
+  assert.equal(
+    result.sessions['astra:comment_review'].confirmedEffort,
+    'medium',
+  )
+  assert.equal(security.confirmedEffort, 'high')
   for (const response of [start, { ...start, reasoningEffort: 'low' }]) {
     fake('codex', codex(report, { response }))
     const failed = run(options, '--round')
     assert.equal(failed.verdict, 'ask')
     assert.equal(
-      failed.sessions.security.confirmedEffort,
+      failed.sessions['astra:security'].confirmedEffort,
       response.reasoningEffort ?? null,
     )
   }
@@ -1040,13 +1305,20 @@ test('a cancelled or rerouted round never retries with another account or return
     `send({method:'error',params:{threadId,turnId,willRetry:true,error:{codexErrorInfo:'usageLimitExceeded'}}})`,
   ]) {
     const { fake, run, calls, build } = fixture(t)
+    cleanClaude(fake, build)
     fake('codex', codex(cleanRound(build), { round: true, extra }))
     const result = run(
       { builder: 'claude', source: undefined, evidence },
       '--round',
     )
     assert.equal(result.verdict, 'ask', extra)
-    const launches = calls().filter((e) => e.args)
+    assert.ok(
+      calls().filter((e) => e.args?.includes('stream-json')).length <=
+        sources.length,
+    )
+    const launches = calls().filter(
+      (e) => e.args && !e.args.includes('stream-json') && e.args[0] !== 'auth',
+    )
     assert.ok(launches.length <= sources.length)
     assert.ok(
       launches.every(
@@ -1057,7 +1329,8 @@ test('a cancelled or rerouted round never retries with another account or return
 })
 
 test('cancelling an Astra round stops active peers after a pinned read', (t) => {
-  const { fake, run, home } = fixture(t)
+  const { fake, run, home, build } = fixture(t)
+  cleanClaude(fake, build)
   fake(
     'codex',
     codex(
