@@ -763,6 +763,8 @@ it.effect.each([true, false])(
       Effect.gen(function* () {
         const { id, run } = yield* asking()
         const background = backgroundList ? ['build auth-value', 'test'] : []
+        const form = yield* inProcess
+        const confirmed = yield* Deferred.make<void>()
         const { sessions, sandboxes } = yield* runWithFakes(
           (turn) =>
             turn === 1
@@ -773,7 +775,19 @@ it.effect.each([true, false])(
                   submit,
                 ]
               : [{ type: 'idle', background }],
-          { backgroundList },
+          {
+            backgroundList,
+            // Why: the engine refuses a result until the redirect confirmation commits.
+            replyAfter: Deferred.await(confirmed),
+            overrides: {
+              heartbeat: (beat) =>
+                beat.attempts[0]?.confirmed?.length
+                  ? Effect.tap(form.heartbeat(beat), () =>
+                      Deferred.succeed(confirmed, undefined),
+                    )
+                  : form.heartbeat(beat),
+            },
+          },
         )
         yield* untilTask(id, () => sessions[0]?.messages.length === 1)
         yield* redirectTask({
