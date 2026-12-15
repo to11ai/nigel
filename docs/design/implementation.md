@@ -126,7 +126,7 @@ nigel installs and runs without the optional wrapper. The wrapper brings its own
 - **Installs.** nigel holds the credentials of its deployment. What gets installed, and when, counts for that.
   - An install takes exactly what the committed lock file names. Continuous integration installs with the frozen lock file, and a change of a dependency carries its change of the lock file in the same commit.
   - A new version of a dependency, also deep in the tree, is taken only after it has been public for a set number of days (see [Default numbers](#default-numbers)). `minimumReleaseAge` in `pnpm-workspace.yaml` holds the same number. An exception names one package at one exact version, and a person approves it. pnpm also takes an exception for a whole package; nigel does not. **Why.** A dependency that was published an hour ago has been read by nobody.
-  - The owner approved eleven exact release-age exceptions for the pinned Claude Code installation: the optional wrapper, its own ACP library, the Agent SDK and its eight platform packages. [`minimumReleaseAgeExclude`](../../pnpm-workspace.yaml) lists each package and version. The seven-day rule still applies to every other release, including newer versions of those packages.
+  - The owner approved twelve exact release-age exceptions for the pinned Claude Code installation: the ACP client, the optional wrapper, its own ACP library, the Agent SDK and its eight platform packages. [`minimumReleaseAgeExclude`](../../pnpm-workspace.yaml) lists each package and version. The seven-day rule still applies to every other release, including newer versions of those packages.
   - No install script of a dependency runs. Each package that has one is denied by name in `allowBuilds`. **Why.** pnpm fails an install that reaches a script on which nobody ruled, so a new script is seen.
   - pnpm refuses a release whose trust evidence is weaker than that of an earlier release (`trustPolicy: no-downgrade`), and a dependency deep in the tree from a git repository or a tarball address (`blockExoticSubdeps`).
   - The actions of the workflow are pinned to full commit hashes and are taken after the same number of days, by hand. Versions move by hand, without an update bot. The check has no audit step; a person runs the audit when a version moves.
@@ -445,6 +445,7 @@ The table gives the file limits for 0.1-alpha and 0.1. In 0.2 they rise to **5 G
 | The end of the output of a failed action in a prompt | the last 4,000 characters of the newest 100 blocks, with characters counted as code points |
 | One output event | 16 KB |
 | Raw transcript of one attempt | 64 MB after compression; what comes later is left out, and a mark says so |
+| ACP transcript waiting for capture | At most 1 MB before capture starts, then one queued read. After the wrapper stops, wait at most 1 s for capture to drain the pipe. |
 | Output of one attempt | 1 MB over all its commands: the first 768 KB and the last 256 KB, with a mark between them that says how much was left out |
 | One result | 256 KB |
 | Results of one run that are refused | 3, then the run fails |
