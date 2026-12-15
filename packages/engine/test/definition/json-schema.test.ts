@@ -95,6 +95,7 @@ describe('the published JSON Schemas', () => {
         'prompt',
         'result',
         'skills',
+        'reads',
         ...variables,
         ...outcome,
       ].sort(),

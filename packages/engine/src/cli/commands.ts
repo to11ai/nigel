@@ -249,7 +249,7 @@ const show = {
     ...globalOptions,
     flag(
       '--verbose',
-      'Show the original body, full questions, files, usage and cursors',
+      'Show the original body, full questions, files, usage, steering delivery and cursors',
       '-v',
     ),
   ],

@@ -368,7 +368,8 @@ export function apiRoutes(
         : 'after',
     )
   })
-  if (blobs) app.get('/tasks/:id/files/:cursor', downloads(database, blobs))
+  if (blobs)
+    app.get('/tasks/:id/files/:cursor', noQuery, downloads(database, blobs))
   const inspect = async (
     c: Context<Control>,
     read: Effect.Effect<

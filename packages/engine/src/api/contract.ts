@@ -260,6 +260,15 @@ export const FileManifest = Schema.Array(
   }),
 )
 
+const receipt =
+  eventTypes['steering.delivered'].payload.fields.messages.value.fields
+const message = {
+  run: text,
+  id: receipt.id,
+  kind: receipt.kind,
+  events: Schema.Array(text),
+}
+
 export const TaskDetail = Schema.Struct({
   used: Schema.Struct({
     activeMs: integer,
@@ -287,6 +296,24 @@ export const TaskDetail = Schema.Struct({
     }).pipe(Schema.encodeKeys({ activeMs: 'active_ms' })),
   ),
   steering: Schema.Struct({
+    messages: Schema.Array(
+      Schema.Union([
+        Schema.Struct({
+          ...message,
+          state: Schema.Literal('delivered'),
+          way: receipt.way,
+        }),
+        Schema.Struct({
+          ...message,
+          state: Schema.Literals([
+            'queued',
+            'pending',
+            'unconfirmed_at_attempt_end',
+            'removed',
+          ]),
+        }),
+      ]),
+    ),
     outstanding: integer,
     unconfirmedAtAttemptEnd: integer,
   }).pipe(

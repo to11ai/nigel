@@ -60,7 +60,7 @@ const task = {
   },
   provisional: null,
   timeLimitMs: null,
-  steering: { outstanding: 2, unconfirmedAtAttemptEnd: 1 },
+  steering: { messages: [], outstanding: 2, unconfirmedAtAttemptEnd: 1 },
   head: { task: id, cursor: 'head', hash },
   streamCursor: 'stream',
   createdCursor: 'first',

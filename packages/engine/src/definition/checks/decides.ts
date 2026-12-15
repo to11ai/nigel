@@ -1,7 +1,8 @@
+import { reachOf } from '../expression.ts'
 import type { Problem } from '../problem.ts'
 import { quoted } from '../words.ts'
 import type { CrossCheck } from './check.ts'
-import type { GraphStage } from './graph.ts'
+import { type GraphStage, processGraph } from './graph.ts'
 import {
   expressionNames,
   type NamedExpression,
@@ -9,8 +10,7 @@ import {
 } from './names.ts'
 import { subjectOf } from './subject.ts'
 
-// Who decides at an approval: two warnings name an approval at which a
-// person decides less than the definition seems to say.
+// Who decides at an approval, and what the deciding agent can read.
 
 const file = 'project.yaml'
 
@@ -23,12 +23,10 @@ function fieldOf(read: NamedRead, stage: GraphStage): string | undefined {
   return first?.kind === 'field' ? first.name : undefined
 }
 
-// Whether a read takes what the result of `stage` reports: a field of it,
-// or the whole result, which holds every field. `has(task.results.<stage>)`
-// is no such read.
-function readsResult(read: NamedRead, stage: GraphStage): boolean {
-  if (read.stage !== stage) return false
-  return fieldOf(read, stage) !== undefined || wholeResult(read)
+// A computed field also reads the report. Only has(task.results.<stage>)
+// tests the presence of the result without reading its contents.
+function readsResult(read: NamedRead): boolean {
+  return read.field.length > 0 || wholeResult(read)
 }
 
 // A read of a whole result outside `has()`, such as
@@ -60,11 +58,26 @@ function decisionOf(
 export const decides: CrossCheck = ({ read }) => {
   const { expressions } = expressionNames(read)
   const problems: Array<Problem> = []
+  const stages = processGraph(read).stages
+  const gates = new Set(
+    stages.flatMap((stage) =>
+      stage.stage.kind === 'approval' ? [stage, ...stage.loops] : [],
+    ),
+  )
+  const deciding = new Set<GraphStage>()
+  let allResults = false
 
   for (const expression of expressions) {
     // An expression with a name that got an error says nothing more.
     if (!expression.named) continue
     const { reader, reads, key, path } = expression
+
+    if (key === 'when' && reader && gates.has(reader)) {
+      for (const each of reads) {
+        if (reachOf(each)?.results === 'all') allResults = true
+        if (each.stage && readsResult(each)) deciding.add(each.stage)
+      }
+    }
 
     // `own_report`: the `when` of an approval about the result of an agent
     // stage reads a field of that result, or all of it, and nothing else. The `when` of a
@@ -74,7 +87,7 @@ export const decides: CrossCheck = ({ read }) => {
       if (
         subject?.stage.stage.kind === 'agent' &&
         reads.every((each) => each.stage === subject.stage) &&
-        reads.some((each) => readsResult(each, subject.stage))
+        reads.some(readsResult)
       ) {
         problems.push({
           level: 'warning',
@@ -118,6 +131,24 @@ export const decides: CrossCheck = ({ read }) => {
           hint: `Widen the subject to task.results.${subject.stage.name}, or decide on a fact that an action stage worked out.`,
         })
       }
+    }
+  }
+  for (const producer of stages) {
+    const { stage, path, name } = producer
+    if (
+      stage.kind === 'agent' &&
+      stage.reads === undefined &&
+      !read.notRead(file, `${path}/reads`) &&
+      (allResults || deciding.has(producer))
+    ) {
+      problems.push({
+        level: 'warning',
+        code: 'implicit_reads',
+        file,
+        path: `${path}/agent`,
+        message: `the result of ${quoted(name)} can decide whether a person is asked`,
+        hint: 'Declare the producers this agent may read with "reads", or use reads: [] for no earlier entries.',
+      })
     }
   }
   return problems
