@@ -12,12 +12,13 @@ import {
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { assert, it } from '@effect/vitest'
-import { Effect } from 'effect'
+import { Effect, Stream } from 'effect'
 import { readDefinitionDir } from '../../src/definition/read.ts'
 import { decideGate } from '../../src/engine/answer.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { moveTask } from '../../src/engine/move.ts'
 import { appendEvents } from '../../src/runs/append.ts'
+import { memoryBlobs } from '../helpers/blobs.ts'
 import {
   approve,
   eventsOf,
@@ -90,6 +91,35 @@ const handIn = Effect.fnUntraced(function* (
   yield* report(attempt, { state: 'succeeded' })
 })
 
+const identifyPlan = Effect.fnUntraced(function* (
+  plan: number,
+  approval: number,
+) {
+  const attempt = yield* next('plan_identity')
+  const { spec, task } = attempt
+  ok(spec.kind === 'action')
+  const cwd = mkdtempSync(join(tmpdir(), 'plan-'))
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => rmSync(cwd, { recursive: true, force: true })),
+  )
+  execFileSync('sh', ['-ec', spec.command], {
+    cwd,
+    env: Object.fromEntries(
+      spec.variables.map(({ name, value }) => [name, value]),
+    ),
+  })
+  const path = 'plan-identity.json'
+  const bytes = readFileSync(join(cwd, path))
+  assert.deepStrictEqual(JSON.parse(bytes.toString()), { plan, approval })
+  const digest = yield* memoryBlobs().put(task, Stream.succeed(bytes))
+  yield* report(attempt, {
+    state: 'succeeded',
+    result: { ok: true, exit_code: 0 },
+    files: [{ path, size: bytes.length, digest }],
+  })
+  return { cwd, digest }
+})
+
 it.effect('only the current reviewed plan can be approved', () =>
   withStore(() =>
     Effect.gen(function* () {
@@ -110,14 +140,16 @@ it.effect('only the current reviewed plan can be approved', () =>
       const gate = 'plan_approval'
       yield* handIn('plan', plan)
       yield* handIn('plan_review', { findings: [] })
+      yield* identifyPlan(1, 1)
       const first = yield* readOpenGate(task, gate)
-      assert.deepStrictEqual(first.subject, plan)
+      assert.deepInclude(first.subject, { result: plan })
       yield* reject(task, gate, 'Check the body too.')
       const revised = { ...plan, tests: ['Expect 200 and an empty body'] }
       yield* handIn('plan', revised)
       yield* handIn('plan_review', { findings: [] })
+      yield* identifyPlan(2, 2)
       const current = yield* readOpenGate(task, gate)
-      assert.deepStrictEqual(current.subject, revised)
+      assert.deepInclude(current.subject, { result: revised })
       assert.deepInclude(
         yield* decideGate({
           task,
@@ -445,7 +477,21 @@ it.effect(
           revision,
         )
         yield* handIn('plan_review', { findings: [] }, revision)
+        const identity = yield* identifyPlan(1, 1)
         yield* approve(task, 'plan_approval')
+        const receipt = yield* workspace('approved_plan')
+        ok(receipt.attempt.spec.kind === 'action')
+        assert.equal(receipt.attempt.spec.files[0]?.digest, identity.digest)
+        execFileSync('sh', ['-ec', receipt.attempt.spec.command], {
+          ...receipt.options,
+          env: { ...receipt.options.env, NIGEL_FILES: identity.cwd },
+        })
+        const file = JSON.parse(readFileSync(receipt.result, 'utf8'))
+        assert.deepStrictEqual(file, { plan: 1, approval: 1 })
+        yield* report(receipt.attempt, {
+          state: 'succeeded',
+          result: { ok: true, exit_code: 0, file },
+        })
         git('checkout', small, '--', 'README.md')
         const sensitive = commit('AGENTS.md', 'Check links')
         yield* handIn('implement', { head: sensitive })

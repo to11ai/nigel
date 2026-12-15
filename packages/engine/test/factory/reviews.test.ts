@@ -74,7 +74,10 @@ it.effect(
             },
           },
         )
+        yield* untilTask(run.id, (t) => t.visits.standards_review === 1)
+        yield* untilTask(run.id, (t) => t.visits.correct === 1)
         yield* untilTask(run.id, (t) => t.visits.answer === 1)
+        yield* untilTask(run.id, (t) => t.visits.standards_review === 2)
         yield* untilTask(run.id, (t) => t.state === 'needs_decision')
         assert.deepStrictEqual((yield* run.observe())?.problems, [])
         const db = yield* Database

@@ -81,9 +81,17 @@ Supply the issue's requirement ids in the first task label, for example `require
 
 For medium and low findings `proposed` lists possible follow-up keys. Record a chosen follow-up with `add_follow_up` under that key. At `confirm_follow_ups` a person checks each referenced record in the thread against the findings and answers and approves both files together. **Why.** An action cannot read the thread. Neither a proposed key nor the builder’s claim proves a save. Without confirmation, preparation and verdict reject every `follow_up` answer. Unrelated discoveries go directly to `add_follow_up`, never into findings.
 
-When only nonblocking findings remain, `reviews` permits one answer and verification pass on the same head without repeating `implement` or consuming a build round. A `fixed` answer needs a changed head. Further feedback at that limit needs a person.
+When only nonblocking findings remain, `reviews` permits one extra answer and verification pass per task on the same head without repeating `implement` or consuming a build round. A `fixed` answer needs a changed head. Once `review_verdict` has more visits than `reviews`, another request for same-head feedback stops at the verdict for a person. **Why.** The [five entries per stage](implementation.md#default-numbers) must cover a fresh review in each of four build rounds and one extra pass.
 
 `prepare_standards`, `prepare_requirements` and `prepare_security` run the same answer check, only for sources with findings. Each validates the whole answer set and writes only its own pairs. Startup selects the handoff for the next visit of that reviewer and checks its producer, task and answer head. **Why.** Files from skipped stages can remain in the catalogue. Use only `handoff.json` in the workspace for the current review. Verify each correction and its effects, then judge the whole patch again. For each `not_applicable` answer include a [reply](#each-finding-keeps-its-own-answer) in `replies` in your own report. A missing, mismatched, unresolved or peer reply stops the build for a person.
+
+## Plan comparison (0.1-alpha)
+
+After review, `plan_identity` writes the current plan visit and the next approval visit to `plan-identity.json`. The person approves the whole plan and that file together. `approved_plan` reads only the [approved version](tasks-and-process.md#what-an-approval-binds) and checks both visits. **Why.** A move past an open gate can leave an earlier approval in the results. It cannot supply the file for the unanswered gate. A replacement plan changes the visit even if only its files or tests changed. A new build round leaves both visits alone.
+
+After the reviews, `conformance` runs in a fresh read-only review workspace if the task entered `plan`, even when the measured change is small. It reads only the plan, its approval, the check and the measurement from earlier stages. Its [report](../../.nigel/schemas/conformance.yaml) names the measured base and head, build entry and round. It repeats each step in order with evidence and a status of `matched`, `deviated` or `unverified`. A missing or stale approval, a different revision or round, a different list of steps or an unverified step stops the build for a decision.
+
+`deviations` shows the entire report to an approver, even when every step matches. Only a person's rejection starts another round at `implement`, subject to the [shared build limit](../roadmap.md#01-nigel-builds-nigel). Neither a small task without a plan nor permission at `no_plan` requires a comparison.
 
 ## One local review
 
