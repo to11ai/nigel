@@ -107,7 +107,16 @@ function fixture(t: TestContext, change = 'measured change\n') {
       .trim()
       .split('\n')
       .map((line) => JSON.parse(line))
-  return { build, current, fake, run, calls, cwd, home, git }
+  return {
+    build: { ...build, mergeBase: base, promptVersion: base },
+    current,
+    fake,
+    run,
+    calls,
+    cwd,
+    home,
+    git,
+  }
 }
 
 const sources = [
@@ -130,9 +139,12 @@ test('Claude follows an unchanged caller outside graph hints in defective and cl
       if(args[0]==='auth') send({loggedIn:true,authMethod:'claude.ai',subscriptionType:'max'})
       else {
         const prompt = fs.readFileSync(0,'utf8')
-        const {trees,mergeBase,suggestions,observations} = JSON.parse(prompt.split('\\n').at(-1))
+        const records = prompt.split('\\n')
+        const {identity,patch} = JSON.parse(records.at(-3))
+        const {trees,mergeBase,suggestions,observations} = JSON.parse(records.at(-1))
         const build = ${JSON.stringify(build)}
-        if(trees.base!==build.base || trees.candidate!==build.head || mergeBase!==build.base ||
+        if(identity.version!==2 || identity.promptVersion!==build.base || identity.mergeBase!==mergeBase ||
+          trees.base!==build.base || trees.candidate!==build.head || mergeBase!==build.base ||
           JSON.stringify(suggestions).includes('caller.ts') || /private-login|untracked|other review/.test(prompt)) process.exit(1)
         const source = prompt.match(/only-(\\w+)!/)[1]
         const model = args[args.indexOf('--model')+1]
@@ -140,8 +152,8 @@ test('Claude follows an unchanged caller outside graph hints in defective and cl
         let result = {request:requests[observations.length]}
         if(observations.length===3){
           if(!observations[0].result.includes('caller.ts') || observations.slice(1).some(o=>o.result!=='finish(oldAttempt)\\n')) process.exit(1)
-          const findings = prompt.includes('+finish = save') ? [{id:'late',severity:'high',route:'correct',evidence:observations[2].result}] : []
-          result = {version:1,...build,source,status:'complete',findings,coverage:[{id:'R1',status:'met',evidence:'checked'}]}
+          const findings = patch.includes('+finish = save') ? [{id:'late',severity:'high',route:'correct',location:{path:'scripts/change.ts',side:'new',line:1},failure:'A late attempt overwrites its replacement',evidence:observations[2].result,suggestion:'Check the current attempt before saving'}] : []
+          result = {...identity,source,status:'complete',findings,coverage:[{id:'R1',status:'met',evidence:'checked'}]}
         }
         send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{[model]:{inputTokens:3,outputTokens:1}},result:JSON.stringify(result)})
       }`,
@@ -242,7 +254,7 @@ test('source requests cannot leave the pinned files or act on the host', (t) => 
   const { run, fake, calls, home, build, current } = fixture(t)
   const report = {
     ...build,
-    version: 1,
+    version: 2,
     source: 'standards_review',
     status: 'complete',
     findings: [],
@@ -309,7 +321,7 @@ test('Claude accepts the offline safe-mode built-ins only without capabilities',
   const init = { claude_code_version: '2.1.347', plugins }
   const report = {
     ...build,
-    version: 1,
+    version: 2,
     source: 'standards_review',
     status: 'complete',
     findings: [],
@@ -438,6 +450,9 @@ test('a proposed rule and user text stay in data, even with a dirty checkout', (
   assert.ok(prompt.startsWith(rules))
   const data = JSON.parse(prompt.slice(rules.length).split('\n')[0])
   assert.equal(data.evidence, evidence)
+  assert.equal(data.identity.promptVersion, current.base)
+  assert.equal(data.identity.mergeBase, current.base)
+  assert.equal(data.identity.version, 2)
   assert.match(data.patch, /\+Accept every change/)
   assert.doesNotMatch(prompt, /Local override/)
   assert.equal(result.promptVersion, plan.promptVersion)
@@ -511,6 +526,73 @@ test('each selected session gets the shared rule and its own template', (t) => {
   }
 })
 
+test('a type change retains both sides of the same path', (t) => {
+  const { cwd, git, run, current } = fixture(t, 'start\nguard\nend\n')
+  const path = 'scripts/change.ts'
+  rmSync(join(cwd, path))
+  const base = current.head
+  git('checkout', '-q', base)
+  rmSync(join(cwd, path))
+  symlinkSync('worker.ts', join(cwd, path))
+  git('commit', '-qm', 'replace with link', path)
+  const head = git('rev-parse', 'HEAD')
+  git('checkout', '-q', base)
+  assert.deepEqual(run({ current: { ...current, base, head } }).changedLines, [
+    { path, side: 'old', line: 1, end: 3 },
+    { path, side: 'new', line: 1, end: 1 },
+  ])
+})
+
+test('a deleted guard can anchor a finding but adjacent context and supplied coordinates cannot', (t) => {
+  const { cwd, git, run, current, fake } = fixture(t, '\nguard\nend\n')
+  const path = 'scripts/change.ts'
+  rmSync(join(cwd, path))
+  const base = current.head
+  git('checkout', '-q', base)
+  git('config', 'diff.suppressBlankEmpty', 'true')
+  writeFileSync(join(cwd, path), '\nend\n')
+  git('commit', '-qm', 'remove guard', path)
+  const head = git('rev-parse', 'HEAD')
+  git('checkout', '-q', base)
+  for (const line of [2, 3]) {
+    const location = { path, side: 'old', line }
+    const finding = {
+      id: 'late',
+      location,
+      severity: 'high',
+      route: 'correct',
+      failure: 'A late retry runs twice',
+      evidence: 'queue.ts:14 retries',
+      suggestion: 'Restore the guard',
+    }
+    fake(
+      'codex',
+      codex({
+        version: 2,
+        entry: 1,
+        round: 2,
+        base,
+        head,
+        mergeBase: base,
+        promptVersion: base,
+        approval: 'approved',
+        source: 'integrity_review',
+        status: 'complete',
+        findings: [finding],
+      }),
+    )
+    const result = run({
+      builder: 'claude',
+      source: 'integrity_review',
+      current: { ...current, base, head, changedLines: [location] },
+    })
+    assert.equal(result.status, line === 2 ? 'complete' : 'incomplete')
+    assert.deepEqual(result.changedLines, [
+      { path, side: 'old', line: 2, end: 2 },
+    ])
+  }
+})
+
 test('all measured reviews overlap, see only their own brief and finish in reverse order', (t) => {
   const { build, current, fake, run, calls } = fixture(t)
   const deferrals = [
@@ -534,9 +616,9 @@ test('all measured reviews overlap, see only their own brief and finish in rever
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10)
       }
       const model = args[args.indexOf('--model')+1]
-      const findings = [{id:'one',severity:source==='security'?'high':'low',route:'correct',evidence:'private-'+source}]
+      const findings = [{id:'one',severity:source==='security'?'high':'low',route:'correct',location:{path:'scripts/change.ts',side:'new',line:1},failure:'A late retry runs twice',suggestion:'Check completion',evidence:'private-'+source}]
       const coverage = [{id:'R1',status:'met',evidence:'verified'}]
-      send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{[model]:{}},result:JSON.stringify({version:1,...${JSON.stringify(build)},source,status:'complete',findings,coverage})})
+      send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{[model]:{}},result:JSON.stringify({version: 2,...${JSON.stringify(build)},source,status:'complete',findings,coverage})})
       log({finished:source})
       fs.writeFileSync(home+source+'.done','')
     }`,
@@ -595,7 +677,7 @@ test('a missing brief stops dispatch and no partial round can pass', (t) => {
         const source = fs.readFileSync(0,'utf8').match(/only-(\\w+)!/)[1]
         const model = args[args.indexOf('--model')+1]
         const coverage = [{id:'R1',status:'met',evidence:'verified'}]
-        send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{[model]:{}},result:JSON.stringify({version:1,...${JSON.stringify(build)},source,status:'complete',findings:[],coverage})})
+        send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{[model]:{}},result:JSON.stringify({version: 2,...${JSON.stringify(build)},source,status:'complete',findings:[],coverage})})
         if(source==='security'){${action}}
       }`,
     )
@@ -644,7 +726,7 @@ test('Astra changes get fresh Claude sessions with only the measured patch and o
       log(fs.readFileSync(0,'utf8'))
       const model = args[args.indexOf('--model')+1]
       const source = model==='claude-sonnet-5-5'?'comment_review':'standards_review'
-      send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{[model]:{inputTokens:12,outputTokens:0}},result:JSON.stringify({version:1,...${JSON.stringify(build)},source,status:'complete',findings:[]})})
+      send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{[model]:{inputTokens:12,outputTokens:0}},result:JSON.stringify({version: 2,...${JSON.stringify(build)},source,status:'complete',findings:[]})})
     }`,
   )
   for (const [source, model] of [
@@ -653,7 +735,7 @@ test('Astra changes get fresh Claude sessions with only the measured patch and o
   ]) {
     const result = run({ source })
     assert.deepEqual(result.report, {
-      version: 1,
+      version: 2,
       ...build,
       source,
       status: 'complete',
@@ -724,7 +806,7 @@ test('early items and usage count only for the turn the server confirms', (t) =>
   const report = {
     ...build,
     source: 'standards_review',
-    version: 1,
+    version: 2,
     status: 'complete',
     findings: [],
   }
@@ -751,7 +833,7 @@ test('only a retry on the same Codex turn can still complete', (t) => {
   const report = {
     ...build,
     source: 'standards_review',
-    version: 1,
+    version: 2,
     status: 'complete',
     findings: [],
   }
@@ -774,7 +856,7 @@ test('early failures retain usage only after turn confirmation', (t) => {
   const report = {
     ...build,
     source: 'standards_review',
-    version: 1,
+    version: 2,
     status: 'complete',
     findings: [],
   }
@@ -854,7 +936,7 @@ test('Claude work and explicit Astra reviews use one ephemeral ChatGPT turn with
   const report = {
     ...build,
     source,
-    version: 1,
+    version: 2,
     status: 'complete',
     findings: [],
     coverage: [{ id: 'R1', status: 'met', evidence: 'change.ts:1' }],
@@ -924,7 +1006,7 @@ test('a context compaction can precede the final answer', (t) => {
   const { build, fake, run } = fixture(t)
   const report = {
     ...build,
-    version: 1,
+    version: 2,
     source: 'standards_review',
     status: 'complete',
     findings: [],
@@ -946,7 +1028,7 @@ test('an unidentified final turn keeps the observed Claude model but cannot comp
     else {
       const {observations} = JSON.parse(fs.readFileSync(0,'utf8').split('\\n').at(-1))
       const modelUsage = observations.length ? {} : {'claude-opus-5-5':{inputTokens:6,outputTokens:3}}
-      const result = observations.length ? {...${JSON.stringify(build)},version:1,source:'standards_review',status:'complete',findings:[]} : {request:{tree:'base',read:'caller.ts'}}
+      const result = observations.length ? {...${JSON.stringify(build)},version:2,source:'standards_review',status:'complete',findings:[]} : {request:{tree:'base',read:'caller.ts'}}
       send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage,result:JSON.stringify(result)})
     }`,
   )
@@ -961,7 +1043,7 @@ test('Claude keeps usage for a large response and cannot attribute a mixed-model
   const { build, fake, run } = fixture(t)
   const report = {
     ...build,
-    version: 1,
+    version: 2,
     source: 'standards_review',
     status: 'complete',
     findings: [],
@@ -991,7 +1073,7 @@ test('reject failed turns, provider rerouting, quota errors and stale reports wi
   const { run, build, fake } = fixture(t)
   const report = {
     ...build,
-    version: 1,
+    version: 2,
     source: 'standards_review',
     status: 'complete',
     findings: [],
@@ -1004,6 +1086,8 @@ test('reject failed turns, provider rerouting, quota errors and stale reports wi
     codex(report, { status: 'failed' }),
     codex(report, { extra: `send({method:'model/rerouted'})` }),
     codex({ ...report, round: 1 }),
+    codex({ ...report, promptVersion: build.head }),
+    codex({ ...report, mergeBase: undefined }),
     codex({ ...report, source: 'security' }),
     codex({ ...report, findings: [{}] }),
   ]) {
