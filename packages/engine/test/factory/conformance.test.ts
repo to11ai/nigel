@@ -21,7 +21,7 @@ const start = Effect.fnUntraced(function* (name: string) {
   const run = yield* startCase(project, example)
   const id = run.id
   let script = { script: run.script, answer: run.answer }
-  const { sessions } = yield* runWithFakes(
+  const { sessions, sandboxes } = yield* runWithFakes(
     (turn, message, session) => script.script(turn, message, session),
     {
       provider: (fake) => ({ ...fake, name: 'local' }),
@@ -39,6 +39,7 @@ const start = Effect.fnUntraced(function* (name: string) {
   return {
     id,
     sessions,
+    sandboxes,
     paused,
     replay(
       stages: DefinitionCase['stages'],
@@ -144,6 +145,102 @@ function revision(head: string, round: number, entry = 1) {
     conformance: [{ ...identity, comparisons }],
   }
 }
+
+it.effect.each(['prepare_standards', 'review_verdict', 'approved_follow_ups'])(
+  'moving past an unanswered second follow-up gate cannot confirm new files at %s',
+  (stage) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, paused, replay, sandboxes } = yield* start('feedback')
+        assert.equal((yield* paused).stage, 'confirm_follow_ups')
+        replay(
+          {
+            ...revision('d'.repeat(40), 2),
+            review_verdict: [
+              {
+                exit_code: 0,
+                result: { verdict: 'correct', sources: ['standards_review'] },
+              },
+            ],
+            correct: [{ exit_code: 0 }],
+          },
+          {
+            review_verdict: [
+              [['findings.json', '{"proposed":[{"id":"expiry"}]}']],
+            ],
+            answer: [
+              [
+                [
+                  'answers.json',
+                  '{"version":2,"items":[{"id":"expiry","disposition":"follow_up"}]}',
+                ],
+              ],
+            ],
+          },
+        )
+        yield* approve(id, 'confirm_follow_ups')
+        yield* untilTask(id, (t) => t.visits.correct === 1)
+        const second = yield* paused
+        assert.equal(second.stage, 'confirm_follow_ups')
+        assert.deepInclude(second.visits, {
+          confirm_follow_ups: 2,
+          answer: 2,
+          review_verdict: 2,
+        })
+        const confirmations = (name: string) =>
+          sandboxes.flatMap((box) =>
+            box.commands
+              .filter(
+                ({ env }) =>
+                  env.NIGEL_STAGE === name &&
+                  env.NIGEL_RESULT_FILE === `${env.TMPDIR}/result.json`,
+              )
+              .map(({ env }) => env.FOLLOW_UPS_CONFIRMED),
+          )
+        assert.deepStrictEqual(confirmations('prepare_standards'), ['true'])
+        assert.deepStrictEqual(confirmations('review_verdict'), [
+          'false',
+          'true',
+        ])
+        replay(
+          {
+            prepare_standards: [
+              { exit_code: 0, result: { valid: false, visit: 3 } },
+            ],
+            review_verdict: [
+              { exit_code: 0, result: { verdict: 'ask', sources: [] } },
+            ],
+          },
+          {
+            prepare_standards: [[['standards-handoff.json', '{}']]],
+            review_verdict: [[['findings.json', '{}']]],
+          },
+        )
+        yield* moveTask({
+          task: id,
+          stage,
+          writer: 'person',
+          actor: alice,
+          comment: 'Skip the unanswered gate.',
+        })
+        const end = yield* paused
+        if (stage === 'approved_follow_ups') {
+          assert.equal(end.reason, 'file_fault')
+        } else {
+          assert.deepStrictEqual(
+            confirmations(stage),
+            stage === 'review_verdict'
+              ? ['false', 'true', 'false']
+              : ['true', 'false'],
+          )
+          assert.equal(end.reason, 'stopped')
+        }
+        assert.equal(end.stage, stage)
+        assert.equal(end.state, 'needs_decision')
+      }),
+    ),
+  30_000,
+)
 
 it.effect.each(['implement', 'approved_plan'])(
   'a replacement plan cannot borrow the earlier approval after a move to %s',
