@@ -146,6 +146,8 @@ function eligibility() {
     number,
   } = read()
   const observed = observe(page, Number(NUMBER))
+  // Why: a partial observation can lack the lists needed to verify the ticket and approval.
+  if (observed.reasons.length) return decide(observed, evidence)
   const { revision, authority, reasons } = observed
   const { url } = revision
   const { nameWithOwner, pullRequest: pr } = page.data.repository
@@ -190,7 +192,6 @@ function eligibility() {
   )
     reasons.push({ status: 'unknown', url, reason: 'Missing ticket or parent' })
   if (
-    pr.reviewDecision !== 'APPROVED' ||
     observed.reviewRequests !== 0 ||
     !pr.reviews.nodes.some(
       (r) =>

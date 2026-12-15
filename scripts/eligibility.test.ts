@@ -282,6 +282,28 @@ test('factory publication recovers one verified request and only presents fresh 
     return result
   }
   assert.equal(check().status, 'eligible')
+  const noDecision = structuredClone(snapshot)
+  const request = noDecision.page.data.repository.pullRequest
+  request.reviewDecision = null
+  assert.equal(check(noDecision).status, 'eligible')
+  request.reviews = connection()
+  assert.equal(check(noDecision).status, 'unknown')
+  request.reviews = connection(approval)
+  request.reviewDecision = 'CHANGES_REQUESTED'
+  assert.equal(check(noDecision).status, 'blocked')
+  for (const field of ['closingIssuesReferences', 'reviews']) {
+    for (const value of [null, connection(null)]) {
+      const partial = structuredClone(snapshot)
+      partial.page.data.repository.pullRequest[field] = value
+      const result = check(partial)
+      assert.equal(result.status, 'unknown')
+      assert.deepEqual(result.revision, revision)
+      assert.match(
+        JSON.stringify(result.reasons),
+        /Incomplete (closing issues|reviews)/,
+      )
+    }
+  }
   const edited = structuredClone(snapshot)
   edited.pulls[0].body = 'Replaced the summary'
   assert.equal(check(edited).status, 'unknown')
