@@ -5,6 +5,8 @@
 import { Effect, Result } from 'effect'
 import { delegationFor } from '../definition/agent.ts'
 import type { GraphStage, ProcessGraph } from '../definition/checks/graph.ts'
+import { hiddenResults } from '../definition/checks/producers.ts'
+import { parseExpression, readsOf } from '../definition/expression.ts'
 import { pathFault } from '../definition/file-path.ts'
 import { compilePattern } from '../definition/pattern.ts'
 import type { Project } from '../definition/project.ts'
@@ -58,6 +60,7 @@ export interface SpecRun {
 /** A spec and the cursors of the events of its files and prompt. */
 export interface BuiltSpec {
   readonly spec: RunSpec
+  readonly producers: ReadonlySet<string> | undefined
   readonly omittedFiles?: ReadonlyArray<string>
   /** In the order of the thread. */
   readonly events: ReadonlyArray<string>
@@ -216,8 +219,37 @@ export const buildSpec = Effect.fnUntraced(function* (
       )
     }
   }
-  const producers =
-    stage.kind === 'agent' && reads !== undefined ? new Set(reads) : undefined
+  // Recovery can narrow the task's snapshot, never widen it.
+  let producers: Set<string> | undefined
+  if (stage.kind === 'agent') {
+    const declared = stage.reads && new Set(stage.reads)
+    producers = declared
+    if (reads) {
+      const allowed = new Set(
+        declared ? reads.filter((name) => declared.has(name)) : reads,
+      )
+      producers = allowed
+      // Validation checked the snapshot. A recovery policy can now deny
+      // a producer that a variable required, even for a presence test.
+      const all = graph.stages.every(
+        ({ stage, name }) => stage.kind === 'loop' || allowed.has(name),
+      )
+      if (
+        !all &&
+        Object.values(stage.with).some((value) =>
+          hiddenResults(
+            readsOf(Result.getOrThrow(parseExpression(value))),
+            allowed,
+          ),
+        )
+      ) {
+        return yield* new SpecRefusedError({
+          reason: 'recovery_blocked',
+          stage: run.stage,
+        })
+      }
+    }
+  }
   const visible =
     producers === undefined
       ? current
@@ -414,7 +446,13 @@ export const buildSpec = Effect.fnUntraced(function* (
       })),
     },
   )
-  return { spec, events, threadLines, omittedFiles } satisfies BuiltSpec
+  return {
+    spec,
+    events,
+    threadLines,
+    omittedFiles,
+    producers,
+  } satisfies BuiltSpec
 })
 
 /**
