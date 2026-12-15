@@ -1,6 +1,7 @@
 import {
   type AnyMessage,
   client,
+  DEFAULT_MAX_MESSAGE_BYTES,
   ndJsonStream,
   RequestError,
   type UpdateSessionNotification,
@@ -13,6 +14,7 @@ import {
   type Scope,
   Stream,
 } from 'effect'
+import { defaults } from '../store/defaults.ts'
 import { conversation } from './acp-conversation.ts'
 import { openAcpStdio } from './acp-stdio.ts'
 import type { ClaudeInstallation } from './claude-code.ts'
@@ -108,8 +110,11 @@ export const startAcpSession = Effect.fnUntraced(function* (
     'harness_version',
     `The wrapper did not report the installed version. Reinstall @agentclientprotocol/claude-agent-acp@${installation.wrapperVersion} and restart the runner.`,
   )
+  let rootId: string | undefined
+  let unread = 0
+  let overflow: HarnessError | undefined
   const updates = yield* Queue.unbounded<
-    UpdateSessionNotification,
+    { frame: UpdateSessionNotification; bytes: number },
     Cause.Done
   >()
   const connection = client()
@@ -117,13 +122,36 @@ export const startAcpSession = Effect.fnUntraced(function* (
       outcome: { outcome: 'cancelled' },
     }))
     .onNotification('session/update', ({ params }) => {
-      Queue.offerUnsafe(updates, params)
+      if (overflow || (rootId !== undefined && params.sessionId !== rootId))
+        return
+      // Why bytes: the SDK dispatches the next frame without awaiting this
+      // handler. A pending offer per frame would still grow without bound.
+      const bytes = Buffer.byteLength(JSON.stringify(params))
+      if (unread + bytes > DEFAULT_MAX_MESSAGE_BYTES) {
+        overflow = new HarnessError({
+          reason: 'protocol',
+          message: `Unread ACP updates exceeded ${DEFAULT_MAX_MESSAGE_BYTES} bytes.`,
+          cause: undefined,
+        })
+        Queue.endUnsafe(updates)
+      } else if (Queue.offerUnsafe(updates, { frame: params, bytes }))
+        unread += bytes
     })
     .connect(handshake(input, output, gone, version))
   void connection.closed.then(() => Queue.endUnsafe(updates))
   yield* Effect.addFinalizer(() => Effect.sync(() => connection.close(gone)))
   yield* Effect.forkScoped(
-    Effect.map(disconnected, (error) => connection.close(error)),
+    Effect.gen(function* () {
+      const error = yield* disconnected
+      // Why: exit can precede the final stdout reads. During negotiation
+      // there is no session to drain and a descendant may hold the pipe.
+      if (rootId !== undefined)
+        yield* Effect.timeoutOption(
+          Effect.promise(() => connection.closed),
+          defaults.harness.drainMs,
+        )
+      connection.close(error)
+    }),
     { startImmediately: true },
   )
   const hello = yield* Effect.tryPromise({
@@ -157,6 +185,7 @@ export const startAcpSession = Effect.fnUntraced(function* (
       }),
     catch: rejected,
   })
+  rootId = sessionId
   const unsupported = () =>
     Effect.fail(
       new HarnessError({
@@ -166,6 +195,10 @@ export const startAcpSession = Effect.fnUntraced(function* (
       }),
     )
   const root = Stream.fromQueue(updates).pipe(
+    Stream.map(({ frame, bytes }) => {
+      unread -= bytes
+      return frame
+    }),
     Stream.filter((frame) => frame.sessionId === sessionId),
     Stream.map((frame) => frame.update),
   )
@@ -175,6 +208,9 @@ export const startAcpSession = Effect.fnUntraced(function* (
       Stream.concat(Stream.succeed(undefined)),
       Stream.map(conversation()),
       Stream.flattenIterable,
+      Stream.concat(
+        Stream.suspend(() => (overflow ? Stream.fail(overflow) : Stream.empty)),
+      ),
     ),
     send: () => Effect.succeed('not_delivered' as const),
     interrupt: unsupported,

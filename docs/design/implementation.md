@@ -446,6 +446,7 @@ The table gives the file limits for 0.1-alpha and 0.1. In 0.2 they rise to **5 G
 | One output event | 16 KB |
 | Raw transcript of one attempt | 64 MB after compression; what comes later is left out, and a mark says so |
 | ACP transcript waiting for capture | At most 1 MB before capture starts, then one queued read. After the wrapper stops, wait at most 1 s for capture to drain the pipe. |
+| ACP updates waiting for the event reader | One ACP client message limit (32 MiB) in UTF-8 JSON parameters across all unread updates. Above it the stream fails with `protocol` after draining the queue. |
 | Output of one attempt | 1 MB over all its commands: the first 768 KB and the last 256 KB, with a mark between them that says how much was left out |
 | One result | 256 KB |
 | Results of one run that are refused | 3, then the run fails |

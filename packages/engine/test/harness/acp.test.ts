@@ -66,6 +66,7 @@ const scriptedSession = Effect.fnUntraced(function* (
   const box = yield* provider.create({ id: 'acp' })
   const stdout = yield* Queue.unbounded<Uint8Array, SandboxError | Cause.Done>()
   const end = yield* Deferred.make<ProcessEnd>()
+  const received = yield* Deferred.make<void>()
   const send = (frame: object) =>
     Queue.offer(
       stdout,
@@ -103,6 +104,8 @@ const scriptedSession = Effect.fnUntraced(function* (
               scenario === 'no-http' ? {} : { session: { mcp: { http } } },
           },
         })
+      } else if (id === 'barrier') {
+        yield* Deferred.succeed(received, undefined)
       } else if (id === 'permission') {
         assert.deepStrictEqual(result, { outcome: { outcome: 'cancelled' } })
         if (scenario === 'live') {
@@ -172,7 +175,7 @@ const scriptedSession = Effect.fnUntraced(function* (
       }
     }),
   )
-  return yield* start({
+  const session = yield* start({
     ...box,
     spawn: Effect.fnUntraced(function* (...args: Parameters<Sandbox['spawn']>) {
       const peer = yield* box.spawn(...args)
@@ -185,6 +188,28 @@ const scriptedSession = Effect.fnUntraced(function* (
       }
     }),
   })
+  return {
+    ...session,
+    update: (update: object) =>
+      send({ method: 'session/update', params: { sessionId: 'root', update } }),
+    exit: Effect.andThen(
+      Queue.end(stdout),
+      Deferred.succeed(end, { kind: 'exited', code: 0 }),
+    ),
+    // The reply confirms that the SDK dispatched all earlier notifications.
+    barrier: Effect.andThen(
+      send({
+        id: 'barrier',
+        method: 'session/request_permission',
+        params: {
+          sessionId: 'root',
+          title: 'Check',
+          options: [{ optionId: 'once', name: 'Allow', kind: 'allow_once' }],
+        },
+      }),
+      Deferred.await(received),
+    ),
+  }
 })
 
 const text = (text: string) => ({ type: 'text', text })
@@ -203,6 +228,67 @@ const conversation = Effect.fnUntraced(function* (updates: object[]) {
   yield* Scope.close(scope, Exit.void)
   return yield* Stream.runCollect(session.events)
 })
+
+it.live(
+  'drains final updates in order when the wrapper exits ahead of the reader',
+  () =>
+    Effect.gen(function* () {
+      const session = yield* scriptedSession('minimal')
+      const raw = yield* Effect.forkScoped(Stream.runDrain(session.raw), {
+        startImmediately: true,
+      })
+      const notice = { sessionUpdate: 'notice', severity: 'info' }
+      for (let i = 0; i < 100; i++)
+        yield* session.update({ ...notice, title: String(i) })
+      yield* session.update(chunk('a', 'last'))
+      yield* session.update({
+        sessionUpdate: 'compaction_update',
+        compactionId: '1',
+        status: 'completed',
+      })
+      yield* session.exit
+      yield* Fiber.join(raw)
+      assert.deepStrictEqual(yield* Stream.runCollect(session.events), [
+        ...Array.from({ length: 100 }, (_, i) => ({
+          type: 'notice' as const,
+          text: String(i),
+        })),
+        { type: 'message', text: 'last' },
+        { type: 'compaction' },
+      ])
+    }),
+)
+
+it.live(
+  'fails explicitly when unread root updates exceed the ACP byte budget',
+  () =>
+    Effect.gen(function* () {
+      const session = yield* scriptedSession('minimal')
+      yield* Effect.forkScoped(Stream.runDrain(session.raw), {
+        startImmediately: true,
+      })
+      const large = {
+        sessionUpdate: 'user_message_chunk',
+        messageId: 'echo',
+        content: text('x'.repeat(1024 * 1024)),
+      }
+      for (let i = 0; i < 31; i++) yield* session.update(large)
+      yield* session.update(chunk('a', 'last accepted'))
+      yield* session.update(large)
+      yield* session.barrier
+      yield* session.exit
+      const seen: unknown[] = []
+      const failure = yield* Effect.flip(
+        Stream.runForEach(session.events, (event) =>
+          Effect.sync(() => {
+            seen.push(event)
+          }),
+        ),
+      )
+      assert.strictEqual(failure.reason, 'protocol')
+      assert.deepStrictEqual(seen, [{ type: 'message', text: 'last accepted' }])
+    }),
+)
 
 it.live('reconciles interleaved messages before a notice, idle and close', () =>
   Effect.gen(function* () {
