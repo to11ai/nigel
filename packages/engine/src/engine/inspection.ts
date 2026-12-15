@@ -365,8 +365,12 @@ export const inspectTask = ownerInput(
         const declared =
           current && graphOf(loaded).stage(String(current.stage))?.stage
         const files = yield* filesOf(tx, id)
-        const steering = { outstanding: 0, unconfirmedAtAttemptEnd: 0 }
-        for (const { state } of yield* steeringOf(tx, id)) {
+        const steering = {
+          messages: yield* steeringOf(tx, id),
+          outstanding: 0,
+          unconfirmedAtAttemptEnd: 0,
+        }
+        for (const { state } of steering.messages) {
           if (state === 'queued' || state === 'pending') steering.outstanding++
           if (state === 'unconfirmed_at_attempt_end')
             steering.unconfirmedAtAttemptEnd++
