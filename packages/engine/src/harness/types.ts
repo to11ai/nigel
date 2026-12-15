@@ -94,6 +94,8 @@ export interface EngineTools {
 export interface Session {
   /** Confirmed by the adapter before the first prompt. */
   readonly inventory?: LaunchQualification['inventory']
+  /** A session can still reject its server while the runner awaits discovery. */
+  readonly ready?: Effect.Effect<void, HarnessStartError>
   readonly events: Stream.Stream<HarnessEvent, HarnessError>
   readonly raw: Stream.Stream<Uint8Array>
   send(
