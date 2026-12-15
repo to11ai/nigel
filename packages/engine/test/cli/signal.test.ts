@@ -62,6 +62,25 @@ it.effect(
         const { digest } = yield* api.gate(task, 'merged')
         const command = `nigel task signal ${task} merged --digest ${digest}`
         assert.include((yield* run('show', task)).stdout.join('\n'), command)
+        const secret = [
+          'signal',
+          task,
+          'merged',
+          '--digest',
+          digest,
+          '--payload',
+          JSON.stringify({ [token]: true }),
+        ]
+        const refused = yield* run(...secret, '--json')
+        assert.equal(refused.code, 1)
+        assert.deepInclude(JSON.parse(refused.stdout.join('')).error, {
+          code: 'secret_in_input',
+          field: 'payload',
+        })
+        const diagnostic = (yield* run(...secret)).stderr.join('')
+        assert.include(diagnostic, 'Remove')
+        assert.include(diagnostic, 'secret_in_input')
+        assert.notInclude(diagnostic, token)
         const payload = {
           pr_url,
           merged: true,
@@ -103,6 +122,45 @@ const task = 'tsk_01m904g9m0fparxt416r4hcvvb'
 const digest = 'a'.repeat(64)
 const args = ['signal', task, 'published', '--json', '--digest', digest]
 const head = { task, cursor: 'e7.12345678', hash: 'b'.repeat(64) }
+
+it('distinguishes unreadable input from invalid UTF-8 before submitting', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'signal-'))
+  const missing = await invoke([
+    ...args,
+    '--payload-file',
+    join(dir.path, 'missing'),
+  ])
+  assert.equal(missing.code, 1)
+  const { error } = JSON.parse(missing.stdout.join(''))
+  assert.equal(error.code, 'read_failed')
+  assert.notInclude(error.message, 'UTF-8')
+  const invalid = await invoke([...args, '--payload-file', '-'], {
+    stdin: Readable.from([Buffer.from([0xff])]),
+  })
+  assert.equal(invalid.code, 1)
+  assert.include(JSON.parse(invalid.stdout.join('')).error.message, 'UTF-8')
+})
+
+it('interrupts pending standard input without submitting a signal', async () => {
+  for (const [reason, status] of [
+    ['SIGINT', 130],
+    ['SIGTERM', 143],
+  ] as const) {
+    const stop = new AbortController()
+    const stdin = new Readable({
+      read() {
+        stop.abort(reason)
+      },
+    })
+    const result = await invoke([...args, '--payload-file', '-'], {
+      stdin,
+      signal: stop.signal,
+    })
+    assert.equal(result.code, status)
+    assert.equal(JSON.parse(result.stdout.join('')).error.code, 'interrupted')
+    assert.deepEqual(result.stderr, [])
+  }
+})
 
 it('sends file and explicit stdin JSON unchanged and preserves the receipt', async () => {
   await using dir = await mkdtempDisposable(join(tmpdir(), 'signal-'))

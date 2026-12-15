@@ -32,10 +32,16 @@ export async function signalTask(
         payloadFile === undefined
           ? report.payload
           : yield* Effect.tryPromise({
-              try: () => readBody(payloadFile, io),
-              catch: () => ({
+              try: (signal) => readBody(payloadFile, { ...io, signal }),
+              catch: (cause) => ({
                 code: 'read_failed',
-                message: 'Cannot read the signal payload as UTF-8.',
+                message:
+                  (cause as NodeJS.ErrnoException)?.code ===
+                  'ERR_ENCODING_INVALID_ENCODED_DATA'
+                    ? 'The signal payload is not valid UTF-8.'
+                    : payloadFile === '-'
+                      ? 'Cannot read the signal payload from standard input.'
+                      : 'Cannot read the signal payload file. Check the path and permissions.',
               }),
             })
       const payload = yield* Schema.decodeUnknownEffect(
@@ -63,6 +69,12 @@ export async function signalTask(
               return unknownOutcome(task)
             if (error._tag === 'ApiError') {
               const { code, field, committed } = error.error
+              if (code === 'secret_in_input' || code === 'possible_secret')
+                return {
+                  code,
+                  field: field === 'payload' ? field : undefined,
+                  message: 'Remove secrets from the signal payload.',
+                }
               if (
                 [
                   'digest_mismatch',
@@ -71,7 +83,6 @@ export async function signalTask(
                   'not_open',
                   'task_ended',
                   'invalid_input',
-                  'possible_secret',
                   'body_too_large',
                   'masking_unavailable',
                 ].includes(code)
