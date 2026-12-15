@@ -9,6 +9,7 @@
     "cliVersion": "0.177.4",
     "createdAt": 1,
     "cwd": "/review",
+    "environments": [],
     "ephemeral": true,
     "id": "fresh",
     "modelProvider": "openai",

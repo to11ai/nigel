@@ -895,7 +895,7 @@ test('Astra changes get fresh Claude sessions with only the measured patch and o
   assert.notEqual(calls()[1].cwd, calls()[4].cwd)
 })
 
-// Required fields of openai/codex rust-v0.177.4, app-server-protocol/schema/json/v2/ThreadStartResponse.json.
+// Codex 0.177.4 ThreadStartResponse plus experimental Thread.environments from protocol/v2/thread_data.rs.
 const start = JSON.parse(
   readFileSync('scripts/fixtures/codex-0.177.4-thread-start.json', 'utf8'),
 )
@@ -1290,6 +1290,10 @@ test('a rejected thread retains its resolved model and receives no evidence', (t
   for (const change of [
     { model: 'other' },
     { thread: { ...start.thread, cliVersion: 'unknown' } },
+    { thread: { ...start.thread, environments: [{ id: 'local' }] } },
+    { thread: { ...start.thread, environments: null } },
+    { thread: { ...start.thread, environments: undefined } },
+    { thread: { ...start.thread, environments: '' } },
     { sandbox: { type: 'readOnly', networkAccess: true } },
     { instructionSources: ['/rules'] },
     { instructionSources: null },

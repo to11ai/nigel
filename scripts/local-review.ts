@@ -504,6 +504,8 @@ async function codex(
               instructionSources.length !== 0 ||
               // Why: an older server can silently ignore the experimental empty environment list.
               result.thread.cliVersion !== '0.177.4' ||
+              !Array.isArray(result.thread.environments) ||
+              result.thread.environments.length !== 0 ||
               result.thread.ephemeral !== true ||
               !text(result.thread.id)
             )
