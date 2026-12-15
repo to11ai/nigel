@@ -23,12 +23,10 @@ function fieldOf(read: NamedRead, stage: GraphStage): string | undefined {
   return first?.kind === 'field' ? first.name : undefined
 }
 
-// Whether a read takes what the result of `stage` reports: a field of it,
-// or the whole result, which holds every field. `has(task.results.<stage>)`
-// is no such read.
-function readsResult(read: NamedRead, stage: GraphStage): boolean {
-  if (read.stage !== stage) return false
-  return fieldOf(read, stage) !== undefined || wholeResult(read)
+// A computed field also reads the report. Only has(task.results.<stage>)
+// tests the presence of the result without reading its contents.
+function readsResult(read: NamedRead): boolean {
+  return read.field.length > 0 || wholeResult(read)
 }
 
 // A read of a whole result outside `has()`, such as
@@ -77,8 +75,7 @@ export const decides: CrossCheck = ({ read }) => {
     if (key === 'when' && reader && gates.has(reader)) {
       for (const each of reads) {
         if (reachOf(each)?.results === 'all') allResults = true
-        if (each.stage && readsResult(each, each.stage))
-          deciding.add(each.stage)
+        if (each.stage && readsResult(each)) deciding.add(each.stage)
       }
     }
 
@@ -90,7 +87,7 @@ export const decides: CrossCheck = ({ read }) => {
       if (
         subject?.stage.stage.kind === 'agent' &&
         reads.every((each) => each.stage === subject.stage) &&
-        reads.some((each) => readsResult(each, subject.stage))
+        reads.some(readsResult)
       ) {
         problems.push({
           level: 'warning',
