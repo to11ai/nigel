@@ -500,7 +500,7 @@ it.live.each([
           session,
           scenario === 'exit' ? 'harness_gone' : 'protocol',
         ),
-        [{ type: 'message', text: 'partial' }],
+        [{ type: 'message', text: 'partial' }, gap],
       )
     }),
 )
@@ -529,7 +529,8 @@ it.live.each(['early-running', 'early-action', 'early-child'])(
         background: [],
       }
       assert.deepStrictEqual(yield* beforeLoss(session), [
-        ...(scenario === 'early-child' ? [] : [first]),
+        ...(scenario === 'early-child' ? [] : [gap, first]),
+        gap,
         { type: 'turn_end', reason: 'end', delivered: 1, background: [] },
       ])
     }),
@@ -567,7 +568,9 @@ it.live('only a root transition to idle ends work, even across a retry', () =>
     assert.deepStrictEqual(yield* beforeLoss(session), [
       { type: 'notice', text: 'Retrying after max_tokens' },
       { type: 'message', text: 'done' },
+      gap,
       { type: 'turn_end', reason: 'end', delivered: 1, background: ['job'] },
+      gap,
       {
         type: 'turn_end',
         reason: 'cancelled',
@@ -579,12 +582,113 @@ it.live('only a root transition to idle ends work, even across a retry', () =>
   }),
 )
 
+const gap = { type: 'usage', partial: true } as const
+
 const conversation = Effect.fnUntraced(function* (updates: object[]) {
   const session = yield* scriptedSession('minimal')
   for (const update of updates) yield* session.update(update)
   yield* session.finish
   return yield* beforeLoss(session)
 })
+
+it.live(
+  'counts only root model deltas once and keeps incomplete readings',
+  () =>
+    Effect.gen(function* () {
+      const token_count = {
+        inputTokens: 7,
+        outputTokens: 0,
+        cachedInputTokens: 13,
+        cachedWriteTokens: 2,
+        totalTokens: 22,
+      }
+      const end = {
+        ...idle,
+        stopReason: 'end_turn',
+        usage: token_count,
+        _meta: {
+          quota: {
+            token_count,
+            model_usage: [
+              { model: 'small', token_count },
+              {
+                model: 'large',
+                token_count: { inputTokens: 3, outputTokens: -1 },
+              },
+            ],
+          },
+        },
+      }
+      const session = yield* scriptedSession('minimal')
+      yield* session.update(running)
+      yield* session.update(end, 'child')
+      yield* session.update({
+        sessionUpdate: 'usage_update',
+        used: 301,
+        size: 500,
+      })
+      yield* session.update({
+        sessionUpdate: 'usage_update',
+        cost: { amount: 0.5, currency: 'USD' },
+      })
+      yield* session.update(end)
+      yield* session.update(end)
+      yield* session.finish
+      assert.deepStrictEqual(yield* beforeLoss(session), [
+        { type: 'usage', context: { used: 301, size: 500 } },
+        { type: 'usage', cost: { usd: 0.5, source: 'harness' } },
+        {
+          type: 'usage',
+          partial: true,
+          tokens: [
+            { model: 'small', kind: 'input', count: 7 },
+            { model: 'small', kind: 'output', count: 0 },
+            { model: 'small', kind: 'cache_read', count: 13 },
+            { model: 'small', kind: 'cache_write', count: 2 },
+            { model: 'large', kind: 'input', count: 3 },
+          ],
+        },
+        {
+          type: 'turn_end',
+          reason: 'end',
+          delivered: 0,
+          unprompted: true,
+          background: [],
+        },
+      ])
+    }),
+)
+
+it.live('patches occupancy independently of cumulative USD readings', () =>
+  Effect.gen(function* () {
+    const update = { sessionUpdate: 'usage_update' }
+    const cost = { currency: 'USD', amount: 0.25 }
+    assert.deepStrictEqual(
+      yield* conversation([
+        { ...update, size: 500 },
+        { ...update, used: 0, cost: { ...cost, amount: 0 } },
+        { ...update, used: 37, cost },
+        { ...update, used: null, cost },
+        { ...update, size: 800 },
+        { ...update, cost: { currency: 'EUR', amount: 5 } },
+      ]),
+      [
+        {
+          type: 'usage',
+          context: { used: 0, size: 500 },
+          cost: { usd: 0, source: 'harness' },
+        },
+        {
+          type: 'usage',
+          context: { used: 37, size: 500 },
+          cost: { usd: 0.25, source: 'harness' },
+        },
+        { type: 'usage', cost: { usd: 0.25, source: 'harness' } },
+        gap,
+      ],
+    )
+  }),
+)
 
 it.live('classifies only terminal codes and Claude fields, never prose', () =>
   Effect.gen(function* () {
@@ -631,14 +735,17 @@ it.live('classifies only terminal codes and Claude fields, never prose', () =>
       yield* conversation(
         cases.flatMap(([stop]) => [running, { ...idle, ...stop }]),
       ),
-      cases.map(([, reason, resetAt]) => ({
-        type: 'turn_end',
-        reason,
-        ...(resetAt && { resetAt }),
-        delivered: 0,
-        unprompted: true,
-        background: [],
-      })),
+      cases.flatMap(([, reason, resetAt]) => [
+        gap,
+        {
+          type: 'turn_end',
+          reason,
+          ...(resetAt && { resetAt }),
+          delivered: 0,
+          unprompted: true,
+          background: [],
+        },
+      ]),
     )
   }),
 )
