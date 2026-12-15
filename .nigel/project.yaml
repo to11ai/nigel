@@ -128,19 +128,29 @@ process:
             with:
               BASE_COMMIT: task.results.triage.base
               HEAD_COMMIT: task.results.implement.?head.orValue("")
+              BUILD_ENTRY: string(task.visits.build)
+              BUILD_ROUND: >-
+                string(has(task.results.check) && task.results.check.?entry.orValue(0) == task.visits.build
+                  ? task.results.check.round + 1 : 1)
             run: |
-              node scripts/check-integration.ts "$BASE_COMMIT" "$HEAD_COMMIT" --json > "$NIGEL_RESULT_FILE" || {
-                status=$?
-                node -e 'const report = JSON.parse(require("node:fs").readFileSync(process.env.NIGEL_RESULT_FILE, "utf8"));
-                  if (report.classification === "regression") console.log(report.reports.head.tail)' || exit 2
-                exit "$status"
-              }
+              status=0
+              node scripts/check-integration.ts "$BASE_COMMIT" "$HEAD_COMMIT" --json > "$NIGEL_RESULT_FILE" || status=$?
+              node -e 'const fs = require("node:fs");
+                const { NIGEL_RESULT_FILE, BUILD_ENTRY, BUILD_ROUND } = process.env;
+                const report = JSON.parse(fs.readFileSync(NIGEL_RESULT_FILE, "utf8"));
+                report.entry = Number(BUILD_ENTRY);
+                report.round = Number(BUILD_ROUND);
+                fs.writeFileSync(NIGEL_RESULT_FILE, JSON.stringify(report));
+                if (report.classification === "regression") console.log(report.reports.head.tail)' || exit 2
+              exit "$status"
             repeatable: true
             result:
               type: object
-              required: [classification, base, head, tree]
+              required: [classification, base, head, tree, entry, round]
               properties:
                 classification: { type: string }
+                entry: { type: integer, minimum: 1 }
+                round: { type: integer, minimum: 1, maximum: 4 }
                 base: { type: string }
                 head: { type: string }
                 tree: { type: string, maxLength: 40, pattern: "^[0-9a-f]{40}$" }
@@ -173,6 +183,7 @@ process:
                   security,
                   specialists,
                   evaluateSkills,
+                  patchAvailable,
                 ]
               properties:
                 base: { type: string }
@@ -185,6 +196,7 @@ process:
                 security: { type: boolean }
                 specialists: { type: array, items: { type: string } }
                 evaluateSkills: { type: boolean }
+                patchAvailable: { type: boolean }
             stops: "!result.ok || result.base != task.results.check.base || result.head != task.results.check.head"
           no_plan:
             needs: measure
@@ -214,10 +226,57 @@ process:
               !(task.results.measure.evaluateSkills
                 ? result.status == "complete" && has(result.cases) && has(result.id)
                 : result.status == "skipped" && has(result.reason))
-    standards_review:
+          standards_review:
+            needs: evaluate
+            agent: standards-reviewer
+            reads:
+              [triage, plan, plan_approval, check, measure, no_plan, evaluate]
+            files: []
+            with:
+              BASE_COMMIT: task.results.measure.base
+              HEAD_COMMIT: task.results.measure.head
+              MERGE_BASE: task.results.measure.mergeBase
+              PATCH_AVAILABLE: string(task.results.measure.patchAvailable)
+              BUILD_ENTRY: string(task.visits.build)
+              CHECK_ENTRY: string(task.results.check.entry)
+              BUILD_ROUND: string(task.results.check.round)
+            prompt: >-
+              Do only Standards. Check repository rules, architecture, types, boundaries, ownership,
+              unnecessary complexity and duplication. Judge smells separately from rule violations.
+              Write standards.json with source standards_review.
+            result: review-summary
+            artifacts: [{ file: standards.json }]
+          requirements_review:
+            needs: standards_review
+            agent: requirements-reviewer
+            reads:
+              [triage, plan, plan_approval, check, measure, no_plan, evaluate]
+            files: []
+            with:
+              BASE_COMMIT: task.results.measure.base
+              HEAD_COMMIT: task.results.measure.head
+              MERGE_BASE: task.results.measure.mergeBase
+              PATCH_AVAILABLE: string(task.results.measure.patchAvailable)
+              BUILD_ENTRY: string(task.visits.build)
+              CHECK_ENTRY: string(task.results.check.entry)
+              BUILD_ROUND: string(task.results.check.round)
+            prompt: >-
+              Do only Spec. Check behaviour, scope, failure and recovery, and regressions.
+              Account for the outcome and every original criterion, invariant and constraint in coverage.
+              An approved plan cannot narrow them. Mark each met with evidence, unmet with a blocking
+              finding, deferred with explicit authority and a named owner, or unverified.
+              Any unverified item makes the report incomplete.
+              Write requirements.json with source requirements_review.
+            result: review-summary
+            artifacts: [{ file: requirements.json }]
+            stops: >-
+              !task.results.measure.patchAvailable ||
+              task.results.standards_review.status != "complete" || result.status != "complete"
+    review_verdict:
       needs: build
-      description: Independent review is unavailable. Leave the task for a person.
+      description: Leave both reports for a person until all required reviews can be judged.
       environment: stop
-      run: 'echo "Independent review unavailable"'
+      files: [standards.json, requirements.json]
+      run: 'echo "Review verdict unavailable"'
       repeatable: true
       passes: "false"

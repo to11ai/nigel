@@ -769,7 +769,7 @@ An empty component, `.`, `..` or `.git` in any case makes a path sensitive befor
 
 The rules match exact paths, directory prefixes ending in `/` and sensitive file names at any depth. A nonempty change is small only within the inclusive line limit, with every path allowed, no sensitive path and only countable regular files. A zero byte anywhere on either side rules it out, even beyond the part Git samples. A sensitive path calls for security review regardless of the line count.
 
-The report selects [specialist reviews and skill evaluation](review-verdict.md#specialist-selection) in `specialists` and `evaluateSkills` from the same diff as the counts. The runnable definition requires both fields even while it stops before review.
+The report selects [specialist reviews and skill evaluation](review-verdict.md#specialist-selection) in `specialists` and `evaluateSkills` from the same diff as the counts. The command tries to produce the complete text patch for [factory review](review-verdict.md#factory-review-inputs-01-alpha) and records whether it succeeded in `patchAvailable`. A path with `null` counts makes the whole patch unavailable, even when the merge base's attributes mark plain text as binary.
 
 ## Testing
 
