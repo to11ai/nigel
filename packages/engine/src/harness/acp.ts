@@ -1,5 +1,6 @@
 import {
   type AnyMessage,
+  BackgroundWork,
   client,
   DEFAULT_MAX_MESSAGE_BYTES,
   ndJsonStream,
@@ -16,6 +17,7 @@ import {
   Fiber,
   Predicate,
   Queue,
+  Schema,
   type Scope,
   Stream,
 } from 'effect'
@@ -53,6 +55,7 @@ function rejected(cause: unknown) {
 }
 
 const requestedMode = 'default'
+const rootTools = ['Read', 'Write', 'Edit', 'Bash']
 
 function selectOption(options: SessionConfigOption[], id: string) {
   const [option, duplicate] = options.filter((item) => item.configId === id)
@@ -90,6 +93,44 @@ function refusedMode(options: SessionConfigOption[], cause?: unknown) {
   })
 }
 
+const terminalError = Schema.is(
+  Schema.Struct({
+    code: Schema.Int.check(Schema.isInt32()),
+    message: Schema.String,
+  }),
+)
+
+// Why: the SDK drops unreadable notifications and treats malformed optional
+// stop fields as absent. Neither is evidence of a provider failure.
+function checkUpdate(params: unknown) {
+  if (!Predicate.isObject(params) || typeof params.sessionId !== 'string')
+    throw failure('protocol', 'Invalid ACP session update.')
+  const update = params.update
+  if (!Predicate.isObject(update) || typeof update.sessionUpdate !== 'string')
+    throw failure('protocol', 'Invalid ACP update kind.')
+  if (update.sessionUpdate !== 'state_update') return
+  if (typeof update.state !== 'string')
+    throw failure('protocol', 'Invalid ACP foreground state.')
+  if (update.state !== 'idle') return
+  const { stopReason, error, background } = update
+  if (stopReason != null && typeof stopReason !== 'string')
+    throw failure('protocol', 'Invalid ACP stop reason.')
+  if (stopReason === 'error' && error != null && !terminalError(error))
+    throw failure('protocol', 'Invalid ACP terminal error.')
+  if (
+    background != null &&
+    (!Array.isArray(background) ||
+      !background.every(
+        (work) =>
+          BackgroundWork.isTerminal(work) ||
+          BackgroundWork.isToolCall(work) ||
+          BackgroundWork.isSubagent(work) ||
+          BackgroundWork.isCustom(work),
+      ))
+  )
+    throw failure('protocol', 'Invalid ACP background work.')
+}
+
 function handshake(
   input: ReadableStream<Uint8Array>,
   output: WritableStream<Uint8Array>,
@@ -107,7 +148,7 @@ function handshake(
       write(bytes) {
         const frame = JSON.parse(Buffer.from(bytes).toString())
         if (frame.id === null && frame.error)
-          throw failure('protocol', 'Unreadable ACP handshake.')
+          throw failure('protocol', 'Unreadable ACP frame.')
         if (frame.method === 'session/prompt') prompted = true
         if (frame.method && frame.id !== undefined)
           pending = {
@@ -141,7 +182,7 @@ function handshake(
           // read, before the fiber awaiting the reply resumes.
           if (pending.setsMode && 'result' in frame) modeAnswered = true
           pending = undefined
-        }
+        } else if (frame.method === 'session/update') checkUpdate(frame.params)
         controller.enqueue(frame)
       },
       flush(controller) {
@@ -162,10 +203,14 @@ export const startAcpSession = Effect.fnUntraced(function* (
   spec: SessionSpec,
 ): Effect.fn.Return<Session, HarnessStartError, Scope.Scope> {
   const names = new Set(spec.tools.tools.map((tool) => tool.name))
-  if (catalogue().some((tool) => !names.has(tool.name)))
+  const expected = catalogue()
+  if (
+    spec.tools.tools.length !== expected.length ||
+    expected.some((tool) => !names.has(tool.name))
+  )
     return yield* failure(
       'tool_server',
-      'The engine tool catalogue is incomplete.',
+      'The engine tool catalogue does not match the root tools.',
     )
   const { input, output, raw, disconnected } = yield* openAcpStdio(
     installation,
@@ -187,10 +232,10 @@ export const startAcpSession = Effect.fnUntraced(function* (
   let firstKey: string | undefined
   let exited = false
   let unread = 0
-  const { collect, retainedBytes } = conversation()
+  const { collect, retainedBytes } = conversation(rootTools, names)
   type Item = UpdateSessionNotification | HarnessEvent
   const events = yield* Queue.unbounded<
-    { item: Item; bytes: number },
+    { item: Item; bytes: number; delivered: number },
     Cause.Done
   >()
   function enqueue(item: Item) {
@@ -204,16 +249,24 @@ export const startAcpSession = Effect.fnUntraced(function* (
         `Buffered ACP conversation exceeded ${DEFAULT_MAX_MESSAGE_BYTES} bytes.`,
       )
       connection.close(fault)
-    } else if (Queue.offerUnsafe(events, { item, bytes })) unread += bytes
+      return
+    }
+    // Why: a reader can reach an early idle after the first prompt was echoed.
+    const delivered = Deferred.isDoneUnsafe(echo) ? 1 : 0
+    if (Queue.offerUnsafe(events, { item, bytes, delivered })) unread += bytes
   }
   const permissions = acpPermissions(spec.tools.tools, enqueue)
-  const sessionError = (cause: unknown) =>
-    new HarnessError({
-      reason:
-        fault || cause instanceof RequestError ? 'protocol' : 'harness_gone',
-      message: fault?.message ?? 'The first ACP prompt could not be confirmed.',
+  const sessionError = (cause: unknown) => {
+    const lost =
+      cause instanceof HarnessStartError && cause.reason === 'not_started'
+    return new HarnessError({
+      reason: lost ? 'harness_gone' : 'protocol',
+      message: lost
+        ? 'The ACP wrapper disconnected.'
+        : (fault?.message ?? 'Invalid ACP stream or response.'),
       cause,
     })
+  }
   const connection = client()
     .onRequest('session/request_permission', ({ params, signal }) =>
       wire.prompted() && root && params.sessionId === root && !fault && !exited
@@ -252,19 +305,24 @@ export const startAcpSession = Effect.fnUntraced(function* (
       if (fault) return
       if (SessionUpdate.isToolCallUpdate(update)) permissions.update(update)
       if (
-        firstKey !== undefined &&
+        wire.prompted() &&
         (SessionUpdate.isUserMessage(update) ||
           SessionUpdate.isUserMessageChunk(update))
       )
         Deferred.doneUnsafe(echo, Effect.succeed(update.messageId))
     })
     .connect(wire)
+  const disposed = failure('not_started', 'The ACP session was closed.')
   void connection.closed.then(() => {
+    const cause = connection.signal.reason
     root = undefined
     permissions.close()
+    if (cause !== disposed) fault ??= rejected(cause)
     Queue.endUnsafe(events)
   })
-  yield* Effect.addFinalizer(() => Effect.sync(() => connection.close(gone)))
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => connection.close(disposed)),
+  )
   yield* Effect.forkScoped(
     Effect.gen(function* () {
       const error = yield* disconnected
@@ -295,10 +353,33 @@ export const startAcpSession = Effect.fnUntraced(function* (
       'protocol',
       'The ACP wrapper does not support HTTP MCP.',
     )
+  const append = hello.capabilities.session.systemPrompt
   const { sessionId, configOptions = [] } = yield* Effect.tryPromise({
     try: async () => {
       const session = await connection.agent.request('session/new', {
         cwd: spec.sandbox.workspace,
+        _meta: {
+          claudeCode: {
+            options: {
+              settingSources: [],
+              strictMcpConfig: true,
+              promptSuggestions: false,
+              tools: rootTools,
+              settings: {
+                autoMemoryEnabled: false,
+                disableBundledSkills: true,
+                disableSkillShellExecution: true,
+              },
+            },
+          },
+        },
+        systemPrompt:
+          append && spec.instructions
+            ? {
+                mode: 'append',
+                content: [{ type: 'text', text: spec.instructions }],
+              }
+            : undefined,
         mcpServers: [
           {
             type: 'http',
@@ -375,18 +456,28 @@ export const startAcpSession = Effect.fnUntraced(function* (
       if (withdrawn) return 'not_delivered' as const
       if (fault) return yield* sessionError(fault)
       if (exited) return yield* sessionError(gone)
+      const content =
+        !append && spec.instructions
+          ? `${spec.instructions}\n\n${message}`
+          : message
+      // Why: disabling slash commands can swallow the prompt instead of forwarding it.
+      const text = content.trimStart().startsWith('/')
+        ? `Literal text follows:\n${content}`
+        : content
       const reply = yield* Effect.tryPromise({
         try: () =>
           connection.agent.request('session/prompt', {
             sessionId,
             idempotencyKey: key,
-            prompt: [{ type: 'text', text: message }],
+            prompt: [{ type: 'text', text }],
           }),
         catch: sessionError,
       })
       const id = yield* Effect.raceFirst(
         Deferred.await(echo),
-        Effect.flatMap(closed, (cause) => Effect.fail(sessionError(cause))),
+        Effect.flatMap(closed, () =>
+          Effect.fail(sessionError(connection.signal.reason)),
+        ),
       )
       if (id !== reply.messageId)
         return yield* new HarnessError({
@@ -411,14 +502,6 @@ export const startAcpSession = Effect.fnUntraced(function* (
       }),
     )
   })
-  const unsupported = () =>
-    Effect.fail(
-      new HarnessError({
-        reason: 'protocol',
-        message: 'This ACP session does not support this operation.',
-        cause: undefined,
-      }),
-    )
   return {
     raw,
     ready: Effect.gen(function* () {
@@ -430,10 +513,12 @@ export const startAcpSession = Effect.fnUntraced(function* (
       if (exited) return yield* gone
     }),
     events: Stream.fromQueue(events).pipe(
-      Stream.map(({ item, bytes }) => {
+      Stream.map(({ item, bytes, delivered }) => {
         unread -= bytes
         if ('update' in item)
-          return item.sessionId === sessionId ? collect(item.update) : []
+          return item.sessionId === sessionId
+            ? collect(item.update, delivered)
+            : []
         return [...collect(undefined), item]
       }),
       Stream.flattenIterable,
@@ -447,7 +532,20 @@ export const startAcpSession = Effect.fnUntraced(function* (
       ),
     ),
     send,
-    interrupt: unsupported,
+    interrupt: () =>
+      Effect.tryPromise({
+        try: () => {
+          const sent = connection.agent.notify('session/cancel', { sessionId })
+          permissions.close()
+          return sent
+        },
+        catch: (cause) =>
+          new HarnessError({
+            reason: 'harness_gone',
+            message: 'Could not interrupt Claude Code.',
+            cause,
+          }),
+      }),
     decidePermission: (id, decision) =>
       Effect.sync(() => permissions.decide(id, decision)),
   }
