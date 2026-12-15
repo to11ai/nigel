@@ -907,12 +907,12 @@ export function parse(argv: string[], tty = false) {
   }
   if (args.length > current.arguments.length) error ??= 'Too many arguments.'
   else if (singleTask || numbered || walk) {
-    if (current === signal && execute) {
-      if (!second || !stageNamePattern.test(second))
+    if (current === signal) {
+      if (second === undefined ? execute : !stageNamePattern.test(second))
         error ??= 'Expected a gate name.'
-      if (!digest || !/^[0-9a-f]{64}$/u.test(digest))
+      if (digest === undefined ? execute : !/^[0-9a-f]{64}$/u.test(digest))
         error ??= 'Provide the full lowercase SHA-256 digest with --digest.'
-      if ((payload === undefined) === (payloadFile === undefined))
+      if ((payload && payloadFile) || (execute && !payload && !payloadFile))
         error ??= 'Choose exactly one of --payload or --payload-file.'
     }
     if (current === raise && execute && duration === undefined)

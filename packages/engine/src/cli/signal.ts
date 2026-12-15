@@ -149,6 +149,7 @@ export async function signalTask(
       `${out.success} Recorded signal for ${gate} on ${head.task} at ${out.dim(summary(cursor))}`,
     )
     if (masking) io.stdout(out.masked(masking.replacements))
+    io.stdout(`  Receipt: ${head.cursor}:${head.hash}`)
     io.stdout(
       `  ${out.command(`nigel task verify ${head.task} --head ${head.cursor}:${head.hash}`)}`,
     )

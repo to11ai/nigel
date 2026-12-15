@@ -106,6 +106,7 @@ it.effect(
         assert.deepEqual((yield* api.result(task, 'merged')).value, { payload })
         const { head } = yield* api.task(task)
         const saved = `${head.cursor}:${head.hash}`
+        assert.include(receipt.stdout, `  Receipt: ${saved}`)
         assert.include(
           receipt.stdout.join('\n'),
           `nigel task verify ${task} --head ${saved}`,
@@ -210,6 +211,9 @@ it('rejects missing, duplicate, competing and malformed inputs before connecting
   })
   for (const argv of [
     args,
+    ['signal', task, 'bad gate', '--help', '--json'],
+    ['signal', '--digest', 'short', '--version', '--json'],
+    ['signal', '--payload', '{}', '--payload-file', '-', '--help', '--json'],
     [...args.slice(0, 4), '--payload', 'true'],
     [...args, '--payload', '{}', '--payload-file', '-'],
     [...args, '--payload', '1', '--payload', '2'],
