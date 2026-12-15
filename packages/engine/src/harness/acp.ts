@@ -460,10 +460,18 @@ export const startAcpSession = Effect.fnUntraced(function* (
     startImmediately: true,
   })
   const closed = Effect.promise(() => connection.closed)
-  let prefix = !append && spec.instructions ? `${spec.instructions}\n\n` : ''
+  const prefix = !append && spec.instructions ? `${spec.instructions}\n\n` : ''
   const send = Effect.fnUntraced(function* (message: string, key: string) {
-    const saved = prompts.saved(key)
-    if (saved) return yield* Deferred.await(saved)
+    // Why: only one prompt can carry the fallback instructions. If it is
+    // refused, the next prompt must carry them instead.
+    for (;;) {
+      const saved = prompts.saved(key)
+      if (saved) return yield* Deferred.await(saved)
+      if (!prefix || prompts.delivered()) break
+      const first = prompts.firstPending()
+      if (!first) break
+      yield* Deferred.await(first)
+    }
     if (fault) return yield* sessionError(fault)
     if (connection.signal.reason === disposed) return 'not_delivered' as const
     if (exited) return yield* sessionError(gone)
@@ -471,8 +479,7 @@ export const startAcpSession = Effect.fnUntraced(function* (
     if (!discovered || !Exit.isSuccess(discovered))
       return 'not_delivered' as const
     if (!reserve(64 + Buffer.byteLength(key))) return yield* sessionError(fault)
-    const content = prefix + message
-    prefix = ''
+    const content = prompts.delivered() ? message : prefix + message
     // Why: disabling slash commands can swallow the prompt instead of forwarding it.
     const text = content.trimStart().startsWith('/')
       ? `Literal text follows:\n${content}`

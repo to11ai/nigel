@@ -129,6 +129,7 @@ export function acpPrompts(
     update,
     close,
     saved: (key: string) => answers.get(key),
+    firstPending: () => pending.values().next().value?.answer,
     delivered: () => delivered,
   }
 }

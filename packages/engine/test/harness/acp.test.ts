@@ -493,6 +493,22 @@ it.effect.each(['steering', 'fallback'])(
       assert.isDefined(session.ready)
       yield* session.ready
       const command = ' \t/init @note\n  λ'
+      const refused = yield* Effect.forkScoped(
+        session.send('Discard', 'discard'),
+      )
+      const attempt = yield* Queue.take(session.submissions)
+      assert.strictEqual(
+        attempt.message,
+        scenario === 'fallback' ? 'Check\n\nDiscard' : 'Discard',
+      )
+      const start = yield* Effect.forkScoped(session.send('Start', 'first'), {
+        startImmediately: true,
+      })
+      yield* session.sendFrame({
+        id: attempt.id,
+        error: { code: -32800, message: 'cancelled' },
+      })
+      assert.strictEqual(yield* Fiber.join(refused), 'not_delivered')
       for (const [key, message, expected, way] of [
         [
           'first',
@@ -503,10 +519,18 @@ it.effect.each(['steering', 'fallback'])(
         ['note', command, `Literal text follows:\n${command}`, 'during_turn'],
         ['later', command, `Literal text follows:\n${command}`, 'next_turn'],
       ] as const) {
-        const pending = yield* Effect.forkScoped(session.send(message, key))
+        const pending =
+          key === 'first'
+            ? start
+            : yield* Effect.forkScoped(session.send(message, key))
         const sent = yield* Queue.take(session.submissions)
         assert.strictEqual(sent.key, key)
         assert.strictEqual(sent.message, expected)
+        if (key === 'first')
+          assert.strictEqual(
+            yield* session.send('Discard', 'discard'),
+            'not_delivered',
+          )
         yield* session.update({
           sessionUpdate: 'user_message',
           messageId: key,
