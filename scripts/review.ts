@@ -94,6 +94,13 @@ export function selected(current: Record<string, unknown>) {
     )
   )
     return
+  return reviewSources(specialists, securityRequired)
+}
+
+export function reviewSources(
+  specialists: string[],
+  securityRequired: boolean,
+) {
   const sources = ['standards_review', 'requirements_review', ...specialists]
   if (securityRequired) sources.push('security')
   return sources
