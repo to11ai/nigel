@@ -249,7 +249,7 @@ const show = {
     ...globalOptions,
     flag(
       '--verbose',
-      'Show the original body, full questions, files, usage and cursors',
+      'Show the original body, full questions, files, usage, steering delivery and cursors',
       '-v',
     ),
   ],
@@ -465,6 +465,33 @@ const commentOption = {
   type: 'text',
   default: null,
 }
+const recovery = {
+  name: 'recovery',
+  description:
+    'Inspect local execution holds. Accepting risk releases one hold without proving execution stopped.',
+  arguments: [taskId],
+  options: [
+    ...globalOptions,
+    {
+      ...flag(
+        '--accept-risk',
+        'Accept residual risk for this inspection cursor with --note',
+      ),
+      type: 'cursor',
+      default: null,
+    },
+    {
+      ...flag('--note', 'Explain why you accept the risk'),
+      type: 'text',
+      default: null,
+    },
+  ],
+  examples: [
+    'nigel task recovery api#42',
+    'nigel task recovery api#42 --accept-risk e7.12345678 --note "Checked the host"',
+  ],
+  commands: [],
+}
 const retry = {
   name: 'retry',
   description:
@@ -620,6 +647,7 @@ const task = {
     postComment,
     redirect,
     signal,
+    recovery,
     retry,
     raise,
     cancel,
@@ -646,10 +674,49 @@ const root = {
   commands: [validate, test, apply, task],
 }
 
+const apiPort = 4646
+const up = {
+  name: 'up',
+  description: 'Start a local deployment',
+  arguments: [],
+  options: [
+    ...globalOptions,
+    flag('--trusted-local', 'Allow all projects to run as your OS user'),
+    {
+      ...flag('--data', 'Use this data directory'),
+      type: 'directory',
+      default: null,
+    },
+    {
+      ...flag('--port', 'Listen on this API port'),
+      type: 'number',
+      default: apiPort,
+    },
+    {
+      ...flag('--runs', 'Share this many concurrent runs across projects'),
+      type: 'number',
+      default: defaults.runner.places,
+    },
+  ],
+  examples: ['nigel up --trusted-local'],
+  commands: [],
+}
+
+export function parseUp(argv: string[]) {
+  return parseCommand(argv, false, { ...root, commands: [up] })
+}
+
 export function parse(argv: string[], tty = false) {
+  return parseCommand(argv, tty, root)
+}
+
+function parseCommand(argv: string[], tty: boolean, root: Command) {
   const flags = new Set<string>()
   const args: string[] = []
   const switches: string[] = []
+  let data: string | undefined
+  let port = apiPort
+  let capacity: number = defaults.runner.places
   let literal = false
   let error: string | undefined
   let timeout: number | undefined
@@ -699,6 +766,36 @@ export function parse(argv: string[], tty = false) {
     } else if (arg === '--') literal = true
     else {
       switches.push(arg)
+      if (
+        root.commands.includes(up) &&
+        (arg === '--data' || arg === '--port' || arg === '--runs')
+      ) {
+        if (current !== up) {
+          error ??= `Use ${arg} after up.`
+          continue
+        }
+        const value = argv[i + 1]
+        if (!value?.trim() || value.startsWith('-') || value.includes('\0')) {
+          error ??= `Expected a value after ${arg}.`
+          continue
+        }
+        i++
+        const number = Number(value)
+        if (arg === '--data') data = value
+        else if (
+          !/^\d+$/u.test(value) ||
+          !Number.isSafeInteger(number) ||
+          number < 1 ||
+          (arg === '--port' && number > 65535)
+        )
+          error ??=
+            arg === '--port'
+              ? 'Expected --port from 1 to 65535.'
+              : 'Expected a positive integer after --runs.'
+        else if (arg === '--port') port = number
+        else capacity = number
+        continue
+      }
       if (current === create && createValues.some((o) => o.name === arg)) {
         if (argv[i + 1] === '--') {
           literal = true
@@ -842,23 +939,31 @@ export function parse(argv: string[], tty = false) {
           head = { cursor: saved.slice(0, separator), hash: hash.toLowerCase() }
           i++
         }
-      } else if (current === retry && arg === '--failure') {
-        failure = argv[i + 1]
-        if (
-          !failure?.trim() ||
-          failure.startsWith('-') ||
-          failure.includes('\0')
-        )
-          error ??= 'Expected a cursor after --failure.'
-        else i++
+      } else if (
+        (current === retry && arg === '--failure') ||
+        (current === recovery && arg === '--accept-risk')
+      ) {
+        const value = argv[i + 1]
+        if (!value?.trim() || value.startsWith('-') || value.includes('\0'))
+          error ??= `Expected a cursor after ${arg}.`
+        else {
+          if (current === retry) failure = value
+          else cursor = value
+          i++
+        }
       } else if (arg === '--duration' && current === raise) {
         duration = parseDuration(argv[i + 1] ?? '')
         if (duration === undefined)
           error ??= 'Expected a duration such as 30s after --duration.'
         else i++
       } else if (arg === commentOption.name || arg === '--note') {
-        if (arg === '--note' && current !== approve && current !== reject) {
-          error ??= 'Use --note after task approve or task reject.'
+        if (
+          arg === '--note' &&
+          current !== approve &&
+          current !== reject &&
+          current !== recovery
+        ) {
+          error ??= 'Use --note after task approve, reject or recovery.'
           continue
         }
         if (
@@ -932,6 +1037,7 @@ export function parse(argv: string[], tty = false) {
     message ||
     current === cancel ||
     current === approvalShow ||
+    current === recovery ||
     current === raise ||
     current === retry ||
     current === resultShow
@@ -977,6 +1083,8 @@ export function parse(argv: string[], tty = false) {
       if ((payload && payloadFile) || (execute && !payload && !payloadFile))
         error ??= 'Choose exactly one of --payload or --payload-file.'
     }
+    if (current === recovery && execute && Boolean(cursor) !== Boolean(note))
+      error ??= 'Use --accept-risk and --note together.'
     if (current === raise && execute && duration === undefined)
       error ??= 'Provide the new total with --duration.'
     if (
@@ -1070,7 +1178,7 @@ export function parse(argv: string[], tty = false) {
     usage,
     arguments: current.arguments,
     options,
-    requiredTogether: [],
+    requiredTogether: current === recovery ? [['--accept-risk', '--note']] : [],
     ...(current === create && {
       requiredOutsideInteractive: ['--project', '--title'],
       requires: {
@@ -1118,6 +1226,10 @@ export function parse(argv: string[], tty = false) {
     name: current.name,
     flags,
     error,
+    local:
+      current === up && execute && !error
+        ? { data, port, capacity }
+        : undefined,
     help,
     showHelp: current.commands.length > 0 || flags.has('--help'),
     dir:

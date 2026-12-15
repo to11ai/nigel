@@ -79,7 +79,7 @@ export const runWithFakes = Effect.fnUntraced(function* (
     transcripts?: Transcripts['Service']
     cleanup?: Effect.Effect<void>
     answer?: (command: string, request: Command) => CommandAnswer
-    secrets?: ReadonlyArray<readonly [string, string]>
+    secrets?: ReadonlyArray<readonly [string, string]> | Secrets['Service']
   } = {},
 ) {
   const { skillsFolder: _folder, ...adapter } = yield* fakeHarnessAdapter({
@@ -108,7 +108,10 @@ export const runWithFakes = Effect.fnUntraced(function* (
     { PATH: '/bin', LANG: 'C', TERM: 'dumb' },
     places,
   ).pipe(
-    Effect.provideService(Secrets, Secrets.fromList(secrets)),
+    Effect.provideService(
+      Secrets,
+      'get' in secrets ? secrets : Secrets.fromList(secrets),
+    ),
     Effect.provideService(Blobs, options.blobs ?? memoryBlobs()),
     Effect.provideService(FileActions, yield* fileActions),
     Effect.provideService(Transcripts, transcripts),

@@ -17,7 +17,12 @@ import { Database, DatabaseError } from '../../src/store/database.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { memoryBlobs } from '../helpers/blobs.ts'
-import { createProjectAndTask, newTask } from '../helpers/engine.ts'
+import {
+  applyProcess,
+  chain,
+  createProjectAndTask,
+  newTask,
+} from '../helpers/engine.ts'
 import { runWithFakes, untilTask } from '../helpers/execution.ts'
 import { call, claimed, report, runner, submit } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
@@ -46,6 +51,39 @@ const takeAssignment = Effect.gen(function* () {
 })
 
 const assignment = Effect.andThen(createProjectAndTask, takeAssignment)
+
+it.effect(
+  'recovery refuses a variable when access to its producer was lost',
+  () =>
+    withStore(({ app }) =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(
+          chain.replace(
+            'agent: builder',
+            `agent: builder
+      reads: [plan]
+      with: { TEXT: task.results.plan.plan }`,
+          ),
+        )
+        const { id } = yield* createTask(newTask(project))
+        const plan = yield* claimed
+        yield* submit(plan, { plan: 'No longer shared' })
+        yield* report(plan, { state: 'succeeded' })
+        const first = yield* claimed
+        yield* giveBack({ ...first, activeMs: 1000 })
+        const { claim } = yield* recoveryClaims(memoryBlobs(), () => ({
+          contract: { mode: 'automatic', required: [], submitted: new Map() },
+          producers: new Set<string>(),
+          authorized: true,
+          versions: ['1.0.0'],
+        }))
+        assert.isUndefined(yield* claim(runner))
+        assert.deepInclude((yield* readThread(app, id)).at(-1)?.payload, {
+          reason: 'recovery_blocked',
+        })
+      }),
+    ),
+)
 
 it.effect(
   'a fresh session gets the submitted draft and the decisions since submission',

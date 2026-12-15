@@ -66,7 +66,9 @@ export const migrate = Effect.fnUntraced(function* (
 > {
   const database = yield* Database
   const ordered = [...migrations].sort((a, b) => byName(a.name, b.name))
-  const applied = yield* appliedMigrations(database)
+  // Why a transaction for the read: on ownership loss the database cancels
+  // its statement before closing the pool, even if the read is blocked.
+  const applied = yield* database.transaction(appliedMigrations)
   for (const migration of ordered) {
     yield* unchanged(migration, applied)
   }

@@ -55,7 +55,35 @@ The templates are [Standards](../../scripts/review-prompts/standards_review.md),
 3. Suppose the patch removes the locked check on line 42. Adversarial reports `id: late`, `severity: high`, `route: correct` and `location: {"path":"packages/engine/src/runs/leases.ts","side":"old","line":42}`. Its `failure` says the scan ends B using A's deadline. Its `evidence` traces the ordering in step 2 through the unchanged end path. Its `suggestion` is to recheck the lease under lock. Requirements can separately name its own blocker for the unmet criterion. Without evidence it marks the criterion `unverified`, which stops the round for a decision.
 4. For `claude:adversarial_review` and `late`, the builder [answers](#each-finding-keeps-its-own-answer) `fixed` with the restored check and the test where B survives. Only that Claude reviewer receives the pair. If `astra:adversarial_review` also found `late`, answer it separately. Advance the round, measure the new head and review the whole change again. An empty `findings` array is enough for a clean Adversarial report. Both Requirements reviewers still owe evidence for every item. The first round's clean reports cannot clear the new head.
 
-Claude and Astra can independently [search the pinned trees](#local-source-access) for unchanged callers of `withAttempt` beyond the supplied evidence. The [factory](../roadmap.md#01-nigel-builds-nigel) still stops at its review placeholder.
+Claude and Astra can independently [search the pinned trees](#local-source-access) for unchanged callers of `withAttempt` beyond the supplied evidence.
+
+## Factory review inputs (0.1-alpha)
+
+After `evaluate`, [the factory](../../.nigel/project.yaml) runs Standards, then Spec, each with the `code-review` skill from the task snapshot. Each fresh clone checks out the recorded base under `base/` and verifies the fetched task tip. [Preparation](../../scripts/factory-review.ts) verifies the merge base and writes `change.patch` outside the checkout. The workspace drops `base/.git` before the session starts. **Why.** The reviewer needs the change, not the builder's commit messages. The candidate never supplies the checkout's instructions.
+
+If measurement could not produce a complete text patch, preparation writes `patch-unavailable.txt` instead. Both reviewers must report `incomplete`. The build stops for a decision after both sessions even if both claim completion. If measurement succeeded but preparation cannot reproduce the patch, setup fails before the session starts.
+
+The [pinned tools](plug-ins.md#plug-in-interfaces) offer `Read` without a search tool. `paths.txt` lists nonempty tracked text files at the base. Both indexes quote workspace paths as JSON strings so tabs and newlines stay inside a single row. Read the decoded path under `base/`. For a name that is not UTF-8, read the copy at `source-N.txt` instead. `paths.txt` gives the original path bytes in hex after a tab beside that copy.
+
+For an ASCII identifier such as `withAttempt`, read `references/wi.txt` (the first two characters in lower case, or one for a single character). Each row gives the spelling and a matching workspace path separated by a tab. These are text matches, not proof of a call. Inspect the source, the base rules in `base/AGENTS.md` and the patch. Check every bounded occurrence of a common cause. For a test gap, name the regression that would escape. Record unrelated discoveries with `add_follow_up`.
+
+`identity.json` gives each [version 2 report](#version-2-reports) its source and build identity. The task id identifies its original issue requirements (`approval`), independent of plan approval. Supply stable requirement ids with the issue. The `check` action records the `build` visit as `entry`. Each round reaches `check` once, so the action increments the previous check's round within that entry and starts at one on a new entry. Review startup refuses a check from a different entry. Move to `check` to verify the new entry.
+
+After both mandatory reviews complete, `security` runs in a fresh session under the [three conditions in step 7](../roadmap.md#01-nigel-builds-nigel). It applies the [Security rule](../../scripts/review-prompts/security.md) from the recorded base.
+
+Each reviewer [reads](tasks-and-process.md#the-process) triage, the plan and approval, checks, measurement, permission to proceed without a plan and evaluation. None receives task files, builder updates or earlier review results. Each submits a status and short summary. Its edit rule allows only its own report, `standards.json`, `requirements.json` or `security.json`. An incomplete summary stops the build after the mandatory pair or at Security. Complete means the reviewer finished, not that the change passed.
+
+When Security runs, [`check_security`](../../scripts/check-security.ts) repeats measurement on the trusted base and checks the report's producer, build identity, changed lines and findings with the local report validator. Missing, stale or invalid evidence needs a decision. Any finding keeps verification pending until a fresh valid Security report has no findings. **Why.** The alpha has no separate disposition for a finding yet. Pending verification selects a review on re-entry. It never starts another round by itself.
+
+When no trigger remains, both stages skip. The [current stop](../roadmap.md#01-nigel-builds-nigel) at `review_verdict` never reads `security.json`. The report remains in the thread for a person. No path grants a verdict.
+
+## Plan comparison (0.1-alpha)
+
+After review, `plan_identity` writes the current plan visit and the next approval visit to `plan-identity.json`. The person approves the whole plan and that file together. `approved_plan` reads only the [approved version](tasks-and-process.md#what-an-approval-binds) and checks both visits. **Why.** A move past an open gate can leave an earlier approval in the results. It cannot supply the file for the unanswered gate. A replacement plan changes the visit even if only its files or tests changed. A new build round leaves both visits alone.
+
+After the reviews, `conformance` runs in a fresh read-only review workspace if the task entered `plan`, even when the measured change is small. It reads only the plan, its approval, the check and the measurement from earlier stages. Its [report](../../.nigel/schemas/conformance.yaml) names the measured base and head, build entry and round. It repeats each step in order with evidence and a status of `matched`, `deviated` or `unverified`. A missing or stale approval, a different revision or round, a different list of steps or an unverified step stops the build for a decision.
+
+`deviations` shows the entire report to an approver, even when every step matches. Only a person's rejection starts another round at `implement`, subject to the [shared build limit](../roadmap.md#01-nigel-builds-nigel). Neither a small task without a plan nor permission at `no_plan` requires a comparison.
 
 ## One local review
 

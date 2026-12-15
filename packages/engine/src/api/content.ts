@@ -1,4 +1,4 @@
-import { Context, Effect, Schema } from 'effect'
+import { Context, Effect, Schema, type Scope } from 'effect'
 import { maskerOf, maskText } from '../runner/step.ts'
 import { withHalvesReplaced, zeroCharacterAt } from '../store/canonical.ts'
 
@@ -75,11 +75,12 @@ export class ContentCheck extends Context.Service<
       keepPossibleSecrets?: boolean,
     ): Effect.Effect<
       { content: Content; masking?: { replacements: number } },
-      ContentError
+      ContentError,
+      Scope.Scope
     >
   }
 >()('@nigel/engine/api/ContentCheck') {
-  static local(read: Effect.Effect<LocalValues, unknown>) {
+  static local(read: Effect.Effect<LocalValues, unknown, Scope.Scope>) {
     return ContentCheck.of({
       check: Effect.fnUntraced(function* (
         input: Content,
@@ -139,7 +140,7 @@ export class ContentCheck extends Context.Service<
             status: 422,
             code: 'secret_in_input',
             field: unsafe,
-            message: 'Remove the secret and use nigel secret set.',
+            message: 'Remove the secret from the input.',
           })
         if (possible !== undefined)
           return yield* new ContentError({
@@ -147,7 +148,7 @@ export class ContentCheck extends Context.Service<
             code: 'possible_secret',
             field: possible,
             message:
-              'Possible secret. Use nigel secret set or repeat with keep_possible_secrets: true.',
+              'Possible secret. Remove it or repeat with keep_possible_secrets: true.',
           })
         return { content, ...(replacements && { masking: { replacements } }) }
       }),

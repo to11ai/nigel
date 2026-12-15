@@ -69,7 +69,6 @@ describe('a key of a later milestone', () => {
                 'publish: {}',
                 'engine_tools: []',
                 'status: {}',
-                'reads: []',
                 'retries: {}',
                 'tool: x',
                 'resource: x',
@@ -165,11 +164,6 @@ describe('a key of a later milestone', () => {
           'project.yaml',
           `${check}/status`,
           '"status" comes with 0.3 (a status that the engine reports to an outside system). 0.1 does not accept it.',
-        ),
-        later(
-          'project.yaml',
-          `${check}/reads`,
-          '"reads" comes with 0.3 (stages that declare what they read). 0.1 does not accept it.',
         ),
         later(
           'project.yaml',

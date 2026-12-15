@@ -2,6 +2,7 @@ import { ok } from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import {
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -11,12 +12,13 @@ import {
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { assert, it } from '@effect/vitest'
-import { Effect } from 'effect'
+import { Effect, Stream } from 'effect'
 import { readDefinitionDir } from '../../src/definition/read.ts'
 import { decideGate } from '../../src/engine/answer.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { moveTask } from '../../src/engine/move.ts'
 import { appendEvents } from '../../src/runs/append.ts'
+import { memoryBlobs } from '../helpers/blobs.ts'
 import {
   approve,
   eventsOf,
@@ -89,6 +91,35 @@ const handIn = Effect.fnUntraced(function* (
   yield* report(attempt, { state: 'succeeded' })
 })
 
+const identifyPlan = Effect.fnUntraced(function* (
+  plan: number,
+  approval: number,
+) {
+  const attempt = yield* next('plan_identity')
+  const { spec, task } = attempt
+  ok(spec.kind === 'action')
+  const cwd = mkdtempSync(join(tmpdir(), 'plan-'))
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => rmSync(cwd, { recursive: true, force: true })),
+  )
+  execFileSync('sh', ['-ec', spec.command], {
+    cwd,
+    env: Object.fromEntries(
+      spec.variables.map(({ name, value }) => [name, value]),
+    ),
+  })
+  const path = 'plan-identity.json'
+  const bytes = readFileSync(join(cwd, path))
+  assert.deepStrictEqual(JSON.parse(bytes.toString()), { plan, approval })
+  const digest = yield* memoryBlobs().put(task, Stream.succeed(bytes))
+  yield* report(attempt, {
+    state: 'succeeded',
+    result: { ok: true, exit_code: 0 },
+    files: [{ path, size: bytes.length, digest }],
+  })
+  return { cwd, digest }
+})
+
 it.effect('only the current reviewed plan can be approved', () =>
   withStore(() =>
     Effect.gen(function* () {
@@ -109,14 +140,16 @@ it.effect('only the current reviewed plan can be approved', () =>
       const gate = 'plan_approval'
       yield* handIn('plan', plan)
       yield* handIn('plan_review', { findings: [] })
+      yield* identifyPlan(1, 1)
       const first = yield* readOpenGate(task, gate)
-      assert.deepStrictEqual(first.subject, plan)
+      assert.deepInclude(first.subject, { result: plan })
       yield* reject(task, gate, 'Check the body too.')
       const revised = { ...plan, tests: ['Expect 200 and an empty body'] }
       yield* handIn('plan', revised)
       yield* handIn('plan_review', { findings: [] })
+      yield* identifyPlan(2, 2)
       const current = yield* readOpenGate(task, gate)
-      assert.deepStrictEqual(current.subject, revised)
+      assert.deepInclude(current.subject, { result: revised })
       assert.deepInclude(
         yield* decideGate({
           task,
@@ -162,7 +195,21 @@ it.effect(
           return git('rev-parse', 'HEAD')
         }
         mkdirSync(join(repo, 'scripts'))
+        commit('unchanged.ts', 'const link = verifyExpiry(value)')
+        const unusual = 'a\tb\nc.ts'
+        commit(unusual, 'verifyExpiry(input)')
+        if (process.platform === 'linux') {
+          const name = Buffer.concat([
+            Buffer.from(`${repo}/`),
+            Buffer.from([255]),
+          ])
+          writeFileSync(name, 'verifyBytes(input)')
+          git('add', '-A')
+        }
+        commit('identity.json', 'existing identity')
+        commit('change.patch', 'existing patch')
         for (const file of [
+          'scripts/factory-review.ts',
           'scripts/measure.ts',
           'scripts/measure.json',
           'scripts/evaluations.ts',
@@ -193,14 +240,9 @@ it.effect(
           base: revision,
         })
         git('checkout', '-qb', `task/${task}`)
-        const action = Effect.fnUntraced(function* (
-          stage: string,
-          head: string,
-          unavailable = false,
-        ) {
+        const workspace = Effect.fnUntraced(function* (stage: string) {
           const attempt = yield* next(stage)
           const { spec } = attempt
-          ok(spec.kind === 'action')
           assert.isEmpty(spec.secrets)
           const cwd = mkdtempSync(join(repo, 'workspace-'))
           const result = join(cwd, 'result.json')
@@ -226,6 +268,16 @@ it.effect(
             ],
             options,
           )
+          return { attempt, options, result, start }
+        })
+        const action = Effect.fnUntraced(function* (
+          stage: string,
+          head: string,
+          unavailable = false,
+        ) {
+          const { attempt, options, result, start } = yield* workspace(stage)
+          const { spec } = attempt
+          ok(spec.kind === 'action')
           if (unavailable) {
             assert.notStrictEqual(start.status, 0)
             return
@@ -316,10 +368,58 @@ it.effect(
           status: 'skipped',
         })
         const reenter = Effect.gen(function* () {
-          const stop = yield* next('standards_review')
-          yield* report(stop, {
-            state: 'succeeded',
-            result: { ok: true, exit_code: 0 },
+          const { attempt, options, start } =
+            yield* workspace('standards_review')
+          assert.strictEqual(start.status, 0, start.stderr)
+          ok(attempt.spec.kind === 'agent')
+          assert.deepStrictEqual(
+            attempt.spec.skills.map((s) => s.name),
+            ['code-review'],
+          )
+          const read = (path: string) =>
+            readFileSync(join(options.cwd, path), 'utf8')
+          assert.isFalse(existsSync(join(options.cwd, 'base/.git')))
+          assert.isFalse(existsSync(join(options.cwd, 'base/README.md')))
+          assert.equal(read('base/identity.json'), 'existing identity')
+          assert.equal(read('base/change.patch'), 'existing patch')
+          const paths = read('paths.txt').split('\n')
+          const references = read('references/ve.txt').split('\n')
+          for (const path of ['unchanged.ts', unusual]) {
+            const row = JSON.stringify(`base/${path}`)
+            assert.include(paths, row)
+            assert.include(references, `verifyExpiry\t${row}`)
+          }
+          if (process.platform === 'linux') {
+            assert.include(paths, '"source-0.txt"\tff')
+            assert.include(references, 'verifyBytes\t"source-0.txt"')
+            assert.equal(read('source-0.txt'), 'verifyBytes(input)')
+          }
+          assert.include(read('base/unchanged.ts'), 'verifyExpiry(value)')
+          assert.include(read('change.patch'), '+Correct spelling')
+          assert.deepStrictEqual(JSON.parse(read('identity.json')), {
+            version: 2,
+            source: 'standards_review',
+            approval: task,
+            base: revision,
+            mergeBase: revision,
+            head: small,
+            promptVersion: revision,
+            entry: 1,
+            round: 2,
+          })
+          yield* report(attempt, { state: 'failed', reason: 'timeout' })
+          yield* moveTask({
+            task,
+            stage: 'requirements_review',
+            writer: 'person',
+            actor: alice,
+          })
+          const stale = yield* workspace('requirements_review')
+          assert.notStrictEqual(stale.start.status, 0)
+          assert.isFalse(existsSync(join(stale.options.cwd, 'identity.json')))
+          yield* report(stale.attempt, {
+            state: 'failed',
+            reason: 'setup_failed',
           })
           yield* moveTask({
             task,
@@ -331,7 +431,10 @@ it.effect(
         yield* reenter
         const large = commit('README.md', 'line\n'.repeat(41))
         yield* handIn('implement', { head: large })
-        yield* action('check', large)
+        assert.deepInclude(yield* action('check', large), {
+          entry: 3,
+          round: 1,
+        })
         const measured = yield* action('measure', large)
         assert.deepInclude(measured, {
           small: false,
@@ -361,7 +464,21 @@ it.effect(
           revision,
         )
         yield* handIn('plan_review', { findings: [] }, revision)
+        const identity = yield* identifyPlan(1, 1)
         yield* approve(task, 'plan_approval')
+        const receipt = yield* workspace('approved_plan')
+        ok(receipt.attempt.spec.kind === 'action')
+        assert.equal(receipt.attempt.spec.files[0]?.digest, identity.digest)
+        execFileSync('sh', ['-ec', receipt.attempt.spec.command], {
+          ...receipt.options,
+          env: { ...receipt.options.env, NIGEL_FILES: identity.cwd },
+        })
+        const file = JSON.parse(readFileSync(receipt.result, 'utf8'))
+        assert.deepStrictEqual(file, { plan: 1, approval: 1 })
+        yield* report(receipt.attempt, {
+          state: 'succeeded',
+          result: { ok: true, exit_code: 0, file },
+        })
         git('checkout', small, '--', 'README.md')
         const sensitive = commit('AGENTS.md', 'Check links')
         yield* handIn('implement', { head: sensitive })
