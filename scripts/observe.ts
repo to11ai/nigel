@@ -1,5 +1,7 @@
+import { execFileSync } from 'node:child_process'
 import { appendFileSync, readFileSync } from 'node:fs'
 import { github, observe, type Page } from './eligibility.ts'
+import { evaluate } from './evaluations.ts'
 import { decide } from './merge-decision.ts'
 
 const start = performance.now()
@@ -9,6 +11,77 @@ const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH ?? '', 'utf8'))
 const manual = env.GITHUB_EVENT_NAME === 'workflow_dispatch'
 const expected = event.pull_request
 const number = Number(manual ? event.inputs?.pr : expected?.number)
+const replay = process.argv.includes('--replay')
+
+function incompleteSelection(reason: string) {
+  return { status: 'incomplete', reason, estimateMicros: null } as const
+}
+
+function preview(base: string, head: string, count: number, recorded: unknown) {
+  const missing = incompleteSelection('Missing or incomplete changed files')
+  if (
+    !Number.isInteger(count) ||
+    count < 1 ||
+    count > 300 ||
+    ![base, head].every((id) => /^[a-f0-9]{40}$/.test(id))
+  )
+    return missing
+  try {
+    const comparison = replay
+      ? recorded
+      : JSON.parse(
+          execFileSync(
+            'gh',
+            ['api', `repos/${repository}/compare/${base}...${head}`],
+            {
+              timeout: 30_000,
+              maxBuffer: 16 * 1024 * 1024,
+              encoding: 'utf8',
+              stdio: ['ignore', 'pipe', 'ignore'],
+            },
+          ),
+        )
+    if (
+      comparison?.base_commit?.sha !== base ||
+      comparison.commits?.at(-1)?.sha !== head ||
+      !Array.isArray(comparison.files) ||
+      comparison.files.length !== count
+    )
+      return missing
+    const paths: string[] = []
+    for (const file of comparison.files) {
+      if (file.status === 'renamed') paths.push(file.previous_filename)
+      else if (
+        file.previous_filename !== undefined ||
+        !['added', 'modified', 'removed', 'changed', 'copied'].includes(
+          file.status,
+        )
+      )
+        return missing
+      paths.push(file.filename)
+    }
+    if (
+      new Set(paths).size !== paths.length ||
+      paths.some((path) => !path || path.includes('\ufffd'))
+    )
+      return missing
+    const { tier, cases, estimateMicros } = evaluate(
+      { revision: head, paths },
+      false,
+    )
+    if (cases.length > 20 || cases.some((name) => name.length > 180))
+      return incompleteSelection('Selected cases exceed display limits')
+    const reason = {
+      shared: 'Shared guidance or verification inputs changed',
+      focused: 'Changed inputs select behavioral cases',
+      structural: 'Only tests or process fixtures matched',
+      unrelated: 'No evaluation inputs matched',
+    }[tier]
+    return { status: 'selected', tier, cases, estimateMicros, reason } as const
+  } catch {
+    return incompleteSelection('Comparison or selection failed or timed out')
+  }
+}
 
 function unavailable(observation: string, reason: string) {
   return { observation, status: 'unknown', revision: null, reasons: [reason] }
@@ -31,14 +104,12 @@ function snapshot() {
     !env.TRUSTED_SHA
   )
     return unavailable('missing', 'Missing PR or trusted checkout identity')
-  const response = process.argv.includes('--replay')
-    ? undefined
-    : github(number, 30_000)
+  const response = replay ? undefined : github(number, 30_000)
   const failed = unavailable('failed', 'GitHub read failed or timed out')
   if (response?.error || response?.signal) return failed
   const nonzero = response && response.status !== 0
   try {
-    const page: Page = JSON.parse(
+    const page: Page & { comparison?: unknown } = JSON.parse(
       response ? response.stdout : readFileSync(0, 'utf8'),
     )
     const repo = page.data?.repository
@@ -120,6 +191,10 @@ function snapshot() {
       status: result.status,
       revision,
       reasons,
+      evaluation:
+        pr.baseRef?.target?.oid === base && pr.headRef?.target?.oid === head
+          ? preview(base, head, pr.changedFiles, page.comparison)
+          : undefined,
     }
   } catch {
     if (nonzero) return failed
@@ -136,11 +211,16 @@ function safe(text: string) {
   return text.slice(0, 180).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}`<>]/gu, ' ')
 }
 
-const { revision, observation, status, reasons } = snapshot()
+const current = snapshot()
+const { revision, observation, status, reasons } = current
+const evaluation =
+  ('evaluation' in current && current.evaluation) ||
+  incompleteSelection('No confirmed current PR revision')
 const report = {
   repository,
   number,
   observation,
+  evaluation,
   status,
   revision:
     revision &&
@@ -167,6 +247,12 @@ const summary = [
   '',
   ...report.reasons,
   ...(report.omitted ? [`${report.omitted} more reasons omitted`] : []),
+  '',
+  'Skill evaluation preview | No evaluations run or approved',
+  evaluation.status === 'selected'
+    ? `${evaluation.tier} | ${evaluation.cases.join(', ') || 'no cases'} | Offline API estimate: ${evaluation.estimateMicros} micro-USD`
+    : 'incomplete | Estimate unavailable',
+  evaluation.reason,
   '```',
   '',
 ]
