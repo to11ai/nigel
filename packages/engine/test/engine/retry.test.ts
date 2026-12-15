@@ -5,6 +5,7 @@ import { workStep } from '../../src/engine/background.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { TaskRefusedError } from '../../src/engine/errors.ts'
 import { foldTask } from '../../src/engine/fold.ts'
+import { inspectTask } from '../../src/engine/inspection.ts'
 import { cancelTask, raiseBudget } from '../../src/engine/move.ts'
 import { handInResult, retryTask } from '../../src/engine/retry.ts'
 import { confirmOver } from '../../src/runs/confirm.ts'
@@ -57,16 +58,17 @@ const process = `process:
 // run failed.
 const later = TestClock.adjust('1 second')
 
-const retry = (task: string, comment?: string) =>
-  Effect.andThen(
-    later,
-    retryTask({
-      task,
-      ...(comment === undefined ? {} : { comment }),
-      writer: 'person',
-      actor: alice,
-    }),
-  )
+const retry = Effect.fnUntraced(function* (task: string, comment?: string) {
+  yield* later
+  const { failure } = yield* inspectTask({ task })
+  return yield* retryTask({
+    task,
+    failure: failure ?? 'stale',
+    ...(comment === undefined ? {} : { comment }),
+    writer: 'person',
+    actor: alice,
+  })
+})
 
 const handIn = (
   task: string,
