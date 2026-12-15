@@ -76,6 +76,19 @@ function questionFault(
   }
 }
 
+export async function readBody(
+  path: string,
+  { signal, stdin = process.stdin }: CliIo,
+) {
+  const bytes =
+    path === '-'
+      ? await buffer(signal ? addAbortSignal(signal, stdin) : stdin)
+      : await readFile(path, { signal })
+  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
+    bytes,
+  )
+}
+
 export async function submitQuestion(
   {
     id,
@@ -137,17 +150,7 @@ export async function submitQuestion(
   if (signal?.aborted) return interrupted(false)
   if (bodyFile) {
     try {
-      const bytes =
-        bodyFile === '-'
-          ? await buffer(
-              signal
-                ? addAbortSignal(signal, io.stdin ?? process.stdin)
-                : (io.stdin ?? process.stdin),
-            )
-          : await readFile(bodyFile, { signal })
-      text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
-        bytes,
-      )
+      text = await readBody(bodyFile, io)
     } catch (error) {
       if (error instanceof Error && error.name === 'AbortError')
         return interrupted(false)

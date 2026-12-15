@@ -125,7 +125,7 @@ function variablesTwice(
 }
 
 // The project and the files of a definition have names of this form.
-const fileNamePattern = /^[a-z0-9][a-z0-9-]*$/u
+export const fileNamePattern = /^[a-z0-9][a-z0-9-]*$/u
 const fileNameRule =
   'is made of lower-case letters, digits and "-", such as code-review'
 

@@ -8,6 +8,7 @@ import { submitQuestion } from './answer.ts'
 import { applyDefinition } from './apply.ts'
 import { cancelTask } from './cancel.ts'
 import { parse, release } from './commands.ts'
+import { createTask } from './create.ts'
 import { downloadFile } from './download.ts'
 import { listTasks } from './list.ts'
 import {
@@ -96,6 +97,8 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     io.stdout(json ? jsonLine(release) : `${release.name} ${release.version}`)
     return 0
   }
+  if (!showHelp && parsed.creation)
+    return createTask(parsed.creation, parsed, io, out, err, usage)
   if (!showHelp && id !== undefined && name === 'tail')
     return tailTask(id, parsed, io, out, err)
   if (!showHelp && id !== undefined && name === 'download')

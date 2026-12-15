@@ -533,7 +533,8 @@ nigel secret set <name>                      # reads the value from standard inp
 nigel validate [<dir>] [--strict] [--verbose]
 nigel test [<dir>]                           # runs the cases of a definition with the fakes
 nigel apply [<dir>] [--project <id or name>] # --project names the project to apply to, and a new name renames it
-nigel task create --project <id or name> --title <text> [--body <text> | --body-file <path>] [--label <label>]... [--start <stage>] [--needs <id>]... [--creation-ref <uuid>]
+nigel task create                            # guided creation at a terminal
+nigel task create --project <id or name> --title <text> [--body <text> | --body-file <path>] [--label <label>]... [--start <stage>] [--needs <id>]... [--creation-ref <uuid>] [-f | --follow]
 nigel task list [--project <name>] [--state <state>]   # filters from 0.1
 nigel task show <id> [--verbose]
 nigel task files <id> [--verbose]
@@ -570,6 +571,14 @@ From 0.1-alpha `task tail` starts with a task summary and prints the last 20 mat
 Start the stream after the history page's `through`, even with zero matches. Count skipped events toward the checkpoint. Use the same text rules for live events. For a live `run.ended`, read one event through its cursor to check whether the run was an action. **Why.** A result from an agent can have the same fields as a command verdict.
 
 Show connection loss and recovery on stderr only in text mode. Ctrl+C stops watching with exit 130 and leaves the task alone. Show people the last known state on interruption. On interruption or permanent failure offer only a watch command, with `--after` when a checkpoint is available. In JSON mode reconnect silently and print nothing on interruption.
+
+### Creating a task in 0.1-alpha
+
+Check flags before prompting. With both `--project` and `--title`, submit without prompting. Otherwise, at an [interactive terminal](cli-style.md#keep-the-terminal-usable-between-commands), keep the supplied arguments and ask for the missing project and title. Suggest the project name from the local `.nigel/project.yaml` only when asking. Offer an optional description with `/edit` if no body was supplied. Review the inputs and [confirm creation](cli-style.md#confirm-the-requested-action). Labels, dependencies and a starting stage need flags. Outside guided mode, missing required arguments are usage errors.
+
+Only `--body-file -` reads a description from standard input. Preserve UTF-8 text including line breaks. Keep the [creation reference](http-api.md#creation-references) out of routine output. For an uncertain write, return it as `error.creationRef` in JSON. Never repeat a write automatically.
+
+Print `api#42` when given a name, or the stable task id when given a project id. **Why.** The creation reply does not include a project name. Distinguish a replay from a new task. JSON returns the creation reply. In text, offer `nigel task tail <id> -f` with the stable task id. With `-f` or `--follow`, print the confirmed result before starting that feed instead. A watch failure (1) or interruption (130) leaves the creation confirmed. Offer only a watch command for the same task. Refuse either follow flag with `--json` before writing.
 
 ### Help and arguments in 0.1-alpha
 

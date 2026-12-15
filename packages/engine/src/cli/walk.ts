@@ -33,7 +33,7 @@ async function* completeLines(input: Readable, signal?: AbortSignal) {
   }
 }
 
-async function edit({ env = {}, signal }: CliIo) {
+export async function edit({ env = {}, signal }: CliIo) {
   const editor = env.VISUAL || env.EDITOR
   if (!editor) return { error: 'Set VISUAL or EDITOR to an executable.' }
   await using dir = await mkdtempDisposable(join(tmpdir(), 'nigel-'))

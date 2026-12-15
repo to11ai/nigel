@@ -320,13 +320,66 @@ const cancel = {
   ],
   commands: [],
 }
+const createValues = [
+  { ...projectOption, description: 'Select a project by <id or name>' },
+  { ...flag('--title', 'Set the task title'), type: 'text', default: null },
+  {
+    ...flag('--body', 'Set the description instead of --body-file'),
+    type: 'text',
+    default: null,
+  },
+  bodyFileOption,
+  {
+    ...flag('--label', 'Add a label (repeatable)'),
+    type: 'text',
+    repeatable: true,
+    default: null,
+  },
+  {
+    ...flag('--needs', 'Wait for a task (repeatable)'),
+    type: 'task id or project#number',
+    repeatable: true,
+    default: null,
+  },
+  {
+    ...flag('--start', 'Start at this stage instead of the project default'),
+    type: 'stage',
+    default: null,
+  },
+  {
+    ...flag(
+      '--creation-ref',
+      'Recover with the original project id and lowercase UUID v4 (default: generate one)',
+    ),
+    type: 'uuid',
+    default: null,
+  },
+]
+const create = {
+  name: 'create',
+  description:
+    'Create a task. Supply --project and --title or fill in missing values at a terminal.',
+  arguments: [],
+  options: [
+    ...globalOptions,
+    ...createValues,
+    flag('--follow', 'Watch after creation (without --json)', '-f'),
+  ],
+  examples: [
+    'nigel task create --project api --title "Plan"',
+    'nigel task create',
+  ],
+  commands: [],
+}
 const task = {
   name: 'task',
-  description: 'Check progress, respond to questions or cancel a task',
+  description:
+    'Create a task, check progress, respond to questions or cancel a task',
   arguments: [],
   options: globalOptions,
   examples: ['nigel task wait --help'],
   commands: [
+    create,
     list,
     show,
     result,
@@ -370,6 +423,12 @@ export function parse(argv: string[], tty = false) {
   let bodyFile: string | undefined
   let comment: string | undefined
   let project: string | undefined
+  let title: string | undefined
+  let body: string | undefined
+  let start: string | undefined
+  let creationRef: string | undefined
+  const labels: string[] = []
+  const needs: string[] = []
   let lines: number | undefined
   let after: string | undefined
   let cursor: string | undefined
@@ -400,6 +459,50 @@ export function parse(argv: string[], tty = false) {
     } else if (arg === '--') literal = true
     else {
       switches.push(arg)
+      if (current === create && createValues.some((o) => o.name === arg)) {
+        if (argv[i + 1] === '--') {
+          literal = true
+          i++
+        }
+        const value = argv[i + 1]
+        if (
+          value === undefined ||
+          (!literal && value.startsWith('-') && value !== '-') ||
+          (arg !== '--body' && !value.trim()) ||
+          value.includes('\0')
+        ) {
+          error ??= `Expected a value after ${arg}.`
+          continue
+        }
+        i++
+        switch (arg) {
+          case '--project':
+            project = value
+            break
+          case '--title':
+            title = value
+            break
+          case '--body':
+            body = value
+            break
+          case '--body-file':
+            bodyFile = value
+            break
+          case '--start':
+            start = value
+            break
+          case '--label':
+            labels.push(value)
+            break
+          case '--needs':
+            needs.push(value)
+            break
+          case '--creation-ref':
+            creationRef = value
+            break
+        }
+        continue
+      }
       if (
         current === tail &&
         (arg === '--lines' || arg === '-n' || arg === '--after')
@@ -511,6 +614,32 @@ export function parse(argv: string[], tty = false) {
     current === cancel ||
     current === resultShow
   const execute = !flags.has('--help') && !flags.has('--version')
+  if (current === create) {
+    if (flags.has('--follow') && flags.has('--json'))
+      error ??= 'Cannot use --follow with --json.'
+    if (bodyFile && body !== undefined)
+      error ??= 'Choose --body or --body-file.'
+    if (start && !stageNamePattern.test(start))
+      error ??= 'Expected a stage name.'
+    if (
+      needs.some(
+        (need) =>
+          !isId('tsk', need) &&
+          !/^[a-z0-9][a-z0-9-]*#[1-9][0-9]{0,9}$/u.test(need),
+      )
+    )
+      error ??= 'Expected a task id or project#number after --needs.'
+    if (
+      creationRef &&
+      (!project ||
+        !isId('prj', project) ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(
+          creationRef,
+        ))
+    )
+      error ??=
+        'Use --creation-ref with a lowercase UUID v4 and --project <id>.'
+  }
   if (args.length > current.arguments.length) error ??= 'Too many arguments.'
   else if (singleTask || numbered || walk) {
     if (current === tail) {
@@ -584,6 +713,14 @@ export function parse(argv: string[], tty = false) {
     arguments: current.arguments,
     options,
     requiredTogether: [],
+    ...(current === create && {
+      requiredOutsideInteractive: ['--project', '--title'],
+      requires: { '--creation-ref': '--project <id>' },
+      incompatible: [
+        ['--body', '--body-file'],
+        ['--follow', '--json'],
+      ],
+    }),
     ...(current === download && download.constraints),
     ...(current === answer && {
       interactiveOnlyWithout: 'number',
@@ -607,9 +744,15 @@ export function parse(argv: string[], tty = false) {
         ? (value ?? directory[0]?.default)
         : undefined,
     walk: walk ? value : undefined,
+    creation:
+      current === create
+        ? { project, title, body, bodyFile, start, labels, needs, creationRef }
+        : undefined,
     after,
     lines:
-      current === tail && after === undefined && !flags.has('--from-start')
+      (current === tail || current === create) &&
+      after === undefined &&
+      !flags.has('--from-start')
         ? (lines ?? recentCount)
         : undefined,
     id: singleTask ? value : undefined,
