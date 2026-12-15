@@ -32,6 +32,41 @@ function track(child: ChildProcess) {
   child.once('close', () => running.delete(child))
 }
 
+function toolFree(init: Record<string, unknown>) {
+  for (const key of ['tools', 'mcp_servers', 'skills', 'slash_commands']) {
+    const list = init[key]
+    if (!Array.isArray(list) || list.length) return false
+  }
+  const { plugins, plugin_errors = [] } = init
+  if (
+    !Array.isArray(plugin_errors) ||
+    plugin_errors.length ||
+    !Array.isArray(plugins)
+  )
+    return false
+  if (!plugins.length) return true
+  // Why: this client lists bundled plugins even with all reviewer tools disabled.
+  if (init.claude_code_version !== '2.1.347') return false
+  const expected = new Set([
+    'cc-plugin-agents-md',
+    'cc-plugin-privacy',
+    'cc-plugin-plugin-authoring',
+    'cc-plugin-verbs',
+  ])
+  for (const plugin of plugins) {
+    if (
+      !object(plugin) ||
+      Object.keys(plugin).length !== 3 ||
+      !text(plugin.name) ||
+      !expected.delete(plugin.name) ||
+      plugin.path !== 'builtin' ||
+      plugin.source !== `${plugin.name}@builtin`
+    )
+      return false
+  }
+  return expected.size === 0
+}
+
 async function claude(
   cwd: string,
   model: string,
@@ -148,15 +183,14 @@ ${JSON.stringify({ ...view.context, observations })}`
       !text(answer) ||
       init.length !== 1 ||
       events.filter((event) => event.type === 'result').length !== 1 ||
-      !['tools', 'mcp_servers', 'skills', 'plugins'].every(
-        (key) => Array.isArray(init[0][key]) && !init[0][key].length,
-      ) ||
+      !toolFree(init[0]) ||
       events.some(
         (event) =>
-          event.type === 'assistant' &&
-          event.message.content.some((block: { type: string }) =>
-            block.type.endsWith('tool_use'),
-          ),
+          (event.type === 'system' && event.subtype.startsWith('hook_')) ||
+          (event.type === 'assistant' &&
+            event.message.content.some((block: { type: string }) =>
+              block.type.endsWith('tool_use'),
+            )),
       )
     )
       return

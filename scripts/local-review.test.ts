@@ -65,7 +65,7 @@ function fixture(t: TestContext, change = 'measured change\n') {
     securityRequired: true,
     specialists: ['comment_review', 'integrity_review'],
   }
-  function fake(name: string, code: string, tools: string[] = []) {
+  function fake(name: string, code: string, init = {}) {
     writeFileSync(
       join(home, name),
       `#!${process.execPath}
@@ -74,7 +74,7 @@ function fixture(t: TestContext, change = 'measured change\n') {
       const send = value => console.log(JSON.stringify(value))
       const log = value => fs.appendFileSync(process.env.HOME+'/calls',JSON.stringify(value)+'\\n')
       log({args,cwd:process.cwd(),keys:Object.keys(process.env)})
-      if(args.includes('stream-json')) send({type:'system',subtype:'init',tools:${JSON.stringify(tools)},mcp_servers:[],plugins:[],skills:[]})
+      if(args.includes('stream-json')) send({type:'system',subtype:'init',tools:[],mcp_servers:[],plugins:[],skills:[],slash_commands:[],...${JSON.stringify(init)}})
       ${code}`,
       { mode: 0o755 },
     )
@@ -247,7 +247,7 @@ test('source requests cannot leave the pinned files or act on the host', (t) => 
     status: 'complete',
     findings: [],
   }
-  function reply(value: unknown, tools: string[] = []) {
+  function reply(value: unknown, init = {}) {
     fake(
       'claude',
       `if(args[0]==='auth') send({loggedIn:true,authMethod:'claude.ai',subscriptionType:'max'})
@@ -255,7 +255,7 @@ test('source requests cannot leave the pinned files or act on the host', (t) => 
       log(fs.readFileSync(0,'utf8'))
       send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{'claude-opus-5-5':{}},result:${JSON.stringify(JSON.stringify(value))}})
     }`,
-      tools,
+      init,
     )
   }
   for (const request of [
@@ -284,7 +284,7 @@ test('source requests cannot leave the pinned files or act on the host', (t) => 
     )
     assert.equal(call.args[call.args.indexOf('--tools') + 1], '')
   }
-  reply(report, ['Read'])
+  reply(report, { tools: ['Read'] })
   assert.equal(run().status, 'incomplete')
   reply(report)
   assert.equal(
@@ -296,6 +296,65 @@ test('source requests cannot leave the pinned files or act on the host', (t) => 
   assert.equal(comparison.report, undefined)
   assert.deepEqual(comparison.comparison, { ...report, status: 'comparison' })
   assert.doesNotMatch(calls().at(-1), /"trees"|"observations"/)
+})
+
+test('Claude accepts the offline safe-mode built-ins only without capabilities', (t) => {
+  const { build, fake, run } = fixture(t)
+  const plugins = [
+    'cc-plugin-agents-md',
+    'cc-plugin-privacy',
+    'cc-plugin-plugin-authoring',
+    'cc-plugin-verbs',
+  ].map((name) => ({ name, path: 'builtin', source: `${name}@builtin` }))
+  const init = { claude_code_version: '2.1.347', plugins }
+  const report = {
+    ...build,
+    version: 1,
+    source: 'standards_review',
+    status: 'complete',
+    findings: [],
+  }
+  function review(overrides = {}, extra = '') {
+    fake(
+      'claude',
+      `if(args[0]==='auth') send({loggedIn:true,authMethod:'claude.ai',subscriptionType:'max'})
+      else {
+        fs.readFileSync(0,'utf8')
+        ${extra}
+        send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{'claude-opus-5-5':{}},result:JSON.stringify(${JSON.stringify(report)})})
+      }`,
+      { ...init, ...overrides },
+    )
+    return run()
+  }
+  assert.deepEqual(review().report, report)
+  for (const change of [
+    { claude_code_version: 'unknown' },
+    { plugins: plugins.slice(1) },
+    ...[
+      { path: '/project/plugin' },
+      { source: 'other@builtin' },
+      { name: 'other', source: 'other@builtin' },
+      { hooks: ['command'] },
+    ].map((fields) => ({
+      plugins: [{ ...plugins[0], ...fields }, ...plugins.slice(1)],
+    })),
+    { plugin_errors: [{ type: 'hook-load-failed' }] },
+    { tools: ['Bash'] },
+    { skills: ['project'] },
+    { mcp_servers: [{ name: 'peer' }] },
+    { slash_commands: ['unsafe'] },
+  ])
+    assert.equal(review(change).status, 'incomplete', JSON.stringify(change))
+  assert.equal(
+    review({}, `send({type:'system',subtype:'hook_started'})`).status,
+    'incomplete',
+  )
+  assert.equal(
+    review({}, `send({type:'assistant',message:{content:[{type:'tool_use'}]}})`)
+      .status,
+    'incomplete',
+  )
 })
 
 test('lease preview explains the full selection without dispatch or private text', (t) => {
