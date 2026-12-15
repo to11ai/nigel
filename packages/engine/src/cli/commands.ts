@@ -88,6 +88,26 @@ const wait = {
   examples: ['nigel task wait api#42', 'nigel task wait api#42 --timeout 30s'],
   commands: [],
 }
+const headOption = {
+  ...flag(
+    '--head',
+    'Also check a saved <cursor>:<hash> (64 hexadecimal digits)',
+  ),
+  type: 'cursor:hash',
+  default: null,
+}
+const verify = {
+  name: 'verify',
+  description:
+    'Check the retained thread for consistency, not the truth of its claims.',
+  arguments: [taskId],
+  options: [...globalOptions, headOption],
+  examples: [
+    'nigel task verify api#42',
+    `nigel task verify api#42 --head e3.12345678:${'ab'.repeat(32)}`,
+  ],
+  commands: [],
+}
 const list = {
   name: 'list',
   description: `List the ${defaults.inspection.recentTasks} newest tasks across projects, newest first`,
@@ -497,6 +517,7 @@ const task = {
     download,
     tail,
     wait,
+    verify,
     answer,
     skip,
     postComment,
@@ -534,6 +555,7 @@ export function parse(argv: string[], tty = false) {
   let literal = false
   let error: string | undefined
   let timeout: number | undefined
+  let head: { cursor: string; hash: string } | undefined
   let duration: number | undefined
   let bodyFile: string | undefined
   let run: string | undefined
@@ -682,6 +704,21 @@ export function parse(argv: string[], tty = false) {
         if (timeout === undefined)
           error ??= 'Expected a duration such as 30s after --timeout.'
         else i++
+      } else if (arg === headOption.name) {
+        if (current !== verify) {
+          error ??= 'Use --head after task verify.'
+          continue
+        }
+        const saved = argv[i + 1] ?? ''
+        const separator = saved.lastIndexOf(':')
+        const hash = saved.slice(separator + 1)
+        if (separator < 1 || !/^[0-9a-fA-F]{64}$/u.test(hash))
+          error ??=
+            'Expected <cursor>:<hash> with 64 hexadecimal digits after --head.'
+        else {
+          head = { cursor: saved.slice(0, separator), hash: hash.toLowerCase() }
+          i++
+        }
       } else if (current === retry && arg === '--failure') {
         failure = argv[i + 1]
         if (
@@ -748,6 +785,7 @@ export function parse(argv: string[], tty = false) {
   const message = current === postComment || current === redirect
   const singleTask =
     current === wait ||
+    current === verify ||
     current === tail ||
     current === show ||
     current === files ||
@@ -938,6 +976,7 @@ export function parse(argv: string[], tty = false) {
         ? (lines ?? recentCount)
         : undefined,
     id: singleTask ? value : undefined,
+    head,
     path: current === download ? second : undefined,
     cursor,
     approval,

@@ -25,6 +25,7 @@ import { retryTask } from './retry.ts'
 import { showTask } from './show.ts'
 import { tailTask } from './tail.ts'
 import { checkLocal, reportValidation, SecretListingError } from './validate.ts'
+import { verifyTask } from './verify.ts'
 import { waitForTask } from './wait.ts'
 import { walkQuestions } from './walk.ts'
 
@@ -132,6 +133,8 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       return usage('Cancellation requires --yes without an interactive prompt.')
     return cancelTask(id, comment, yes, io, json, out, err)
   }
+  if (!showHelp && id !== undefined && name === 'verify')
+    return verifyTask(id, parsed.head, io, json, out, err)
   if (!showHelp && id !== undefined)
     return waitForTask(id, timeout, io, json, out, err)
   if (!showHelp && walk) {
