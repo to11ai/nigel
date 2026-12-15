@@ -381,6 +381,7 @@ export const EventEnvelope = Schema.declare<typeof envelope.Type>(
   Schema.is(envelope),
 )
 export const ActivityPage = Schema.Struct({
+  task: Schema.NonEmptyString,
   events: Schema.Array(EventEnvelope),
   actions: Schema.Array(Schema.String),
   through: Schema.NonEmptyString,

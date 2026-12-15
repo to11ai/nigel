@@ -259,6 +259,7 @@ it.effect(
         res.writeHead(200, { 'content-type': 'application/json' })
         res.end(
           JSON.stringify({
+            task: future.task,
             through: following ? 'opaque' : 'last',
             actions: [],
             events: [
@@ -381,7 +382,9 @@ it.effect('follows from zero through waits and resumes only the watch', () =>
           res.end(frame('comment.added', 'new') + 'id: bad\ndata: {}\n\n')
         else {
           res.write(
-            frame('question.asked', 'ask') +
+            frame('question.asked', 'before') +
+              frame('task.moved', 'move') +
+              frame('question.asked', 'ask') +
               frame('question.answered', 'paused') +
               'id: unfinished\ndata: {',
           )
@@ -445,9 +448,13 @@ it.effect('follows from zero through waits and resumes only the watch', () =>
       )
       assert.equal(interrupted.code, 130)
       assert.deepEqual(interrupted.stderr, [])
+      assert.equal(
+        requests.at(-1),
+        `GET /tasks/${task}/events/stream?after=${old.cursor}`,
+      )
       assert.deepEqual(
         interrupted.stdout.map((line) => JSON.parse(line).cursor),
-        ['ask', 'paused'],
+        ['before', 'move', 'ask', 'paused'],
       )
       assert.isTrue(requests.every((request) => request.startsWith('GET ')))
     }),

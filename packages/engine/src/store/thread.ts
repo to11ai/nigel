@@ -255,6 +255,7 @@ export const readPage = storeInput(
         return {
           ...page,
           ...(through && {
+            task,
             through,
             actions: actions.map((row) => String(row.id)),
           }),

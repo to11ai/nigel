@@ -158,7 +158,6 @@ export async function tailTask(
         event: Evidence,
         actions?: readonly string[],
       ) {
-        id = event.task
         if (json) io.stdout(jsonLine(event))
         else if (verbose || activity.includes(`${event.type}:${event.v}`)) {
           const retained = event.v === 1 && !isRemovalMark(event.payload)
@@ -190,6 +189,7 @@ export async function tailTask(
         const page = yield* client
           .activity(id, { view, recent, after, through })
           .pipe(Effect.mapError(readFault))
+        id = page.task
         for (const event of page.events) yield* print(event, page.actions)
         through = page.through
         if (!page.hasMore) break
@@ -228,11 +228,14 @@ export async function tailTask(
               case 'gate.opened':
                 state = 'waiting'
                 break
+              case 'task.moved':
+                questions = 0
+                state = 'open'
+                break
               case 'gate.answered':
               case 'gate.expired':
               case 'task.retried':
               case 'task.unblocked':
-              case 'task.moved':
               case 'stage.entered':
                 state = 'open'
                 break

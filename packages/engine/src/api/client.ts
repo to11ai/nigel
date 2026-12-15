@@ -527,10 +527,11 @@ export function apiClient(port: number, token: string) {
       defaults.thread.replyBytes,
     )
     const next = page.events.at(-1)?.cursor
-    const id = task.includes('#') ? page.events[0]?.task : task
+    if (task.includes('#') ? !isId('tsk', page.task) : page.task !== task)
+      return yield* invalidReply()
     const seen = new Set([options.after])
     for (const event of page.events) {
-      if (!event.type || event.task !== id || seen.has(event.cursor))
+      if (!event.type || event.task !== page.task || seen.has(event.cursor))
         return yield* invalidReply()
       seen.add(event.cursor)
     }
