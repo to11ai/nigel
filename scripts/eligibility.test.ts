@@ -224,6 +224,29 @@ test('Actions previews both sides of a move even without a closing issue', () =>
   assert.match(summary, /No evaluations run/)
 })
 
+test('a swap or a recreated rename source keeps both evaluation cases', () => {
+  const source = 'scripts/ready.ts'
+  const target = 'scripts/measure.ts'
+  for (const replacement of [
+    { status: 'added', filename: source },
+    { status: 'renamed', previous_filename: target, filename: source },
+  ]) {
+    const { result } = report({
+      ...page({ changedFiles: 2 }),
+      comparison: {
+        ...comparison,
+        files: [
+          { status: 'renamed', previous_filename: source, filename: target },
+          replacement,
+        ],
+      },
+    })
+    assert.equal(result.evaluation.tier, 'focused')
+    assert.deepEqual(result.evaluation.cases, ['measure', 'ready'])
+    assert.equal(result.evaluation.estimateMicros, 0)
+  }
+})
+
 test('the preview agrees with the offline selector and never publishes patches or campaign data', () => {
   for (const filename of [
     'scripts/ready.test.ts',

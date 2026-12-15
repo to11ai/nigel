@@ -48,20 +48,28 @@ function preview(base: string, head: string, count: number, recorded: unknown) {
       comparison.files.length !== count
     )
       return missing
-    const paths: string[] = []
+    // Why: a move can reuse a name from the other revision.
+    const before: string[] = []
+    const after: string[] = []
     for (const file of comparison.files) {
-      if (file.status === 'renamed') paths.push(file.previous_filename)
-      else if (
+      if (file.status === 'renamed') {
+        if (file.previous_filename === file.filename) return missing
+        before.push(file.previous_filename)
+      } else if (
         file.previous_filename !== undefined ||
         !['added', 'modified', 'removed', 'changed', 'copied'].includes(
           file.status,
         )
       )
         return missing
-      paths.push(file.filename)
+      else if (file.status !== 'added' && file.status !== 'copied')
+        before.push(file.filename)
+      if (file.status !== 'removed') after.push(file.filename)
     }
+    const paths = [...before, ...after]
     if (
-      new Set(paths).size !== paths.length ||
+      new Set(before).size !== before.length ||
+      new Set(after).size !== after.length ||
       paths.some((path) => !path || path.includes('\ufffd'))
     )
       return missing
