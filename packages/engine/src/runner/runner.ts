@@ -311,12 +311,21 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
   if (claim.kind === 'agent' && claim.harness.auth !== undefined)
     runSecrets.add(claim.harness.auth)
   const values = new Map<string, string>()
-  let missing: string | undefined
+  let secretFault: string | undefined
   for (const name of new Set([...claim.environment.secrets, ...runSecrets])) {
-    const value = yield* Effect.raceFirst(secrets.get(name), stop)
-    if (Deferred.isDoneUnsafe(held.stop)) return 'giveBack' as const
-    if (value === undefined) missing ??= name
-    else values.set(name, value)
+    const result = yield* Effect.raceFirst(
+      Effect.result(secrets.get(name)),
+      stop,
+    )
+    if (!result || Deferred.isDoneUnsafe(held.stop)) return 'giveBack' as const
+    if (Result.isFailure(result))
+      secretFault ??=
+        result.failure === 'invalid'
+          ? 'Invalid secret name'
+          : `Cannot read secret: ${name}`
+    else if (result.success === undefined)
+      secretFault ??= `Missing secret: ${name}`
+    else values.set(name, result.success)
   }
   const masker = maskerOf(values.values())
   const attemptScope = yield* Effect.scope
@@ -324,8 +333,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     append(harnessNotice(masker, text).slice(0, 1))
   const fault = (text: string, reason: FailureReason = 'could_not_run') =>
     Effect.as(notice(text), failed(reason))
-  if (missing !== undefined)
-    return yield* fault(`Missing secret: ${missing}`, 'secret_missing')
+  if (secretFault !== undefined)
+    return yield* fault(secretFault, 'secret_missing')
   const conflict = handoffConflict(claim.files)
   if (conflict) return yield* fault(conflict, 'setup_failed')
   let kept = false
