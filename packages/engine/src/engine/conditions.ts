@@ -33,7 +33,7 @@ export type Evaluated = PayloadOf<'condition.evaluated'>
 export function variablesOf(
   graph: ProcessGraph,
   labels: ReadonlyArray<string>,
-  state: ProcessState,
+  state: Pick<ProcessState, 'visits' | 'results'>,
   result?: unknown,
 ): ExpressionVariables {
   // `visits` has a whole number for every stage of the process.
@@ -189,6 +189,27 @@ function recordedReads(
   variables: ExpressionVariables,
 ): Array<RecordedRead> {
   const recorded = new Map<string, RecordedRead>()
+  for (const { name, value, path, variable } of valuesRead(reads, variables)) {
+    if (!recorded.has(name)) {
+      // Only a value of the enum is content of nobody: a result that no
+      // check held to its schema can hold any other at that place.
+      recorded.set(
+        name,
+        recordOf(
+          name,
+          value,
+          enumOf(graph, stage, variable, path).includes(value),
+        ),
+      )
+    }
+  }
+  return [...recorded.values()]
+}
+
+export function* valuesRead(
+  reads: ReadonlyArray<ExpressionRead>,
+  variables: ExpressionVariables,
+) {
   for (const read of reads) {
     if (read.scoped) continue
     let value: unknown =
@@ -219,20 +240,8 @@ function recordedReads(
       path.push(step.kind === 'field' ? member : '[]')
       if (value === undefined) break
     }
-    if (!recorded.has(name)) {
-      recorded.set(
-        name,
-        // Only a value of the enum is content of nobody: a result that no
-        // check held to its schema can hold any other at that place.
-        recordOf(
-          name,
-          value,
-          enumOf(graph, stage, read.variable, path).includes(value),
-        ),
-      )
-    }
+    yield { name, value, path, variable: read.variable }
   }
-  return [...recorded.values()]
 }
 
 // What is recorded of one value: true or false, null, a count of

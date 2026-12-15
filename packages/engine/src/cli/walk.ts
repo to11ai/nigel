@@ -4,14 +4,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Readable } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
-import { Cause, Effect, Exit, Option } from 'effect'
+import { Effect, Exit } from 'effect'
 import { startProcess } from '../sandbox/process-guard.mjs'
 import { defaults } from '../store/defaults.ts'
 import { submitQuestion } from './answer.ts'
-import { configuredClient, readFault } from './client.ts'
+import { configuredClient, reportReadFailure } from './client.ts'
 import { type renderer, summary } from './render.ts'
 import type { CliIo } from './run.ts'
-import { actions, explanation, matchesTask, renderAction } from './show.ts'
+import { actions, explanation, renderAction, snapshot } from './show.ts'
 
 type Style = ReturnType<typeof renderer>
 
@@ -115,18 +115,18 @@ export async function walkQuestions(
     const result = await Effect.runPromiseExit(
       Effect.gen(function* () {
         const client = yield* configuredClient(io.env ?? {})
-        return yield* client.task(id).pipe(Effect.mapError(readFault))
+        return yield* snapshot(client, id)
       }),
       { signal },
     )
     if (signal?.aborted) return
-    if (Exit.isSuccess(result) && matchesTask(result.value, id))
-      return result.value
-    const error = Exit.isFailure(result)
-      ? Option.getOrUndefined(Cause.findErrorOption(result.cause))
-      : undefined
-    io.stderr(
-      `${err.error} ${error?.message ?? 'Cannot verify task.'} [${error?.code ?? 'failed'}]`,
+    if (Exit.isSuccess(result)) return result.value
+    reportReadFailure(
+      result.cause,
+      io,
+      false,
+      err,
+      'Task inspection interrupted.',
     )
   }
   const first = await read(reference)
@@ -148,7 +148,7 @@ export async function walkQuestions(
       io.stdout(
         [
           `\n${out.heading(`Agent question ${question}`)} ${out.dim(`(${position} of ${opening.size})`)}`,
-          ...(current.text || '(removed)').split('\n').map(out.quote),
+          out.quoteLines(current.text || '(removed)'),
           '',
           '  /edit for longer text. /skip closes without answering. /later leaves open.',
           '  Double the slash to answer with a command literally.',

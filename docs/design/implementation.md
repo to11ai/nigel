@@ -29,7 +29,7 @@ The [HTTP API and client](http-api.md) define the control routes, replies, live 
   - **Tool replies.** MCP carries the whole `ToolReply` as JSON text, with `isError: true` for a refusal, including an unknown tool or invalid arguments. A call that reaches an ended attempt and is refused gets the tool error `lease_lost`. An unexpected failure gives the caller a generic internal error. Only the runner gets the details.
   - **File attachments.** The runner checks `add_artifact` against the engine's argument schema before reading a workspace file. It passes malformed calls straight to the engine so a file error cannot hide the argument fault. The HTTP body limit applies to the call. The file travels from the workspace to the blob store without crossing MCP.
 - **User tools over MCP (from 0.2).** An assistant can use the CLI from 0.1. In 0.2 a local assistant can also start `nigel mcp` over standard input and output. Remote assistants use Streamable HTTP. Both forms use the same operations, checks and thread as the HTTP API, with [a token that cannot decide](people-and-boards.md#people-watching-and-steering). Neither needs a runner or claims a run. The server shares the MCP library and protocol conventions with the runner, but has its own tools and credentials. A token for the [engine tools](tasks-and-process.md#what-an-agent-can-do) of an attempt grants no access to user tools.
-- **The command line shows text safely.** Follow the [CLI style guide](cli-style.md) for all commands. In outside text replace U+0000–001F except LF and tab, U+007F–009F, U+200B–200F, U+202A–202E, U+2060–2069 and U+FEFF with U+FFFD. Flatten line breaks and tabs in summaries. Start each event on a line of its own with its type. Only `tail --raw` on redirected stdout can print stored text directly. **Why.** A person approves at this terminal, and the output of a run could otherwise move the cursor and write over what the person reads.
+- **The command line shows text safely.** Follow the [CLI style guide](cli-style.md) for all commands. In outside text replace U+0000–001F except LF and tab, U+007F–009F, U+061C, U+200B–200F, U+202A–202E, U+2060–2069 and U+FEFF with U+FFFD. Flatten line breaks and tabs in summaries. Start each event on a line of its own with its type. Only `tail --raw` on redirected stdout can print stored text directly. **Why.** A person approves at this terminal, and the output of a run could otherwise move the cursor and write over what the person reads.
 - **A decision returns the head.** The command line prints the [head](tasks-and-process.md#what-the-thread-proves) returned with a [gate answer](http-api.md#gate-inspection-and-answers).
 - **Every command can print JSON.** Only `--json` selects it. Write one document to stdout even on failure, except for the event stream which writes one per line. Escape unsafe characters so parsing recovers the original text. Keep field types and meanings stable, including structured diagnostics.
 - **[Errors and refusals](http-api.md#errors-and-refusals)** distinguish a fault of the input, a conflict with current state and an uncertain write.
@@ -380,6 +380,7 @@ The table gives the file limits for 0.1-alpha and 0.1. In 0.2 they rise to **5 G
 | Health and task recovery client reply and total wait | 64 KiB and 5 s |
 | Task creation client reply, including replay | 64 KiB |
 | Task and result inspection client reply and total wait | 64 MiB and 5 s |
+| Recent tasks across all projects | 20 |
 | Verification client reply including retention | 4 MiB |
 | HTTP body to apply a definition | 32 MiB |
 | HTTP body to create a task | 2 MiB |
@@ -533,9 +534,12 @@ nigel validate [<dir>] [--strict] [--verbose]
 nigel test [<dir>]                           # runs the cases of a definition with the fakes
 nigel apply [<dir>] [--project <id or name>] # --project names the project to apply to, and a new name renames it
 nigel task create --project <id or name> --title <text> [--body <text> | --body-file <path>] [--label <label>]... [--start <stage>] [--needs <id>]... [--creation-ref <uuid>]
-nigel task list [--project <name>] [--state <state>]
+nigel task list [--project <name>] [--state <state>]   # filters from 0.1
 nigel task show <id> [--verbose]
-nigel task tail <id> [--from-start] [--follow] [--raw]
+nigel task files <id> [--verbose]
+nigel task download <id> (<path> | --cursor <cursor>) [-o <file>] [--force]
+nigel task result show <id> <stage>
+nigel task tail <id> [--lines <number> | --from-start | --after <cursor>] [--follow] [--verbose] [--raw]
 nigel task answer <id>                       # walk through the open questions at a terminal
 nigel task answer <id> <number> <text>
 nigel task answer <id> <number> --body-file <path>
@@ -549,13 +553,15 @@ nigel task move <id> <stage> [--comment <text>]                     # the commen
 nigel task retry <id> [--comment <text>]
 nigel task raise <id> --duration <duration> [--comment <text>]      # the new limit of the active time of the task
 nigel task result <id> <stage> --result <json> --comment <text>
-nigel task cancel <id> [--comment <text>]
+nigel task cancel <id> [--comment <text>] [-y | --yes]
 nigel task verify <id> [--head <cursor>:<hash>]
 nigel task wait <id> [--timeout <duration>]  # ends when the task ends, needs a decision or waits for a person
 nigel task remove-payload <id> <cursor> --reason <text>
 ```
 
 `<id>` is the id of a task or its short form, `<project>#<number>`. `nigel task verify` checks the hashes of a thread. `nigel task remove-payload` replaces the payload of one event by the removal mark, and `nigel task tail` prints the cursor of each event (see [What the thread proves](tasks-and-process.md#what-the-thread-proves)). `--head` takes the cursor and the hash of a head that a person kept, and the command then also checks that the thread still holds that event. Every command takes `--json`. `nigel task wait` ends with 0 when the task finished, 2 when it was cancelled, 3 when it needs a decision, 4 when it waits for a person and 5 when the timeout passed. 1 is a fault of the command itself.
+
+From 0.1-alpha `task tail` starts with a task summary and prints the last 20 matching [events](http-api.md#reading-events). `-n` or `--lines` counts events, not wrapped lines. Zero omits history. `--from-start` reads all retained matches. `--after` takes an exclusive cursor. `-v` or `--verbose` includes internal activity and command output. `--raw` requires redirected text output. `--json` prints only complete events of both classes, one per line, without a summary. An empty read writes nothing. A permanent failure writes one structured error to stderr and exits 1, even before the first event.
 
 ### Help and arguments in 0.1-alpha
 
@@ -577,11 +583,29 @@ Before rendering an apply reply in text or JSON, replace the configured token wi
 
 An interruption before the client starts sending the definition body reports `interrupted`. Once it starts sending the body, an interruption or lost reply can leave the write unconfirmed. Report `outcome_unknown` and ask the operator to check the active name and version before applying again. **Why.** Even an identical apply creates another version.
 
+`task cancel` reads the stable task id with a zero-timeout observation before [confirmation](cli-style.md#confirm-the-requested-action). Show the id and warn that the task cannot resume. Declining or reaching EOF exits with 1. Without a prompt require `--yes`. Send the optional nonblank comment with the cancellation to that id, even if the stage or project name changes. JSON returns the requested `id`, `state: "cancelled"` and the [recovery receipt](http-api.md).
+
+An interruption before the client starts sending the cancellation body reports `interrupted`, including while waiting for `100 Continue`. Once upload starts, if the write may have committed without a matching receipt, report `outcome_unknown` and suggest `task wait` on the stable id before trying again. Never repeat the write automatically.
+
+For a cancellation comment starting with a dash, use `nigel task cancel api#42 --yes --comment -- "- duplicate"`. After `--`, even `--yes` is literal text. Without the separator, `--comment --yes` lacks a comment and fails before connecting.
+
 `task wait` prints the [last observation](http-api.md#live-reads-and-waits) once, with its reason and any next action. It prints no activity feed. `--timeout` takes a positive whole number with unit `ms`, `s`, `m`, `h` or `d`. Without it the client waits indefinitely. JSON keeps the observation, including the stable task id in `head.task`, and adds the requested `id`, `next` and `timedOut`. A timeout keeps the observed state. Wrong usage exits with 1. Interrupting the wait leaves the task alone.
+
+`task files` lists every current path, producing stage and size. `--verbose` adds the attachment cursor, trust and full SHA-256 digest. JSON returns the stable task `id` and complete `files` array.
+
+`task download` selects a path once from that snapshot or reads the retained `artifact.added` event at `--cursor`. Fetch [that exact version](http-api.md#downloading-a-file-version) by stable task id and cursor. Save the basename in the current directory unless `-o` or `--output` names a file. Never follow a destination symlink. Replace a regular file only with `--force` or terminal confirmation `(y/N)` outside CI and JSON. Declining exits with 1. Check the staged file's size and SHA-256 before publishing it. Never open it automatically. Report the destination, size and verification. JSON adds `id`, `destination` and `verified: true` to the file evidence.
+
+To replace a file, move it aside and check the identity of the file actually moved. The name is briefly vacant. Publish or restore only into a vacant name. If another writer takes it, leave that writer's file intact and report the saved original's path (`error.backup` in JSON). If backup cleanup fails, exit nonzero, say whether the verified download was saved or the destination restored, and report the backup path if the original remains there.
+
+Put `--cursor`, `--output` and `-o` after `task download`. Only explicit `-o -` streams bytes to redirected stdout. Send diagnostics to stderr. A late failure exits nonzero even if bytes have already arrived. Reject terminal stdout or `--json` with this mode before connecting. An interruption does not wait indefinitely for a blocked pipe to drain.
+
+`task list` shows [recent tasks](http-api.md#task-inspection) in a compact table with the reference, state, stage (`-` when absent) and quoted title. JSON keeps the API reply, including the stable ids. Filtering, sorting and pagination controls start in 0.1.
 
 `task show` reads [one snapshot](http-api.md#task-inspection). Start with the current project name and number, state and stage. Give the reason, who can act and how. List dependencies waiting for a person, needing a decision or cancelled first. Use a readable reference when available and the stable id otherwise. Preview three open questions and five files. Point to `task answer`, `task approval show` for each retained approval and `task files` for further files. Never fetch approval subjects. Show the current agent and attempt when known, and mention a capacity wait only when confirmed. Keep the verdict and exit code of a completed check separate from a run that failed without a result.
 
 Show ended usage and its gaps separately from provisional usage, using the [CLI units](cli-style.md#show-units-for-people). End with the stable task id. `-v` or `--verbose` includes all questions and files, source and attachment cursors, file trust and digests, per-model counts, steering counts, verification head and stream cursor. Only this mode reads the original body from `task.created` by stable task id and creation cursor. Show `(removed)` after removal. JSON always includes the complete client snapshot and `next` actions. Verbose JSON adds `body`, with `null` for removal.
+
+For each retained result, `task show` gives the `task result show` command with the stable task id. That command reads the [current result](http-api.md#task-inspection) once. Show the producing entry, source event, cursor and run or gate before quoting the complete value. JSON returns the client result. A failed check with a verdict is a successful read (exit 0). A missing or removed result gives `result_not_found` or `result_removed` (exit 1). Never search earlier entries for a replacement.
 
 ### Answering open questions in 0.1-alpha
 

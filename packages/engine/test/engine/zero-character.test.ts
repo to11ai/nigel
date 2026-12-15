@@ -7,6 +7,7 @@ import { createTask } from '../../src/engine/create.ts'
 import { foldTask, inspectUsage } from '../../src/engine/fold.ts'
 import { readGate } from '../../src/engine/gates.ts'
 import {
+  conditionReads,
   currentResult,
   inspectTask,
   observeTask,
@@ -1089,6 +1090,24 @@ describe('a zero character in text that enters the engine', () => {
             { what: 'task', id: zero },
           ],
           ['event: cursor', readEvent(none, task, zero), 'CursorError', {}],
+          [
+            'condition: task',
+            conditionReads(nothing, zero, 'cursor'),
+            'NotFoundError',
+            { what: 'task', id: zero },
+          ],
+          [
+            'condition: cursor',
+            conditionReads(nothing, task, zero),
+            'CursorError',
+            {},
+          ],
+          [
+            'page: through',
+            readPage(nothing, task, { through: zero }),
+            'CursorError',
+            {},
+          ],
           [
             'resolve short task',
             findTask(none, `${zero}#1`),

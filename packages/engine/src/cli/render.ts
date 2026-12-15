@@ -22,10 +22,11 @@ export function renderer({ tty, columns = 80, ascii, ci, noColor }: Terminal) {
   const masked = (count: number) =>
     `  ${attention} Masked possible secrets: ${count.toLocaleString('en-US')}`
 
-  function quote(text: string) {
+  function quoteAt(text: string, offset: number) {
     const gutter = ascii ? '  | ' : '  │ '
-    let result = gutter
-    let used = 0
+    const below = tty && offset > 0 && offset + gutter.length + 2 > columns
+    let result = below ? `\n${gutter}` : gutter
+    let used = below ? 0 : offset
     for (const char of summary(text)) {
       // Allow two cells for non-ASCII even when the terminal counts one.
       const width = char > '~' ? 2 : 1
@@ -39,7 +40,19 @@ export function renderer({ tty, columns = 80, ascii, ci, noColor }: Terminal) {
     return result
   }
 
-  return { error, success, attention, command, heading, quote, dim, masked }
+  const quote = (text: string) => quoteAt(text, 0)
+  return {
+    error,
+    success,
+    attention,
+    command,
+    heading,
+    quote,
+    quoteLines: (text: string) => text.split('\n').map(quote).join('\n'),
+    quoteAt,
+    dim,
+    masked,
+  }
 }
 
 export function renderHelp(
@@ -69,7 +82,7 @@ export function renderHelp(
 }
 
 const unsafe =
-  /(?![\n\t])[\p{Cc}\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/gu
+  /(?![\n\t])[\p{Cc}\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/gu
 
 export function plain(text: string): string {
   return text.replace(unsafe, '�')

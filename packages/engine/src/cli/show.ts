@@ -1,6 +1,7 @@
 import { Cause, Effect, Exit, Option } from 'effect'
 import { ProtocolError } from '../api/client.ts'
-import type { TaskDetail } from '../api/contract.ts'
+import type { CurrentResult, TaskDetail } from '../api/contract.ts'
+import { stageNamePattern } from '../definition/stage.ts'
 import { isId } from '../store/ids.ts'
 import { isObject, isRemovalMark } from '../store/structure.ts'
 import { configuredClient, readFault } from './client.ts'
@@ -77,7 +78,19 @@ export function actions(task: Task) {
   return next
 }
 
-function bytes(size: number) {
+function fileLines(files: Task['files'], verbose: boolean, out: Style) {
+  const lines = []
+  for (const f of files) {
+    lines.push(out.quote(`${f.path}  ${f.stage}  ${bytes(f.size)}`))
+    if (verbose)
+      lines.push(
+        `  ${out.dim(summary(f.cursor))}  ${summary(f.trust)}  ${summary(f.digest)}`,
+      )
+  }
+  return lines
+}
+
+export function bytes(size: number) {
   let unit = 0
   while (size >= 1000 && unit < 4) {
     size /= 1000
@@ -130,15 +143,38 @@ export function renderAction(action: string, out: Style) {
   return `  ${start < 0 ? line : line.slice(0, start) + out.command(line.slice(start))}`
 }
 
-function renderTask(
+function resultSummary(r: Task['results'][number]) {
+  const entry = `${r.stage}, entry ${r.visit}`
+  if (r.type !== 'run.ended' || !r.verdict) return entry
+  return `${entry}: ${r.verdict.ok ? 'passed' : 'failed'} (exit ${r.verdict.exitCode})`
+}
+
+function renderResult(r: typeof CurrentResult.Type, out: Style) {
+  const source =
+    r.type === 'run.ended'
+      ? `run ${r.run}${r.byHand ? ' (by hand)' : ''}`
+      : `gate ${r.gate}`
+  // JSON escapes controls in keys and values before the renderer sees them.
+  // Leave literal backslashes intact, including text such as "\\u001b".
+  const value = JSON.stringify(r.value, null, 2).replace(
+    /\\(?:\\|[bfr]|u00[01][0-9a-f])/gu,
+    (match) => (match === '\\\\' ? match : '�'),
+  )
+  return [
+    `> ${out.heading(resultSummary(r))}`,
+    `  ${summary(source)}, ${out.dim(`${r.type} ${summary(r.cursor)}`)}`,
+    '',
+    out.quoteLines(value),
+  ].join('\n')
+}
+
+export function taskSummary(
   task: Task,
-  next: string[],
-  body: string | null | undefined,
   out: Style,
+  verbose = false,
+  next = actions(task),
 ) {
-  const verbose = body !== undefined
-  const quote = (text: string) => text.split('\n').map(out.quote).join('\n')
-  const { id, projectName, number, state, stage, questions, run, files } = task
+  const { projectName, number, state, stage, questions } = task
   const lines = [
     `> ${out.heading(summary(`${projectName}#${number}`))}  ${state}  ${summary(stage ?? '(no stage)')}`,
     `  ${summary(task.title) || '(removed)'}`,
@@ -185,16 +221,32 @@ function renderTask(
     for (const q of questions.slice(0, verbose ? undefined : 3))
       lines.push(
         `  Agent question ${q.number}:`,
-        !q.text ? '  (removed)' : verbose ? quote(q.text) : out.quote(q.text),
+        !q.text
+          ? '  (removed)'
+          : verbose
+            ? out.quoteLines(q.text)
+            : out.quote(q.text),
       )
   }
   for (const action of next) lines.push(renderAction(action, out))
   if (task.reason) lines.push(`  [${summary(task.reason)}]`)
+  return lines
+}
+
+function renderTask(
+  task: Task,
+  next: string[],
+  body: string | null | undefined,
+  out: Style,
+) {
+  const { id, run, files, state, stage } = task
+  const verbose = body !== undefined
+  const lines = taskSummary(task, out, verbose, next)
   lines.push('', out.heading('Task'), `  Definition: ${task.definitionVersion}`)
   if (task.labels.length)
     lines.push(`  Labels: ${summary(task.labels.join(', '))}`)
   if (body === null) lines.push('  Original body: (removed)')
-  else if (body) lines.push('  Original body:', quote(body))
+  else if (body) lines.push('  Original body:', out.quoteLines(body))
   if (run)
     lines.push(
       summary(
@@ -208,27 +260,27 @@ function renderTask(
   if (task.results.length || task.removedResults.length)
     lines.push('', out.heading('Results'))
   for (const r of task.results) {
-    let result = `  ${r.stage}, entry ${r.visit}`
-    if (r.type === 'run.ended' && r.verdict) {
-      result += `: ${r.verdict.ok ? 'passed' : 'failed'} (exit ${r.verdict.exitCode})`
-      if (!r.verdict.ok && state === 'open' && stage)
-        result += `; process continues at ${stage}`
-    }
+    let result = `  ${resultSummary(r)}`
+    if (
+      r.type === 'run.ended' &&
+      r.verdict?.ok === false &&
+      state === 'open' &&
+      stage
+    )
+      result += `; process continues at ${stage}`
     lines.push(
       summary(result) + (verbose ? `  ${out.dim(summary(r.cursor))}` : ''),
     )
+    if (stageNamePattern.test(r.stage))
+      lines.push(
+        `    ${out.command(`nigel task result show ${id} ${r.stage}`)}`,
+      )
   }
   for (const removed of task.removedResults)
     lines.push(summary(`  ${removed} (removed)`))
   if (files.length) {
     lines.push('', out.heading('Files'))
-    for (const f of files.slice(0, verbose ? undefined : 5)) {
-      lines.push(out.quote(`${f.path}  ${f.stage}  ${bytes(f.size)}`))
-      if (verbose)
-        lines.push(
-          `  ${out.dim(summary(f.cursor))}  ${summary(f.trust)}  ${summary(f.digest)}`,
-        )
-    }
+    lines.push(...fileLines(verbose ? files : files.slice(0, 5), verbose, out))
     if (!verbose && files.length > 5)
       lines.push(`  ${out.command(`nigel task files ${id}`)}`)
   }
@@ -269,18 +321,32 @@ function renderTask(
   return lines.join('\n')
 }
 
-export function matchesTask(task: Task, reference: string) {
-  return (
-    isId('tsk', task.id) &&
-    task.head.task === task.id &&
-    (reference === task.id ||
-      reference === `${task.projectName}#${task.number}`)
+export const incompatible = readFault(
+  new ProtocolError({ message: 'Unexpected task or event' }),
+)
+
+export const snapshot = Effect.fnUntraced(function* (
+  client: Effect.Success<ReturnType<typeof configuredClient>>,
+  reference: string,
+) {
+  const task = yield* client.task(reference).pipe(Effect.mapError(readFault))
+  if (
+    !isId('tsk', task.id) ||
+    task.head.task !== task.id ||
+    (reference !== task.id &&
+      reference !== `${task.projectName}#${task.number}`)
   )
-}
+    return yield* Effect.fail(incompatible)
+  return task
+})
 
 export async function showTask(
   reference: string,
-  verbose: boolean,
+  {
+    stage,
+    verbose,
+    command,
+  }: { stage: string | undefined; verbose: boolean; command: 'show' | 'files' },
   io: CliIo,
   json: boolean,
   out: Style,
@@ -289,14 +355,15 @@ export async function showTask(
   const result = await Effect.runPromiseExit(
     Effect.gen(function* () {
       const client = yield* configuredClient(io.env ?? {})
-      const task = yield* client
-        .task(reference)
-        .pipe(Effect.mapError(readFault))
-      const incompatible = readFault(
-        new ProtocolError({ message: 'Unexpected task or creation event' }),
-      )
-      if (!matchesTask(task, reference)) return yield* Effect.fail(incompatible)
-      if (!verbose) return { task, body: undefined }
+      if (stage !== undefined) {
+        const current = yield* client
+          .result(reference, stage)
+          .pipe(Effect.mapError(readFault))
+        if (current.stage !== stage) return yield* Effect.fail(incompatible)
+        return { current }
+      }
+      const task = yield* snapshot(client, reference)
+      if (!verbose || command === 'files') return { task, body: undefined }
       const event = yield* client
         .event(task.id, task.createdCursor)
         .pipe(Effect.mapError(readFault))
@@ -322,10 +389,31 @@ export async function showTask(
           message: 'Cannot inspect task. Check the server.',
         }))
     if (json) io.stdout(jsonLine({ error }))
+    else if (error.code === 'invalid_input')
+      io.stderr(
+        `${err.error} Unknown stage. Check the stage name. [${error.code}]`,
+      )
     else io.stderr(`${err.error} ${error.message} [${error.code}]`)
     return stopped ? (io.signal?.reason === 'SIGTERM' ? 143 : 130) : 1
   }
+  if (result.value.current !== undefined) {
+    const { current } = result.value
+    io.stdout(json ? jsonLine(current) : renderResult(current, out))
+    return 0
+  }
   const { task, body } = result.value
+  if (command === 'files') {
+    const { id, files } = task
+    io.stdout(
+      json
+        ? jsonLine({ id, files })
+        : [
+            `> ${files.length} current ${files.length === 1 ? 'file' : 'files'} for ${id}`,
+            ...fileLines(files, verbose, out),
+          ].join('\n'),
+    )
+    return 0
+  }
   const next = actions(task)
   io.stdout(
     json

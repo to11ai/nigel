@@ -1,5 +1,7 @@
 import { parseDuration } from '../definition/duration.ts'
+import { stageNamePattern } from '../definition/stage.ts'
 import { didYouMean } from '../definition/words.ts'
+import { defaults } from '../store/defaults.ts'
 import { isId } from '../store/ids.ts'
 import { engineVersion } from '../store/snapshots.ts'
 
@@ -86,6 +88,14 @@ const wait = {
   examples: ['nigel task wait api#42', 'nigel task wait api#42 --timeout 30s'],
   commands: [],
 }
+const list = {
+  name: 'list',
+  description: `List the ${defaults.inspection.recentTasks} newest tasks across projects, newest first`,
+  arguments: [],
+  options: globalOptions,
+  examples: ['nigel task list', 'nigel task list --json'],
+  commands: [],
+}
 const questionArgs = [
   taskId,
   {
@@ -142,19 +152,171 @@ const show = {
   examples: ['nigel task show api#42', 'nigel task show api#42 --verbose'],
   commands: [],
 }
+const recentCount = 20
+const tail = {
+  name: 'tail',
+  description:
+    'Read recent task activity and exit. Choose one of --lines, --after or --from-start.',
+  arguments: [taskId],
+  options: [
+    ...globalOptions.map((o) =>
+      o.name === '--json'
+        ? flag('--json', 'Write one complete event per line without a snapshot')
+        : o,
+    ),
+    {
+      ...flag(
+        '--lines',
+        `Read the last <number> matching events (default ${recentCount}, zero skips history)`,
+        '-n',
+      ),
+      type: 'count',
+      default: recentCount,
+    },
+    {
+      ...flag('--after', 'Start strictly after <cursor>'),
+      type: 'cursor',
+      default: null,
+    },
+    flag('--from-start', 'Read all retained history'),
+    flag('--verbose', 'Include command output and internal events', '-v'),
+    flag(
+      '--raw',
+      'Print stored text directly on redirected stdout only, without --json',
+    ),
+  ],
+  examples: ['nigel task tail api#42', 'nigel task tail api#42 -n 5 --json'],
+  commands: [],
+}
+const files = {
+  name: 'files',
+  description: 'List every current file, producing stage and size',
+  arguments: [taskId],
+  options: [
+    ...globalOptions,
+    flag('--verbose', 'Include cursors, trust and SHA-256 digests', '-v'),
+  ],
+  examples: ['nigel task files api#42', 'nigel task files api#42 --verbose'],
+  commands: [],
+}
+const download = {
+  name: 'download',
+  description: 'Verify one file by current path or retained attachment cursor',
+  constraints: {
+    exactlyOneOf: ['path', '--cursor'],
+    incompatible: [['--output -', '--json']],
+  },
+  arguments: [
+    taskId,
+    {
+      name: 'path',
+      type: 'current file path (omit with --cursor)',
+      required: false,
+      default: null,
+    },
+  ],
+  options: [
+    ...globalOptions,
+    {
+      ...flag('--cursor', 'Select an exact attachment instead of a path'),
+      type: 'cursor',
+      default: null,
+    },
+    {
+      ...flag(
+        '--output',
+        'Save to <file> (default: basename in current directory); - streams to a pipe without JSON. Check exit status for late failures.',
+        '-o',
+      ),
+      type: 'file',
+      default: null,
+    },
+    flag(
+      '--force',
+      'Replace a regular file without asking (default: ask at a terminal)',
+    ),
+  ],
+  examples: [
+    'nigel task download api#42 out/report.bin',
+    'nigel task download api#42 --cursor ea.12345678 -o saved.bin',
+  ],
+  commands: [],
+}
+const resultShow = {
+  name: 'show',
+  description: 'Read the complete current stage result and its source',
+  arguments: [
+    taskId,
+    { name: 'stage', type: 'stage name', required: true, default: null },
+  ],
+  options: globalOptions,
+  examples: ['nigel task result show api#42 check'],
+  commands: [],
+}
+const result = {
+  name: 'result',
+  description: 'Inspect stage results',
+  arguments: [],
+  options: globalOptions,
+  examples: resultShow.examples,
+  commands: [resultShow],
+}
+const commentOption = {
+  ...flag(
+    '--comment',
+    'Save <text> with the cancellation. Use --comment -- <text> for a leading dash.',
+  ),
+  type: 'text',
+  default: null,
+}
+const cancel = {
+  name: 'cancel',
+  description:
+    'Cancel the whole task. It cannot resume. Declining exits with 1.',
+  arguments: [taskId],
+  options: [
+    ...globalOptions,
+    commentOption,
+    flag(
+      '--yes',
+      'Confirm without prompting (required in CI, JSON or without a terminal)',
+      '-y',
+    ),
+  ],
+  examples: [
+    'nigel task cancel api#42',
+    'nigel task cancel api#42 --comment "Duplicate" --yes',
+  ],
+  commands: [],
+}
 const task = {
   name: 'task',
-  description: 'Check task progress and respond to questions',
+  description: 'Check progress, respond to questions or cancel a task',
   arguments: [],
   options: globalOptions,
   examples: ['nigel task wait --help'],
-  commands: [show, wait, answer, skip],
+  commands: [
+    list,
+    show,
+    result,
+    files,
+    download,
+    tail,
+    wait,
+    answer,
+    skip,
+    cancel,
+  ],
 }
 interface Command {
   name: string
   description: string
   arguments: ((typeof directory)[number] | typeof taskId)[]
-  options: (ReturnType<typeof flag> | typeof timeoutOption)[]
+  options: (
+    | ReturnType<typeof flag>
+    | typeof timeoutOption
+    | (typeof tail.options)[number]
+  )[]
   examples: string[]
   commands: Command[]
 }
@@ -167,7 +329,7 @@ const root = {
   commands: [validate, test, apply, task],
 }
 
-export function parse(argv: string[]) {
+export function parse(argv: string[], tty = false) {
   const flags = new Set<string>()
   const args: string[] = []
   const switches: string[] = []
@@ -175,7 +337,12 @@ export function parse(argv: string[]) {
   let error: string | undefined
   let timeout: number | undefined
   let bodyFile: string | undefined
+  let comment: string | undefined
   let project: string | undefined
+  let lines: number | undefined
+  let after: string | undefined
+  let cursor: string | undefined
+  let output: string | undefined
   let current: Command = root
   let command = release.name
   for (let i = 0; i < argv.length; i++) {
@@ -200,7 +367,34 @@ export function parse(argv: string[]) {
     } else if (arg === '--') literal = true
     else {
       switches.push(arg)
-      if (arg === bodyFileOption.name) {
+      if (
+        current === tail &&
+        (arg === '--lines' || arg === '-n' || arg === '--after')
+      ) {
+        const value = argv[i + 1]
+        if (!value || value.startsWith('-'))
+          error ??= `Expected a value after ${arg}.`
+        else {
+          i++
+          if (arg === '--after') after = value
+          else if (/^\d+$/u.test(value) && Number.isSafeInteger(Number(value)))
+            lines = Number(value)
+          else error ??= 'Expected a non-negative whole number after --lines.'
+        }
+      } else if (['--cursor', '--output', '-o'].includes(arg)) {
+        if (current !== download) {
+          error ??= `Use ${arg} after task download.`
+          continue
+        }
+        const value = argv[i + 1]
+        if (!value || (value.startsWith('-') && value !== '-'))
+          error ??= `Expected a value after ${arg}.`
+        else {
+          i++
+          if (arg === '--cursor') cursor = value
+          else output = value
+        }
+      } else if (arg === bodyFileOption.name) {
         if (current !== answer) {
           error ??= 'Use --body-file after task answer.'
           continue
@@ -221,6 +415,23 @@ export function parse(argv: string[]) {
         timeout = parseDuration(argv[i + 1] ?? '')
         if (timeout === undefined)
           error ??= 'Expected a duration such as 30s after --timeout.'
+        else i++
+      } else if (arg === commentOption.name) {
+        if (current !== cancel) {
+          error ??= 'Use --comment after task cancel.'
+          continue
+        }
+        if (argv[i + 1] === '--') {
+          literal = true
+          i++
+        }
+        comment = argv[i + 1]
+        if (
+          !comment?.trim() ||
+          (!literal && comment.startsWith('-')) ||
+          comment.includes('\0')
+        )
+          error ??= 'Expected nonblank text after --comment.'
         else i++
       } else if (arg === projectOption.name) {
         if (current !== apply) {
@@ -251,21 +462,55 @@ export function parse(argv: string[]) {
       flags.add(option.name)
     }
   }
-  const [value, number, text] = args
-  const walk = current === answer && number === undefined && !bodyFile
+  const [value, second, text] = args
+  const walk = current === answer && second === undefined && !bodyFile
   const numbered = (current === answer && !walk) || current === skip
+  const singleTask =
+    current === wait ||
+    current === tail ||
+    current === show ||
+    current === files ||
+    current === download ||
+    current === cancel ||
+    current === resultShow
   const execute = !flags.has('--help') && !flags.has('--version')
   if (args.length > current.arguments.length) error ??= 'Too many arguments.'
-  else if (current === wait || current === show || numbered || walk) {
+  else if (singleTask || numbered || walk) {
+    if (current === tail) {
+      if (
+        ['--from-start', '--after', '--lines'].filter((f) => flags.has(f))
+          .length > 1
+      )
+        error ??= 'Choose one of --lines, --after or --from-start.'
+      if (flags.has('--raw') && flags.has('--json'))
+        error ??= 'Cannot use --raw with --json.'
+      if (flags.has('--raw') && tty)
+        error ??= 'Use --raw only with redirected output.'
+    }
     if (
       value === undefined
         ? execute
         : !isId('tsk', value) && !/^.+#[1-9][0-9]{0,9}$/u.test(value)
     )
       error ??= 'Expected a task id or project#number.'
+    if (current === download) {
+      if (
+        second === '' ||
+        (second !== undefined && cursor !== undefined) ||
+        (execute && !second && !cursor)
+      )
+        error ??= 'Choose a file path or --cursor, not both.'
+      if (output === '-' && (tty || flags.has('--json')))
+        error ??= 'Use -o - only with redirected stdout and without --json.'
+    }
+    if (
+      current === resultShow &&
+      (second === undefined ? execute : !stageNamePattern.test(second))
+    )
+      error ??= 'Expected a stage name.'
     if (
       numbered &&
-      (number === undefined ? execute : !/^[1-9]\d{0,9}$/u.test(number))
+      (second === undefined ? execute : !/^[1-9]\d{0,9}$/u.test(second))
     )
       error ??= 'Expected a positive question number.'
     if (
@@ -281,7 +526,11 @@ export function parse(argv: string[]) {
     ...(current === answer
       ? ['<id> [<number> (<text> | --body-file <path>)]']
       : current.arguments.map((a) =>
-          a.required ? `<${a.name}>` : `[<${a.name}>]`,
+          a.required
+            ? `<${a.name}>`
+            : current === download
+              ? '(<path> | --cursor <cursor>)'
+              : `[<${a.name}>]`,
         )),
     '[options]',
   ].join(' ')
@@ -293,6 +542,7 @@ export function parse(argv: string[]) {
     arguments: current.arguments,
     options,
     requiredTogether: [],
+    ...(current === download && download.constraints),
     ...(current === answer && {
       interactiveOnlyWithout: 'number',
       exactlyOneOfWhen: 'number',
@@ -314,11 +564,21 @@ export function parse(argv: string[]) {
       current.arguments === directory
         ? (value ?? directory[0]?.default)
         : undefined,
-    id: current === wait || current === show ? value : undefined,
     walk: walk ? value : undefined,
+    after,
+    lines:
+      current === tail && after === undefined && !flags.has('--from-start')
+        ? (lines ?? recentCount)
+        : undefined,
+    id: singleTask ? value : undefined,
+    path: current === download ? second : undefined,
+    cursor,
+    output,
+    stage: current === resultShow ? second : undefined,
+    comment,
     submission:
       numbered && value !== undefined
-        ? { id: value, question: Number(number), text, bodyFile }
+        ? { id: value, question: Number(second), text, bodyFile }
         : undefined,
     project,
     timeout,
