@@ -10,6 +10,7 @@ import {
   type Enforcement,
   resolveWorkingTools,
   type ToolEvidence,
+  type ToolRequest,
   type WorkingTools,
 } from './working-tools.ts'
 
@@ -17,6 +18,7 @@ export interface ValidatedDefinition {
   // Offline selections only. The current runner does not apply this menu.
   readonly workingTools?: ReadonlyMap<string, WorkingTools>
   readonly enforcement?: ReadonlyMap<string, Enforcement>
+  readonly requests?: ReadonlyMap<string, ToolRequest>
   // True when no problem is an error. A warning and a part that was not
   // checked are no fault.
   readonly ok: boolean
@@ -80,6 +82,7 @@ export function validateParsedDefinition(
     ...(resolution && {
       workingTools: resolution.workingTools,
       enforcement: resolution.enforcement,
+      requests: resolution.requests,
     }),
   }
 }

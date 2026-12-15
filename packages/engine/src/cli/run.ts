@@ -4,6 +4,7 @@ import type { Readable } from 'node:stream'
 import { Effect } from 'effect'
 import { runSuite } from '../cases/suite.ts'
 import { checkSuite } from '../definition/cases.ts'
+import type { Deployment } from '../definition/validate.ts'
 import { submitQuestion } from './answer.ts'
 import { applyDefinition } from './apply.ts'
 import { showApproval } from './approval.ts'
@@ -36,6 +37,7 @@ export interface CliIo extends Terminal {
   env?: NodeJS.ProcessEnv
   stdin?: Readable
   dataDir?: () => string
+  workingTools?: Deployment['workingTools']
   stdout: (line: string) => void
   stderr: (line: string) => void
   readLine?: (signal: AbortSignal) => Promise<string | undefined>
@@ -208,7 +210,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     const top = await realpath(dir)
     const root = await definitionRoot(top)
     if (name === 'validate' || name === 'apply') {
-      const result = await checkLocal(top, root, io.dataDir)
+      const result = await checkLocal(top, root, name, io)
       if (signal?.aborted) return readFailure('interrupted', true)
       if (name === 'apply' && result.definition)
         return applyDefinition(result, project, io, json, out, err)

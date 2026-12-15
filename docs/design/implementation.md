@@ -708,6 +708,10 @@ At a terminal, group findings by file. In CI and pipes, print one line per findi
 
 When the definition is valid, show the project and counts of stages (including loops and their contents), agent files, action stages and gates. `-v` or `--verbose` names the stages, harness types and whether each action can repeat. In alpha the local provider cannot close the network, so only `repeatable: true` counts. JSON always gives `ok`, `counts` and all `problems`, with `project`, `stages`, `harnesses` and `actions` for a valid definition. A failed check adds `code: "failed"`.
 
+From 0.1 `validate` also shows each agent's [working tool policy](plug-ins.md#plug-in-interfaces). JSON puts these reports under `capabilities` by agent name. Compare `request` (`baseline` or the explicit map), `defaults` (the request with defaults), `requested` operations and effective `delegation`. With matching offline evidence, show `unavailable` operations and `enforcement` by provider, environment and placement, including gaps and alternative routes. A refusal leaves `effective` null. An empty list means the check selected no working tools.
+
+The deployment can supply `workingTools` to `runCli`. The standalone command has no qualification data. Without evidence, show unknown operations and restrictions as not checked (`null`), never as proven. Required enforcement still fails. **Why.** Neither an agent file nor a permission rule can qualify its own restrictions. Validation starts no harness and discovers no services.
+
 ### One pull request per task in 0.1-alpha
 
 The software factory's [pull request command](../../scripts/pull-request.ts) takes the repository, task id, reviewed head commit, target branch and the [PR handoff](../skill-handoffs.md) with its parent number. It checks the proposed summary before contacting the destination. It reserves HTML comment openers for the task markers so an unfinished comment cannot hide human text. Diagram arrows are allowed. A structural match grants no approval. The command starts no harness and has no merge operation.
