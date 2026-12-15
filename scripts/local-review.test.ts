@@ -1091,6 +1091,33 @@ test('cancelling an Astra round stops active peers after a pinned read', (t) => 
   assert.equal(existsSync(join(home, 'survived')), false)
 })
 
+test('a refused Astra follow-up keeps the observations from the only dispatched turn', (t) => {
+  const { fake, run, calls } = fixture(t)
+  fake(
+    'codex',
+    codex(
+      { request: { tree: 'base', read: 'caller.ts' } },
+      {
+        initialized: `if(fs.existsSync(process.env.HOME+'/first')) process.exit(1)`,
+        extra: `
+          fs.writeFileSync(process.env.HOME+'/first','')
+          send({method:'thread/tokenUsage/updated',params:{threadId,turnId,tokenUsage:{total:{inputTokens:7,outputTokens:2}}}})`,
+      },
+    ),
+  )
+  const result = run({ builder: 'claude' })
+  assert.equal(result.status, 'incomplete')
+  assert.equal(calls().filter((e) => e.method === 'initialize').length, 2)
+  assert.equal(calls().filter((e) => e.method === 'turn/start').length, 1)
+  assert.deepEqual(
+    { effort: result.confirmedEffort, usage: result.usage },
+    {
+      effort: 'high',
+      usage: { inputTokens: 7, outputTokens: 2 },
+    },
+  )
+})
+
 test('malformed Astra output preserves confirmed counts but never a partial total', (t) => {
   const { fake, run } = fixture(t)
   for (const known of [true, false]) {

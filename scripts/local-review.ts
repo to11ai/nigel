@@ -29,6 +29,7 @@ type Receipt = {
   model: string | null
   usage: ReturnType<typeof tokens>
 }
+type Turn = Receipt & { dispatched: boolean }
 
 function remaining({ deadline }: Receipt) {
   const ms = Math.ceil(deadline - performance.now())
@@ -195,6 +196,7 @@ async function claude(
       ],
       input,
     )
+    turn.dispatched = true
     const events = result.stdout
       .trim()
       .split('\n')
@@ -229,7 +231,7 @@ async function explore(
   prompt: string,
   receipt: Receipt,
   view: ReturnType<typeof reviewSource> | undefined,
-  ask: (input: string, turn: Receipt) => Promise<string | undefined>,
+  ask: (input: string, turn: Turn) => Promise<string | undefined>,
 ) {
   const observations = []
   let bytesLeft = receipt.settings.maxPromptBytes
@@ -242,16 +244,19 @@ ${JSON.stringify({ ...view.context, observations })}`
     const bytes = Buffer.byteLength(input)
     if (bytes > bytesLeft || bytes > 32 * 1024 * 1024) return
     bytesLeft -= bytes
-    const turn: Receipt = {
+    const turn: Turn = {
       ...receipt,
+      dispatched: false,
       model: null,
       usage: null,
       confirmedEffort: null,
     }
     // Why: a broken stream can follow confirmed usage. Count that turn even when parsing fails.
     const answer = await ask(input, turn).catch(() => undefined)
-    receipt.confirmedEffort = turn.confirmedEffort
+    if (turn.confirmedEffort !== null)
+      receipt.confirmedEffort = turn.confirmedEffort
     if (turn.model !== null) receipt.model = turn.model
+    if (!turn.dispatched) return
     const previous = receipt.usage
     receipt.usage = !observations.length
       ? turn.usage
@@ -311,7 +316,7 @@ async function codex(
   cwd: string,
   model: string,
   prompt: string,
-  receipt: Receipt,
+  receipt: Turn,
 ) {
   const { HOME, PATH } = process.env
   if (
@@ -513,6 +518,7 @@ async function codex(
               },
               4,
             )
+            receipt.dispatched = true
             break
           }
           case 4:
