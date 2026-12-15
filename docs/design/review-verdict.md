@@ -73,7 +73,7 @@ Both sessions [read](tasks-and-process.md#the-process) triage, the plan and appr
 
 ## Plan comparison (0.1-alpha)
 
-When the person approves the whole plan, `approved_plan` records the visit numbers of `plan` and `plan_approval` without a checkout. **Why.** A [move](tasks-and-process.md#the-process) past an open gate can leave an earlier approval in the results. The visit numbers distinguish a replacement, even one that changes only the files or tests. A new build round leaves them alone.
+After review, `plan_identity` writes the current plan visit and the next approval visit to `plan-identity.json`. The person approves the whole plan and that file together. `approved_plan` reads only the [approved version](tasks-and-process.md#what-an-approval-binds) and checks both visits. **Why.** A move past an open gate can leave an earlier approval in the results. It cannot supply the file for the unanswered gate. A replacement plan changes the visit even if only its files or tests changed. A new build round leaves both visits alone.
 
 After the reviews, `conformance` runs in a fresh read-only review workspace if the task entered `plan`, even when the measured change is small. It reads only the plan, its approval, the check and the measurement from earlier stages. Its [report](../../.nigel/schemas/conformance.yaml) names the measured base and head, build entry and round. It repeats each step in order with evidence and a status of `matched`, `deviated` or `unverified`. A missing or stale approval, a different revision or round, a different list of steps or an unverified step stops the build for a decision.
 

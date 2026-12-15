@@ -102,17 +102,28 @@ process:
             prompt: Check the latest plan against the issue and code. Report every finding with its severity and evidence.
             result: review
             passes: 'result.findings.all(f, f.severity != "critical" && f.severity != "high")'
-          plan_approval:
+          plan_identity:
             needs: plan_review
-            approval: { who: approver, subject: task.results.plan }
-          approved_plan:
-            needs: plan_approval
             environment: stop
             files: []
             with:
               PLAN: string(task.visits.plan)
-              APPROVAL: string(task.visits.plan_approval)
-            run: printf '{"plan":%s,"approval":%s}' "$PLAN" "$APPROVAL" > "$NIGEL_RESULT_FILE"
+              APPROVAL: string(task.visits.plan_approval + 1)
+            run: printf '{"plan":%s,"approval":%s}' "$PLAN" "$APPROVAL" > plan-identity.json
+            artifacts: [{ file: plan-identity.json }]
+            repeatable: true
+            stops: "!result.ok"
+          plan_approval:
+            needs: plan_identity
+            approval:
+              who: approver
+              subject: task.results.plan
+              files: [plan-identity.json]
+          approved_plan:
+            needs: plan_approval
+            environment: stop
+            files: [{ approved_by: plan_approval }]
+            run: cat "$NIGEL_FILES/plan-identity.json" > "$NIGEL_RESULT_FILE"
             repeatable: true
             result:
               type: object

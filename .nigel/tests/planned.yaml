@@ -11,6 +11,7 @@ stages:
       tests: [Check the status code]
       risks: [Confusing missing and expired links]
   plan_review: [{ findings: [] }]
+  plan_identity: [{ exit_code: 0 }]
   approved_plan: [{ exit_code: 0, result: { plan: 1, approval: 1 } }]
   implement: [{ head: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa }]
   check:
@@ -63,6 +64,8 @@ stages:
             evidence: README shows an expired link.,
           }
 outputs:
+  plan_identity:
+    - plan-identity.json: '{"plan":1,"approval":1}'
   standards_review:
     - standards.json: '{"source":"standards_review","status":"complete","findings":[]}'
   requirements_review:
@@ -76,6 +79,7 @@ expect:
       planning,
       plan,
       plan_review,
+      plan_identity,
       plan_approval,
       approved_plan,
       build,

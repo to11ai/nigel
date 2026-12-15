@@ -40,8 +40,14 @@ const start = Effect.fnUntraced(function* (name: string) {
     id,
     sessions,
     paused,
-    replay(stages: DefinitionCase['stages']) {
-      script = stageScript({ ...example.stages, ...stages }, example.outputs)
+    replay(
+      stages: DefinitionCase['stages'],
+      outputs?: DefinitionCase['outputs'],
+    ) {
+      script = stageScript(
+        { ...example.stages, ...stages },
+        { ...example.outputs, ...outputs },
+      )
     },
   }
 })
@@ -143,23 +149,31 @@ function revision(head: string, round: number, entry = 1) {
   }
 }
 
-it.effect(
-  'a replacement plan cannot borrow the earlier approval after a move',
-  () =>
+it.effect.each(['implement', 'approved_plan'])(
+  'a replacement plan cannot borrow the earlier approval after a move to %s',
+  (target) =>
     withStore(() =>
       Effect.gen(function* () {
         const { id, paused, replay } = yield* planned
-        replay({
-          ...revision('a'.repeat(40), 1, 2),
-          plan: [
-            {
-              steps: ['Document expiry', 'Give an example'],
-              files: ['other.md'],
-              tests: ['Check links'],
-              risks: ['Broken links'],
-            },
-          ],
-        })
+        replay(
+          {
+            ...revision('a'.repeat(40), 1, 2),
+            approved_plan: [{ exit_code: 0, result: { plan: 2, approval: 2 } }],
+            plan: [
+              {
+                steps: ['Document expiry', 'Give an example'],
+                files: ['other.md'],
+                tests: ['Check links'],
+                risks: ['Broken links'],
+              },
+            ],
+          },
+          {
+            plan_identity: [
+              [['plan-identity.json', '{"plan":2,"approval":2}']],
+            ],
+          },
+        )
         const move = (stage: string) =>
           moveTask({
             task: id,
@@ -170,12 +184,18 @@ it.effect(
           })
         yield* move('plan')
         assert.equal((yield* paused).stage, 'plan_approval')
-        yield* move('implement')
-        assert.deepInclude(yield* paused, {
-          state: 'needs_decision',
-          stage: 'conformance',
-          reason: 'stopped',
-        })
+        yield* move(target)
+        const stopped = yield* paused
+        assert.equal(stopped.state, 'needs_decision')
+        assert.equal(stopped.visits.deviations, 1)
+        if (target === 'approved_plan') {
+          assert.equal(stopped.stage, 'approved_plan')
+          assert.equal(stopped.reason, 'file_fault')
+          assert.equal(stopped.visits.implement, 1)
+        } else {
+          assert.equal(stopped.stage, 'conformance')
+          assert.equal(stopped.reason, 'stopped')
+        }
       }),
     ),
   20_000,
