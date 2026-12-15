@@ -379,10 +379,12 @@ export const Page = Schema.Struct({
 
 // Validate the envelope without projecting away fields added by a newer writer.
 const envelope = Schema.toEncoded(Evidence)
+export const EventEnvelope = Schema.declare<typeof envelope.Type>(
+  Schema.is(envelope),
+)
 export const ActivityPage = Schema.Struct({
-  events: Schema.Array(
-    Schema.declare<typeof envelope.Type>(Schema.is(envelope)),
-  ),
+  task: Schema.NonEmptyString,
+  events: Schema.Array(EventEnvelope),
   actions: Schema.Array(Schema.String),
   through: Schema.NonEmptyString,
   nextCursor: Schema.NullOr(Schema.String),
