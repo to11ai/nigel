@@ -37,6 +37,7 @@ import {
   SandboxError,
 } from '../../src/sandbox/types.ts'
 import { connect } from '../helpers/mcp.ts'
+import { insertionContract } from './steering.ts'
 
 const localSandbox = Effect.gen(function* () {
   const root = yield* Effect.acquireRelease(
@@ -99,6 +100,11 @@ const scriptedSession = Effect.fnUntraced(function* (
   const stdout = yield* Queue.unbounded<Uint8Array, SandboxError | Cause.Done>()
   const end = yield* Deferred.make<ProcessEnd>()
   const replies = yield* Queue.unbounded<{ id: string; result: unknown }>()
+  const submissions = yield* Queue.unbounded<{
+    id: number
+    key: string
+    message: string
+  }>()
   const send = (...frames: object[]) =>
     Queue.offer(
       stdout,
@@ -251,6 +257,14 @@ const scriptedSession = Effect.fnUntraced(function* (
         }
       } else if (method === 'session/prompt') {
         prompts.push(params.prompt[0].text)
+        if (scenario === 'steering') {
+          yield* Queue.offer(submissions, {
+            id,
+            key: params.idempotencyKey,
+            message: params.prompt[0].text,
+          })
+          return
+        }
         assert.deepStrictEqual(params, {
           sessionId: 'root',
           idempotencyKey: 'first',
@@ -354,6 +368,7 @@ const scriptedSession = Effect.fnUntraced(function* (
   )
   return {
     ...session,
+    submissions,
     sendFrame: send,
     update: (update: object, sessionId = 'root') =>
       send({ method: 'session/update', params: { sessionId, update } }),
@@ -419,6 +434,224 @@ const chunk = (messageId: string, value: string) => ({
 })
 const idle = { sessionUpdate: 'state_update', state: 'idle' }
 const running = { ...idle, state: 'running' }
+
+const steeringPeer = Effect.gen(function* () {
+  const session = yield* scriptedSession('steering', {
+    ...tools,
+    connected: Effect.void,
+  })
+  assert.isDefined(session.ready)
+  yield* session.ready
+  return session
+})
+
+it.effect('a single insertion cannot confirm two outstanding keys', () =>
+  Effect.gen(function* () {
+    const session = yield* steeringPeer
+    const first = yield* Effect.forkScoped(session.send('one', 'a'))
+    const a = yield* Queue.take(session.submissions)
+    const second = yield* Effect.forkScoped(session.send('two', 'b'))
+    const b = yield* Queue.take(session.submissions)
+    const messageId = 'same'
+    yield* session.update({
+      sessionUpdate: 'user_message',
+      messageId,
+      content: [text('one')],
+    })
+    yield* session.sendFrame({ id: a.id, result: { messageId } })
+    assert.strictEqual(yield* Fiber.join(first), 'next_turn')
+    yield* session.sendFrame({ id: b.id, result: { messageId } })
+    assert.strictEqual(
+      (yield* Effect.flip(Fiber.join(second))).reason,
+      'protocol',
+    )
+  }),
+)
+
+it.effect.each([-32800, -32602])(
+  'a rejected prompt (%i) consumes no insertion and never replays',
+  (code) =>
+    Effect.gen(function* () {
+      const session = yield* steeringPeer
+      const pending = yield* Effect.forkScoped(session.send('one', 'a'))
+      const { id } = yield* Queue.take(session.submissions)
+      yield* session.sendFrame({ id, error: { code, message: 'no' } })
+      assert.strictEqual(yield* Fiber.join(pending), 'not_delivered')
+      assert.strictEqual(yield* session.send('one', 'a'), 'not_delivered')
+      const next = yield* Effect.forkScoped(session.send('two', 'b'))
+      const b = yield* Queue.take(session.submissions)
+      assert.strictEqual(b.key, 'b')
+      yield* session.update({ sessionUpdate: 'user_message', messageId: 'two' })
+      yield* session.sendFrame({ id: b.id, result: { messageId: 'two' } })
+      assert.strictEqual(yield* Fiber.join(next), 'next_turn')
+    }),
+)
+
+it.effect.each(['receipt', 'echo'])(
+  'close releases duplicate waiters with only the %s and never replays the key',
+  (evidence) =>
+    Effect.gen(function* () {
+      const scope = yield* Scope.fork(yield* Effect.scope)
+      const session = yield* Scope.provide(scope)(steeringPeer)
+      const note = session.send('one', 'a')
+      const first = yield* Effect.forkScoped(note)
+      const { id } = yield* Queue.take(session.submissions)
+      const repeat = yield* Effect.forkScoped(note)
+      if (evidence === 'receipt')
+        yield* session.sendFrame({ id, result: { messageId: 'one' } })
+      yield* session.update(
+        { sessionUpdate: 'user_message', messageId: 'one' },
+        evidence === 'receipt' ? 'child' : 'root',
+      )
+      yield* session.sendFrame(request('sync', {}))
+      yield* session.reply
+      assert.isUndefined(first.pollUnsafe())
+      assert.isUndefined(repeat.pollUnsafe())
+      yield* Scope.close(scope, Exit.void)
+      for (const wait of [Fiber.join(first), Fiber.join(repeat), note])
+        assert.strictEqual(yield* wait, 'not_delivered')
+      assert.strictEqual(yield* Queue.size(session.submissions), 0)
+    }),
+)
+
+insertionContract(
+  Effect.fnUntraced(function* (scenario) {
+    const session = yield* steeringPeer
+    const requests: string[][] = []
+    const history: string[] = []
+    const infer = () => requests.push([...history])
+    const keys: string[] = []
+    const drained = yield* Queue.unbounded<void>()
+    let ended = false
+    let snapshots = 0
+    const stop = Effect.gen(function* () {
+      snapshots++
+      yield* session.update({ ...idle, stopReason: 'end_turn' })
+    })
+    let acknowledge: Effect.Effect<void> = Effect.void
+    let insert: Effect.Effect<void> = Effect.void
+    yield* Effect.forkScoped(
+      Stream.runForEach(
+        Stream.fromQueue(session.submissions),
+        ({ id, key, message }) =>
+          Effect.gen(function* () {
+            keys.push(key)
+            if (key === 'rejected') {
+              yield* session.sendFrame({
+                id,
+                error: {
+                  code: -32603,
+                  data: { lifecycle: 'refused' },
+                  message: 'refused',
+                },
+              })
+              return
+            }
+            const messageId = `user-${id}`
+            const echo = Effect.gen(function* () {
+              history.push(message)
+              yield* session.update({
+                sessionUpdate: 'user_message',
+                messageId,
+                content: [text(message)],
+              })
+            })
+            const reply = Effect.asVoid(
+              session.sendFrame({ id, result: { messageId } }),
+            )
+            if (key === 'boundary' || (scenario === 'tool' && key === 'note')) {
+              yield* reply
+              insert = echo
+              return
+            }
+            yield* echo
+            if (key === 'note') {
+              acknowledge = reply
+              return
+            }
+            yield* reply
+            if (key !== 'prompt') return
+            yield* session.update(running)
+            infer()
+            if (scenario === 'tool' || scenario === 'duplicate idle')
+              yield* session.sendFrame(
+                update({ ...bash, status: 'in_progress' }),
+              )
+            if (scenario === 'generation') {
+              yield* session.update(chunk('agent', 'Checking'))
+            }
+            if (scenario === 'permission') {
+              yield* session.sendFrame(request('decision', bash))
+            }
+          }),
+      ),
+    )
+    return {
+      session: {
+        ...session,
+        events: Stream.tap(session.events, (event) =>
+          event.type === 'notice' && event.text === 'drained'
+            ? Queue.offer(drained, undefined)
+            : Effect.void,
+        ),
+      },
+      requests,
+      settle: Effect.gen(function* () {
+        if (ended) return
+        // Round-trip an unidentified request behind pending sends, then
+        // wait for the event reader to pass the peer's last update.
+        yield* Effect.yieldNow
+        yield* session.sendFrame(request('sync', {}))
+        const reply = yield* session.reply
+        if (reply.id === 'decision') {
+          assert.deepStrictEqual(reply.result, {
+            outcome: { outcome: 'selected', optionId: 'a' },
+          })
+          yield* stop
+          yield* session.reply
+        }
+        yield* session.update({
+          sessionUpdate: 'notice',
+          severity: 'info',
+          title: 'drained',
+        })
+        yield* Queue.take(drained)
+      }),
+      idleSnapshots: Effect.sync(() => snapshots),
+      acknowledge: Effect.suspend(() => acknowledge),
+      insert: Effect.gen(function* () {
+        yield* insert
+        yield* session.update(running)
+        infer()
+      }),
+      release: Effect.gen(function* () {
+        if (scenario === 'exit') {
+          ended = true
+          yield* session.finish
+          return
+        }
+        if (
+          scenario === 'tool' ||
+          (scenario === 'duplicate idle' && !snapshots)
+        )
+          yield* session.sendFrame(update({ status: 'completed' }))
+        if (scenario === 'tool') {
+          assert.deepStrictEqual(keys, ['prompt', 'note'])
+          yield* insert
+          infer()
+          infer()
+          return
+        }
+        if (scenario === 'duplicate idle' && !snapshots)
+          assert.deepStrictEqual(keys, ['prompt', 'boundary'])
+        infer()
+        yield* stop
+        if (scenario === 'duplicate idle' && snapshots === 1) yield* stop
+      }),
+      finish: stop,
+    }
+  }),
+)
 
 const beforeLoss = Effect.fnUntraced(function* (
   session: Session,
