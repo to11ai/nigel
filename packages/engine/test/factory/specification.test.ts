@@ -1,6 +1,6 @@
 import { ok } from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { assert, it } from '@effect/vitest'
@@ -12,6 +12,8 @@ import { answerQuestion } from '../../src/engine/questions.ts'
 import { readContent } from '../../src/store/content.ts'
 import { Database } from '../../src/store/database.ts'
 import type { PayloadOf } from '../../src/store/event-types.ts'
+import { sha256 } from '../../src/store/hash.ts'
+import { withTask } from '../../src/store/with-task.ts'
 import {
   approve,
   eventsOf,
@@ -281,14 +283,180 @@ No authentication`
         )
         assert.deepStrictEqual(yield* readOpenGate(task, gate), current)
         yield* approve(task, gate)
-        const stop = yield* next('tickets')
+        const tickets = yield* next('tickets')
+        ok(tickets.spec.kind === 'agent')
+        assert.deepStrictEqual(
+          tickets.spec.skills.map((s) => s.name),
+          ['to-tickets'],
+        )
+        assert.isEmpty(tickets.spec.secrets)
+        const context = yield* call(tickets, 'get_task', {})
+        ok('task' in context)
+        assert.deepInclude(context.task.results, {
+          spec: { value: { document: current.subject }, trust: 'agent' },
+        })
+      }).pipe(Effect.scoped),
+    ),
+)
+
+const ticketing = Effect.gen(function* () {
+  const task = yield* feature
+  for (const [stage, value] of [
+    ['grill', decisions],
+    ['spec', { document: 'Return 200.' }],
+  ] as const) {
+    const run = yield* next(stage)
+    assert.isTrue((yield* submit(run, value)).ok)
+    yield* report(run, { state: 'succeeded' })
+  }
+  yield* report(yield* next('check_spec'), {
+    state: 'succeeded',
+    result: {
+      ok: true,
+      exit_code: 0,
+      file: { structural: 'pass', semanticReview: 'required', findings: [] },
+    },
+  })
+  const review = yield* next('spec_review')
+  assert.isTrue((yield* submit(review, { findings: [] })).ok)
+  yield* report(review, { state: 'succeeded' })
+  yield* approve(task, 'spec_approval')
+  return task
+})
+
+const probe = {
+  id: 'probe',
+  title: 'Add probe',
+  kind: 'implementation',
+  blockedBy: [],
+}
+const split = Effect.fnUntraced(function* (
+  criterion: string,
+  blockedBy: string[] = [],
+) {
+  const tickets = yield* next('tickets')
+  const body = `## What to build\nAdd GET /health.\n## Acceptance criteria\n- [ ] ${criterion}`
+  const text = JSON.stringify({
+    version: 1,
+    parent: { blockedBy: [] },
+    existing: [],
+    tickets: [{ ...probe, blockedBy, body, pullRequests: 1 }],
+  })
+  const input = {
+    path: 'breakdown.json',
+    digest: sha256(text),
+    size: Buffer.byteLength(text),
+  }
+  assert.isTrue((yield* submit(tickets, {})).ok)
+  yield* report(tickets, { state: 'succeeded', files: [input] })
+  const check = yield* next('check_tickets')
+  ok(check.spec.kind === 'action')
+  assert.deepStrictEqual(check.spec.files, [input])
+  const dir = mkdtempSync(join(tmpdir(), 'split-'))
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => rmSync(dir, { recursive: true, force: true })),
+  )
+  writeFileSync(join(dir, input.path), text)
+  const result = join(dir, 'result')
+  const { status } = spawnSync('sh', ['-ec', check.spec.command], {
+    cwd: root,
+    env: {
+      PATH: process.env.PATH,
+      NIGEL_FILES: dir,
+      NIGEL_RESULT_FILE: result,
+    },
+  })
+  ok(status !== null)
+  const file = JSON.parse(readFileSync(result, 'utf8'))
+  yield* report(check, {
+    state: 'succeeded',
+    result: { ok: status === 0, exit_code: status, file },
+  })
+  return {
+    input,
+    cursor: check.spec.catalogue.find((entry) => entry.path === input.path)
+      ?.cursor,
+    file,
+    status,
+  }
+})
+
+it.effect('a cyclic breakdown stops before ticket approval', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const task = yield* ticketing
+      const { file, status } = yield* split('Return 200.', ['probe'])
+      assert.equal(status, 1)
+      assert.match(file.findings.join(' '), /cycle.*probe/)
+      assert.deepStrictEqual((yield* eventsOf(task)).at(-1), {
+        type: 'task.needs_decision',
+        payload: { stage: 'check_tickets', reason: 'stopped' },
+      })
+    }).pipe(Effect.scoped),
+  ),
+)
+
+it.effect(
+  'identical summaries cannot transfer approval to a revised body or a later replacement',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const task = yield* ticketing
+        const gate = 'tickets_approval'
+        yield* split('Return 200.')
+        const first = yield* readOpenGate(task, gate)
+        yield* reject(task, gate, 'Specify the body.')
+        const { input, cursor, status, file } = yield* split(
+          'Return 200 without a body.',
+        )
+        assert.equal(status, 0)
+        assert.deepStrictEqual(file.summary, {
+          parentBlockers: [],
+          tickets: [probe],
+        })
+        assert.isDefined(cursor)
+        const current = yield* readOpenGate(task, gate)
+        assert.deepStrictEqual(current.subject, {
+          result: { ...file, ok: true, exit_code: 0 },
+          files: [{ ...input, cursor, stage: 'tickets', trust: 'agent' }],
+        })
+        assert.deepInclude(
+          yield* decideGate({
+            task,
+            gate,
+            decision: 'approved',
+            digest: first.digest,
+            writer: 'person',
+            actor: alice,
+            board: 'api',
+            shown: 'client',
+          }),
+          { refused: 'digest_mismatch' },
+        )
+        assert.deepStrictEqual(yield* readOpenGate(task, gate), current)
+        yield* approve(task, gate)
+        yield* withTask(task, ({ append }) =>
+          append({
+            type: 'artifact.added',
+            actor: alice,
+            payload: {
+              stage: 'tickets',
+              path: input.path,
+              digest: sha256('new'),
+              size: 3,
+              replaces: cursor,
+            },
+          }),
+        )
+        const stop = yield* next('publish')
+        assert.deepStrictEqual(stop.spec.files, [input])
         yield* report(stop, {
           state: 'succeeded',
           result: { ok: true, exit_code: 0 },
         })
         assert.deepStrictEqual((yield* eventsOf(task)).at(-1), {
           type: 'task.needs_decision',
-          payload: { stage: 'tickets', reason: 'not_passed' },
+          payload: { stage: 'publish', reason: 'not_passed' },
         })
       }).pipe(Effect.scoped),
     ),

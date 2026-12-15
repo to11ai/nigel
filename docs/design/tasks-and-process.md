@@ -478,7 +478,11 @@ In [nigel's own definition](../../.nigel/project.yaml) the feature start in 0.1 
 
 Each round of `specification` attaches `spec.document`. The `check_spec` action runs the [draft handoff check](../skill-handoffs.md) against that text and the interview. Each result field allows 8,192 Unicode characters. **Why.** Even at four bytes per character each fits the 32 KB `with` limit. The agent can correct an oversized result before the engine accepts it.
 
-An invalid handoff needs a decision. A match sends the document to an independent read-only reviewer. Critical or high findings and human rejection share the three rounds. `spec_approval` binds the document text itself. Until ticketing is available, approval leaves the task at `tickets` for a decision, with nothing published.
+An invalid handoff needs a decision. A match sends the document to an independent read-only reviewer. Critical or high findings and human rejection share the three rounds. `spec_approval` binds the document text itself.
+
+In `ticketing`, `tickets` uses `to-tickets` on the approved spec and writes `breakdown.json`. The next action, `check_tickets`, runs the [proposal check](../skill-handoffs.md#check-a-proposal-before-publication) on that file. A failed check or missing summary needs a decision. `tickets_approval` binds the check report, including the summary, and the same file version. **Why both.** Ticket bodies and the dependencies of existing issues can change without changing the summary.
+
+Rejection returns only to `tickets`, with the previous file and the rejection note. A third rejection stops `ticketing` for a decision. Approval sends only the approved version to `publish` through `approved_by`. Until publication is available, that stage stops for a decision without writing issues or finishing the task.
 
 | Kind | What it does |
 | --- | --- |
