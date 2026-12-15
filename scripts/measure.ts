@@ -275,5 +275,10 @@ async function changes(
 if (import.meta.main) {
   const [base, head] = process.argv.slice(2)
   if (!base || !head) throw new Error('Expected base and head')
-  console.log(JSON.stringify((await measure(base, head)).report))
+  const measured = await measure(base, head)
+  const patchAvailable = await patch(measured).then(
+    () => true,
+    () => false,
+  )
+  console.log(JSON.stringify({ ...measured.report, patchAvailable }))
 }

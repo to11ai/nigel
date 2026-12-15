@@ -183,6 +183,7 @@ process:
                   security,
                   specialists,
                   evaluateSkills,
+                  patchAvailable,
                 ]
               properties:
                 base: { type: string }
@@ -195,6 +196,7 @@ process:
                 security: { type: boolean }
                 specialists: { type: array, items: { type: string } }
                 evaluateSkills: { type: boolean }
+                patchAvailable: { type: boolean }
             stops: "!result.ok || result.base != task.results.check.base || result.head != task.results.check.head"
           no_plan:
             needs: measure
@@ -234,6 +236,7 @@ process:
               BASE_COMMIT: task.results.measure.base
               HEAD_COMMIT: task.results.measure.head
               MERGE_BASE: task.results.measure.mergeBase
+              PATCH_AVAILABLE: string(task.results.measure.patchAvailable)
               BUILD_ENTRY: string(task.visits.build)
               CHECK_ENTRY: string(task.results.check.entry)
               BUILD_ROUND: string(task.results.check.round)
@@ -253,6 +256,7 @@ process:
               BASE_COMMIT: task.results.measure.base
               HEAD_COMMIT: task.results.measure.head
               MERGE_BASE: task.results.measure.mergeBase
+              PATCH_AVAILABLE: string(task.results.measure.patchAvailable)
               BUILD_ENTRY: string(task.visits.build)
               CHECK_ENTRY: string(task.results.check.entry)
               BUILD_ROUND: string(task.results.check.round)
@@ -265,7 +269,9 @@ process:
               Write requirements.json with source requirements_review.
             result: review-summary
             artifacts: [{ file: requirements.json }]
-            stops: 'task.results.standards_review.status != "complete" || result.status != "complete"'
+            stops: >-
+              !task.results.measure.patchAvailable ||
+              task.results.standards_review.status != "complete" || result.status != "complete"
     review_verdict:
       needs: build
       description: Leave both reports for a person until all required reviews can be judged.

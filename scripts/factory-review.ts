@@ -37,10 +37,9 @@ write(
     round: Number(BUILD_ROUND),
   }),
 )
-const change = await patch(measured).catch(() => undefined)
-if (change === undefined)
+if (process.env.PATCH_AVAILABLE === 'false')
   write('patch-unavailable.txt', 'No complete text patch. Report incomplete.')
-else write('change.patch', change)
+else write('change.patch', await patch(measured))
 
 // Why: the pinned harness offers Read but no file listing or text search.
 const paths = execFileSync('git', ['grep', '--cached', '-Ilz', '.', '--'], {

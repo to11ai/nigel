@@ -237,6 +237,7 @@ test('the pinned change is small at 40 lines and not at 41', (t) => {
     mergeBase: base,
     additions: 23,
     deletions: 17,
+    patchAvailable: true,
     small: true,
     security: false,
     specialists: [],
@@ -321,7 +322,9 @@ test('a late zero byte on either side prevents a small change', (t) => {
   const base = commit()
   write('docs/data', `${'a'.repeat(9000)}\0`)
   const binary = commit()
-  assert.equal(measure(base, binary).small, false)
+  const report = measure(base, binary)
+  assert.equal(report.small, false)
+  assert.equal(report.patchAvailable, false)
   write('docs/data', 'now text')
   assert.equal(measure(binary, commit()).small, false)
 })

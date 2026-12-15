@@ -28,6 +28,7 @@ stages:
         security: true
         specialists: [comment_review, integrity_review]
         evaluateSkills: true
+        patchAvailable: true
   evaluate:
     - exit_code: 0
       result:
