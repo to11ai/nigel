@@ -25,7 +25,7 @@ From 0.1-alpha the CLI and scripts use the [authenticated local API](implementat
 | `POST /tasks/:id/questions/:number/answer` | `text`. A [late answer](#errors-and-refusals) can become a comment. |
 | `POST /tasks/:id/questions/:number/skip` | No body. Close the question without an answer. |
 | `POST /tasks/:id/comments` | `text`. Return the comment cursor and destination. |
-| `POST /tasks/:id/redirect` | `text`. A redirect without a live agent run gives 409 `no_live_run`. |
+| `POST /tasks/:id/redirect` | Require `text` and `run` (the inspected `run.id` from `GET /tasks/:id`). Under the task lock, refuse a replacement with 409 `stale_run` and the absence of a running, waiting or paused agent with 409 `no_live_run`. A new attempt of the same run still matches. |
 | `GET /tasks/:id/gates/:name` | [Complete open gate](#gate-inspection-and-answers) |
 | `POST /tasks/:id/gates/:name/decision` | Approve or reject the inspected opening. |
 | `POST /tasks/:id/gates/:name/signal` | Supply the payload for the inspected opening. |

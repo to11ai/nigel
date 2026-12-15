@@ -58,6 +58,15 @@ function renderEvent(
     case 'run.ended':
       activity = `Run ${p.state}.`
       break
+    case 'run.released':
+      activity = `Runner gave back run ${event.run}.`
+      break
+    case 'question.skipped':
+      activity = `Question ${p.number} skipped${p.reason === 'redirect' ? ' by redirect' : ''}.`
+      break
+    case 'redirect.requested':
+      activity = 'Redirect requested:'
+      break
     case 'question.asked':
       activity = `Question ${p.number}:`
       break
@@ -69,7 +78,11 @@ function renderEvent(
       break
   }
   const lines = [[header, summary(activity)].filter(Boolean).join(' ')]
-  if (typeof p.reason === 'string') lines.push(quote(p.reason))
+  if (
+    typeof p.reason === 'string' &&
+    !(type === 'question.skipped' && p.reason === 'redirect')
+  )
+    lines.push(quote(p.reason))
   if (type === 'artifact.added') {
     if (typeof p.title === 'string') lines.push(quote(p.title))
     if (typeof p.url === 'string') lines.push(quote(p.url))

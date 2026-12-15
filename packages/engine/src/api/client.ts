@@ -33,6 +33,7 @@ import {
   Raise,
   Recovered,
   Recovery,
+  Redirect,
   Signal,
   Steering,
   SteeringText,
@@ -654,12 +655,17 @@ export function apiClient(port: number, token: string) {
       ),
     skip: (task: string, number: number, onDispatch?: () => void) =>
       question(task, number, 'skip', undefined, onDispatch),
-    redirect: (task: string, input: typeof SteeringText.Type) =>
+    redirect: (
+      task: string,
+      input: typeof Redirect.Type,
+      onDispatch?: () => void,
+    ) =>
       write(
         `${taskPath(task)}/redirect`,
         Steering,
         defaults.health.replyBytes,
-        Schema.encodeSync(SteeringText)(input),
+        Schema.encodeSync(Redirect)(input),
+        onDispatch,
       ),
     comment: (
       task: string,

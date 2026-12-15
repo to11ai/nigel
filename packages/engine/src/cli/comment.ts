@@ -1,6 +1,8 @@
 import { Cause, Effect, Exit, Option } from 'effect'
 import { editBody, readBody } from './body.ts'
 import { configuredClient, readFault } from './client.ts'
+import type { parse } from './commands.ts'
+import { redirectRun } from './redirect.ts'
 import { jsonLine, type renderer, summary } from './render.ts'
 import type { CliIo } from './run.ts'
 
@@ -22,16 +24,22 @@ const refusals = new Map([
   ],
 ])
 
-export async function postComment(
+export async function sendMessage(
+  kind: 'comment' | 'redirect',
   id: string,
-  text: string | undefined,
-  bodyFile: string | undefined,
+  parsed: ReturnType<typeof parse>,
   io: CliIo,
   json: boolean,
   out: ReturnType<typeof renderer>,
   err: ReturnType<typeof renderer>,
   usage: (message: string) => number,
 ) {
+  const { bodyFile, flags } = parsed
+  let text = parsed.comment
+  const interactive = !json && !io.ci && io.tty && io.readLine
+  if (kind === 'redirect' && !flags.has('--yes') && !interactive)
+    return usage('Redirect requires --yes without an interactive prompt.')
+  let label = kind === 'comment' ? 'Comment on' : 'Redirect'
   function fail(
     error: { code: string; message: string; field?: string },
     status = 1,
@@ -39,7 +47,7 @@ export async function postComment(
     if (json) io.stdout(jsonLine({ id, error }))
     else
       io.stderr(
-        `${err.error} Comment on ${summary(id)}: ${error.message}${error.field ? `\n  Field: ${error.field}` : ''}\n  [${error.code}]`,
+        `${err.error} ${label} ${summary(id)}: ${error.message}${error.field ? `\n  Field: ${error.field}` : ''}\n  [${error.code}]`,
       )
     return status
   }
@@ -55,26 +63,26 @@ export async function postComment(
   try {
     if (bodyFile) text = await readBody(bodyFile, io)
     else if (text === undefined) {
-      if (json || io.ci || !io.tty || !io.readLine)
+      if (!interactive)
         return usage(
           'Provide text or --body-file <path> without an interactive terminal.',
         )
-      io.stdout(`${out.command('?')} Comment on ${summary(id)} (or /edit):`)
-      text = await io.readLine(io.signal ?? new AbortController().signal)
+      io.stdout(`${out.command('?')} ${label} ${summary(id)} (or /edit):`)
+      text = await interactive(io.signal ?? new AbortController().signal)
       if (io.signal?.aborted) return interrupted()
       if (text === undefined)
         return fail({
           code: 'failed',
-          message: 'End of input. No comment sent.',
+          message: `End of input. No ${kind} sent.`,
         })
       if (text === '/edit') {
-        const draft = await editBody(io, 'comment')
+        const draft = await editBody(io, kind)
         if (io.signal?.aborted) return interrupted()
         if (typeof draft === 'number') return interrupted(draft)
         if (typeof draft === 'object')
           return fail({
             code: 'failed',
-            message: `${draft.message} No comment sent.`,
+            message: `${draft.message} No ${kind} sent.`,
           })
         text = draft
       }
@@ -83,11 +91,16 @@ export async function postComment(
     if (io.signal?.aborted) return interrupted()
     return fail({
       code: 'failed',
-      message:
-        'Cannot read comment. Check the input, editor and UTF-8 encoding.',
+      message: `Cannot read ${kind}. Check the input, editor and UTF-8 encoding.`,
     })
   }
-  if (!text?.trim()) return usage('Expected a nonblank comment.')
+  if (!text?.trim()) return usage(`Expected a nonblank ${kind}.`)
+  if (kind === 'redirect') {
+    const result = await redirectRun(id, text, parsed, io, out, err)
+    if (typeof result === 'number') return result
+    id = result.commentOn
+    label = 'Comment on'
+  }
   const input = { text }
   const result = await Effect.runPromiseExit(
     Effect.gen(function* () {

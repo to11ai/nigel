@@ -8,7 +8,7 @@ import { submitQuestion } from './answer.ts'
 import { applyDefinition } from './apply.ts'
 import { cancelTask } from './cancel.ts'
 import { parse, release } from './commands.ts'
-import { postComment } from './comment.ts'
+import { sendMessage } from './comment.ts'
 import { downloadFile } from './download.ts'
 import { listTasks } from './list.ts'
 import {
@@ -81,7 +81,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     if (json)
       (name === 'tail' ? io.stderr : io.stdout)(
         jsonLine({
-          id: name === 'comment' ? id : undefined,
+          id: name === 'comment' || name === 'redirect' ? id : undefined,
           error: { code: 'usage', message: error },
           usage: help.usage,
           example: help.examples[0],
@@ -111,8 +111,12 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       out,
       err,
     )
-  if (!showHelp && id !== undefined && name === 'comment')
-    return postComment(id, comment, parsed.bodyFile, io, json, out, err, usage)
+  if (
+    !showHelp &&
+    id !== undefined &&
+    (name === 'comment' || name === 'redirect')
+  )
+    return sendMessage(name, id, parsed, io, json, out, err, usage)
   if (!showHelp && id !== undefined && name === 'cancel') {
     const yes = flags.has('--yes')
     if (!yes && (json || io.ci || !io.tty || !io.readLine))

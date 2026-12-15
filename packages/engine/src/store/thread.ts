@@ -141,6 +141,7 @@ const activityTypes = [
   'run.started',
   'run.ended',
   'run.paused',
+  'run.released',
   'run.retried',
   'harness.notice',
   'budget.raised',

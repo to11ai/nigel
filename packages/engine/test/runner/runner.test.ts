@@ -70,6 +70,7 @@ it.effect(
           'skills/lint/SKILL.md': 'Check style.',
         })
         const { id } = yield* createTask(newTask(project))
+        const run = yield* queuedRun(id)
         const form = yield* inProcess
         const setup = yield* Deferred.make<void>()
         const delivered = yield* Deferred.make<void>()
@@ -105,6 +106,7 @@ it.effect(
           text: 'Check spacing.',
         })
         yield* redirectTask({
+          run,
           task: id,
           writer: 'person',
           actor: alice,

@@ -45,6 +45,7 @@ import {
   Raise,
   Recovered,
   Recovery,
+  Redirect,
   Signal,
   SteeringText,
   TaskDetail,
@@ -457,10 +458,18 @@ export function apiRoutes(
   const withText =
     (action: 'comment' | 'answer' | 'redirect') =>
     async (c: Context<Control>) => {
-      const decoded = Schema.decodeUnknownResult(SteeringText)(c.var.body, {
-        onExcessProperty: 'error',
-      })
-      if (Result.isFailure(decoded))
+      const strict = { onExcessProperty: 'error' } as const
+      const decoded =
+        action === 'redirect'
+          ? Result.map(
+              Schema.decodeUnknownResult(Redirect)(c.var.body, strict),
+              (input) => ({ action, ...input }),
+            )
+          : Result.map(
+              Schema.decodeUnknownResult(SteeringText)(c.var.body, strict),
+              (input) => ({ action, ...input }),
+            )
+      if (decoded._tag === 'Failure')
         return c.json(
           failure(
             'invalid_input',
@@ -469,7 +478,7 @@ export function apiRoutes(
           ),
           422,
         )
-      return steer(c, database, writes, { action, ...decoded.success })
+      return steer(c, database, writes, decoded.success)
     }
   app.post(
     '/tasks/:id/comments',
