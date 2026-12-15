@@ -295,10 +295,32 @@ const result = {
 const commentOption = {
   ...flag(
     '--comment',
-    'Save <text> with the cancellation. Use --comment -- <text> for a leading dash.',
+    'Save <text> with the change. Use --comment -- <text> for a leading dash.',
   ),
   type: 'text',
   default: null,
+}
+const raise = {
+  name: 'raise',
+  description: 'Set the total active time limit above the time already used',
+  arguments: [taskId],
+  options: [
+    ...globalOptions,
+    {
+      ...flag('--duration', 'Required total active time (ms, s, m, h or d)'),
+      type: 'duration',
+      required: true,
+      default: null,
+    },
+    commentOption,
+    flag(
+      '--follow',
+      'Watch after confirmation (without --json). Ctrl+C stops watching (exit 130)',
+      '-f',
+    ),
+  ],
+  examples: ['nigel task raise api#42 --duration 2h'],
+  commands: [],
 }
 const cancel = {
   name: 'cancel',
@@ -336,6 +358,7 @@ const task = {
     wait,
     answer,
     skip,
+    raise,
     cancel,
   ],
 }
@@ -367,6 +390,7 @@ export function parse(argv: string[], tty = false) {
   let literal = false
   let error: string | undefined
   let timeout: number | undefined
+  let duration: number | undefined
   let bodyFile: string | undefined
   let comment: string | undefined
   let project: string | undefined
@@ -453,9 +477,14 @@ export function parse(argv: string[], tty = false) {
         if (timeout === undefined)
           error ??= 'Expected a duration such as 30s after --timeout.'
         else i++
+      } else if (arg === '--duration' && current === raise) {
+        duration = parseDuration(argv[i + 1] ?? '')
+        if (duration === undefined)
+          error ??= 'Expected a duration such as 30s after --duration.'
+        else i++
       } else if (arg === commentOption.name) {
-        if (current !== cancel) {
-          error ??= 'Use --comment after task cancel.'
+        if (current !== cancel && current !== raise) {
+          error ??= 'Use --comment after task cancel or task raise.'
           continue
         }
         if (argv[i + 1] === '--') {
@@ -508,11 +537,16 @@ export function parse(argv: string[], tty = false) {
     current === show ||
     current === files ||
     current === download ||
+    current === raise ||
     current === cancel ||
     current === resultShow
   const execute = !flags.has('--help') && !flags.has('--version')
   if (args.length > current.arguments.length) error ??= 'Too many arguments.'
   else if (singleTask || numbered || walk) {
+    if (current === raise && execute && duration === undefined)
+      error ??= 'Provide the new total with --duration.'
+    if (current === raise && flags.has('--follow') && flags.has('--json'))
+      error ??= 'Cannot use --follow with --json.'
     if (current === tail) {
       if (
         ['--from-start', '--after', '--lines'].filter((f) => flags.has(f))
@@ -574,6 +608,7 @@ export function parse(argv: string[], tty = false) {
               ? '(<path> | --cursor <cursor> | --all -o <directory> | --approval <gate> [--digest <digest>] -o <directory>)'
               : `[<${a.name}>]`,
         )),
+    ...(current === raise ? ['--duration <duration>'] : []),
     '[options]',
   ].join(' ')
   const help = {
@@ -584,6 +619,7 @@ export function parse(argv: string[], tty = false) {
     arguments: current.arguments,
     options,
     requiredTogether: [],
+    ...(current === raise && { incompatible: [['--follow', '--json']] }),
     ...(current === download && download.constraints),
     ...(current === answer && {
       interactiveOnlyWithout: 'number',
@@ -609,7 +645,9 @@ export function parse(argv: string[], tty = false) {
     walk: walk ? value : undefined,
     after,
     lines:
-      current === tail && after === undefined && !flags.has('--from-start')
+      (current === tail || current === raise) &&
+      after === undefined &&
+      !flags.has('--from-start')
         ? (lines ?? recentCount)
         : undefined,
     id: singleTask ? value : undefined,
@@ -625,6 +663,7 @@ export function parse(argv: string[], tty = false) {
         ? { id: value, question: Number(second), text, bodyFile }
         : undefined,
     project,
+    duration,
     timeout,
   }
 }
