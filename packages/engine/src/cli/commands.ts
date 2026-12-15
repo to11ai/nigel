@@ -344,6 +344,28 @@ const retry = {
   ],
   commands: [],
 }
+const raise = {
+  name: 'raise',
+  description: 'Set the total active time limit above the time already used',
+  arguments: [taskId],
+  options: [
+    ...globalOptions,
+    {
+      ...flag('--duration', 'Required total active time (ms, s, m, h or d)'),
+      type: 'duration',
+      required: true,
+      default: null,
+    },
+    commentOption,
+    flag(
+      '--follow',
+      'Watch after confirmation (without --json). Ctrl+C stops watching (exit 130)',
+      '-f',
+    ),
+  ],
+  examples: ['nigel task raise api#42 --duration 2h'],
+  commands: [],
+}
 const cancel = {
   name: 'cancel',
   description:
@@ -382,6 +404,7 @@ const task = {
     skip,
     postComment,
     retry,
+    raise,
     cancel,
   ],
 }
@@ -413,6 +436,7 @@ export function parse(argv: string[], tty = false) {
   let literal = false
   let error: string | undefined
   let timeout: number | undefined
+  let duration: number | undefined
   let bodyFile: string | undefined
   let comment: string | undefined
   let failure: string | undefined
@@ -509,9 +533,14 @@ export function parse(argv: string[], tty = false) {
         )
           error ??= 'Expected a cursor after --failure.'
         else i++
+      } else if (arg === '--duration' && current === raise) {
+        duration = parseDuration(argv[i + 1] ?? '')
+        if (duration === undefined)
+          error ??= 'Expected a duration such as 30s after --duration.'
+        else i++
       } else if (arg === commentOption.name) {
-        if (current !== cancel && current !== retry) {
-          error ??= 'Use --comment after task cancel or task retry.'
+        if (current !== cancel && current !== retry && current !== raise) {
+          error ??= 'Use --comment after task cancel, task retry or task raise.'
           continue
         }
         if (argv[i + 1] === '--') {
@@ -566,12 +595,19 @@ export function parse(argv: string[], tty = false) {
     current === download ||
     current === postComment ||
     current === cancel ||
+    current === raise ||
     current === retry ||
     current === resultShow
   const execute = !flags.has('--help') && !flags.has('--version')
   if (args.length > current.arguments.length) error ??= 'Too many arguments.'
   else if (singleTask || numbered || walk) {
-    if (current === retry && flags.has('--follow') && flags.has('--json'))
+    if (current === raise && execute && duration === undefined)
+      error ??= 'Provide the new total with --duration.'
+    if (
+      (current === retry || current === raise) &&
+      flags.has('--follow') &&
+      flags.has('--json')
+    )
       error ??= 'Cannot use --follow with --json.'
     if (current === tail) {
       if (
@@ -642,6 +678,7 @@ export function parse(argv: string[], tty = false) {
                 ? '(<path> | --cursor <cursor> | --all -o <directory> | --approval <gate> [--digest <digest>] -o <directory>)'
                 : `[<${a.name}>]`,
         )),
+    ...(current === raise ? ['--duration <duration>'] : []),
     '[options]',
   ].join(' ')
   const help = {
@@ -653,7 +690,9 @@ export function parse(argv: string[], tty = false) {
     options,
     requiredTogether: [],
     ...(current === download && download.constraints),
-    ...(current === retry && { incompatible: [['--follow', '--json']] }),
+    ...((current === retry || current === raise) && {
+      incompatible: [['--follow', '--json']],
+    }),
     ...(current === postComment && {
       incompatible: [['text', bodyFileOption.name]],
     }),
@@ -699,6 +738,7 @@ export function parse(argv: string[], tty = false) {
         ? { id: value, question: Number(second), text, bodyFile }
         : undefined,
     project,
+    duration,
     timeout,
   }
 }

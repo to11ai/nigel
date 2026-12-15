@@ -144,6 +144,19 @@ export const Raise = Schema.Struct({
 export const Recovered = Schema.Struct({
   ...Steering.fields,
   run: Schema.optionalKey(Schema.NonEmptyString),
+  budget: Schema.optionalKey(
+    Schema.Struct({
+      oldMs: Schema.NullOr(Schema.Int),
+      newMs: Schema.Int,
+      activeMs: Schema.Int,
+    }).pipe(
+      Schema.encodeKeys({
+        oldMs: 'old_ms',
+        newMs: 'new_ms',
+        activeMs: 'active_ms',
+      }),
+    ),
+  ),
 })
 export const Decision = Schema.Struct({
   ...answer,

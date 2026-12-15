@@ -806,7 +806,10 @@ export function apiRoutes(
                   ? yield* retryTask({ ...input, failure: request.failure })
                   : yield* cancelTask(input)
             return c.json(
-              Recovered.make({ ...evidence, ...(masking && { masking }) }),
+              Schema.encodeSync(Recovered)({
+                ...evidence,
+                ...(masking && { masking }),
+              }),
             )
           }).pipe(
             Effect.provideService(Database, commit.database),

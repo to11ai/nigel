@@ -631,8 +631,8 @@ export function apiClient(port: number, token: string) {
     return body
   })
   return {
-    raise: (id: string, input: typeof Raise.Type) =>
-      recover(id, 'raise', Schema.encodeSync(Raise)(input)),
+    raise: (id: string, input: typeof Raise.Type, onDispatch?: () => void) =>
+      recover(id, 'raise', Schema.encodeSync(Raise)(input), onDispatch),
     retry: (id: string, input: typeof Retry.Type, onDispatch?: () => void) =>
       recover(id, 'retry', Schema.encodeSync(Retry)(input), onDispatch),
     cancel: (

@@ -11,6 +11,7 @@ import { parse, release } from './commands.ts'
 import { postComment } from './comment.ts'
 import { downloadFile } from './download.ts'
 import { listTasks } from './list.ts'
+import { raiseTask } from './raise.ts'
 import {
   jsonLine,
   renderCase,
@@ -116,6 +117,8 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     return postComment(id, comment, parsed.bodyFile, io, json, out, err, usage)
   if (!showHelp && id !== undefined && name === 'retry')
     return retryTask(id, parsed, io, out, err, usage)
+  if (!showHelp && id !== undefined && parsed.duration !== undefined)
+    return raiseTask(id, parsed.duration, parsed, io, out, err)
   if (!showHelp && id !== undefined && name === 'cancel') {
     const yes = flags.has('--yes')
     if (!yes && (json || io.ci || !io.tty || !io.readLine))

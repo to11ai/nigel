@@ -553,7 +553,7 @@ nigel task reject <id> <gate> [--digest <digest>] [--note <text>]
 nigel task signal <id> <gate> --digest <digest> --payload <json>
 nigel task move <id> <stage> [--comment <text>]                     # the comment is needed when the move closes an open gate
 nigel task retry <id> [--failure <cursor>] [--comment <text>] [-y | --yes] [-f | --follow]
-nigel task raise <id> --duration <duration> [--comment <text>]      # the new limit of the active time of the task
+nigel task raise <id> --duration <duration> [--comment <text>] [-f | --follow]
 nigel task result <id> <stage> --result <json> --comment <text>
 nigel task cancel <id> [--comment <text>] [-y | --yes]
 nigel task verify <id> [--head <cursor>:<hash>]
@@ -570,6 +570,10 @@ From 0.1-alpha `task tail` starts with a task summary and prints the last 20 mat
 Start the stream after the history page's `through`, even with zero matches. Count skipped events toward the checkpoint. Use the same text rules for live events. For a live `run.ended`, read one event through its cursor to check whether the run was an action. **Why.** A result from an agent can have the same fields as a command verdict.
 
 Show connection loss and recovery on stderr only in text mode. Ctrl+C stops watching with exit 130 and leaves the task alone. Show people the last known state on interruption. On interruption or permanent failure offer only a watch command, with `--after` when a checkpoint is available. In JSON mode reconnect silently and print nothing on interruption.
+
+From 0.1-alpha, for `budget_time`, show active time used and the current limit. Offer `nigel task raise <id> --duration <duration>` without choosing an amount. The duration sets the whole task limit and must exceed the time used. After a raise show the old and new limits, usage and remaining time from the [recovery reply](http-api.md#requests-and-compatibility). Never repeat an uncertain write. Direct the owner to `task show` with the stable id.
+
+With `-f` or `--follow`, print the confirmed change before following from the initiating cursor, as for `task retry`. Reject either spelling with `--json` before contacting the server. A watch failure leaves the confirmation in place. Until the feed has a checkpoint, offer the cursor of the confirmed change for resuming.
 
 ### Help and arguments in 0.1-alpha
 

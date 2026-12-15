@@ -108,6 +108,11 @@ function duration(ms: number) {
     : `${Math.floor(seconds / 60)}m ${seconds % 60}s`
 }
 
+export function budgetDuration(ms: number) {
+  // Why keep milliseconds: a single millisecond can separate two valid limits.
+  return ms % 1000 === 0 ? duration(ms) : `${ms}ms`
+}
+
 function usage(
   active: number,
   tokens: Task['used']['tokens'],
@@ -182,6 +187,10 @@ export function taskSummary(
   ]
   if (task.reason)
     lines.push('', `${out.attention} ${summary(explanation(task.reason))}`)
+  if (task.reason === 'budget_time' && task.timeLimitMs !== null)
+    lines.push(
+      `  ${budgetDuration(task.used.activeMs)} used, ${budgetDuration(task.timeLimitMs)} limit`,
+    )
   if (task.queuedRun?.waitsForPlace)
     lines.push('', `> Waiting for runner capacity.`)
   for (const g of task.gates) {
@@ -291,7 +300,8 @@ function renderTask(
     out.heading('Usage (ended attempts)'),
     ...usage(used.activeMs, used.tokens, used.costUsd, verbose, out),
   )
-  if (timeLimitMs !== null) lines.push(`  Time limit: ${duration(timeLimitMs)}`)
+  if (timeLimitMs !== null)
+    lines.push(`  Time limit: ${budgetDuration(timeLimitMs)}`)
   if (used.partial || used.unknown)
     lines.push(
       `  Incomplete: ${used.complete} complete, ${used.partial} partial, ${used.unknown} unknown`,
