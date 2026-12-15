@@ -12,13 +12,14 @@ import { fileActions } from '../../src/engine/background.ts'
 import { cancelTask } from '../../src/engine/move.ts'
 import { BlobError, localBlobs } from '../../src/runner/blobs.ts'
 import { Admission } from '../../src/runs/admission.ts'
+import { claimRun } from '../../src/runs/claim.ts'
 import { Database, NoAnswerError } from '../../src/store/database.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { TransactionClock } from '../../src/store/transaction-clock.ts'
 import { memoryBlobs } from '../helpers/blobs.ts'
 import { applyProcess, chain } from '../helpers/engine.ts'
-import { claim, claimed } from '../helpers/runner.ts'
+import { call, claim, claimed, report, runner } from '../helpers/runner.ts'
 import { applyFiles, fixtureFiles, named } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
@@ -49,11 +50,16 @@ const client = (stored?: Map<string, string>) =>
   })
 
 it.effect(
-  'keeps both inputs before entry and replays only the original bytes',
+  'keeps both inputs visible with empty reads and replays only the original bytes',
   () =>
     withStore(({ app }) =>
       Effect.gen(function* () {
-        const { project } = yield* applyProcess(chain)
+        const { project } = yield* applyProcess(
+          chain.replace(
+            'agent: planner',
+            'agent: planner\n      reads: []\n      files: [input/0, input/1]',
+          ),
+        )
         const blobs = memoryBlobs()
         const api = apiClient(
           yield* listenForApi(token, app, {
@@ -123,6 +129,87 @@ it.effect(
           removed._tag === 'ApiError' && removed.error.code,
           'creation_input_removed',
         )
+      }),
+    ),
+)
+
+it.effect(
+  'reads selects stage outputs separately from creation inputs and recovery can narrow both',
+  () =>
+    withStore(({ app }) =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(`process:
+  start: record
+  stages:
+    record:
+      run: record
+      environment: docker-node
+      artifacts: [{ file: summary }]
+    check:
+      needs: record
+      run: check
+      environment: docker-node
+      artifacts: [{ file: private }]
+    review:
+      needs: check
+      agent: planner
+      prompt: Review the recording.
+      reads: [record]
+      files: [{ path: input/clip, optional: true }]
+`)
+        const blobs = memoryBlobs()
+        const api = apiClient(
+          yield* listenForApi(token, app, {
+            ...(yield* options()),
+            blobs,
+            actions: yield* fileActions,
+          }),
+          token,
+        )
+        for (const { reads, visible, copied } of [
+          {
+            reads: undefined,
+            visible: ['input/clip', 'summary'],
+            copied: ['input/clip'],
+          },
+          { reads: [], visible: [], copied: [] },
+          {
+            reads: ['@input', 'check'],
+            visible: ['input/clip'],
+            copied: ['input/clip'],
+          },
+        ]) {
+          const { id } = yield* api.createTask({
+            project,
+            title: 'Plan',
+            files: [{ path: 'input/clip', size: 1, bytes: [Buffer.of(255)] }],
+          })
+          for (const path of ['summary', 'private']) {
+            const bytes = Buffer.from(path)
+            const digest = yield* blobs.put(id, Stream.succeed(bytes))
+            yield* report(yield* claimed, {
+              state: 'succeeded',
+              result: { ok: true, exit_code: 0 },
+              files: [{ path, digest, size: bytes.length }],
+            })
+          }
+          const attempt = yield* claimRun(runner, { reads })
+          assert.isDefined(attempt)
+          assert.deepEqual(
+            attempt.spec.files.map((file) => file.path),
+            copied,
+          )
+          assert.deepEqual(
+            attempt.spec.catalogue.map((file) => file.path),
+            visible,
+          )
+          const reply = yield* call(attempt, 'get_task', {})
+          if (!('task' in reply)) return assert.fail('expected the task')
+          assert.deepEqual(
+            reply.task.thread.files.map((file) => file.stage),
+            attempt.spec.catalogue.map((file) => file.stage),
+          )
+        }
       }),
     ),
 )

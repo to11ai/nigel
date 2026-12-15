@@ -1,20 +1,32 @@
 import { randomBytes } from 'node:crypto'
-import { mkdir, open, readdir, readFile, rename, rm } from 'node:fs/promises'
+import {
+  mkdir,
+  open,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+} from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
+import { setTimeout as wait } from 'node:timers/promises'
 import { Effect, Schema, Semaphore } from 'effect'
 import EmbeddedPostgres from 'embedded-postgres'
+import { startProcess } from '../sandbox/process-guard.mjs'
 import { Database } from '../store/database.ts'
+import { migrate, readMigrations } from '../store/migrate.ts'
+import { unreadableTasks } from '../store/unreadable-tasks.ts'
 import type { Folder } from './folder.ts'
 
 const host = '127.0.0.1'
 const name = 'postgres'
 
-export function freePort(): Promise<number> {
+export function freePort(port = 0): Promise<number> {
   return new Promise((resolve, reject) => {
     const probe = createServer()
     probe.once('error', reject)
-    probe.listen(0, host, () => {
+    probe.listen(port, host, () => {
       const address = probe.address()
       probe.close(() => {
         if (address !== null && typeof address === 'object') {
@@ -81,6 +93,101 @@ async function readCredentials(file: string) {
   throw new Error('Missing or invalid PostgreSQL credentials in db.json')
 }
 
+function ps(pid: number, field: string) {
+  return new Promise<string>((resolve, reject) => {
+    const child = startProcess(
+      ['/bin/ps', '-ww', '-p', String(pid), '-o', `${field}=`],
+      {},
+      { stdio: ['ignore', 'pipe', 'ignore'] },
+    )
+    let output = ''
+    child.stdout?.setEncoding('utf8').on('data', (text) => {
+      output += text
+    })
+    child.once('error', reject)
+    child.once('close', (code) => resolve(code === 0 ? output.trim() : ''))
+  })
+}
+
+async function recover(
+  directory: string,
+  owner: typeof credentials.Type.owner,
+) {
+  const file = join(directory, 'postmaster.pid')
+  const readRecord = () =>
+    readFile(file, 'utf8').catch((error) => {
+      if (error.code !== 'ENOENT') throw error
+    })
+  const record = await readRecord()
+  if (record === undefined) return
+  const [id, path, started, service] = record.split('\n')
+  const pid = Number(id)
+  const port = Number(service)
+  const ambiguous = new Error(
+    'Cannot prove PostgreSQL ownership. Check postmaster.pid.',
+  )
+  if (
+    !Number.isInteger(pid) ||
+    pid <= 1 ||
+    pid > 2147483647 ||
+    !Number.isInteger(port) ||
+    port < 1 ||
+    port > 65535 ||
+    !path ||
+    (await realpath(path)) !== (await realpath(directory))
+  )
+    throw ambiguous
+  try {
+    process.kill(pid, 0)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw ambiguous
+    // Leave a stale record for PostgreSQL's own shared memory check.
+    await freePort(port).catch(() => {
+      throw ambiguous
+    })
+    return
+  }
+  const command = await ps(pid, 'command')
+  if (
+    !command.endsWith(
+      `/postgres -D ${path} -p ${port} -c listen_addresses=${host} -c unix_socket_directories=`,
+    )
+  )
+    throw ambiguous
+  const lock = await Database.claim(
+    `postgres://${owner.user}:${owner.password}@${host}:${port}/${name}`,
+  )
+  if (!lock) throw new Error('Another control plane owns this database')
+  try {
+    // A matching port and start time alone do not identify the signal target.
+    if (
+      lock.directory !== path ||
+      lock.started !== started ||
+      (await readFile(file, 'utf8')) !== record ||
+      (await ps(lock.backend, 'ppid')) !== id ||
+      lock.lost
+    )
+      throw ambiguous
+    process.kill(pid, 'SIGINT')
+    // Fast shutdown disconnects clients before the final checkpoint finishes.
+    // Wait for that server only, without imposing a deadline on disk writes.
+    await lock.ownership
+    const identity = `${id}\n${path}\n${started}\n${service}\n`
+    while (true) {
+      const current = await readRecord()
+      if (current === undefined) return
+      if (!current.startsWith(identity)) throw ambiguous
+      if ((await ps(pid, 'command')) !== command) {
+        if ((await readRecord()) === undefined) return
+        throw ambiguous
+      }
+      await wait(100)
+    }
+  } finally {
+    await lock.release()
+  }
+}
+
 /** Pass the owned deployment, or a private temporary directory for tests. */
 export async function startPostgres(folder: Folder | string) {
   if (process.getuid?.() === 0)
@@ -121,6 +228,7 @@ export async function startPostgres(folder: Folder | string) {
     await directory.sync()
   }
   const { owner, app } = await readCredentials(file)
+  if (!fresh && state !== 'temporary') await recover(databaseDir, owner)
   const port = await freePort()
   const pg = new LocalPostgres({
     databaseDir,
@@ -182,4 +290,72 @@ export async function startPostgres(folder: Folder | string) {
       ? ['On macOS a power loss can lose the last PostgreSQL commits.']
       : []
   return { ownerUrl, appUrl: url(app), host, port, name, stop, notes }
+}
+
+class MigrationFailed extends Schema.TaggedError<MigrationFailed>()(
+  'MigrationFailed',
+  {
+    message: Schema.String,
+    cause: Schema.Defect(),
+  },
+) {}
+
+/** Keep the folder until stop completes. A lost session ends service. */
+export async function startDatabase(folder: Folder) {
+  const pg = await startPostgres(folder)
+  let lock: Awaited<ReturnType<typeof Database.claim>>
+  const stop = async () => {
+    try {
+      await lock?.release()
+    } finally {
+      await pg.stop()
+    }
+  }
+  try {
+    lock = await Database.claim(pg.appUrl)
+    if (!lock) throw new Error('Another control plane owns this database')
+    const session = lock
+    const prepare = Effect.gen(function* () {
+      yield* readMigrations.pipe(
+        Effect.flatMap(migrate),
+        Effect.provide(Database.layer(pg.ownerUrl)),
+        Effect.mapError((error) =>
+          error._tag === 'MigrationChangedError'
+            ? error
+            : new MigrationFailed({
+                message: 'PostgreSQL migration failed',
+                cause: error,
+              }),
+        ),
+      )
+      const app = yield* Database.connect(pg.appUrl)
+      return yield* app.transaction(unreadableTasks)
+    }).pipe(Effect.scoped)
+    const faults = await Effect.runPromise(
+      Effect.raceFirst(
+        prepare,
+        Effect.promise(() => session.ownership),
+      ),
+    )
+    if (typeof faults === 'string' || lock.lost)
+      throw new Error('Lost PostgreSQL ownership during startup')
+    if (faults.length)
+      throw new Error(`Unreadable tasks: ${JSON.stringify(faults)}`)
+    return {
+      appUrl: pg.appUrl,
+      notes: pg.notes,
+      ownership: lock.ownership,
+      stop,
+    }
+  } catch (error) {
+    try {
+      await stop()
+    } catch (cleanup) {
+      throw new AggregateError(
+        [error, cleanup],
+        'Database startup and cleanup failed',
+      )
+    }
+    throw error
+  }
 }

@@ -24,6 +24,9 @@ const named: Readonly<Record<string, ReadonlyArray<string>>> = {
   'src/runs/fence.ts': [
     'a run of the task of a change, after the task: the fence, the claim, the heartbeat and the check of the leases lock the task first, and a run belongs to one task',
   ],
+  'src/store/database.ts': [
+    'the control plane session tries its advisory lock without waiting and takes no task or migration lock',
+  ],
   'src/store/migrate.ts': [
     'the one advisory lock of a run of the migrations, which holds nothing else and which no change to a task takes',
   ],
