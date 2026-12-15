@@ -142,6 +142,21 @@ test('Claude follows an unchanged caller outside graph hints in defective and cl
   }
 })
 
+test('a tree listing over one MiB with small files still reaches Claude', (t) => {
+  const { git, cwd, current, run, calls } = fixture(t)
+  const blob = git('rev-parse', 'HEAD:caller.ts')
+  const prefix = 'a'.repeat(220)
+  const input = Array.from(
+    { length: 5000 },
+    (_, i) => `100644 ${blob}\t${prefix}${i}\n`,
+  ).join('')
+  execFileSync('git', ['update-index', '--index-info'], { cwd, input })
+  git('commit', '-qm', 'many small files')
+  const base = git('rev-parse', 'HEAD')
+  run({ current: { ...current, base } })
+  assert.deepEqual(calls()[0].args, ['auth', 'status'])
+})
+
 test('Claude sees the approved base separately from the patch origin and candidate graph', (t) => {
   const { git, cwd, current, fake, run, calls } = fixture(t)
   writeFileSync(join(cwd, 'caller.ts'), 'approved base only')

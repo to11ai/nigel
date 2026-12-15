@@ -6,13 +6,12 @@ import { object, text } from './review.ts'
 function snapshot(commit: string) {
   const decode = new TextDecoder('utf8', { fatal: true, ignoreBOM: true })
   const options = ['--no-replace-objects', '--no-lazy-fetch']
-  const listing = execFileSync('git', [
-    ...options,
-    'ls-tree',
-    '-rz',
-    '--full-tree',
-    commit,
-  ])
+  const maxBuffer = 64 * 1024 * 1024
+  const listing = execFileSync(
+    'git',
+    [...options, 'ls-tree', '-rz', '--full-tree', commit],
+    { maxBuffer },
+  )
   const entries = []
   for (const row of decode.decode(listing).split('\0')) {
     if (!row) continue
@@ -23,7 +22,7 @@ function snapshot(commit: string) {
   }
   const blobs = execFileSync('git', [...options, 'cat-file', '--batch'], {
     input: entries.map(({ id }) => `${id}\n`).join(''),
-    maxBuffer: 64 * 1024 * 1024,
+    maxBuffer,
   })
   const files = new Map<string, string>()
   let offset = 0

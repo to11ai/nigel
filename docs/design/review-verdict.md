@@ -41,7 +41,7 @@ Claude output is limited to 16 MiB per stream. When Claude lists several models,
 
 ### Claude source access
 
-The runner reads regular files at `current.base` and `current.head` into separate maps, once per round. The patch still starts at the measured merge base. A supplied `current.mergeBase` must match. Git reads the object ids without replacements or lazy fetching. Missing objects, submodules, invalid UTF-8, binary content or more than 64 MiB of Git batch output per tree stop the review. Links never enter the maps.
+The runner reads regular files at `current.base` and `current.head` into separate maps, once per round. The patch still starts at the measured merge base. A supplied `current.mergeBase` must match. Git reads the object ids without replacements or lazy fetching. Missing objects, submodules, invalid UTF-8 or binary content stop the review. For each tree, the file listing and the Git batch output each have a 64 MiB limit. Links never enter the maps.
 
 Claude can return one `request` instead of a report. It names the `base` or `candidate` tree and either `read` with an exact path or `search` with literal text to find matching paths. The runner answers from the maps only. It never passes reviewer input to Git, a shell or the filesystem. The [import graph](../../scripts/affected-graph.ts) suggests candidate callers and tests. For example, search for the function that finishes a lease, then read an unchanged caller in both trees to check whether a late attempt can still save its result. Suggestions do not limit the search. No minimum number of reads applies.
 
