@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { type IncomingMessage, request } from 'node:http'
-import { pipeline } from 'node:stream/promises'
+import { Readable } from 'node:stream'
 import { Effect, Option, Schema, Stream } from 'effect'
 import { gateDigest } from '../engine/digest.ts'
 import { defaults } from '../store/defaults.ts'
@@ -220,14 +220,30 @@ export function apiClient(port: number, token: string) {
                   ...(waitForContinue && { Expect: '100-continue' }),
                 },
               },
-              resolve,
+              (response) => {
+                received = true
+                resolve(response)
+              },
             ).on('error', reject)
             // Why mark before sending: the socket can fail before Node emits finish.
             if (waitForContinue) {
               req.once('continue', () => {
                 onSend()
-                if (files) pipeline(uploadBody(body, files), req).catch(reject)
-                else req.end(body)
+                if (!files) return req.end(body)
+                // A pipeline would destroy the socket on source failure, even
+                // while the client is still reading a definitive refusal.
+                const source = Readable.from(uploadBody(body, files), {
+                  objectMode: false,
+                })
+                source.once('error', (error) => {
+                  if (!received) req.destroy(error)
+                })
+                req.once('response', () => {
+                  source.unpipe(req)
+                  source.destroy()
+                })
+                req.once('close', () => source.destroy())
+                source.pipe(req)
               })
               req.flushHeaders()
             } else {
@@ -237,7 +253,6 @@ export function apiClient(port: number, token: string) {
             }
           },
         )
-        received = true
         const status = response.statusCode
         if (status === 200 && format === 'file') return { response } as const
         const media = response.headers['content-type']

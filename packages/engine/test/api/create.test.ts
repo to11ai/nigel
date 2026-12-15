@@ -492,6 +492,51 @@ it.effect('recovers explicitly when the database loses the commit reply', () =>
   ),
 )
 
+it('keeps an early upload refusal even when the source fails before the reply ends', async () => {
+  const server = createServer()
+  const closed = Promise.withResolvers<void>()
+  server.on('checkContinue', (req, res) => {
+    res.writeContinue()
+    req.once('data', () => {
+      res.writeHead(422, { 'content-type': 'application/json' })
+      res.write('{"error":')
+      void closed.promise.then(() =>
+        res.end('{"code":"invalid_input","message":"Invalid path."}}'),
+      )
+    })
+  })
+  await once(server.listen(0, '127.0.0.1'), 'listening')
+  try {
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('Missing port')
+    async function* source() {
+      try {
+        for (let i = 0; i < 100; i++) {
+          yield Buffer.of(3)
+          await new Promise<void>((resolve) => setImmediate(resolve))
+        }
+        throw new Error('source closed')
+      } finally {
+        closed.resolve()
+      }
+    }
+    const error = await Effect.runPromise(
+      Effect.flip(
+        apiClient(address.port, token).createTask({
+          project: 'example',
+          title: 'Plan',
+          creationRef,
+          files: [{ path: '../clip', size: 101, bytes: source() }],
+        }),
+      ),
+    )
+    assert.deepInclude(error, { _tag: 'ApiError', status: 422 })
+  } finally {
+    server.closeAllConnections()
+    server.close()
+  }
+})
+
 it('does not resend a write after losing its reply', async () => {
   let requests = 0
   const server = createServer((req, res) => {
@@ -503,17 +548,23 @@ it('does not resend a write after losing its reply', async () => {
   try {
     const address = server.address()
     if (!address || typeof address === 'string') throw new Error('Missing port')
-    const error = await Effect.runPromise(
-      Effect.flip(
-        apiClient(address.port, token).createTask({
-          project: 'example',
-          title: 'Plan',
-          creationRef,
-        }),
-      ),
-    )
-    assert.equal(error._tag, 'OutcomeUnknownError')
-    assert.equal(requests, 1)
+    for (const files of [
+      [],
+      [{ path: 'clip', size: 1, bytes: [Buffer.of(3)] }],
+    ]) {
+      const error = await Effect.runPromise(
+        Effect.flip(
+          apiClient(address.port, token).createTask({
+            project: 'example',
+            title: 'Plan',
+            creationRef,
+            files,
+          }),
+        ),
+      )
+      assert.equal(error._tag, 'OutcomeUnknownError')
+      assert.equal(requests, files.length ? 2 : 1)
+    }
   } finally {
     server.close()
   }
