@@ -13,6 +13,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (method === 'initialize') {
     assert.equal(params.protocolVersion, 2)
     assert.equal(process.env.CLAUDE_CODE_EXECUTABLE, '/checked/claude')
+    assert.equal(process.env.CLAUDE_CODE_DISABLE_ATTACHMENTS, '1')
     assert.equal(process.env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION, 'false')
     assert.equal(process.env.CLAUDE_CODE_DISABLE_TERMINAL_TITLE, '1')
     assert.equal(process.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, '1')
