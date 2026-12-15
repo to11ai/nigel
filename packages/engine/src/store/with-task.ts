@@ -316,6 +316,13 @@ export function withNewTask<A, E>(
               }
               const number = Number(locked.last_number) + 1
               const id = fields.uploadId ?? (yield* newId('tsk', at))
+              // Why a shared lock: cleanup can wait for an invisible insert
+              // without making creations wait on each other on a hash collision.
+              if (fields.uploadId)
+                yield* tx.query(
+                  'select pg_advisory_xact_lock_shared(hashtextextended($1, 0))',
+                  [id],
+                )
               yield* tx.query(
                 'update projects set last_number = $2 where id = $1',
                 [locked.id, number],

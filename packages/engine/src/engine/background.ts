@@ -151,6 +151,7 @@ export const fileActions = Effect.gen(function* () {
   const context = yield* Effect.context<
     Database | TransactionClock | Admission
   >()
+  const database = yield* Database
   const discard = Effect.fnUntraced(
     function* (task: string, candidates: Set<string>, remove: DeleteFile) {
       if (!candidates.size) return
@@ -165,9 +166,25 @@ export const fileActions = Effect.gen(function* () {
         ),
       ).pipe(
         Effect.provideContext(context),
-        // A failed or replayed creation never inserted its upload id.
-        Effect.catchTag('NotFoundError', () => Effect.succeed([])),
+        // A lost commit reply can leave the new row invisible. Wait for
+        // creation, then check in a fresh statement before discarding bytes.
+        Effect.catchTag('NotFoundError', () =>
+          database.transaction((tx) =>
+            Effect.gen(function* () {
+              yield* tx.query(
+                'select pg_advisory_xact_lock(hashtextextended($1, 0))',
+                [task],
+              )
+              const [created] = yield* tx.query(
+                'select id from tasks where id = $1',
+                [task],
+              )
+              return created ? undefined : []
+            }),
+          ),
+        ),
       )
+      if (!kept) return
       for (const row of kept) candidates.delete(String(row.digest))
       for (const digest of candidates)
         yield* remove(task, digest).pipe(

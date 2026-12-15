@@ -84,6 +84,8 @@ Require exactly the declared bytes and end of body. Refuse duplicate paths, file
 
 The API allocates a fresh task id before streaming, without taking a task number. It shares the runner's publication permit for that id through creation. It commits `task.created`, one `artifact.added` per file in request order and the first process steps together. Each attachment names the authenticated actor, has `person` trust and uses `@input` in `stage` throughout the catalogue. **Why.** No stage name can start with `@`. A refused or replayed upload leaves no task under the fresh id. Cleanup and crash recovery discard its unreferenced objects.
 
+After a lost commit reply, a missing task row alone cannot prove rollback. Creation takes a shared transaction advisory lock keyed by the upload id before insertion. If cleanup or recovery finds no task, it waits for the exclusive lock on that key and checks again in a fresh statement. Only a second miss allows deletion. File deletion runs outside the transaction.
+
 ## Creation references
 
 From 0.1-alpha `POST /tasks` accepts an optional `creation_ref`, a UUID v4 in canonical lowercase form. A malformed reference gives 422 `invalid_input` on `creation_ref`. The CLI generates one before sending unless the caller gives `--creation-ref`.
