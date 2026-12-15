@@ -1,25 +1,33 @@
 import {
   type AnyMessage,
   client,
+  DEFAULT_MAX_MESSAGE_BYTES,
   ndJsonStream,
   RequestError,
   SessionConfigOption,
   SessionUpdate,
+  type UpdateSessionNotification,
 } from '@agentclientprotocol/sdk/experimental/v2'
 import {
+  type Cause,
   Deferred,
   Effect,
   Exit,
   Fiber,
   Predicate,
+  Queue,
   type Scope,
   Stream,
 } from 'effect'
 import { catalogue } from '../runner/catalogue.ts'
+import { defaults } from '../store/defaults.ts'
+import { conversation } from './acp-conversation.ts'
+import { acpPermissions } from './acp-permissions.ts'
 import { openAcpStdio } from './acp-stdio.ts'
 import type { ClaudeInstallation } from './claude-code.ts'
 import {
   HarnessError,
+  type HarnessEvent,
   HarnessStartError,
   type Session,
   type SessionSpec,
@@ -93,12 +101,14 @@ function handshake(
   // During negotiation there is only one outstanding client request.
   let pending: { method: string; id: number; setsMode: boolean } | undefined
   let modeAnswered = false
+  let prompted = false
   const wire = ndJsonStream(
     new WritableStream({
       write(bytes) {
         const frame = JSON.parse(Buffer.from(bytes).toString())
         if (frame.id === null && frame.error)
           throw failure('protocol', 'Unreadable ACP handshake.')
+        if (frame.method === 'session/prompt') prompted = true
         if (frame.method && frame.id !== undefined)
           pending = {
             method: frame.method,
@@ -139,7 +149,12 @@ function handshake(
       },
     }),
   )
-  return { readable, writable: wire.writable, modeAnswered: () => modeAnswered }
+  return {
+    readable,
+    writable: wire.writable,
+    modeAnswered: () => modeAnswered,
+    prompted: () => prompted,
+  }
 }
 
 export const startAcpSession = Effect.fnUntraced(function* (
@@ -170,13 +185,46 @@ export const startAcpSession = Effect.fnUntraced(function* (
   let fault: HarnessStartError | undefined
   const echo = yield* Deferred.make<string>()
   let firstKey: string | undefined
+  let exited = false
+  let unread = 0
+  const { collect, retainedBytes } = conversation()
+  type Item = UpdateSessionNotification | HarnessEvent
+  const events = yield* Queue.unbounded<
+    { item: Item; bytes: number },
+    Cause.Done
+  >()
+  function enqueue(item: Item) {
+    if (fault) return
+    // Why bytes: the SDK dispatches the next frame without awaiting this
+    // handler. A pending offer per frame would still grow without bound.
+    const bytes = Buffer.byteLength(JSON.stringify(item))
+    if (unread + retainedBytes() + bytes > DEFAULT_MAX_MESSAGE_BYTES) {
+      fault = failure(
+        'protocol',
+        `Buffered ACP conversation exceeded ${DEFAULT_MAX_MESSAGE_BYTES} bytes.`,
+      )
+      connection.close(fault)
+    } else if (Queue.offerUnsafe(events, { item, bytes })) unread += bytes
+  }
+  const permissions = acpPermissions(spec.tools.tools, enqueue)
+  const sessionError = (cause: unknown) =>
+    new HarnessError({
+      reason:
+        fault || cause instanceof RequestError ? 'protocol' : 'harness_gone',
+      message: fault?.message ?? 'The first ACP prompt could not be confirmed.',
+      cause,
+    })
   const connection = client()
-    .onRequest('session/request_permission', () => ({
-      outcome: { outcome: 'cancelled' },
-    }))
-    .onNotification('session/update', ({ params: { sessionId, update } }) => {
+    .onRequest('session/request_permission', ({ params, signal }) =>
+      wire.prompted() && root && params.sessionId === root && !fault && !exited
+        ? permissions.request(params, signal)
+        : { outcome: { outcome: 'cancelled' as const } },
+    )
+    .onNotification('session/update', ({ params }) => {
+      const { sessionId, update } = params
       if (root === undefined) {
         if (serverRefused(update)) refused.add(sessionId)
+        enqueue(params)
         return
       }
       if (sessionId !== root) return
@@ -196,7 +244,13 @@ export const startAcpSession = Effect.fnUntraced(function* (
             'Claude Code changed the session configuration.',
           )
       }
-      if (fault) connection.close(fault)
+      if (fault) {
+        connection.close(fault)
+        return
+      }
+      enqueue(params)
+      if (fault) return
+      if (SessionUpdate.isToolCallUpdate(update)) permissions.update(update)
       if (
         firstKey !== undefined &&
         (SessionUpdate.isUserMessage(update) ||
@@ -205,9 +259,26 @@ export const startAcpSession = Effect.fnUntraced(function* (
         Deferred.doneUnsafe(echo, Effect.succeed(update.messageId))
     })
     .connect(wire)
+  void connection.closed.then(() => {
+    root = undefined
+    permissions.close()
+    Queue.endUnsafe(events)
+  })
   yield* Effect.addFinalizer(() => Effect.sync(() => connection.close(gone)))
   yield* Effect.forkScoped(
-    Effect.map(disconnected, (error) => connection.close(error)),
+    Effect.gen(function* () {
+      const error = yield* disconnected
+      exited = true
+      permissions.close()
+      // Why: exit can precede the final stdout reads. During negotiation
+      // there is no session to drain and a descendant may hold the pipe.
+      if (wire.modeAnswered())
+        yield* Effect.timeoutOption(
+          Effect.promise(() => connection.closed),
+          defaults.harness.drainMs,
+        )
+      connection.close(error)
+    }),
     { startImmediately: true },
   )
   const hello = yield* Effect.tryPromise({
@@ -225,8 +296,8 @@ export const startAcpSession = Effect.fnUntraced(function* (
       'The ACP wrapper does not support HTTP MCP.',
     )
   const { sessionId, configOptions = [] } = yield* Effect.tryPromise({
-    try: () =>
-      connection.agent.request('session/new', {
+    try: async () => {
+      const session = await connection.agent.request('session/new', {
         cwd: spec.sandbox.workspace,
         mcpServers: [
           {
@@ -238,10 +309,12 @@ export const startAcpSession = Effect.fnUntraced(function* (
             ],
           },
         ],
-      }),
+      })
+      if (!connection.signal.aborted) root = session.sessionId
+      return session
+    },
     catch: rejected,
   })
-  root = sessionId
   if (refused.has(sessionId))
     return yield* failure(
       'tool_server',
@@ -293,13 +366,6 @@ export const startAcpSession = Effect.fnUntraced(function* (
     startImmediately: true,
   })
   const closed = Effect.promise(() => connection.closed)
-  const sessionError = (cause: unknown) =>
-    new HarnessError({
-      reason:
-        fault || cause instanceof RequestError ? 'protocol' : 'harness_gone',
-      message: fault?.message ?? 'The first ACP prompt could not be confirmed.',
-      cause,
-    })
   const prompt = yield* Deferred.make<{ message: string; key: string }>()
   let withdrawn = false
   // Why: a caller can stop waiting after the wrapper has taken the prompt.
@@ -308,6 +374,7 @@ export const startAcpSession = Effect.fnUntraced(function* (
       const { message, key } = yield* Deferred.await(prompt)
       if (withdrawn) return 'not_delivered' as const
       if (fault) return yield* sessionError(fault)
+      if (exited) return yield* sessionError(gone)
       const reply = yield* Effect.tryPromise({
         try: () =>
           connection.agent.request('session/prompt', {
@@ -360,16 +427,28 @@ export const startAcpSession = Effect.fnUntraced(function* (
         Effect.flatMap(closed, () => Effect.fail(fault ?? gone)),
       )
       if (fault) return yield* fault
+      if (exited) return yield* gone
     }),
-    events: Stream.drain(
-      Stream.fromEffect(
-        Effect.flatMap(closed, () =>
-          fault ? Effect.fail(sessionError(fault)) : Effect.void,
+    events: Stream.fromQueue(events).pipe(
+      Stream.map(({ item, bytes }) => {
+        unread -= bytes
+        if ('update' in item)
+          return item.sessionId === sessionId ? collect(item.update) : []
+        return [...collect(undefined), item]
+      }),
+      Stream.flattenIterable,
+      Stream.concat(
+        Stream.suspend(() => Stream.fromIterable(collect(undefined))),
+      ),
+      Stream.concat(
+        Stream.suspend(() =>
+          fault ? Stream.fail(sessionError(fault)) : Stream.empty,
         ),
       ),
     ),
     send,
     interrupt: unsupported,
-    decidePermission: unsupported,
+    decidePermission: (id, decision) =>
+      Effect.sync(() => permissions.decide(id, decision)),
   }
 })

@@ -1,6 +1,7 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { gunzipSync } from 'node:zlib'
 import { assert, it } from '@effect/vitest'
 import {
   type Cause,
@@ -17,9 +18,12 @@ import {
 } from 'effect'
 import { startAcpSession } from '../../src/harness/acp.ts'
 import { openAcpStdio } from '../../src/harness/acp-stdio.ts'
-import type { EngineTools } from '../../src/harness/types.ts'
+import type { EngineTools, HarnessEvent } from '../../src/harness/types.ts'
+import { captureTranscript } from '../../src/runner/capture.ts'
 import { catalogue } from '../../src/runner/catalogue.ts'
 import { listenForTools } from '../../src/runner/http-tools.ts'
+import { maskerOf } from '../../src/runner/step.ts'
+import { memoryTranscripts } from '../../src/runner/transcripts.ts'
 import { fakeSandboxProvider } from '../../src/sandbox/fake.ts'
 import { localSandboxProvider } from '../../src/sandbox/local.ts'
 import {
@@ -89,6 +93,7 @@ const scriptedSession = Effect.fnUntraced(function* (
   const box = yield* provider.create({ id: 'acp' })
   const stdout = yield* Queue.unbounded<Uint8Array, SandboxError | Cause.Done>()
   const end = yield* Deferred.make<ProcessEnd>()
+  const replies = yield* Queue.unbounded<{ id: string; result: unknown }>()
   const send = (...frames: object[]) =>
     Queue.offer(
       stdout,
@@ -146,21 +151,35 @@ const scriptedSession = Effect.fnUntraced(function* (
       } else if (id === 'permission') {
         assert.deepStrictEqual(result, { outcome: { outcome: 'cancelled' } })
         if (scenario === 'server') yield* refusal
-        const configOptions = options('auto')
-        if (scenario === 'unlisted') {
-          const model = configOptions.find(
-            (option) => option.configId === 'model',
-          )
-          assert.isDefined(model)
-          model.options = model.options.filter(
-            (entry) => entry.value !== 'large',
-          )
-        }
-        yield* send({
+        const configOptions = options('auto').map((option) => {
+          if (option.configId !== 'model') return option
+          const choices = scenario.endsWith('unlisted')
+            ? option.options.filter((entry) => entry.value !== 'large')
+            : option.options
+          return {
+            ...option,
+            options: scenario.startsWith('grouped')
+              ? choices.map((choice) => ({
+                  groupId: `group-${choice.value}`,
+                  name: choice.name,
+                  options: [choice],
+                }))
+              : choices,
+          }
+        })
+        const created = {
           id: pending,
           result: { sessionId: 'root', configOptions },
-        })
+        }
+        if (scenario === 'immediate')
+          yield* send(created, update(bash), request('early', bash))
+        else yield* send(created)
+      } else if (!method) {
+        yield* Queue.offer(replies, { id, result })
+        if (id === 'next' && scenario === 'immediate')
+          yield* send({ id: pending, result: { messageId: 'one' } })
       } else if (method === 'session/set_config_option') {
+        assert.isFalse(scenario.endsWith('unlisted'))
         if (params.configId === 'model') {
           assert.deepStrictEqual(params, {
             sessionId: 'root',
@@ -232,6 +251,12 @@ const scriptedSession = Effect.fnUntraced(function* (
             },
           },
         })
+        if (scenario === 'immediate') {
+          pending = id
+          return yield* Effect.asVoid(
+            send(request('next', { toolCallId: 'call' })),
+          )
+        }
         yield* beforeReply
         yield* send({
           id,
@@ -292,7 +317,7 @@ const scriptedSession = Effect.fnUntraced(function* (
       }
     }),
   )
-  return yield* start(
+  const session = yield* start(
     {
       ...box,
       spawn: Effect.fnUntraced(function* (
@@ -311,7 +336,792 @@ const scriptedSession = Effect.fnUntraced(function* (
     engine,
     model,
   )
+  return {
+    ...session,
+    sendFrame: send,
+    update: (update: object, sessionId = 'root') =>
+      send({ method: 'session/update', params: { sessionId, update } }),
+    exit: Deferred.succeed(end, { kind: 'exited', code: 0 }),
+    reply: Queue.take(replies),
+    finish: Queue.end(stdout),
+    pollReply: Queue.poll(replies),
+  }
 })
+
+const choices = [
+  { optionId: 'allow_once', name: 'Allow', kind: 'allow_always' },
+  { optionId: 'a', name: 'Allow', kind: 'reject_once' },
+  { optionId: 'z', name: 'Reject', kind: 'allow_once' },
+]
+
+const bash = {
+  toolCallId: 'call',
+  name: 'Bash',
+  kind: 'execute',
+  rawInput: { command: '  echo "a b"\npwd  ' },
+}
+
+function request(id: string, toolCall: object, overrides = {}) {
+  return {
+    id,
+    method: 'session/request_permission',
+    params: {
+      sessionId: 'root',
+      title: 'Read README',
+      options: choices,
+      subject: { type: 'tool_call', toolCall },
+      ...overrides,
+    },
+  }
+}
+
+const permissionPeer = Effect.gen(function* () {
+  const session = yield* scriptedSession('minimal', {
+    ...tools,
+    connected: Effect.void,
+  })
+  assert.strictEqual(yield* session.send('Start', 'first'), 'next_turn')
+  const events = yield* Queue.unbounded<HarnessEvent>()
+  yield* Effect.forkScoped(
+    Stream.runForEach(session.events, (event) => Queue.offer(events, event)),
+  )
+  const permission = Effect.gen(function* () {
+    const event = yield* Queue.take(events)
+    if (event.type !== 'permission')
+      return assert.fail(`Unexpected ${event.type}`)
+    return event
+  })
+  return { ...session, permission, event: Queue.take(events) }
+})
+
+const text = (text: string) => ({ type: 'text', text })
+const chunk = (messageId: string, value: string) => ({
+  sessionUpdate: 'agent_message_chunk',
+  messageId,
+  content: text(value),
+})
+const idle = { sessionUpdate: 'state_update', state: 'idle' }
+
+const conversation = Effect.fnUntraced(function* (updates: object[]) {
+  const session = yield* scriptedSession('minimal')
+  for (const update of updates) yield* session.update(update)
+  yield* session.finish
+  return yield* Stream.runCollect(session.events)
+})
+
+it.live(
+  'orders text and a one-shot decision around the first gated prompt',
+  () =>
+    Effect.gen(function* () {
+      const discovery = yield* Deferred.make<void>()
+      const prompts: string[] = []
+      const session = yield* scriptedSession(
+        'minimal',
+        { ...tools, connected: Deferred.await(discovery) },
+        prompts,
+      )
+      assert.strictEqual(yield* session.send('Early', 'early'), 'not_delivered')
+      yield* Deferred.succeed(discovery, undefined)
+      assert.isDefined(session.ready)
+      yield* session.ready
+      assert.strictEqual(yield* session.send('Start', 'first'), 'next_turn')
+      const events = yield* Queue.unbounded<HarnessEvent>()
+      yield* Effect.forkScoped(
+        Stream.runForEach(session.events, (event) =>
+          Queue.offer(events, event),
+        ),
+      )
+      yield* session.update(chunk('a', 'before'))
+      yield* session.sendFrame(
+        update(bash),
+        request('decision', { toolCallId: 'call' }),
+      )
+      assert.deepStrictEqual(yield* Queue.take(events), {
+        type: 'message',
+        text: 'before',
+      })
+      const permission = yield* Queue.take(events)
+      if (permission.type !== 'permission')
+        return assert.fail('Missing permission')
+      yield* session.decidePermission(permission.id, 'allow')
+      yield* session.decidePermission(permission.id, 'deny')
+      assert.deepStrictEqual(yield* session.reply, {
+        id: 'decision',
+        result: { outcome: { outcome: 'selected', optionId: 'z' } },
+      })
+      yield* session.sendFrame(
+        update({ status: 'in_progress' }),
+        update({ status: 'completed' }),
+      )
+      yield* session.update({
+        sessionUpdate: 'compaction_update',
+        compactionId: 'c',
+        status: 'completed',
+      })
+      const call = {
+        type: 'tool_call',
+        id: 'call',
+        title: 'Bash',
+        kind: 'execute',
+      } as const
+      assert.deepStrictEqual(yield* Queue.take(events), {
+        ...call,
+        status: 'started',
+      })
+      assert.deepStrictEqual(yield* Queue.take(events), {
+        ...call,
+        status: 'completed',
+      })
+      assert.deepStrictEqual(yield* Queue.take(events), { type: 'compaction' })
+      assert.deepStrictEqual(prompts, ['Start'])
+      assert.strictEqual((yield* session.pollReply)._tag, 'None')
+    }),
+)
+
+it.live('the exit drain cannot admit a first prompt after late discovery', () =>
+  Effect.gen(function* () {
+    const discovery = yield* Deferred.make<void>()
+    const prompts: string[] = []
+    const session = yield* scriptedSession(
+      'minimal',
+      { ...tools, connected: Deferred.await(discovery) },
+      prompts,
+    )
+    yield* session.exit
+    yield* session.sendFrame(request('early', bash))
+    assert.deepStrictEqual(yield* session.reply, {
+      id: 'early',
+      result: cancelled,
+    })
+    yield* Deferred.succeed(discovery, undefined)
+    assert.isDefined(session.ready)
+    assert.strictEqual(
+      (yield* Effect.flip(session.ready)).reason,
+      'not_started',
+    )
+    assert.strictEqual(
+      (yield* Effect.flip(session.send('Start', 'first'))).reason,
+      'harness_gone',
+    )
+    assert.isEmpty(prompts)
+    yield* session.finish
+  }),
+)
+
+it.live(
+  'drains final updates in order when the wrapper exits ahead of the reader',
+  () =>
+    Effect.gen(function* () {
+      const session = yield* scriptedSession('minimal')
+      const raw = yield* Effect.forkScoped(Stream.runDrain(session.raw), {
+        startImmediately: true,
+      })
+      const notice = { sessionUpdate: 'notice', severity: 'info' }
+      for (let i = 0; i < 100; i++)
+        yield* session.update({ ...notice, title: String(i) })
+      yield* session.update(chunk('a', 'last'))
+      yield* session.update({
+        sessionUpdate: 'compaction_update',
+        compactionId: '1',
+        status: 'completed',
+      })
+      yield* session.exit
+      yield* session.finish
+      yield* Fiber.join(raw)
+      assert.deepStrictEqual(yield* Stream.runCollect(session.events), [
+        ...Array.from({ length: 100 }, (_, i) => ({
+          type: 'notice' as const,
+          text: String(i),
+        })),
+        { type: 'message', text: 'last' },
+        { type: 'compaction' },
+      ])
+    }),
+)
+
+it.live(
+  'fails explicitly when unread root updates exceed the ACP byte budget',
+  () =>
+    Effect.gen(function* () {
+      const session = yield* scriptedSession('minimal')
+      yield* Effect.forkScoped(Stream.runDrain(session.raw), {
+        startImmediately: true,
+      })
+      const large = {
+        sessionUpdate: 'user_message_chunk',
+        messageId: 'echo',
+        content: text('x'.repeat(1024 * 1024)),
+      }
+      for (let i = 0; i < 31; i++) yield* session.update(large)
+      yield* session.update(chunk('a', 'last accepted'))
+      yield* session.update(large)
+      assert.isDefined(session.ready)
+      assert.strictEqual((yield* Effect.flip(session.ready)).reason, 'protocol')
+      const seen: unknown[] = []
+      const failure = yield* Effect.flip(
+        Stream.runForEach(session.events, (event) =>
+          Effect.sync(() => {
+            seen.push(event)
+          }),
+        ),
+      )
+      assert.strictEqual(failure.reason, 'protocol')
+      assert.deepStrictEqual(seen, [{ type: 'message', text: 'last accepted' }])
+    }),
+)
+
+it.live('draining updates does not free retained conversation data', () =>
+  Effect.gen(function* () {
+    const session = yield* scriptedSession('minimal')
+    yield* Effect.forkScoped(Stream.runDrain(session.raw), {
+      startImmediately: true,
+    })
+    const lengths: number[] = []
+    const reading = yield* Effect.forkScoped(
+      Stream.runForEach(session.events, (event) =>
+        Effect.sync(() => {
+          if (event.type === 'message') lengths.push(event.text.length)
+        }),
+      ),
+      { startImmediately: true },
+    )
+    const part = 'x'.repeat(1024 * 1024)
+    yield* session.update(chunk('old', part))
+    yield* session.update(chunk('old', part))
+    yield* session.update(idle)
+    yield* session.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: part,
+      status: 'completed',
+    })
+    yield* session.update({
+      sessionUpdate: 'compaction_update',
+      compactionId: part,
+      status: 'completed',
+    })
+    yield* session.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'open',
+      title: part,
+    })
+    for (let i = 0; i < 14; i++) {
+      yield* session.update(chunk(i % 2 ? 'a' : 'c', part))
+      yield* session.update({
+        sessionUpdate: 'compaction_summary_chunk',
+        compactionId: i % 2 ? 'b' : 'd',
+        content: text(part),
+      })
+    }
+    // The flushed 2 MiB must leave room for the next 31 MiB.
+    yield* session.sendFrame(request('barrier', bash))
+    assert.deepStrictEqual(yield* session.reply, {
+      id: 'barrier',
+      result: cancelled,
+    })
+    yield* session.update(chunk('a', part))
+    yield* session.finish
+    assert.strictEqual(
+      (yield* Effect.flip(Fiber.join(reading))).reason,
+      'protocol',
+    )
+    assert.deepStrictEqual(
+      lengths,
+      [2, 7, 7].map((n) => n * part.length),
+    )
+  }),
+)
+
+it.live('reconciles interleaved messages before a notice, idle and close', () =>
+  Effect.gen(function* () {
+    assert.deepStrictEqual(
+      yield* conversation([
+        chunk('a', 'draft'),
+        chunk('b', 'two'),
+        chunk('c', 'removed'),
+        {
+          sessionUpdate: 'agent_message',
+          messageId: 'a',
+          content: [text('o'), text('ne')],
+        },
+        { sessionUpdate: 'agent_message', messageId: 'c', content: null },
+        chunk('a', '!'),
+        { sessionUpdate: 'agent_message', messageId: 'b' },
+        {
+          sessionUpdate: 'notice',
+          severity: 'warning',
+          title: 'Wait',
+          description: 'Retrying',
+        },
+        chunk('d', 'three'),
+        idle,
+        idle,
+        chunk('e', 'four'),
+      ]),
+      [
+        { type: 'message', text: 'one!' },
+        { type: 'message', text: 'two' },
+        { type: 'notice', text: 'Wait\nRetrying' },
+        { type: 'message', text: 'three' },
+        { type: 'message', text: 'four' },
+      ],
+    )
+  }),
+)
+
+it.live('reports each call once at start and once at its patched end', () =>
+  Effect.gen(function* () {
+    const first = { sessionUpdate: 'tool_call_update', toolCallId: '1' }
+    const second = { ...first, toolCallId: '2' }
+    const read = {
+      type: 'tool_call',
+      id: '1',
+      kind: 'read',
+      title: 'Inspect',
+    } as const
+    const other = {
+      type: 'tool_call',
+      id: '2',
+      kind: 'other',
+      title: 'Check',
+    } as const
+    assert.deepStrictEqual(
+      yield* conversation([
+        chunk('a', 'before'),
+        { ...first, status: 'pending', title: 'Inspect', kind: 'read' },
+        { ...first, status: 'in_progress' },
+        { ...second, status: 'in_progress', kind: 'future', title: 'Check' },
+        { ...first, status: 'in_progress', title: 'Inspect file' },
+        { ...second, status: 'cancelled' },
+        { ...first, status: 'completed' },
+        { ...first, status: 'completed' },
+      ]),
+      [
+        { type: 'message', text: 'before' },
+        { ...read, status: 'started' },
+        { ...other, status: 'started' },
+        { ...other, status: 'failed' },
+        { ...read, status: 'completed', title: 'Inspect file' },
+      ],
+    )
+  }),
+)
+
+it.live(
+  'keeps the final summary or its absence once per successful compaction',
+  () =>
+    Effect.gen(function* () {
+      const done = { sessionUpdate: 'compaction_update', status: 'completed' }
+      const part = { sessionUpdate: 'compaction_summary_chunk' }
+      assert.deepStrictEqual(
+        yield* conversation([
+          chunk('a', 'before'),
+          { ...part, compactionId: 'a', content: text('draft') },
+          { ...part, compactionId: 'b', content: text('keep') },
+          { ...done, compactionId: 'a', summary: [text('final')] },
+          { ...done, compactionId: 'a' },
+          { ...part, compactionId: 'b', content: text(' both') },
+          { ...done, compactionId: 'b' },
+          { ...done, compactionId: 'c' },
+          { ...done, compactionId: 'c' },
+          { ...done, compactionId: 'd', status: 'failed' },
+          chunk('b', 'after'),
+          idle,
+        ]),
+        [
+          { type: 'message', text: 'before' },
+          { type: 'compaction', summary: 'final' },
+          { type: 'compaction', summary: 'keep both' },
+          { type: 'compaction' },
+          { type: 'message', text: 'after' },
+        ],
+      )
+    }),
+)
+
+it.live(
+  'retains masked inbound frames in wire order even when the conversation replaces them',
+  () =>
+    Effect.gen(function* () {
+      const scope = yield* Scope.fork(yield* Effect.scope)
+      const session = yield* Scope.provide(scope)(scriptedSession('minimal'))
+      yield* session.update(chunk('a', 'child only'), 'child')
+      for (const update of [
+        chunk('a', 'private-value'),
+        chunk('b', 'second'),
+        {
+          sessionUpdate: 'agent_message',
+          messageId: 'a',
+          content: [text('first')],
+        },
+        idle,
+        {
+          sessionUpdate: 'user_message_chunk',
+          messageId: 'u',
+          content: text(Array.from({ length: 5000 }, (_, i) => i).join(',')),
+        },
+        { sessionUpdate: 'notice', title: 'done', severity: 'info' },
+      ])
+        yield* session.update(update)
+      const capture = yield* Effect.forkScoped(
+        captureTranscript(session.raw, maskerOf(['private-value']), 1024),
+      )
+      assert.deepStrictEqual(
+        yield* Stream.runCollect(Stream.take(session.events, 3)),
+        [
+          { type: 'message', text: 'first' },
+          { type: 'message', text: 'second' },
+          { type: 'notice', text: 'done' },
+        ],
+      )
+      yield* Scope.close(scope, Exit.void)
+      const store = memoryTranscripts()
+      const attempt = { run: 'run_01m904g9m0fparxt416r4hcvva', attempt: 2 }
+      yield* store.put(attempt, yield* Fiber.join(capture))
+      const bytes = store.read(attempt)
+      assert.isDefined(bytes)
+      assert.isAtMost(bytes.length, 1024)
+      const raw = gunzipSync(bytes).toString()
+      assert.notInclude(raw, 'private-value')
+      assert.deepStrictEqual(
+        Array.from(raw.matchAll(/"text":"([^"]+)"/gu), (match) => match[1]),
+        ['child only', '***', 'second', 'first'],
+      )
+      assert.isTrue(raw.endsWith('\n[Remaining transcript left out]\n'))
+      yield* store.delete(attempt)
+      assert.isUndefined(store.read(attempt))
+    }),
+)
+
+it.live(
+  'a request before any update asks about the full command without reporting execution',
+  () =>
+    Effect.gen(function* () {
+      const session = yield* permissionPeer
+      yield* session.sendFrame(request('first', bash))
+      const event = yield* session.permission
+      assert.deepStrictEqual(event, {
+        type: 'permission',
+        id: event.id,
+        kind: 'execute',
+        subject: '  echo "a b"\npwd  ',
+        title: 'Read README',
+      })
+      yield* session.decidePermission(event.id, 'allow')
+      assert.deepStrictEqual(yield* session.reply, {
+        id: 'first',
+        result: { outcome: { outcome: 'selected', optionId: 'z' } },
+      })
+    }),
+)
+
+it.live('answers simultaneous file and server requests in reverse order', () =>
+  Effect.gen(function* () {
+    const session = yield* permissionPeer
+    yield* session.sendFrame(
+      request('path', {
+        toolCallId: 'edit',
+        name: 'Write',
+        kind: 'edit',
+        rawInput: { file_path: '/work/My Notes.md' },
+      }),
+    )
+    yield* session.sendFrame(
+      request('server', {
+        toolCallId: 'ask',
+        name: 'mcp__nigel__ask',
+        kind: 'other',
+        rawInput: { command: 'irrelevant' },
+      }),
+    )
+    const file = yield* session.permission
+    const tool = yield* session.permission
+    assert.strictEqual(file.subject, '/work/My Notes.md')
+    assert.strictEqual(tool.subject, 'mcp__nigel__ask')
+    assert.deepStrictEqual(tool.source, { server: 'nigel', tool: 'ask' })
+    yield* session.decidePermission(tool.id, 'deny')
+    yield* session.decidePermission(tool.id, 'allow')
+    yield* session.decidePermission(file.id, 'allow')
+    assert.deepStrictEqual(yield* session.reply, {
+      id: 'server',
+      result: { outcome: { outcome: 'selected', optionId: 'a' } },
+    })
+    assert.deepStrictEqual(yield* session.reply, {
+      id: 'path',
+      result: { outcome: { outcome: 'selected', optionId: 'z' } },
+    })
+  }),
+)
+
+const cancelled = { outcome: { outcome: 'cancelled' } }
+
+function update(patch: object, sessionId = 'root') {
+  return {
+    method: 'session/update',
+    params: {
+      sessionId,
+      update: {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'call',
+        ...patch,
+      },
+    },
+  }
+}
+
+it.live(
+  'keeps a same-read root update but only answers permission during the prompt',
+  () =>
+    Effect.gen(function* () {
+      const session = yield* scriptedSession('immediate', {
+        ...tools,
+        connected: Effect.void,
+      }).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 1))
+      assert.deepStrictEqual(yield* session.reply, {
+        id: 'early',
+        result: cancelled,
+      })
+      const sending = yield* Effect.forkScoped(session.send('Start', 'first'))
+      const event = yield* Stream.runHead(session.events)
+      if (event._tag !== 'Some' || event.value.type !== 'permission')
+        return assert.fail('Missing first permission')
+      assert.strictEqual(event.value.subject, bash.rawInput.command)
+      yield* session.decidePermission(event.value.id, 'deny')
+      assert.deepStrictEqual(yield* session.reply, {
+        id: 'next',
+        result: { outcome: { outcome: 'selected', optionId: 'a' } },
+      })
+      assert.strictEqual(yield* Fiber.join(sending), 'next_turn')
+    }),
+)
+
+it.live(
+  'same-read mode drift fails the stream and withdraws an open permission',
+  () =>
+    Effect.gen(function* () {
+      const session = yield* scriptedSession('minimal', {
+        ...tools,
+        connected: Effect.void,
+      })
+      yield* session.send('Start', 'first')
+      yield* session.sendFrame(request('pending', bash), {
+        method: 'session/update',
+        params: {
+          sessionId: 'root',
+          update: {
+            sessionUpdate: 'config_option_update',
+            configOptions: options('auto'),
+          },
+        },
+      })
+      const event = yield* Stream.runHead(session.events)
+      if (event._tag !== 'Some' || event.value.type !== 'permission')
+        return assert.fail('Missing permission before drift')
+      assert.strictEqual(
+        (yield* Effect.flip(Stream.runDrain(session.events))).reason,
+        'protocol',
+      )
+      yield* session.decidePermission(event.value.id, 'allow')
+      assert.strictEqual((yield* session.pollReply)._tag, 'None')
+    }),
+)
+
+it.live(
+  'closing stdout ends an open permission and ignores a late allowance',
+  () =>
+    Effect.gen(function* () {
+      const session = yield* scriptedSession('minimal', {
+        ...tools,
+        connected: Effect.void,
+      })
+      yield* session.send('Start', 'first')
+      yield* session.sendFrame(request('closing', bash))
+      const event = yield* Stream.runHead(session.events)
+      if (event._tag !== 'Some' || event.value.type !== 'permission')
+        return assert.fail('Missing permission before close')
+      yield* session.finish
+      assert.deepStrictEqual(yield* Stream.runCollect(session.events), [])
+      yield* session.decidePermission(event.value.id, 'allow')
+      assert.strictEqual((yield* session.pollReply)._tag, 'None')
+    }),
+)
+
+it.live(
+  'clearing a bound input withdraws permission but permits a fresh request',
+  () =>
+    Effect.gen(function* () {
+      const session = yield* permissionPeer
+      yield* session.sendFrame(update(bash))
+      yield* session.sendFrame(request('old', { toolCallId: 'call' }))
+      const old = yield* session.permission
+      yield* session.sendFrame(update({ rawInput: null }))
+      assert.deepStrictEqual(yield* session.reply, {
+        id: 'old',
+        result: cancelled,
+      })
+      yield* session.sendFrame(update({ name: null, kind: null }))
+      yield* session.sendFrame(request('fresh', bash))
+      const fresh = yield* session.permission
+      yield* session.decidePermission(old.id, 'allow')
+      yield* session.decidePermission(fresh.id, 'deny')
+      assert.deepStrictEqual(yield* session.reply, {
+        id: 'fresh',
+        result: { outcome: { outcome: 'selected', optionId: 'a' } },
+      })
+    }),
+)
+
+it.live.each(['first', 'changed'])(
+  'a server input supplied after the request stays bound when repeated as %s',
+  (question) =>
+    Effect.gen(function* () {
+      const session = yield* permissionPeer
+      yield* session.sendFrame(
+        request('ask', {
+          toolCallId: 'call',
+          name: 'mcp__nigel__ask',
+          kind: 'other',
+        }),
+      )
+      const pending = yield* session.permission
+      yield* session.sendFrame(update({ rawInput: { question: 'first' } }))
+      yield* session.sendFrame(update({ rawInput: { question } }))
+      // Wait for the peer's updates to reach the adapter before deciding.
+      yield* session.sendFrame(
+        request('barrier', { ...bash, toolCallId: 'second' }),
+      )
+      const barrier = yield* session.permission
+      yield* session.decidePermission(pending.id, 'allow')
+      assert.deepStrictEqual(yield* session.reply, {
+        id: 'ask',
+        result:
+          question === 'first'
+            ? { outcome: { outcome: 'selected', optionId: 'z' } }
+            : cancelled,
+      })
+      yield* session.decidePermission(barrier.id, 'deny')
+    }),
+)
+
+it.live(
+  'only the matching session and call can supply or withdraw a pending operation',
+  () =>
+    Effect.gen(function* () {
+      const session = yield* permissionPeer
+      yield* session.sendFrame(update(bash))
+      yield* session.sendFrame(request('foreign', bash, { sessionId: 'other' }))
+      assert.deepStrictEqual(yield* session.reply, {
+        id: 'foreign',
+        result: cancelled,
+      })
+      yield* session.sendFrame(request('partial', { toolCallId: 'call' }))
+      const first = yield* session.permission
+      assert.strictEqual(first.subject, bash.rawInput.command)
+      yield* session.sendFrame(update({ status: 'cancelled' }, 'other'))
+      yield* session.sendFrame(
+        update({ toolCallId: 'another', status: 'cancelled' }),
+      )
+      const other = {
+        type: 'tool_call',
+        id: 'another',
+        title: '',
+        kind: 'other',
+      } as const
+      assert.deepStrictEqual(yield* session.event, {
+        ...other,
+        status: 'started',
+      })
+      assert.deepStrictEqual(yield* session.event, {
+        ...other,
+        status: 'failed',
+      })
+      yield* session.sendFrame(
+        request('barrier', { ...bash, toolCallId: 'second' }),
+      )
+      yield* session.decidePermission((yield* session.permission).id, 'deny')
+      assert.deepStrictEqual(yield* session.reply, {
+        id: 'barrier',
+        result: { outcome: { outcome: 'selected', optionId: 'a' } },
+      })
+      yield* session.sendFrame(update({ rawInput: { command: 'changed' } }))
+      assert.deepStrictEqual(yield* session.reply, {
+        id: 'partial',
+        result: cancelled,
+      })
+      yield* session.decidePermission(first.id, 'allow')
+    }),
+)
+
+it.live(
+  'withdrawing a request and repeating its tool id cannot transfer a late grant',
+  () =>
+    Effect.gen(function* () {
+      const session = yield* permissionPeer
+      yield* session.sendFrame(request('old', bash))
+      const first = yield* session.permission
+      yield* session.sendFrame({
+        method: '$/cancel_request',
+        params: { requestId: 'old' },
+      })
+      assert.deepStrictEqual(yield* session.reply, {
+        id: 'old',
+        result: cancelled,
+      })
+      yield* session.sendFrame(request('new', bash))
+      const second = yield* session.permission
+      assert.notStrictEqual(first.id, second.id)
+      yield* session.decidePermission(first.id, 'allow')
+      yield* session.decidePermission(second.id, 'deny')
+      assert.deepStrictEqual(yield* session.reply, {
+        id: 'new',
+        result: { outcome: { outcome: 'selected', optionId: 'a' } },
+      })
+    }),
+)
+
+it.live(
+  'no persistent choice substitutes for a missing or ambiguous one-shot id',
+  () =>
+    Effect.gen(function* () {
+      const session = yield* permissionPeer
+      for (const offered of [
+        choices.slice(0, 2),
+        [...choices, { optionId: 'second', kind: 'allow_once', name: 'Allow' }],
+        [...choices, { optionId: 'z', kind: 'allow_always', name: 'Always' }],
+      ]) {
+        yield* session.sendFrame(request('choice', bash, { options: offered }))
+        yield* session.decidePermission((yield* session.permission).id, 'allow')
+        assert.deepStrictEqual(yield* session.reply, {
+          id: 'choice',
+          result: cancelled,
+        })
+        assert.strictEqual((yield* session.event).type, 'notice')
+      }
+    }),
+)
+
+it.live(
+  'cancels unidentified calls and changes of authority without consulting a title',
+  () =>
+    Effect.gen(function* () {
+      const session = yield* permissionPeer
+      for (const call of [
+        { toolCallId: 'unknown' },
+        { ...bash, name: 'ExitPlanMode' },
+        { ...bash, kind: 'switch_mode' },
+        { ...bash, status: 'completed' },
+        { ...bash, name: 'mcp__nigel__unknown', kind: 'other' },
+        { ...bash, rawInput: { command: 'pwd', file_path: 'notes' } },
+        { ...bash, rawInput: { command: ' ', file_path: 'notes' } },
+      ]) {
+        yield* session.sendFrame(request('invalid', call))
+        assert.deepStrictEqual(yield* session.reply, {
+          id: 'invalid',
+          result: cancelled,
+        })
+        assert.strictEqual((yield* session.event).type, 'notice')
+      }
+    }),
+)
 
 it.live(
   'minimal HTTP peer gets a cancelled permission and idle ends no turn',
@@ -471,7 +1281,18 @@ it.live.each(['drift', 'model-drift'])(
     }),
 )
 
+it.live('selects a listed model in the second group', () =>
+  Effect.gen(function* () {
+    const session = yield* scriptedSession('grouped', {
+      ...tools,
+      connected: Effect.void,
+    })
+    assert.strictEqual(yield* session.send('Start', 'first'), 'next_turn')
+  }),
+)
+
 it.live.each([
+  ['grouped-unlisted', 'protocol'],
   ['unlisted', 'protocol'],
   ['wrong-model', 'protocol'],
   ['server', 'tool_server'],
