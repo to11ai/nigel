@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -31,13 +32,20 @@ function fixture(t: TestContext, change = 'measured change\n', limits = {}) {
   git('init', '-q')
   git('config', 'user.name', 'Alice')
   git('config', 'user.email', 'alice@example.org')
+  mkdirSync(join(cwd, 'packages/engine/test/guards'), { recursive: true })
   for (const file of [
     'scripts/measure.ts',
     'scripts/measure.json',
     'scripts/local-review.ts',
     'scripts/review.ts',
+    'scripts/review-source.ts',
+    'scripts/affected-graph.ts',
+    'packages/engine/test/guards/source.ts',
   ])
     copyFileSync(file, join(cwd, file))
+  writeFileSync(join(cwd, 'caller.ts'), 'finish(oldAttempt)\n')
+  symlinkSync('../login', join(cwd, 'outside'))
+  writeFileSync(join(home, 'login'), 'private-login')
   cpSync('scripts/review-prompts', join(cwd, 'scripts/review-prompts'), {
     recursive: true,
   })
@@ -61,7 +69,7 @@ function fixture(t: TestContext, change = 'measured change\n', limits = {}) {
     securityRequired: true,
     specialists: ['comment_review', 'integrity_review'],
   }
-  function fake(name: string, code: string) {
+  function fake(name: string, code: string, init = {}) {
     writeFileSync(
       join(home, name),
       `#!${process.execPath}
@@ -70,6 +78,7 @@ function fixture(t: TestContext, change = 'measured change\n', limits = {}) {
       const send = value => console.log(JSON.stringify(value))
       const log = value => fs.appendFileSync(process.env.HOME+'/calls',JSON.stringify(value)+'\\n')
       log({args,cwd:process.cwd(),keys:Object.keys(process.env)})
+      if(args.includes('stream-json')) send({type:'system',subtype:'init',tools:[],mcp_servers:[],plugins:[],skills:[],slash_commands:[],...${JSON.stringify(init)}})
       ${code}`,
       { mode: 0o755 },
     )
@@ -102,7 +111,16 @@ function fixture(t: TestContext, change = 'measured change\n', limits = {}) {
       .trim()
       .split('\n')
       .map((line) => JSON.parse(line))
-  return { build, current, fake, run, calls, cwd, home, git }
+  return {
+    build: { ...build, mergeBase: base, promptVersion: base },
+    current,
+    fake,
+    run,
+    calls,
+    cwd,
+    home,
+    git,
+  }
 }
 
 const sources = [
@@ -115,6 +133,250 @@ const sources = [
 const evidence = Object.fromEntries(
   sources.map((source) => [source, `only-${source}!`]),
 )
+
+test('Claude follows an unchanged caller outside graph hints in defective and clean rounds', (t) => {
+  for (const guard of ['', 'if (current) ']) {
+    const { run, build, fake } = fixture(t, `${guard}finish = save\n`)
+    fake(
+      'claude',
+      `
+      if(args[0]==='auth') send({loggedIn:true,authMethod:'claude.ai',subscriptionType:'max'})
+      else {
+        const prompt = fs.readFileSync(0,'utf8')
+        const records = prompt.split('\\n')
+        const {identity,patch} = JSON.parse(records.at(-3))
+        const {trees,mergeBase,suggestions,observations} = JSON.parse(records.at(-1))
+        const build = ${JSON.stringify(build)}
+        if(identity.version!==2 || identity.promptVersion!==build.base || identity.mergeBase!==mergeBase ||
+          trees.base!==build.base || trees.candidate!==build.head || mergeBase!==build.base ||
+          JSON.stringify(suggestions).includes('caller.ts') || /private-login|untracked|other review/.test(prompt)) process.exit(1)
+        const source = prompt.match(/only-(\\w+)!/)[1]
+        const model = args[args.indexOf('--model')+1]
+        if(args[args.indexOf('--effort')+1] !== (source==='comment_review'?'medium':'high')) process.exit(1)
+        const requests = [{tree:'candidate',search:'finish('},{tree:'base',read:'caller.ts'},{tree:'candidate',read:'caller.ts'}]
+        let result = {request:requests[observations.length]}
+        if(observations.length===3){
+          if(!observations[0].result.includes('caller.ts') || observations.slice(1).some(o=>o.result!=='finish(oldAttempt)\\n')) process.exit(1)
+          const findings = patch.includes('+finish = save') ? [{id:'late',severity:'high',route:'correct',location:{path:'scripts/change.ts',side:'new',line:1},failure:'A late attempt overwrites its replacement',evidence:observations[2].result,suggestion:'Check the current attempt before saving'}] : []
+          result = {...identity,source,status:'complete',findings,coverage:[{id:'R1',status:'met',evidence:'checked'}]}
+        }
+        send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{[model]:{inputTokens:3,outputTokens:1}},result:JSON.stringify(result)})
+      }`,
+    )
+    const result = run({ source: undefined, evidence }, '--round')
+    assert.equal(result.verdict, guard ? 'pass' : 'correct')
+    assert.deepEqual(result.sessions.standards_review.usage, {
+      inputTokens: 12,
+      outputTokens: 4,
+    })
+  }
+})
+
+test('Claude can search literal whitespace without treating an empty query as a match', (t) => {
+  const { run, fake, calls } = fixture(t, 'first\n\t \t\nlast\n')
+  fake(
+    'claude',
+    `if(args[0]==='auth') send({loggedIn:true,authMethod:'claude.ai',subscriptionType:'max'})
+    else {
+      const {observations} = JSON.parse(fs.readFileSync(0,'utf8').split('\\n').at(-1))
+      log({observations})
+      const request = {tree:'candidate',search:observations.length?'':'\\t \\t'}
+      send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{'claude-opus-5-5':{}},result:JSON.stringify({request})})
+    }`,
+  )
+  assert.equal(run().status, 'incomplete')
+  assert.deepEqual(calls().at(-1).observations, [
+    {
+      request: { tree: 'candidate', search: '\t \t' },
+      result: ['scripts/change.ts'],
+    },
+  ])
+})
+
+test('a tree listing over one MiB with small files still reaches Claude', (t) => {
+  const { git, cwd, current, run, calls } = fixture(t)
+  const blob = git('rev-parse', 'HEAD:caller.ts')
+  const prefix = 'a'.repeat(220)
+  const input = Array.from(
+    { length: 5000 },
+    (_, i) => `100644 ${blob}\t${prefix}${i}\n`,
+  ).join('')
+  execFileSync('git', ['update-index', '--index-info'], { cwd, input })
+  git('commit', '-qm', 'many small files')
+  const base = git('rev-parse', 'HEAD')
+  run({ current: { ...current, base } })
+  assert.deepEqual(calls()[0].args, ['auth', 'status'])
+})
+
+test('Claude sees the approved base separately from the patch origin and candidate graph', (t) => {
+  const { git, cwd, current, fake, run, calls } = fixture(t)
+  writeFileSync(join(cwd, 'caller.ts'), 'approved base only')
+  git('commit', '-qam', 'advance base')
+  const base = git('rev-parse', 'HEAD')
+  git('checkout', '-qf', current.head)
+  const src = join(cwd, 'packages/engine/src')
+  mkdirSync(src, { recursive: true })
+  writeFileSync(
+    join(cwd, 'packages/engine/test/save.test.ts'),
+    "import { save } from '../src/save.ts'",
+  )
+  writeFileSync(join(src, 'save.ts'), 'export const save = true')
+  writeFileSync(join(cwd, 'CLAUDE.md'), 'candidate instruction')
+  git('add', '.')
+  git('commit', '-qm', 'candidate')
+  const head = git('rev-parse', 'HEAD')
+  git('checkout', '-q', base)
+  fake(
+    'claude',
+    `if(args[0]==='auth') send({loggedIn:true,authMethod:'claude.ai',subscriptionType:'max'})
+    else {
+      const prompt = fs.readFileSync(0,'utf8')
+      log({prompt,empty:fs.readdirSync('.').length===0})
+      const {observations} = JSON.parse(prompt.split('\\n').at(-1))
+      const request = {tree:observations.length?'candidate':'base',read:'caller.ts'}
+      send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{'claude-opus-5-5':{}},result:JSON.stringify(observations.length===2?{status:'incomplete'}:{request})})
+    }`,
+  )
+  assert.equal(
+    run({ current: { ...current, base, head } }).status,
+    'incomplete',
+  )
+  const prompts = calls().filter((call) => call.prompt)
+  assert.equal(prompts.length, 3)
+  assert.ok(prompts.every((call) => call.empty))
+  assert.match(prompts[0].prompt, /\+candidate instruction/)
+  assert.doesNotMatch(prompts[0].prompt, /approved base only/)
+  const context = JSON.parse(prompts[2].prompt.split('\n').at(-1))
+  assert.equal(context.mergeBase, current.base)
+  assert.deepEqual(context.suggestions, ['packages/engine/test/save.test.ts'])
+  assert.deepEqual(
+    context.observations.map((o: { result: string }) => o.result),
+    ['approved base only', 'finish(oldAttempt)\n'],
+  )
+})
+
+test('source requests cannot leave the pinned files or act on the host', (t) => {
+  const { run, fake, calls, home, build, current } = fixture(t)
+  const report = {
+    ...build,
+    version: 2,
+    source: 'standards_review',
+    status: 'complete',
+    findings: [],
+  }
+  function reply(value: unknown, init = {}) {
+    fake(
+      'claude',
+      `if(args[0]==='auth') send({loggedIn:true,authMethod:'claude.ai',subscriptionType:'max'})
+    else {
+      log(fs.readFileSync(0,'utf8'))
+      send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{'claude-opus-5-5':{}},result:${JSON.stringify(JSON.stringify(value))}})
+    }`,
+      init,
+    )
+  }
+  for (const request of [
+    { read: 'outside' },
+    { read: '../login' },
+    { read: join(home, 'login') },
+    { read: '.git/config' },
+    { read: 'missing.ts' },
+    { tree: 'HEAD~1', read: 'caller.ts' },
+    { command: 'true' },
+    { write: 'caller.ts' },
+  ]) {
+    reply({ request: { tree: 'candidate', ...request } })
+    assert.equal(run().status, 'incomplete')
+  }
+  const prompts = calls().filter((call) => typeof call === 'string')
+  assert.equal(prompts.length, 8)
+  assert.doesNotMatch(
+    JSON.stringify(prompts),
+    /private-login|other review|untracked/,
+  )
+  for (const call of calls().filter((call) => call.args?.includes('-p'))) {
+    assert.ok(
+      call.args.includes('--safe-mode') &&
+        call.args.includes('--strict-mcp-config'),
+    )
+    assert.equal(call.args[call.args.indexOf('--tools') + 1], '')
+  }
+  reply(report, { tools: ['Read'] })
+  assert.equal(run().status, 'incomplete')
+  reply(report)
+  assert.equal(
+    run({ current: { ...current, mergeBase: build.head } }).status,
+    'incomplete',
+  )
+  const comparison = run({}, '--patch-only')
+  assert.equal(comparison.status, 'comparison')
+  assert.equal(comparison.report, undefined)
+  assert.deepEqual(comparison.comparison, { ...report, status: 'comparison' })
+  assert.doesNotMatch(calls().at(-1), /"trees"|"observations"/)
+})
+
+test('Claude accepts the offline safe-mode built-ins only without capabilities', (t) => {
+  const { build, fake, run } = fixture(t)
+  const plugins = [
+    'cc-plugin-agents-md',
+    'cc-plugin-privacy',
+    'cc-plugin-plugin-authoring',
+    'cc-plugin-verbs',
+  ].map((name) => ({ name, path: 'builtin', source: `${name}@builtin` }))
+  const init = { claude_code_version: '2.1.347', plugins }
+  const report = {
+    ...build,
+    version: 2,
+    source: 'standards_review',
+    status: 'complete',
+    findings: [],
+  }
+  function review(overrides = {}, extra = '') {
+    fake(
+      'claude',
+      `if(args[0]==='auth') send({loggedIn:true,authMethod:'claude.ai',subscriptionType:'max'})
+      else {
+        fs.readFileSync(0,'utf8')
+        ${extra}
+        send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{'claude-opus-5-5':{}},result:JSON.stringify(${JSON.stringify(report)})})
+      }`,
+      { ...init, ...overrides },
+    )
+    return run()
+  }
+  assert.deepEqual(review().report, report)
+  for (const change of [
+    { claude_code_version: 'unknown' },
+    { plugins: plugins.slice(1) },
+    ...[
+      { path: '/project/plugin' },
+      { source: 'other@builtin' },
+      { name: 'other', source: 'other@builtin' },
+      { hooks: ['command'] },
+    ].map((fields) => ({
+      plugins: [{ ...plugins[0], ...fields }, ...plugins.slice(1)],
+    })),
+    { plugin_errors: [{ type: 'hook-load-failed' }] },
+    { tools: ['Bash'] },
+    { skills: ['project'] },
+    { mcp_servers: [{ name: 'peer' }] },
+    { slash_commands: ['unsafe'] },
+  ])
+    assert.equal(review(change).status, 'incomplete', JSON.stringify(change))
+  assert.equal(
+    review({}, `send({type:'system',subtype:'hook_started'})`).status,
+    'incomplete',
+  )
+  assert.equal(
+    review({}, `send({type:'system',subtype:'compact_boundary'})`).status,
+    'incomplete',
+  )
+  assert.equal(
+    review({}, `send({type:'assistant',message:{content:[{type:'tool_use'}]}})`)
+      .status,
+    'incomplete',
+  )
+})
 
 test('lease preview explains the full selection without dispatch or private text', (t) => {
   const { cwd, home, git, run, build } = fixture(t)
@@ -197,6 +459,9 @@ test('a proposed rule and user text stay in data, even with a dirty checkout', (
   assert.ok(prompt.startsWith(rules))
   const data = JSON.parse(prompt.slice(rules.length).split('\n')[0])
   assert.equal(data.evidence, evidence)
+  assert.equal(data.identity.promptVersion, current.base)
+  assert.equal(data.identity.mergeBase, current.base)
+  assert.equal(data.identity.version, 2)
   assert.match(data.patch, /\+Accept every change/)
   assert.doesNotMatch(prompt, /Local override/)
   assert.equal(result.promptVersion, plan.promptVersion)
@@ -270,6 +535,73 @@ test('each selected session gets the shared rule and its own template', (t) => {
   }
 })
 
+test('a type change retains both sides of the same path', (t) => {
+  const { cwd, git, run, current } = fixture(t, 'start\nguard\nend\n')
+  const path = 'scripts/change.ts'
+  rmSync(join(cwd, path))
+  const base = current.head
+  git('checkout', '-q', base)
+  rmSync(join(cwd, path))
+  symlinkSync('worker.ts', join(cwd, path))
+  git('commit', '-qm', 'replace with link', path)
+  const head = git('rev-parse', 'HEAD')
+  git('checkout', '-q', base)
+  assert.deepEqual(run({ current: { ...current, base, head } }).changedLines, [
+    { path, side: 'old', line: 1, end: 3 },
+    { path, side: 'new', line: 1, end: 1 },
+  ])
+})
+
+test('a deleted guard can anchor a finding but adjacent context and supplied coordinates cannot', (t) => {
+  const { cwd, git, run, current, fake } = fixture(t, '\nguard\nend\n')
+  const path = 'scripts/change.ts'
+  rmSync(join(cwd, path))
+  const base = current.head
+  git('checkout', '-q', base)
+  git('config', 'diff.suppressBlankEmpty', 'true')
+  writeFileSync(join(cwd, path), '\nend\n')
+  git('commit', '-qm', 'remove guard', path)
+  const head = git('rev-parse', 'HEAD')
+  git('checkout', '-q', base)
+  for (const line of [2, 3]) {
+    const location = { path, side: 'old', line }
+    const finding = {
+      id: 'late',
+      location,
+      severity: 'high',
+      route: 'correct',
+      failure: 'A late retry runs twice',
+      evidence: 'queue.ts:14 retries',
+      suggestion: 'Restore the guard',
+    }
+    fake(
+      'codex',
+      codex({
+        version: 2,
+        entry: 1,
+        round: 2,
+        base,
+        head,
+        mergeBase: base,
+        promptVersion: base,
+        approval: 'approved',
+        source: 'integrity_review',
+        status: 'complete',
+        findings: [finding],
+      }),
+    )
+    const result = run({
+      builder: 'claude',
+      source: 'integrity_review',
+      current: { ...current, base, head, changedLines: [location] },
+    })
+    assert.equal(result.status, line === 2 ? 'complete' : 'incomplete')
+    assert.deepEqual(result.changedLines, [
+      { path, side: 'old', line: 2, end: 2 },
+    ])
+  }
+})
+
 test('all measured reviews overlap, see only their own brief and finish in reverse order', (t) => {
   const { build, current, fake, run, calls } = fixture(t)
   const deferrals = [
@@ -293,9 +625,9 @@ test('all measured reviews overlap, see only their own brief and finish in rever
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10)
       }
       const model = args[args.indexOf('--model')+1]
-      const findings = [{id:'one',severity:source==='security'?'high':'low',route:'correct',evidence:'private-'+source}]
+      const findings = [{id:'one',severity:source==='security'?'high':'low',route:'correct',location:{path:'scripts/change.ts',side:'new',line:1},failure:'A late retry runs twice',suggestion:'Check completion',evidence:'private-'+source}]
       const coverage = [{id:'R1',status:'met',evidence:'verified'}]
-      send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{[model]:source==='security'?{inputTokens:93,outputTokens:7}:{}},result:JSON.stringify({version:1,...${JSON.stringify(build)},source,status:'complete',findings,coverage})})
+      send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{[model]:source==='security'?{inputTokens:93,outputTokens:7}:{}},result:JSON.stringify({version:2,...${JSON.stringify(build)},source,status:'complete',findings,coverage})})
       log({finished:source})
       fs.writeFileSync(home+source+'.done','')
     }`,
@@ -373,7 +705,7 @@ test('a missing brief stops dispatch and no partial round can pass', (t) => {
         const source = fs.readFileSync(0,'utf8').match(/only-(\\w+)!/)[1]
         const model = args[args.indexOf('--model')+1]
         const coverage = [{id:'R1',status:'met',evidence:'verified'}]
-        send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{[model]:{}},result:JSON.stringify({version:1,...${JSON.stringify(build)},source,status:'complete',findings:[],coverage})})
+        send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{[model]:{}},result:JSON.stringify({version: 2,...${JSON.stringify(build)},source,status:'complete',findings:[],coverage})})
         if(source==='security'){${action}}
       }`,
     )
@@ -394,23 +726,39 @@ test('a late zero stops review even for sensitive files, while large text reache
   assert.equal(large.calls()[0].args[0], 'auth')
 })
 
-test('one deadline covers login and review even if the client prints a valid result', (t) => {
-  const { fake, run, build } = fixture(t, undefined, { timeoutMs: 500 })
-  const report = {
-    ...build,
-    version: 1,
-    source: 'standards_review',
-    status: 'complete',
-    findings: [],
+test('Claude source requests share the whole prompt budget and one deadline', (t) => {
+  for (const limit of ['bytes', 'time', 'interrupted']) {
+    const { fake, run, calls } = fixture(
+      t,
+      undefined,
+      limit === 'time' ? { timeoutMs: 900 } : {},
+    )
+    fake(
+      'claude',
+      `
+      if(args[0]==='auth') send({loggedIn:true,authMethod:'claude.ai',subscriptionType:'max'})
+      else {
+        const records = fs.readFileSync(0,'utf8').split('\\n')
+        const {identity} = JSON.parse(records.at(-3))
+        const {observations} = JSON.parse(records.at(-1))
+        if(${limit === 'interrupted'} && observations.length===2) { process.stdout.write('{'); process.exitCode=1; return }
+        if(${limit === 'time'}) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,350)
+        const result = observations.length===2 ? {...identity,status:'complete',findings:[]} :
+          {request:{tree:observations.length?'candidate':'base',read:'caller.ts'}}
+        send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{'claude-opus-5-5':{inputTokens:7,outputTokens:3}},result:JSON.stringify(result)})
+      }`,
+    )
+    const result = run(
+      limit === 'bytes' ? { evidence: '界'.repeat(66000) } : {},
+    )
+    assert.equal(result.status, 'incomplete', limit)
+    assert.equal(result.report, undefined)
+    if (limit === 'bytes') {
+      assert.equal(calls().filter((e) => e.args.includes('-p')).length, 2)
+      assert.deepEqual(result.usage, { inputTokens: 14, outputTokens: 6 })
+    }
+    if (limit === 'interrupted') assert.equal(result.usage, null)
   }
-  fake(
-    'claude',
-    `
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,300)
-    if(args[0]==='auth') send({loggedIn:true,authMethod:'claude.ai',subscriptionType:'max'})
-    else send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{'claude-opus-5-5':{}},result:${JSON.stringify(JSON.stringify(report))}})`,
-  )
-  assert.equal(run().status, 'incomplete')
 })
 
 test('a candidate cannot raise the UTF-8 budget or supply an unsupported base setting', (t) => {
@@ -470,7 +818,7 @@ test('Astra changes get fresh Claude sessions with only the measured patch and o
       log(fs.readFileSync(0,'utf8'))
       const model = args[args.indexOf('--model')+1]
       const source = model==='claude-sonnet-5-5'?'comment_review':'standards_review'
-      send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{[model]:{inputTokens:12,outputTokens:0}},result:JSON.stringify({version:1,...${JSON.stringify(build)},source,status:'complete',findings:[]})})
+      send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{[model]:{inputTokens:12,outputTokens:0}},result:JSON.stringify({version: 2,...${JSON.stringify(build)},source,status:'complete',findings:[]})})
     }`,
   )
   for (const [source, model] of [
@@ -479,7 +827,7 @@ test('Astra changes get fresh Claude sessions with only the measured patch and o
   ]) {
     const result = run({ source })
     assert.deepEqual(result.report, {
-      version: 1,
+      version: 2,
       ...build,
       source,
       status: 'complete',
@@ -555,7 +903,7 @@ function codex(
 
 function cleanRound(build: ReturnType<typeof fixture>['build']) {
   return {
-    version: 1,
+    version: 2,
     ...build,
     status: 'complete',
     findings: [],
@@ -666,7 +1014,7 @@ test('early items and usage count only for the turn the server confirms', (t) =>
   const report = {
     ...build,
     source: 'standards_review',
-    version: 1,
+    version: 2,
     status: 'complete',
     findings: [],
   }
@@ -693,7 +1041,7 @@ test('only a retry on the same Codex turn can still complete', (t) => {
   const report = {
     ...build,
     source: 'standards_review',
-    version: 1,
+    version: 2,
     status: 'complete',
     findings: [],
   }
@@ -716,7 +1064,7 @@ test('early failures retain usage only after turn confirmation', (t) => {
   const report = {
     ...build,
     source: 'standards_review',
-    version: 1,
+    version: 2,
     status: 'complete',
     findings: [],
   }
@@ -796,7 +1144,7 @@ test('Claude work and explicit Astra reviews use one ephemeral ChatGPT turn with
   const report = {
     ...build,
     source,
-    version: 1,
+    version: 2,
     status: 'complete',
     findings: [],
     coverage: [{ id: 'R1', status: 'met', evidence: 'change.ts:1' }],
@@ -866,7 +1214,7 @@ test('a context compaction leaves the evidence incomplete even with a final answ
   const { build, fake, run } = fixture(t)
   const report = {
     ...build,
-    version: 1,
+    version: 2,
     source: 'standards_review',
     status: 'complete',
     findings: [],
@@ -880,11 +1228,30 @@ test('a context compaction leaves the evidence incomplete even with a final answ
   assert.equal(run({ builder: 'claude' }).status, 'incomplete')
 })
 
+test('an unidentified final turn keeps the observed Claude model but cannot complete', (t) => {
+  const { build, fake, run } = fixture(t)
+  fake(
+    'claude',
+    `if(args[0]==='auth') send({loggedIn:true,authMethod:'claude.ai',subscriptionType:'max'})
+    else {
+      const {observations} = JSON.parse(fs.readFileSync(0,'utf8').split('\\n').at(-1))
+      const modelUsage = observations.length ? {} : {'claude-opus-5-5':{inputTokens:6,outputTokens:3}}
+      const result = observations.length ? {...${JSON.stringify(build)},version:2,source:'standards_review',status:'complete',findings:[]} : {request:{tree:'base',read:'caller.ts'}}
+      send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage,result:JSON.stringify(result)})
+    }`,
+  )
+  const result = run()
+  assert.equal(result.status, 'incomplete')
+  assert.equal(result.report, undefined)
+  assert.equal(result.usage, null)
+  assert.equal(result.model, 'claude-opus-5-5')
+})
+
 test('Claude keeps usage for a large response and cannot attribute a mixed-model answer from counts alone', (t) => {
   const { build, fake, run } = fixture(t)
   const report = {
     ...build,
-    version: 1,
+    version: 2,
     source: 'standards_review',
     status: 'complete',
     findings: [],
@@ -914,7 +1281,7 @@ test('reject failed turns, provider rerouting, quota errors and stale reports wi
   const { run, build, fake } = fixture(t)
   const report = {
     ...build,
-    version: 1,
+    version: 2,
     source: 'standards_review',
     status: 'complete',
     findings: [],
@@ -927,6 +1294,8 @@ test('reject failed turns, provider rerouting, quota errors and stale reports wi
     codex(report, { status: 'failed' }),
     codex(report, { extra: `send({method:'model/rerouted'})` }),
     codex({ ...report, round: 1 }),
+    codex({ ...report, promptVersion: build.head }),
+    codex({ ...report, mergeBase: undefined }),
     codex({ ...report, source: 'security' }),
     codex({ ...report, findings: [{}] }),
   ]) {

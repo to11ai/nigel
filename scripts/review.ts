@@ -103,27 +103,41 @@ export function selected(current: Record<string, unknown>) {
   return requiredReviews(specialists, securityRequired)
 }
 
+function location(value: unknown) {
+  if (!object(value)) return
+  const { path, side, line } = value
+  if (
+    !text(path) ||
+    (side !== 'old' && side !== 'new') ||
+    typeof line !== 'number' ||
+    !Number.isSafeInteger(line) ||
+    line < 1
+  )
+    return
+  return { path, side, line } as const
+}
+
+export function reviewBuild(current: Record<string, unknown>) {
+  const { entry, round, head, base, approval, mergeBase, promptVersion } =
+    current
+  return { entry, round, head, base, approval, mergeBase, promptVersion }
+}
+
 export function review(input: unknown) {
   if (!object(input) || !object(input.current) || !object(input.reports))
     return { verdict: 'ask', reason: 'Missing review input' }
   const { current, reports } = input
   const sources = selected(current)
   if (!sources) return { verdict: 'ask', reason: 'Invalid current build' }
-  const { entry, round, head, base, approval } = current
   const counts = { critical: 0, high: 0, medium: 0, low: 0 }
   const routes = new Set<string>()
-  const findings: {
-    source: string
-    id: string
-    severity: string
-    route: string
-    evidence: string
-  }[] = []
+  const findings = []
   for (const source of sources) {
     const checked = checkReport(current, source, reports[source])
     if (typeof checked === 'string') return { verdict: 'ask', reason: checked }
-    for (const { id, severity, route, evidence } of checked) {
-      findings.push({ source, id, severity, route, evidence })
+    for (const finding of checked) {
+      const { severity, route } = finding
+      findings.push({ source, ...finding })
       counts[severity]++
       if (severity === 'critical' || severity === 'high') routes.add(route)
     }
@@ -135,7 +149,7 @@ export function review(input: unknown) {
     counts,
     sources,
     findings,
-    build: { entry, round, head, base, approval },
+    build: reviewBuild(current),
   }
 }
 
@@ -144,30 +158,51 @@ export function checkReport(
   source: string,
   report: unknown,
 ) {
-  const { entry, round, head, base, approval } = current
+  const { mergeBase, promptVersion, base, changedLines } = current
   if (
     !object(report) ||
-    report.version !== 1 ||
+    report.version !== 2 ||
     report.source !== source ||
     report.status !== 'complete' ||
     !Array.isArray(report.findings)
   )
     return `Missing or incomplete ${source}`
   if (
-    report.entry !== entry ||
-    report.round !== round ||
-    report.head !== head ||
-    report.base !== base ||
-    report.approval !== approval
+    !revision(mergeBase) ||
+    promptVersion !== base ||
+    Object.entries(reviewBuild(current)).some(
+      ([field, value]) => report[field] !== value,
+    )
   )
     return `Stale ${source}`
+  if (!Array.isArray(changedLines)) return 'Missing measured changes'
+  const ranges = []
+  for (const item of changedLines) {
+    const start = location(item)
+    if (!start) return 'Invalid measured location'
+    const end = item.end === undefined ? start.line : item.end
+    if (!Number.isSafeInteger(end) || end < start.line)
+      return 'Invalid measured range'
+    ranges.push({ ...start, end })
+  }
   const seen = new Set<string>()
   const blockers = new Set<string>()
   const findings = []
   for (const finding of report.findings) {
     if (!object(finding)) return `Invalid ${source} finding`
-    const { id, severity, route, evidence } = finding
+    const { id, severity, route, evidence, failure, suggestion } = finding
+    const at = location(finding.location)
     if (
+      !at ||
+      !ranges.some(
+        ({ path, side, line, end }) =>
+          path === at.path &&
+          side === at.side &&
+          line <= at.line &&
+          at.line <= end,
+      ) ||
+      !text(failure) ||
+      !text(suggestion) ||
       !text(id) ||
       seen.has(id) ||
       !text(evidence) ||
@@ -179,7 +214,15 @@ export function checkReport(
     )
       return `Invalid ${source} finding`
     seen.add(id)
-    findings.push({ id, severity, route, evidence } as const)
+    findings.push({
+      id,
+      severity,
+      route,
+      evidence,
+      location: at,
+      failure,
+      suggestion,
+    } as const)
     if (severity === 'critical' || severity === 'high') {
       blockers.add(id)
     }

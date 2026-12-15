@@ -12,6 +12,7 @@
         ".agents/skills/implement/**",
         ".agents/skills/tdd/**",
         ".agents/skills/to-spec/**",
+        "docs/design/attestation.example.json",
         "evaluations/redirect/**",
         "packages/engine/bin/**",
         "packages/engine/src/**",

@@ -11,8 +11,10 @@ const build = {
   head: 'a'.repeat(40),
   base: 'b'.repeat(40),
   approval: 'spec-4',
+  mergeBase: 'c'.repeat(40),
+  promptVersion: 'b'.repeat(40),
 }
-const report = { version: 1, ...build, status: 'complete', findings: [] }
+const report = { version: 2, ...build, status: 'complete', findings: [] }
 const standards_review = { ...report, source: 'standards_review' }
 const requirements_review = {
   ...report,
@@ -20,8 +22,10 @@ const requirements_review = {
   coverage: [{ id: 'R1', status: 'met', evidence: 'retry.test.ts:12' }],
 }
 const security = { ...report, source: 'security' }
+const location = { path: 'worker.ts', side: 'old', line: 7 }
 const current = {
   ...build,
+  changedLines: [location],
   requirements: ['R1'],
   securityRequired: false,
   specialists: [],
@@ -30,6 +34,9 @@ const finding = {
   id: 'retry',
   severity: 'high',
   route: 'correct',
+  location,
+  failure: 'A retry after completion dispatches the job twice',
+  suggestion: 'Restore the completion guard',
   evidence: 'worker.ts:7 retries a completed job',
 }
 
@@ -42,6 +49,42 @@ function run(reports: unknown, expected: unknown = current) {
   assert.equal(result.status, 0, result.stderr)
   return JSON.parse(result.stdout)
 }
+
+test('a deletion needs a changed line, concrete case and remedy even with supporting evidence', () => {
+  const source = 'adversarial_review'
+  const expected = { ...current, specialists: [source] }
+  const judge = (change: object) =>
+    run(
+      {
+        standards_review,
+        requirements_review,
+        [source]: { ...report, source, ...change },
+      },
+      expected,
+    )
+  assert.equal(judge({ findings: [], reads: 0 }).verdict, 'pass')
+  assert.equal(judge({ findings: [finding] }).verdict, 'correct')
+  for (const change of [
+    { location: undefined },
+    { location: { ...location, side: 'new' } },
+    { location: { ...location, line: 8 } },
+    { location: { ...location, path: 'caller.ts' } },
+    { failure: ' ' },
+    { suggestion: undefined },
+    { evidence: '' },
+  ])
+    assert.equal(
+      judge({ findings: [{ ...finding, ...change }], reads: 500 }).verdict,
+      'ask',
+    )
+  for (const change of [
+    { promptVersion: undefined },
+    { promptVersion: build.head },
+    { mergeBase: build.base },
+    { version: 1 },
+  ])
+    assert.equal(judge(change).verdict, 'ask')
+})
 
 test('only current, selected specialist reports count and selection cannot be missing', () => {
   const reports = { standards_review, requirements_review }
@@ -151,7 +194,7 @@ test('required reports must be complete and bound to this exact build and approv
     { head: build.base },
     { base: build.head },
     { approval: 'spec-3' },
-    { version: 2 },
+    { version: 1 },
     { source: 'standards_review' },
     { status: 'unavailable' },
     { findings: null },
