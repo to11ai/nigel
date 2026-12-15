@@ -10,6 +10,7 @@ import {
   Fiber,
   Queue,
   Schedule,
+  Scheduler,
   Scope,
   Sink,
   Stream,
@@ -88,10 +89,14 @@ const scriptedSession = Effect.fnUntraced(function* (
   const box = yield* provider.create({ id: 'acp' })
   const stdout = yield* Queue.unbounded<Uint8Array, SandboxError | Cause.Done>()
   const end = yield* Deferred.make<ProcessEnd>()
-  const send = (frame: object) =>
+  const send = (...frames: object[]) =>
     Queue.offer(
       stdout,
-      Buffer.from(`${JSON.stringify({ jsonrpc: '2.0', ...frame })}\n`),
+      Buffer.from(
+        frames
+          .map((frame) => `${JSON.stringify({ jsonrpc: '2.0', ...frame })}\n`)
+          .join(''),
+      ),
     )
   const refusal = send({
     method: 'session/update',
@@ -165,33 +170,39 @@ const scriptedSession = Effect.fnUntraced(function* (
             type: 'id',
             value: 'default',
           })
-          if (scenario === 'denied')
-            yield* send({ id, error: { code: -32602, message: 'refused' } })
-          else
-            yield* send({
-              id,
-              result: {
-                configOptions: options(
-                  scenario === 'refused' ? 'auto' : 'default',
-                  current,
-                ),
-              },
-            })
-          if (scenario === 'late-server') yield* refusal
-          if (scenario === 'drift' || scenario === 'model-drift')
-            yield* send({
+          const reply = {
+            id,
+            result: {
+              configOptions: options(
+                scenario === 'refused' ? 'auto' : 'default',
+                current,
+              ),
+            },
+          }
+          if (
+            scenario === 'drift' ||
+            scenario === 'model-drift' ||
+            scenario === 'before-mode'
+          ) {
+            const snapshot = {
               method: 'session/update',
               params: {
                 sessionId: 'root',
                 update: {
                   sessionUpdate: 'config_option_update',
                   configOptions:
-                    scenario === 'drift'
-                      ? options('auto', current)
-                      : options('default', 'small'),
+                    scenario === 'model-drift'
+                      ? options('default', 'small')
+                      : options('auto', current),
                 },
               },
-            })
+            }
+            if (scenario === 'before-mode') yield* send(snapshot, reply)
+            else yield* send(reply, snapshot)
+          } else if (scenario === 'denied')
+            yield* send({ id, error: { code: -32602, message: 'refused' } })
+          else yield* send(reply)
+          if (scenario === 'late-server') yield* refusal
         }
       } else if (method === 'session/prompt') {
         prompts.push(params.prompt[0].text)
@@ -421,6 +432,16 @@ it.live(
     }),
 )
 
+it.live('a snapshot before mode confirmation does not prove drift', () =>
+  Effect.gen(function* () {
+    const session = yield* scriptedSession('before-mode', {
+      ...tools,
+      connected: Effect.void,
+    }).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 1))
+    assert.strictEqual(yield* session.send('Start', 'first'), 'next_turn')
+  }),
+)
+
 it.live.each(['drift', 'model-drift'])(
   '%s fails the stream and bars the first prompt',
   (scenario) =>
@@ -428,7 +449,7 @@ it.live.each(['drift', 'model-drift'])(
       const session = yield* scriptedSession(scenario, {
         ...tools,
         connected: Effect.void,
-      })
+      }).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 1))
       assert.strictEqual(
         (yield* Effect.flip(Stream.runDrain(session.events))).reason,
         'protocol',

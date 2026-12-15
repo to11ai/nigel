@@ -89,7 +89,8 @@ function handshake(
   const writer = output.getWriter()
   // Why: the SDK keeps waiting after malformed lines and unmatched replies.
   // During negotiation there is only one outstanding client request.
-  let pending: { method: string; id: number } | undefined
+  let pending: { method: string; id: number; setsMode: boolean } | undefined
+  let modeAnswered = false
   const wire = ndJsonStream(
     new WritableStream({
       write(bytes) {
@@ -97,7 +98,13 @@ function handshake(
         if (frame.id === null && frame.error)
           throw failure('protocol', 'Unreadable ACP handshake.')
         if (frame.method && frame.id !== undefined)
-          pending = { method: frame.method, id: frame.id }
+          pending = {
+            method: frame.method,
+            id: frame.id,
+            setsMode:
+              frame.method === 'session/set_config_option' &&
+              frame.params.configId === 'mode',
+          }
         return writer.write(bytes)
       },
     }),
@@ -118,6 +125,9 @@ function handshake(
             !('version' in result.info)
           )
             throw version
+          // Why: a configuration update can follow the reply in the same
+          // read, before the fiber awaiting the reply resumes.
+          if (pending.setsMode && 'result' in frame) modeAnswered = true
           pending = undefined
         }
         controller.enqueue(frame)
@@ -127,7 +137,7 @@ function handshake(
       },
     }),
   )
-  return { readable, writable: wire.writable }
+  return { readable, writable: wire.writable, modeAnswered: () => modeAnswered }
 }
 
 export const startAcpSession = Effect.fnUntraced(function* (
@@ -154,7 +164,7 @@ export const startAcpSession = Effect.fnUntraced(function* (
   )
   const refused = new Set<string>()
   let root: string | undefined
-  let configured = false
+  const wire = handshake(input, output, gone, version)
   let fault: HarnessStartError | undefined
   const echo = yield* Deferred.make<string>()
   let firstKey: string | undefined
@@ -170,7 +180,7 @@ export const startAcpSession = Effect.fnUntraced(function* (
       if (sessionId !== root) return
       if (serverRefused(update))
         fault = failure('tool_server', 'Claude Code refused the nigel server.')
-      if (configured && SessionUpdate.isConfigOptionUpdate(update)) {
+      if (wire.modeAnswered() && SessionUpdate.isConfigOptionUpdate(update)) {
         const mode = selected(update.configOptions, 'mode')
         const model = selected(update.configOptions, 'model')
         if (
@@ -192,7 +202,7 @@ export const startAcpSession = Effect.fnUntraced(function* (
       )
         Deferred.doneUnsafe(echo, Effect.succeed(update.messageId))
     })
-    .connect(handshake(input, output, gone, version))
+    .connect(wire)
   yield* Effect.addFinalizer(() => Effect.sync(() => connection.close(gone)))
   yield* Effect.forkScoped(
     Effect.map(disconnected, (error) => connection.close(error)),
@@ -268,7 +278,6 @@ export const startAcpSession = Effect.fnUntraced(function* (
     return yield* refusedMode(options)
   if (spec.model !== undefined && selected(options, 'model') !== spec.model)
     return yield* wrongModel
-  configured = true
   const discovery = yield* Effect.forkScoped(spec.tools.connected, {
     startImmediately: true,
   })
