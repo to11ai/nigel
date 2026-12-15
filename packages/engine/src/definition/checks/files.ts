@@ -2,12 +2,14 @@ import { pathFault } from '../file-path.ts'
 import type { Problem } from '../problem.ts'
 import { listed, quoted } from '../words.ts'
 import type { CrossCheck } from './check.ts'
-import { everyStage } from './stages.ts'
+import { processGraph } from './graph.ts'
 
 // One problem per repeated path, at the first repeat, naming every item.
 export const files: CrossCheck = ({ read }) => {
   const problems: Problem[] = []
-  for (const { stage, path } of everyStage(read.project)) {
+  const graph = processGraph(read)
+  for (const reader of graph.stages) {
+    const { stage, path } = reader
     const selectors =
       stage.kind === 'approval'
         ? stage.approval?.files
@@ -16,7 +18,32 @@ export const files: CrossCheck = ({ read }) => {
           : undefined
     const at = stage.kind === 'approval' ? `${path}/approval` : path
     for (const [index, item] of (selectors ?? []).entries()) {
-      const selector = typeof item === 'string' ? item : item?.path
+      if (typeof item === 'object' && 'approved_by' in item) {
+        const name = item.approved_by
+        if (name === undefined) continue
+        const gate = graph.stage(name)
+        if (gate === undefined && graph.mayStandUnread(name)) continue
+        if (
+          gate?.stage.kind !== 'approval' ||
+          !gate.stage.approval?.files ||
+          graph.needsForRead(reader, gate) === false
+        ) {
+          problems.push({
+            level: 'error',
+            code: 'file_selector',
+            file: 'project.yaml',
+            path: `${at}/files/${index}/approved_by`,
+            message: `${quoted(reader.name)} must follow an approval with files named ${quoted(name)}`,
+          })
+        }
+        continue
+      }
+      const selector =
+        typeof item === 'string'
+          ? item
+          : item && 'path' in item
+            ? item.path
+            : undefined
       if (selector === undefined) continue
       const fault = pathFault(selector)
       if (

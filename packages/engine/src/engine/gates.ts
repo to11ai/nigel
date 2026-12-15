@@ -147,11 +147,7 @@ export const openGate = Effect.fnUntraced(function* (
   if (gate.files !== undefined) {
     const catalogue = yield* catalogueOf(tx, task.id)
     const selected = yield* Effect.result(
-      selectInputs(
-        stage.name,
-        gate.files,
-        catalogue.map((file) => file.path),
-      ),
+      selectInputs(stage.name, gate.files, catalogue),
     )
     if (Result.isFailure(selected) || selected.success.size === 0) {
       const first = gate.files[0]
