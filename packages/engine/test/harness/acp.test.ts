@@ -176,6 +176,17 @@ const scriptedSession = Effect.fnUntraced(function* (
           id: pending,
           result: { sessionId: 'root', configOptions },
         }
+        if (scenario.startsWith('early-'))
+          yield* send({
+            method: 'session/update',
+            params: {
+              sessionId: scenario === 'early-child' ? 'child' : 'root',
+              update:
+                scenario === 'early-action'
+                  ? { ...idle, state: 'requires_action' }
+                  : running,
+            },
+          })
         if (scenario === 'immediate')
           yield* send(created, update(bash), request('early', bash))
         else yield* send(created)
@@ -459,6 +470,36 @@ it.live.each([
         ),
         [{ type: 'message', text: 'partial' }],
       )
+    }),
+)
+
+it.live.each(['early-running', 'early-action', 'early-child'])(
+  'matches %s before session creation to the right idle, even with a late reader',
+  (scenario) =>
+    Effect.gen(function* () {
+      const session = yield* scriptedSession(scenario, {
+        ...tools,
+        connected: Effect.void,
+      })
+      const ended = { ...idle, stopReason: 'end_turn' }
+      yield* session.update({ ...idle, stopReason: 'cancelled' }, 'child')
+      yield* session.update(ended)
+      yield* session.update(ended)
+      assert.strictEqual(yield* session.send('Start', 'first'), 'next_turn')
+      yield* session.update(running)
+      yield* session.update(ended)
+      yield* session.finish
+      const first: HarnessEvent = {
+        type: 'turn_end',
+        reason: 'end',
+        delivered: 0,
+        unprompted: true,
+        background: [],
+      }
+      assert.deepStrictEqual(yield* beforeLoss(session), [
+        ...(scenario === 'early-child' ? [] : [first]),
+        { type: 'turn_end', reason: 'end', delivered: 1, background: [] },
+      ])
     }),
 )
 

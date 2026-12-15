@@ -7,7 +7,6 @@ import {
   RequestError,
   SessionConfigOption,
   SessionUpdate,
-  StateUpdate,
   type UpdateSessionNotification,
 } from '@agentclientprotocol/sdk/experimental/v2'
 import {
@@ -28,7 +27,6 @@ import { conversation } from './acp-conversation.ts'
 import { acpPermissions } from './acp-permissions.ts'
 import { openAcpStdio } from './acp-stdio.ts'
 import type { ClaudeInstallation } from './claude-code.ts'
-import { claudeStop } from './claude-stop.ts'
 import {
   HarnessError,
   type HarnessEvent,
@@ -227,14 +225,12 @@ export const startAcpSession = Effect.fnUntraced(function* (
   let fault: HarnessStartError | undefined
   const echo = yield* Deferred.make<string>()
   let firstKey: string | undefined
-  let active = false
-  let delivered = 0
   let exited = false
   let unread = 0
   const { collect, retainedBytes } = conversation()
   type Item = UpdateSessionNotification | HarnessEvent
   const events = yield* Queue.unbounded<
-    { item: Item; bytes: number },
+    { item: Item; bytes: number; delivered: number },
     Cause.Done
   >()
   function enqueue(item: Item) {
@@ -248,7 +244,11 @@ export const startAcpSession = Effect.fnUntraced(function* (
         `Buffered ACP conversation exceeded ${DEFAULT_MAX_MESSAGE_BYTES} bytes.`,
       )
       connection.close(fault)
-    } else if (Queue.offerUnsafe(events, { item, bytes })) unread += bytes
+      return
+    }
+    // Why: a reader can reach an early idle after the first prompt was echoed.
+    const delivered = Deferred.isDoneUnsafe(echo) ? 1 : 0
+    if (Queue.offerUnsafe(events, { item, bytes, delivered })) unread += bytes
   }
   const permissions = acpPermissions(spec.tools.tools, enqueue)
   const sessionError = (cause: unknown) => {
@@ -309,25 +309,6 @@ export const startAcpSession = Effect.fnUntraced(function* (
           SessionUpdate.isUserMessageChunk(update))
       )
         Deferred.doneUnsafe(echo, Effect.succeed(update.messageId))
-      if (!SessionUpdate.isStateUpdate(update)) return
-      if (StateUpdate.isRunning(update) || StateUpdate.isRequiresAction(update))
-        active = true
-      if (!active || !StateUpdate.isIdle(update)) return
-      active = false
-      const previous = delivered
-      delivered = Deferred.isDoneUnsafe(echo) ? 1 : 0
-      enqueue({
-        type: 'turn_end',
-        delivered,
-        ...(previous === delivered && { unprompted: true }),
-        ...claudeStop(update),
-        background: (update.background ?? []).map((work) => {
-          if (BackgroundWork.isToolCall(work)) return work.toolCallId
-          if (BackgroundWork.isTerminal(work)) return work.terminalId
-          if (BackgroundWork.isSubagent(work)) return work.sessionId
-          return work.type
-        }),
-      })
     })
     .connect(wire)
   const disposed = failure('not_started', 'The ACP session was closed.')
@@ -509,10 +490,12 @@ export const startAcpSession = Effect.fnUntraced(function* (
       if (exited) return yield* gone
     }),
     events: Stream.fromQueue(events).pipe(
-      Stream.map(({ item, bytes }) => {
+      Stream.map(({ item, bytes, delivered }) => {
         unread -= bytes
         if ('update' in item)
-          return item.sessionId === sessionId ? collect(item.update) : []
+          return item.sessionId === sessionId
+            ? collect(item.update, delivered)
+            : []
         return [...collect(undefined), item]
       }),
       Stream.flattenIterable,

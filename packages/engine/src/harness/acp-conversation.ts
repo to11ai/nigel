@@ -1,9 +1,12 @@
 import {
+  BackgroundWork,
   ContentBlock,
   SessionUpdate,
+  StateUpdate,
 } from '@agentclientprotocol/sdk/experimental/v2'
 import { Schema } from 'effect'
 import { eventTypes } from '../store/event-types.ts'
+import { claudeStop } from './claude-stop.ts'
 import type { HarnessEvent } from './types.ts'
 
 const knownKind = Schema.is(eventTypes['tool.call'].payload.fields.kind)
@@ -19,6 +22,8 @@ type Texts = Map<string, { value: string; bytes: number }>
 
 export function conversation() {
   let retained = 0
+  let active = false
+  let lastDelivered = 0
   const messages: Texts = new Map()
   const calls = new Map<
     string,
@@ -51,7 +56,10 @@ export function conversation() {
     return events
   }
 
-  function collect(update: SessionUpdate | undefined): HarnessEvent[] {
+  function collect(
+    update: SessionUpdate | undefined,
+    delivered = 0,
+  ): HarnessEvent[] {
     if (!update) return flush()
     if (SessionUpdate.isAgentMessageChunk(update)) {
       const { messageId, content } = update
@@ -137,8 +145,28 @@ export function conversation() {
           text: description ? `${title}\n${description}` : title,
         },
       ]
-    } else if (SessionUpdate.isStateUpdate(update) && update.state === 'idle')
-      return flush()
+    } else if (SessionUpdate.isStateUpdate(update)) {
+      if (StateUpdate.isRunning(update) || StateUpdate.isRequiresAction(update))
+        active = true
+      if (!StateUpdate.isIdle(update)) return []
+      const events = flush()
+      if (!active) return events
+      active = false
+      events.push({
+        type: 'turn_end',
+        delivered,
+        ...(lastDelivered === delivered && { unprompted: true }),
+        ...claudeStop(update),
+        background: (update.background ?? []).map((work) => {
+          if (BackgroundWork.isToolCall(work)) return work.toolCallId
+          if (BackgroundWork.isTerminal(work)) return work.terminalId
+          if (BackgroundWork.isSubagent(work)) return work.sessionId
+          return work.type
+        }),
+      })
+      lastDelivered = delivered
+      return events
+    }
     return []
   }
 
