@@ -13,20 +13,17 @@ import type { CliIo } from './run.ts'
 
 export function reportReadFailure(
   cause: Cause.Cause<{ code: string; message: string }>,
-  operation: 'Wait' | 'Verification',
   io: CliIo,
   json: boolean,
   err: ReturnType<typeof renderer>,
+  interrupted: string,
 ) {
   const stopped = Cause.hasInterruptsOnly(cause)
   const error = stopped
-    ? {
-        code: 'interrupted',
-        message: `${operation} interrupted. The task was not cancelled.`,
-      }
+    ? { code: 'interrupted', message: interrupted }
     : Option.getOrElse(Cause.findErrorOption(cause), () => ({
         code: 'failed',
-        message: `${operation} failed. Check the server.`,
+        message: 'Read failed. Check the server.',
       }))
   if (json) io.stdout(jsonLine({ error }))
   else io.stderr(`${err.error} ${error.message} [${error.code}]`)
@@ -54,11 +51,6 @@ export function readFault(error: ApiError | ConnectionError | ProtocolError) {
         message: 'Incompatible reply. Check the server address and version.',
       }
     case 'ApiError':
-      if (error.status === 500 && error.error.code === 'internal')
-        return {
-          code: 'internal',
-          message: 'Internal API error. Check the server.',
-        }
       if (
         error.status === 400 &&
         error.error.code === 'invalid_cursor' &&
@@ -69,6 +61,23 @@ export function readFault(error: ApiError | ConnectionError | ProtocolError) {
           field: 'head',
           message:
             'Invalid cursor. Check that the saved head belongs to this task.',
+        }
+      if (error.status === 404 && error.error.code === 'result_not_found')
+        return {
+          code: 'result_not_found',
+          message: 'No result for this stage.',
+        }
+      if (error.status === 409 && error.error.code === 'result_removed')
+        return { code: 'result_removed', message: 'Result removed.' }
+      if (
+        error.status === 422 &&
+        error.error.code === 'invalid_input' &&
+        error.error.field === 'stage'
+      )
+        return {
+          code: 'invalid_input',
+          field: 'stage',
+          message: 'Invalid request field.',
         }
       if (error.status === 401)
         return {
@@ -81,6 +90,11 @@ export function readFault(error: ApiError | ConnectionError | ProtocolError) {
           code: 'not_found',
           message:
             'Task not found. Check the task id or project name and number.',
+        }
+      if (error.status === 500)
+        return {
+          code: 'internal',
+          message: 'Internal API error. Check the server.',
         }
       if (error.status === 503)
         return {
@@ -117,5 +131,8 @@ export const configuredClient = Effect.fnUntraced(function* (
     })
   }
   if (!/^[!-~]+$/u.test(token)) return yield* Effect.fail(invalid)
-  return apiClient(port, token)
+  return {
+    ...apiClient(port, token),
+    redact: (text: string) => text.replaceAll(token, '[redacted]'),
+  }
 })

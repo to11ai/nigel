@@ -57,7 +57,13 @@ export async function waitForTask(
     { signal: io.signal },
   )
   if (Exit.isFailure(result))
-    return reportReadFailure(result.cause, 'Wait', io, json, err)
+    return reportReadFailure(
+      result.cause,
+      io,
+      json,
+      err,
+      'Wait interrupted. The task was not cancelled.',
+    )
   const observation = result.value
   const { state, reason } = observation
   const code = status[state]

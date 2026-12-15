@@ -69,7 +69,11 @@ it.effect(
           questions: [{ text: 'Which language?' }],
         })
         yield* answerQuestion({ ...person, question: 1, text: 'French.' })
-        yield* redirectTask({ ...person, text: 'Keep the title.' })
+        yield* redirectTask({
+          run: attempt.run,
+          ...person,
+          text: 'Keep the title.',
+        })
         yield* giveBack({ ...attempt, activeMs: 1000 })
         const overrides = yield* recoveryClaims(blobs, () => ({
           contract,

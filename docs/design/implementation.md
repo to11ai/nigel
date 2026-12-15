@@ -29,7 +29,7 @@ The [HTTP API and client](http-api.md) define the control routes, replies, live 
   - **Tool replies.** MCP carries the whole `ToolReply` as JSON text, with `isError: true` for a refusal, including an unknown tool or invalid arguments. A call that reaches an ended attempt and is refused gets the tool error `lease_lost`. An unexpected failure gives the caller a generic internal error. Only the runner gets the details.
   - **File attachments.** The runner checks `add_artifact` against the engine's argument schema before reading a workspace file. It passes malformed calls straight to the engine so a file error cannot hide the argument fault. The HTTP body limit applies to the call. The file travels from the workspace to the blob store without crossing MCP.
 - **User tools over MCP (from 0.2).** An assistant can use the CLI from 0.1. In 0.2 a local assistant can also start `nigel mcp` over standard input and output. Remote assistants use Streamable HTTP. Both forms use the same operations, checks and thread as the HTTP API, with [a token that cannot decide](people-and-boards.md#people-watching-and-steering). Neither needs a runner or claims a run. The server shares the MCP library and protocol conventions with the runner, but has its own tools and credentials. A token for the [engine tools](tasks-and-process.md#what-an-agent-can-do) of an attempt grants no access to user tools.
-- **The command line shows text safely.** Follow the [CLI style guide](cli-style.md) for all commands. In outside text replace U+0000–001F except LF and tab, U+007F–009F, U+200B–200F, U+202A–202E, U+2060–2069 and U+FEFF with U+FFFD. Flatten line breaks and tabs in summaries. Start each event on a line of its own with its type. Only `tail --raw` on redirected stdout can print stored text directly. **Why.** A person approves at this terminal, and the output of a run could otherwise move the cursor and write over what the person reads.
+- **The command line shows text safely.** Follow the [CLI style guide](cli-style.md) for all commands. In outside text replace U+0000–001F except LF and tab, U+007F–009F, U+061C, U+200B–200F, U+202A–202E, U+2060–2069 and U+FEFF with U+FFFD. Flatten line breaks and tabs in summaries. Start each event on a line of its own with its type. Only `tail --raw` on redirected stdout can print stored text directly. **Why.** A person approves at this terminal, and the output of a run could otherwise move the cursor and write over what the person reads.
 - **A decision returns the head.** The command line prints the [head](tasks-and-process.md#what-the-thread-proves) returned with a [gate answer](http-api.md#gate-inspection-and-answers).
 - **Every command can print JSON.** Only `--json` selects it. Write one document to stdout even on failure, except for the event stream which writes one per line. Escape unsafe characters so parsing recovers the original text. Keep field types and meanings stable, including structured diagnostics.
 - **[Errors and refusals](http-api.md#errors-and-refusals)** distinguish a fault of the input, a conflict with current state and an uncertain write.
@@ -380,6 +380,7 @@ The table gives the file limits for 0.1-alpha and 0.1. In 0.2 they rise to **5 G
 | Health and task recovery client reply and total wait | 64 KiB and 5 s |
 | Task creation client reply, including replay | 64 KiB |
 | Task and result inspection client reply and total wait | 64 MiB and 5 s |
+| Recent tasks across all projects | 20 |
 | Verification client reply including retention | 4 MiB |
 | HTTP body to apply a definition | 32 MiB |
 | HTTP body to create a task | 2 MiB |
@@ -531,29 +532,67 @@ nigel doctor                                 # names what this machine lacks; it
 nigel secret set <name>                      # reads the value from standard input
 nigel validate [<dir>] [--strict] [--verbose]
 nigel test [<dir>]                           # runs the cases of a definition with the fakes
-nigel apply <dir> [--project <id or name>]   # --project names the project to apply to, and a new name renames it
-nigel task create --project <id or name> --title <text> [--body <text> | --body-file <path>] [--label <label>]... [--start <stage>] [--needs <id>]... [--creation-ref <uuid>]
-nigel task list [--project <name>] [--state <state>]
-nigel task show <id>
-nigel task tail <id> [--from-start] [--follow] [--raw]
+nigel apply [<dir>] [--project <id or name>] # --project names the project to apply to, and a new name renames it
+nigel task create                            # guided creation at a terminal
+nigel task create --project <id or name> --title <text> [--body <text> | --body-file <path>] [--label <label>]... [--start <stage>] [--needs <id>]... [--creation-ref <uuid>] [-f | --follow]
+nigel task list [--project <name>] [--state <state>]   # filters from 0.1
+nigel task show <id> [--verbose]
+nigel task files <id> [--verbose]
+nigel task download <id> (<path> | --cursor <cursor>) [-o <file>] [--force]
+nigel task download <id> --all -o <directory>
+nigel task download <id> --approval <gate> [--digest <digest>] -o <directory>
+nigel task result show <id> <stage>
+nigel task tail <id> [--lines <number> | --from-start | --after <cursor>] [-f | --follow] [--verbose] [--raw]
+nigel task answer <id>                       # walk through the open questions at a terminal
 nigel task answer <id> <number> <text>
+nigel task answer <id> <number> --body-file <path>
 nigel task skip <id> <number>
-nigel task comment <id> <text>
-nigel task redirect <id> <text>
+nigel task comment <id> [<text> | --body-file <path>]
+nigel task redirect <id> [<text> | --body-file <path>] [--run <run-id>] [-y | --yes] [-f | --follow]
 nigel task approve <id> <gate> [--digest <digest>] [--note <text>]   # without a digest it prints the subject and asks
 nigel task reject <id> <gate> [--digest <digest>] [--note <text>]
 nigel task signal <id> <gate> --digest <digest> --payload <json>
 nigel task move <id> <stage> [--comment <text>]                     # the comment is needed when the move closes an open gate
-nigel task retry <id> [--comment <text>]
-nigel task raise <id> --duration <duration> [--comment <text>]      # the new limit of the active time of the task
+nigel task retry <id> [--failure <cursor>] [--comment <text>] [-y | --yes] [-f | --follow]
+nigel task raise <id> --duration <duration> [--comment <text>] [-f | --follow]
 nigel task result <id> <stage> --result <json> --comment <text>
-nigel task cancel <id> [--comment <text>]
+nigel task cancel <id> [--comment <text>] [-y | --yes]
 nigel task verify <id> [--head <cursor>:<hash>]
 nigel task wait <id> [--timeout <duration>]  # ends when the task ends, needs a decision or waits for a person
 nigel task remove-payload <id> <cursor> --reason <text>
 ```
 
 `<id>` is the id of a task or its short form, `<project>#<number>`. `nigel task verify` checks the hashes of a thread. `nigel task remove-payload` replaces the payload of one event by the removal mark, and `nigel task tail` prints the cursor of each event (see [What the thread proves](tasks-and-process.md#what-the-thread-proves)). `--head` takes the cursor and the hash of a head that a person kept, and the command then also checks that the thread still holds that event. Every command takes `--json`. `nigel task wait` ends with 0 when the task finished, 2 when it was cancelled, 3 when it needs a decision, 4 when it waits for a person and 5 when the timeout passed. 1 is a fault of the command itself.
+
+From 0.1-alpha `task tail` starts with a task summary and prints the last 20 matching [events](http-api.md#reading-events). `-n` or `--lines` counts events, not wrapped lines. Zero omits history. `--from-start` reads all retained matches. `--after` takes an exclusive cursor. `-v` or `--verbose` includes internal activity and command output. `--raw` requires redirected text output. `--json` prints only complete events of both classes, one per line, without a summary. An empty read writes nothing. A permanent failure writes one structured error to stderr and exits 1, even before the first event.
+
+`-f` and `--follow` continue from history into live events without gaps or repeats. Stay connected through questions, gates and requests for a decision. Stop when the server finishes draining the ended task. Read later changes with another invocation.
+
+Start the stream after the history page's `through`, even with zero matches. Count skipped events toward the checkpoint. Use the same text rules for live events. For a live `run.ended`, read one event through its cursor to check whether the run was an action. **Why.** A result from an agent can have the same fields as a command verdict.
+
+Show connection loss and recovery on stderr only in text mode. Ctrl+C stops watching with exit 130 and leaves the task alone. Show people the last known state on interruption. On interruption or permanent failure offer only a watch command, with `--after` when a checkpoint is available. In JSON mode reconnect silently and print nothing on interruption.
+
+### Creating a task in 0.1-alpha
+
+Check flags before prompting. With both `--project` and `--title`, submit without prompting. Otherwise, at an [interactive terminal](cli-style.md#keep-the-terminal-usable-between-commands), keep the supplied arguments and ask for the missing project and title. Suggest the project name from the local `.nigel/project.yaml` only when asking. Offer an optional description with `/edit` if no body was supplied. Review the inputs and [confirm creation](cli-style.md#confirm-the-requested-action). Labels, dependencies and a starting stage need flags. Outside guided mode, missing required arguments are usage errors.
+
+Guided creation keeps complete lines pasted across prompts. An unfinished line at EOF never confirms creation.
+
+For a value starting with a dash, put its option last, as in `nigel task create --project api --title -- "- Plan"`. The [literal argument rule](#help-and-arguments-in-01-alpha) applies to the rest of the command.
+
+Only `--body-file -` reads a description from standard input. Require both `--project` and `--title` with it. **Why.** Reading through EOF leaves no input for prompts. Guided creation accepts a file path or inline text. Preserve UTF-8 text including line breaks.
+
+Keep the [creation reference](http-api.md#creation-references) out of routine output. For an uncertain write, return it as `error.creationRef` in JSON. Never repeat a write automatically.
+
+When a dependency uses `project#number`, warn in text before sending that a rename can change which task it names. On an uncertain write, tell the caller in text and JSON to establish the original task ids for `--needs` before repeating the input.
+
+Print `api#42` when given a name, or the stable task id when given a project id. **Why.** The creation reply does not include a project name. Distinguish a replay from a new task. JSON returns the creation reply. In text, offer `nigel task tail <id> -f` with the stable task id. With `-f` or `--follow`, print the confirmed result before starting that feed instead. A watch failure (1) or interruption (130) leaves the creation confirmed. Offer only a watch command for the same task. Refuse either follow flag with `--json` before writing.
+
+### Raising the active time limit in 0.1-alpha
+
+From 0.1-alpha, for `budget_time`, show active time used and the current limit. Offer `nigel task raise <id> --duration <duration>` without choosing an amount. The duration sets the whole task limit and must exceed the time used. After a raise show the old and new limits, usage and remaining time from the [recovery reply](http-api.md#requests-and-compatibility). Never repeat an uncertain write. Direct the owner to `task show` with the stable id.
+
+With `-f` or `--follow`, print the confirmed change before following from the initiating cursor, as for `task retry`. Reject either spelling with `--json` before contacting the server. A watch failure leaves the confirmation in place. Until the feed has a checkpoint, offer the cursor of the confirmed change for resuming.
 
 ### Help and arguments in 0.1-alpha
 
@@ -569,9 +608,83 @@ After checking arguments, version and help, an online command connects through t
 
 Use `NIGEL_TOKEN` when set. Otherwise read `token` in `NIGEL_DATA` (default `~/.nigel`), allowing one final line ending. An empty or malformed token is a configuration error. Distinguish invalid configuration, an unavailable server, refused authentication and an incompatible reply. Give a check to make without printing credentials or copying a server error message.
 
+`nigel apply` checks the same directory as `validate` (default `.nigel`) and sends the checked files once, without cases or confirmation. Use the [apply reply](http-api.md) to say whether the server created, updated or renamed the project. Give both names on rename and the stable id on creation and rename. Show the new version even when no files changed. List every changed path and report local and server findings once. JSON keeps the client reply, including `project` and, on rename, `renamedFrom`.
+
+Before rendering an apply reply in text or JSON, replace the configured token with `[redacted]` in project identifiers, names, changed paths, error fields and diagnostics. **Why.** A server can repeat the token even in a warning on success.
+
+An interruption before the client starts sending the definition body reports `interrupted`. Once it starts sending the body, an interruption or lost reply can leave the write unconfirmed. Report `outcome_unknown` and ask the operator to check the active name and version before applying again. **Why.** Even an identical apply creates another version.
+
+`task cancel` reads the stable task id with a zero-timeout observation before [confirmation](cli-style.md#confirm-the-requested-action). Show the id and warn that the task cannot resume. Declining or reaching EOF exits with 1. Without a prompt require `--yes`. Send the optional nonblank comment with the cancellation to that id, even if the stage or project name changes. JSON returns the requested `id`, `state: "cancelled"` and the [recovery receipt](http-api.md).
+
+An interruption before the client starts sending the cancellation body reports `interrupted`, including while waiting for `100 Continue`. Once upload starts, if the write may have committed without a matching receipt, report `outcome_unknown` and suggest `task wait` on the stable id before trying again. Never repeat the write automatically.
+
+For a cancellation comment starting with a dash, use `nigel task cancel api#42 --yes --comment -- "- duplicate"`. After `--`, even `--yes` is literal text. Without the separator, `--comment --yes` lacks a comment and fails before connecting.
+
+From 0.1-alpha `task show --json` gives the [retry target](http-api.md) as `failure`. `task retry` reads the stable id, failure and reason together. Require a supplied `--failure` to match before prompting. Send the inspected cursor and optional nonblank comment once. Never switch failures, even with `--yes`. For `run_failed:outcome_unknown`, warn that the action may already have taken effect. Check the outside system first. Require [confirmation](cli-style.md#confirm-the-requested-action) or `--yes`. Other retries need no prompt.
+
+Report the queued run only when the reply names it. For `engine_fault` the engine schedules the failed background operation again without repeating the stage. JSON includes the receipt, stable `id`, `failure`, `reason`, any warning and `outcome` (`queued`, `not_queued` or `rearmed`). If the reply is uncertain, inspect the thread before trying again. Reject `--follow` with `--json` before connecting. Otherwise print the confirmed outcome before following from the initiating cursor. A watch failure (1) or interruption (130) leaves that result standing. Offer only `task tail` to resume.
+
 `task verify` splits `--head` at the last colon. It requires a nonempty cursor and 64 hexadecimal digits, which it sends in lowercase. The server checks the cursor. A consistent thread does not prove the claims in it. Report the checked event count and list output deleted by retention separately. A mismatch exits with 1 and names the first cursor, field and event type when known. JSON keeps the [verification verdict](http-api.md), adds the requested `id` and includes `headMatches` only when the check reached a supplied head. An earlier event mismatch leaves that comparison unknown.
 
 `task wait` prints the [last observation](http-api.md#live-reads-and-waits) once, with its reason and any next action. It prints no activity feed. `--timeout` takes a positive whole number with unit `ms`, `s`, `m`, `h` or `d`. Without it the client waits indefinitely. JSON keeps the observation, including the stable task id in `head.task`, and adds the requested `id`, `next` and `timedOut`. A timeout keeps the observed state. Wrong usage exits with 1. Interrupting the wait leaves the task alone.
+
+`task files` lists every current path, producing stage and size. `--verbose` adds the attachment cursor, trust and full SHA-256 digest. JSON returns the stable task `id` and complete `files` array.
+
+`task download` selects a path once from that snapshot or reads the retained `artifact.added` event at `--cursor`. Fetch [that exact version](http-api.md#downloading-a-file-version) by stable task id and cursor. Save the basename in the current directory unless `-o` or `--output` names a file. Never follow a destination symlink. Replace a regular file only with `--force` or terminal confirmation `(y/N)` outside CI and JSON. Declining exits with 1. Check the staged file's size and SHA-256 before publishing it. Never open it automatically. Report the destination, size and verification. JSON adds `id`, `destination` and `verified: true` to the file evidence.
+
+To replace a file, move it aside and check the identity of the file actually moved. The name is briefly vacant. Publish or restore only into a vacant name. If another writer takes it, leave that writer's file intact and report the saved original's path (`error.backup` in JSON). If backup cleanup fails, exit nonzero, say whether the verified download was saved or the destination restored, and report the backup path if the original remains there.
+
+`--all` takes one snapshot of the catalogue. `--approval` takes the [manifest of one opening](http-api.md#gate-inspection-and-answers). When given `--digest`, require that opening. Both forms require a new output directory, even with `--force`. Stage the exact versions at their validated relative paths in a private sibling directory. Refuse symlinks. Only after all files verify and the stable task still shows the selected approval, claim the destination with an exclusive directory creation and rename the set over that briefly empty directory. **Why.** A rename alone can replace another writer's empty directory. Discard staging on failure. Report the file count, size, destination and any selected gate and digest. JSON returns `id`, `files`, `destination`, `verified: true` and the gate summary in `approval` when selected.
+
+If one file's path is a directory needed by another, refuse the set before transferring any bytes. Name both paths (`error.paths` in JSON) and suggest downloading the files separately.
+
+Put `--cursor`, `--approval`, `--digest`, `--output` and `-o` after `task download`. Only explicit `-o -` for a single file streams bytes to redirected stdout. Send diagnostics to stderr. A late failure exits nonzero even if bytes have already arrived. Reject terminal stdout or `--json` with this mode before connecting. An interruption does not wait indefinitely for a blocked pipe to drain.
+
+`task list` shows [recent tasks](http-api.md#task-inspection) in a compact table with the reference, state, stage (`-` when absent) and quoted title. JSON keeps the API reply, including the stable ids. Filtering, sorting and pagination controls start in 0.1.
+
+`task show` reads [one snapshot](http-api.md#task-inspection). Start with the current project name and number, state and stage. Give the reason, who can act and how. List dependencies waiting for a person, needing a decision or cancelled first. Use a readable reference when available and the stable id otherwise. Preview three open questions and five files. Point to `task answer`, `task approval show` for each retained approval and `task files` for further files. Never fetch approval subjects. Show the current agent and attempt when known, and mention a capacity wait only when confirmed. Keep the verdict and exit code of a completed check separate from a run that failed without a result.
+
+Show ended usage and its gaps separately from provisional usage, using the [CLI units](cli-style.md#show-units-for-people). End with the stable task id. `-v` or `--verbose` includes all questions and files, source and attachment cursors, file trust and digests, per-model counts, steering counts, verification head and stream cursor. Only this mode reads the original body from `task.created` by stable task id and creation cursor. Show `(removed)` after removal. JSON always includes the complete client snapshot and `next` actions. Verbose JSON adds `body`, with `null` for removal.
+
+For each retained result, `task show` gives the `task result show` command with the stable task id. That command reads the [current result](http-api.md#task-inspection) once. Show the producing entry, source event, cursor and run or gate before quoting the complete value. JSON returns the client result. A failed check with a verdict is a successful read (exit 0). A missing or removed result gives `result_not_found` or `result_removed` (exit 1). Never search earlier entries for a replacement.
+
+### Answering open questions in 0.1-alpha
+
+At an [interactive terminal](cli-style.md#keep-the-terminal-usable-between-commands), `nigel task answer <id>` takes the questions open at the start in question-number order. Show the question number and progress through that fixed set separately. Leave new questions for the next invocation. Quote the agent's text without inferring choices from it.
+
+Enter submits immediately. `/skip` closes without an answer. `/later` leaves the question open and moves on. Blank input asks again. `/edit` opens a private temporary file with `VISUAL` or, if unset, `EDITOR`. Set it to an executable, without shell syntax. A successful editor exit submits the file as literal UTF-8 unless blank. Only whole prompt lines are controls. `//edit`, `//skip` and `//later` submit the corresponding single-slash text. Other slash text stays unchanged.
+
+If the editor is missing, fails or leaves an unreadable draft, explain the problem and ask the same question again without submitting. An interruption still stops the walk.
+
+Use the stable task id for each [numbered submission](#numbered-questions-in-01-alpha) and refresh before each subsequent prompt. Omit closed questions. Report late comments and continue unless the task ended. A refused submission still gives exit 1. Read the task again at the end. Count confirmed answers and skips, distinguish remaining questions from new ones and give the next command.
+
+Ctrl+C exits with 130 and end of input with 1. An interruption during `/edit` discards the draft even if the editor exits successfully. Send the editor SIGTERM so it can restore the terminal, then SIGKILL only after the local process grace period. Keep earlier submissions. Give confirmed counts and a continuation command without waiting for a read or guessing how many remain. Identify any uncertain submission separately and suggest inspection before resubmitting.
+
+### Numbered questions in 0.1-alpha
+
+`task answer` takes one literal argument or a UTF-8 file. Only `--body-file -` reads standard input. Preserve line breaks and spaces. Blank answers are usage errors. `/skip` and `//skip` are answers as written. Only `task skip` closes the numbered question without an answer.
+
+JSON adds the requested `id` and `question` to the [write receipt or error](http-api.md). Report masking on the answer or the saved comment. A late answer exits with 1 even when saved as a comment: the question had already closed. Give its state, who closed it when known and the comment's cursor and destination. A late skip or an ended task saves no comment. If the write may have committed, report `outcome_unknown` and ask the person to inspect the task. Never repeat the write.
+
+An interruption uses the [signal exit code](#help-and-arguments-in-01-alpha). Report `interrupted` before submission and `outcome_unknown` while awaiting confirmation. A signal during reporting does not change an established result: a refusal or a lost reply still exits with 1.
+
+### Comments in 0.1-alpha
+
+`task comment` posts without confirmation. Give literal text or a UTF-8 file. Only `--body-file -` reads standard input. Without either source, ask at an [interactive terminal](cli-style.md#keep-the-terminal-usable-between-commands). Only `/edit` alone at that prompt opens a private draft with `VISUAL` or `EDITOR` (an executable, without shell syntax). Read the file literally after a successful exit. Preserve spaces and line breaks. Blank text or a missing source outside a terminal gives exit 2. EOF at the prompt or editor failure gives exit 1 without posting.
+
+`task comment`, [guided creation](#creating-a-task-in-01-alpha) and [interactive answers](#answering-open-questions-in-01-alpha) run the editor in its own process group with the terminal streams inherited. On interruption, stop the group, including any editor a wrapper started, before removing the draft. Do not send the draft.
+
+Report the [committed destination](http-api.md), cursor and any masking. JSON adds the requested `id` to the receipt or error, including usage errors when the id was supplied. A comment queued for a live run can still go undelivered. A comment kept on the thread waits for the next agent run, even while an action runs. `task tail` names the actor and quotes the comment. Only `steering.delivered` says which messages joined the current turn or started the next one. On an uncertain write, inspect the thread before posting again.
+
+### Redirects in 0.1-alpha
+
+`task redirect` reads the instruction like a [comment](#comments-in-01-alpha). Resolve the task to its stable id and use `run.id` from `task show --json` unless `--run` names the inspected run. Show which run the redirect interrupts and quote the open questions it would skip. Ask for [confirmation](cli-style.md#confirm-the-requested-action) unless `--yes` was given. Without a prompt require `--yes`.
+
+`--body-file -` consumes standard input through EOF, even at a terminal. Require `--yes` before reading and never prompt for a fallback comment in this mode.
+
+Never substitute a new target after a [conflict](http-api.md). On `stale_run`, inspect the task again. On `no_live_run`, suggest `task comment`. Only a separate interactive confirmation can save the instruction as a comment on the same task. A lost reply gives `outcome_unknown`: inspect the thread before trying again.
+
+Report the request cursor, verification head and any masking. JSON includes the requested `id` and targeted `run`. Reject `--json` with `--follow` before connecting. Otherwise print the receipt before following from the request cursor. **Why.** The head can already include skipped questions. A permanent watch failure (1) or interruption (130) leaves the receipt standing. Offer only `task tail` to resume. Show recorded skips and give-backs in ordinary activity. Neither proves delivery.
 
 ### Offline validation in 0.1-alpha
 

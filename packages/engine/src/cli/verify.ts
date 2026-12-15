@@ -1,7 +1,7 @@
 import { Effect, Exit } from 'effect'
 import type { Verify } from '../api/contract.ts'
 import { configuredClient, readFault, reportReadFailure } from './client.ts'
-import { count, jsonLine, type renderer, summary } from './render.ts'
+import { jsonLine, type renderer, summary } from './render.ts'
 import type { CliIo } from './run.ts'
 
 export async function verifyTask(
@@ -20,7 +20,13 @@ export async function verifyTask(
     { signal: io.signal },
   )
   if (Exit.isFailure(result))
-    return reportReadFailure(result.cause, 'Verification', io, json, err)
+    return reportReadFailure(
+      result.cause,
+      io,
+      json,
+      err,
+      'Verification interrupted.',
+    )
   const verdict = result.value
   if (json) {
     const headMatches =
@@ -31,14 +37,14 @@ export async function verifyTask(
   } else if (verdict.fits) {
     const lines = [
       `${out.success} ${summary(id)}: retained thread is consistent`,
-      `  Checked ${count(verdict.events)} ${verdict.events === 1 ? 'event' : 'events'}`,
+      `  Checked ${verdict.events.toLocaleString('en-US')} ${verdict.events === 1 ? 'event' : 'events'}`,
     ]
     if (head) lines.push('  Saved head matches')
     if (verdict.retention?.length) {
       lines.push('  Output deleted by retention:')
       for (const { run, attempt, streamEvents } of verdict.retention)
         lines.push(
-          `  ${summary(run)}, attempt ${attempt}: ${count(streamEvents)} stream ${streamEvents === 1 ? 'event' : 'events'}`,
+          `  ${summary(run)}, attempt ${attempt}: ${streamEvents.toLocaleString('en-US')} stream ${streamEvents === 1 ? 'event' : 'events'}`,
         )
     }
     io.stdout(lines.join('\n'))
