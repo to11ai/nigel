@@ -146,9 +146,19 @@ const scriptedSession = Effect.fnUntraced(function* (
       } else if (id === 'permission') {
         assert.deepStrictEqual(result, { outcome: { outcome: 'cancelled' } })
         if (scenario === 'server') yield* refusal
+        const configOptions = options('auto')
+        if (scenario === 'unlisted') {
+          const model = configOptions.find(
+            (option) => option.configId === 'model',
+          )
+          assert.isDefined(model)
+          model.options = model.options.filter(
+            (entry) => entry.value !== 'large',
+          )
+        }
         yield* send({
           id: pending,
-          result: { sessionId: 'root', configOptions: options('auto') },
+          result: { sessionId: 'root', configOptions },
         })
       } else if (method === 'session/set_config_option') {
         if (params.configId === 'model') {
@@ -462,6 +472,7 @@ it.live.each(['drift', 'model-drift'])(
 )
 
 it.live.each([
+  ['unlisted', 'protocol'],
   ['wrong-model', 'protocol'],
   ['server', 'tool_server'],
   ['missing-tools', 'tool_server'],
