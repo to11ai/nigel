@@ -189,6 +189,19 @@
                       "optional"
                     ],
                     "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "approved_by": {
+                        "type": "string",
+                        "description": "The approval gate whose exact files to copy."
+                      }
+                    },
+                    "required": [
+                      "approved_by"
+                    ],
+                    "additionalProperties": false
                   }
                 ]
               },
@@ -319,6 +332,19 @@
                     "required": [
                       "path",
                       "optional"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "approved_by": {
+                        "type": "string",
+                        "description": "The approval gate whose exact files to copy."
+                      }
+                    },
+                    "required": [
+                      "approved_by"
                     ],
                     "additionalProperties": false
                   }
