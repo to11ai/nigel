@@ -53,10 +53,8 @@ const address = /^[a-f0-9]{64}$/u
 const temporary =
   /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u
 
-export function blobKind(name: string) {
-  if (address.test(name)) return 'digest'
-  if (temporary.test(name)) return 'temporary'
-}
+export const isBlobName = (name: string) =>
+  address.test(name) || temporary.test(name)
 
 /** The root is a private directory of the control plane, outside the sandbox. */
 export function localBlobs(root: string): BlobStore {
@@ -88,9 +86,8 @@ export function localBlobs(root: string): BlobStore {
     const digests = new Set<string>()
     for (const file of files) {
       if (!file.isFile()) continue
-      const kind = blobKind(file.name)
-      if (kind === 'digest') digests.add(file.name)
-      else if (kind === 'temporary')
+      if (address.test(file.name)) digests.add(file.name)
+      else if (temporary.test(file.name))
         yield* unlink(join(dir, file.name)).pipe(
           Effect.catch(() =>
             Effect.logError('Could not remove partial file', { task }),

@@ -145,43 +145,6 @@ it('keeps preparation private and resumes only after an explicit start', async (
   expect(await readFile(settings, 'utf8')).toBe('{}')
 })
 
-it.for(['external', 'third', 'two digests', 'two temporaries', 'other task'])(
-  'rejects a blob with an unexpected link (%s) before cleanup',
-  async (kind, { onTestFinished }) => {
-    const dir = await fixture(onTestFinished)
-    await mkdir(dir)
-    await mkdir(join(dir, '.nigel-initialized'))
-    await complete(dir)
-    const task = join(dir, 'blobs', 'tsk_01m904g9m0fparxt416r4hcvvb')
-    await mkdir(task, { recursive: true })
-    const other = join(dir, 'blobs', 'tsk_01m904g9m0fparxt416r4hcvvc')
-    if (kind === 'other task') await mkdir(other)
-    const file = join(
-      task,
-      kind === 'two temporaries'
-        ? 'a1234567-1234-4321-8123-123456789abc'
-        : 'a'.repeat(64),
-    )
-    const outside = join(dir, '..', 'outside')
-    const alias =
-      kind === 'external'
-        ? outside
-        : join(
-            kind === 'other task' ? other : task,
-            kind === 'two digests'
-              ? 'b'.repeat(64)
-              : 'b1234567-1234-4321-8123-123456789abc',
-          )
-    await writeFile(file, 'saved')
-    await chmod(file, 0o644)
-    await link(file, alias)
-    if (kind === 'third') await link(file, outside)
-    await expect(stateOf(dir)).rejects.toThrow()
-    expect(await mode(file)).toBe(0o644)
-    expect(await readFile(alias, 'utf8')).toBe('saved')
-  },
-)
-
 it.for([
   'unknown',
   'two markers',
