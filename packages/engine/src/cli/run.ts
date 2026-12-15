@@ -23,6 +23,7 @@ import {
 } from './render.ts'
 import { retryTask } from './retry.ts'
 import { showTask } from './show.ts'
+import { signalTask } from './signal.ts'
 import { tailTask } from './tail.ts'
 import { checkLocal, reportValidation, SecretListingError } from './validate.ts'
 import { verifyTask } from './verify.ts'
@@ -135,6 +136,8 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   }
   if (!showHelp && id !== undefined && name === 'verify')
     return verifyTask(id, parsed.head, io, json, out, err)
+  if (!showHelp && id !== undefined && parsed.report)
+    return signalTask(id, parsed.report, io, json, out, err, usage)
   if (!showHelp && id !== undefined)
     return waitForTask(id, timeout, io, json, out, err)
   if (!showHelp && walk) {
