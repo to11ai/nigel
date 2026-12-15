@@ -145,7 +145,14 @@ const scriptedSession = Effect.fnUntraced(function* (
               version: scenario === 'missing-version' ? undefined : version,
             },
             capabilities:
-              scenario === 'no-http' ? {} : { session: { mcp: { http } } },
+              scenario === 'no-http'
+                ? {}
+                : {
+                    session: {
+                      mcp: { http },
+                      systemPrompt: scenario === 'minimal' ? undefined : {},
+                    },
+                  },
           },
         })
       } else if (id === 'permission') {
@@ -238,7 +245,12 @@ const scriptedSession = Effect.fnUntraced(function* (
         assert.deepStrictEqual(params, {
           sessionId: 'root',
           idempotencyKey: 'first',
-          prompt: [{ type: 'text', text: 'Start' }],
+          prompt: [
+            {
+              type: 'text',
+              text: scenario === 'minimal' ? 'Check\n\nStart' : 'Start',
+            },
+          ],
         })
         yield* send({
           method: 'session/update',
@@ -265,6 +277,15 @@ const scriptedSession = Effect.fnUntraced(function* (
       } else {
         assert.strictEqual(method, 'session/new')
         assert.strictEqual(params.cwd, box.workspace)
+        assert.deepStrictEqual(
+          params.systemPrompt,
+          scenario === 'minimal'
+            ? undefined
+            : {
+                mode: 'append',
+                content: [{ type: 'text', text: 'Check' }],
+              },
+        )
         assert.deepStrictEqual(params.mcpServers, [
           {
             type: 'http',
@@ -473,7 +494,7 @@ it.live(
         status: 'completed',
       })
       assert.deepStrictEqual(yield* Queue.take(events), { type: 'compaction' })
-      assert.deepStrictEqual(prompts, ['Start'])
+      assert.deepStrictEqual(prompts, ['Check\n\nStart'])
       assert.strictEqual((yield* session.pollReply)._tag, 'None')
     }),
 )

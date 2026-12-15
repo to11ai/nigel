@@ -295,10 +295,18 @@ export const startAcpSession = Effect.fnUntraced(function* (
       'protocol',
       'The ACP wrapper does not support HTTP MCP.',
     )
+  const append = hello.capabilities.session.systemPrompt
   const { sessionId, configOptions = [] } = yield* Effect.tryPromise({
     try: async () => {
       const session = await connection.agent.request('session/new', {
         cwd: spec.sandbox.workspace,
+        systemPrompt:
+          append && spec.instructions
+            ? {
+                mode: 'append',
+                content: [{ type: 'text', text: spec.instructions }],
+              }
+            : undefined,
         mcpServers: [
           {
             type: 'http',
@@ -375,12 +383,20 @@ export const startAcpSession = Effect.fnUntraced(function* (
       if (withdrawn) return 'not_delivered' as const
       if (fault) return yield* sessionError(fault)
       if (exited) return yield* sessionError(gone)
+      const content =
+        !append && spec.instructions
+          ? `${spec.instructions}\n\n${message}`
+          : message
+      // Why: disabling slash commands can swallow the prompt instead of forwarding it.
+      const text = content.trimStart().startsWith('/')
+        ? `Literal text follows:\n${content}`
+        : content
       const reply = yield* Effect.tryPromise({
         try: () =>
           connection.agent.request('session/prompt', {
             sessionId,
             idempotencyKey: key,
-            prompt: [{ type: 'text', text: message }],
+            prompt: [{ type: 'text', text }],
           }),
         catch: sessionError,
       })
