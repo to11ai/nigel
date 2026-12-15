@@ -80,6 +80,8 @@ These are starting limits. Comments checks wording and accuracy. The others may 
 
 Both clients must accept the requested effort. Claude receives `--effort` and disables automatic compaction. Its result does not attest to effort, so `confirmedEffort` stays `null`. Codex receives `model_reasoning_effort` in thread configuration. Its resolved `reasoningEffort` must match before we send evidence. `confirmedEffort` records that setting, not a measure of reasoning performed. Neither token counts nor a successful [scripted round](../../scripts/local-review.test.ts) establish billing, quota remaining or model quality.
 
+Codex can announce `account/updated` before or after `account/read`. Only `workspaceRoutingReady` with the same ChatGPT plan may continue. The account read must still establish an included subscription. **Why.** The [Codex 0.177.4 protocol](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/app-server/README.md) reserves that reason for an unchanged owner. A workspace switch can keep the same plan and login mode.
+
 ## One local round
 
 Run `node scripts/local-review.ts --round < request.json` from the same trusted checkout. Omit `source` and supply `evidence` as an object keyed by source. The trusted caller supplies a separate brief under the rules for one review. The command checks that every selected source has a nonblank brief before starting any session. Extra briefs and supplied reports do not count.

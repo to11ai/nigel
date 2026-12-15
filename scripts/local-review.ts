@@ -227,6 +227,7 @@ async function codex(
   try {
     send('initialize', { clientInfo: { name: 'nigel', version: '0.1' } }, 1)
     let expected = 1
+    let planType: string | undefined
     let threadId: string | undefined
     let turnId: string | undefined
     // Why: Codex can notify before replying to turn/start. Keep one provisional
@@ -245,10 +246,21 @@ async function codex(
         method === 'thread/compacted' ||
         params?.item?.type === 'contextCompaction' ||
         params?.turn?.items?.some(compaction) ||
-        result?.turn?.items?.some(compaction) ||
-        method === 'account/updated'
+        result?.turn?.items?.some(compaction)
       )
         return
+      if (method === 'account/updated') {
+        // Why: only routing readiness certifies an unchanged owner. A workspace
+        // switch can keep both the ChatGPT login mode and the plan.
+        if (
+          params?.reason !== 'workspaceRoutingReady' ||
+          params.authMode !== 'chatgpt' ||
+          !text(params.planType) ||
+          (planType !== undefined && params.planType !== planType)
+        )
+          return
+        planType = params.planType
+      }
       const code = params?.error?.codexErrorInfo
       if (
         method === 'model/rerouted' ||
@@ -282,6 +294,8 @@ async function codex(
           case 2:
             if (
               result.account?.type !== 'chatgpt' ||
+              (planType !== undefined &&
+                result.account.planType !== planType) ||
               ![
                 'plus',
                 'pro',
@@ -297,6 +311,7 @@ async function codex(
               ].includes(result.account.planType)
             )
               return
+            planType = result.account.planType
             send(
               'thread/start',
               {

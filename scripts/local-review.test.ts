@@ -512,6 +512,7 @@ function codex(
     status = 'completed',
     extra = '',
     early = '',
+    initialized = '',
     response,
     round = false,
     plan = 'plus',
@@ -521,6 +522,7 @@ function codex(
     status?: string
     extra?: string
     early?: string
+    initialized?: string
     response?: unknown
     round?: boolean
     plan?: string
@@ -535,6 +537,7 @@ function codex(
       const reply = result=>send({id,result})
       const threadId='fresh',turnId='first'
       if(method==='initialize')reply({})
+      if(method==='initialized'){${initialized}}
       if(method==='account/read')reply({account:{type:'${account}',planType:'${plan}'}})
       if(method==='thread/start')reply(${JSON.stringify(response)} ?? {...${JSON.stringify(start)},reasoningEffort:params.config.model_reasoning_effort})
       if(method==='turn/start'){
@@ -595,6 +598,40 @@ test('Codex must resolve the requested effort before receiving evidence', (t) =>
     calls().filter((e) => e.method === 'turn/start').length,
     sources.length,
   )
+})
+
+test('Codex routing readiness preserves the login but cannot authorize a switch', (t) => {
+  const { fake, run, build, calls } = fixture(t)
+  const report = { ...cleanRound(build), source: 'standards_review' }
+  const ready = {
+    authMode: 'chatgpt',
+    planType: 'plus',
+    reason: 'workspaceRoutingReady',
+  }
+  const update = (params: unknown) =>
+    `send({method:'account/updated',params:${JSON.stringify(params)}})`
+  for (const timing of ['initialized', 'extra']) {
+    fake('codex', codex(report, { [timing]: update(ready) }))
+    assert.deepEqual(run({ builder: 'claude' }).report, report, timing)
+    for (const change of [
+      { reason: null },
+      { reason: 'unknown' },
+      { authMode: 'apikey' },
+      { planType: 'self_serve_business_usage_based' },
+    ]) {
+      fake(
+        'codex',
+        codex(report, { [timing]: update({ ...ready, ...change }) }),
+      )
+      assert.equal(run({ builder: 'claude' }).status, 'incomplete')
+    }
+  }
+  fake(
+    'codex',
+    codex(report, { initialized: update(ready), account: 'apiKey' }),
+  )
+  assert.equal(run({ builder: 'claude' }).status, 'incomplete')
+  assert.equal(calls().at(-1).method, 'account/read')
 })
 
 test('a cancelled or rerouted round never retries with another account or returns a pass', (t) => {
