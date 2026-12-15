@@ -14,11 +14,11 @@ import {
 } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { Effect, Result, Schema, Stream } from 'effect'
-import { FileManifest, type TaskDetail } from '../api/contract.ts'
 import { pathFault } from '../definition/file-path.ts'
 import { eventTypes } from '../store/event-types.ts'
 import { isId } from '../store/ids.ts'
 import { isRemovalMark } from '../store/structure.ts'
+import { checkApproval, readApproval, stale } from './approval.ts'
 import { configuredClient, readFault } from './client.ts'
 import type { parse } from './commands.ts'
 import { jsonLine, type renderer } from './render.ts'
@@ -82,33 +82,6 @@ function fileFault(error: Parameters<typeof readFault>[0]) {
   return readFault(error)
 }
 
-const stale = {
-  code: 'digest_mismatch',
-  message: 'Approval changed. Inspect the current opening.',
-}
-const subjectRemoved = {
-  code: 'subject_removed',
-  message: 'The approval subject was removed.',
-}
-const closed = {
-  code: 'not_open',
-  message: 'No open approval at this gate. Check the task.',
-}
-
-function checkApproval(
-  task: typeof TaskDetail.Type,
-  gate: string,
-  digest?: string,
-) {
-  const current = task.gates.find(
-    (g) => g.gate === gate && g.kind === 'approval',
-  )
-  if (!current) return closed
-  if (current.removed) return subjectRemoved
-  if (digest && digest !== current.digest) return stale
-  return current
-}
-
 const select = Effect.fnUntraced(function* (
   reference: string,
   options: Options,
@@ -140,34 +113,12 @@ const select = Effect.fnUntraced(function* (
   if (options.approval) {
     const approval = checkApproval(task, options.approval, options.digest)
     if ('code' in approval) return yield* Effect.fail(approval)
-    // Why check the count: an ordinary result can itself contain a files field.
     if (!approval.fileCount)
       return yield* Effect.fail({
         code: 'file_not_found',
         message: 'This approval binds no files.',
       })
-    const opening = yield* client.gate(task.id, approval.gate).pipe(
-      Effect.mapError((error) => {
-        if (error._tag === 'IntegrityError') return incompatible
-        if (error._tag === 'ApiError') {
-          if (error.error.code === 'subject_removed') return subjectRemoved
-          if (error.error.code === 'not_open') return closed
-        }
-        return readFault(error)
-      }),
-    )
-    if (
-      opening.kind !== 'approval' ||
-      opening.digest !== approval.digest ||
-      opening.entry !== approval.entry
-    )
-      return yield* Effect.fail(stale)
-    if (!opening.salt) return yield* Effect.fail(incompatible)
-    const { files } = yield* Schema.decodeUnknownEffect(
-      Schema.Struct({ files: FileManifest }),
-    )(opening.subject).pipe(Effect.mapError(() => incompatible))
-    if (files.length !== approval.fileCount)
-      return yield* Effect.fail(incompatible)
+    const { files } = yield* readApproval(client, task.id, approval)
     return { client, id: task.id, files, approval }
   }
   const file = task.files.find((f) => f.path === options.path)

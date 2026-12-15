@@ -541,6 +541,7 @@ nigel task files <id> [--verbose]
 nigel task download <id> (<path> | --cursor <cursor>) [-o <file>] [--force]
 nigel task download <id> --all -o <directory>
 nigel task download <id> --approval <gate> [--digest <digest>] -o <directory>
+nigel task approval show <id> <gate>
 nigel task result show <id> <stage>
 nigel task tail <id> [--lines <number> | --from-start | --after <cursor>] [-f | --follow] [--verbose] [--raw]
 nigel task answer <id>                       # walk through the open questions at a terminal
@@ -651,6 +652,10 @@ Put `--cursor`, `--approval`, `--digest`, `--output` and `-o` after `task downlo
 Show ended usage and its gaps separately from provisional usage, using the [CLI units](cli-style.md#show-units-for-people). End with the stable task id. `-v` or `--verbose` includes all questions and files, source and attachment cursors, file trust and digests, per-model counts, steering counts, verification head and stream cursor. Only this mode reads the original body from `task.created` by stable task id and creation cursor. Show `(removed)` after removal. JSON always includes the complete client snapshot and `next` actions. Verbose JSON adds `body`, with `null` for removal.
 
 For each retained result, `task show` gives the `task result show` command with the stable task id. That command reads the [current result](http-api.md#task-inspection) once. Show the producing entry, source event, cursor and run or gate before quoting the complete value. JSON returns the client result. A failed check with a verdict is a successful read (exit 0). A missing or removed result gives `result_not_found` or `result_removed` (exit 1). Never search earlier entries for a replacement.
+
+`task approval show` is read-only. Match the [opening](http-api.md#gate-inspection-and-answers) to the task snapshot by stable task id, gate, entry and digest. Identify the task, gate, entry and subject source. Quote the complete subject field by field, including the full manifest with version cursors and digests. Show the opening digest as secondary text. When the approval covers files, explain that it covers those exact versions and offer the digest-pinned download to a new `evidence` directory. Require neither a download nor confirmation. A removed subject gives `subject_removed` (exit 1) without offering a decision.
+
+JSON keeps the opening and adds `reference`, `subjectReference`, `fileCount` and `download` (the command or `null`). Only a positive bound file count identifies a manifest. **Why.** A result field named `files` alone does not bind any version.
 
 ### Answering open questions in 0.1-alpha
 
