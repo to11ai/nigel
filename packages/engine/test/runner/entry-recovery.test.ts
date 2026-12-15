@@ -189,7 +189,11 @@ it.effect(
           })
           if (key === 'review') {
             yield* commentTask({ ...person, text: 'Keep it short.' })
-            yield* redirectTask({ ...person, text: 'Check dates first.' })
+            yield* redirectTask({
+              run: attempt.run,
+              ...person,
+              text: 'Check dates first.',
+            })
             yield* giveBack({
               run: attempt.run,
               attempt: attempt.attempt,

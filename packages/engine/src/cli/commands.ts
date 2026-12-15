@@ -144,6 +144,42 @@ const postComment = {
   ],
   commands: [],
 }
+const redirect = {
+  name: 'redirect',
+  description:
+    'Interrupt the inspected agent run and skip its open questions. Omit text at a terminal to type or use /edit. Declining exits with 1.',
+  arguments: [
+    taskId,
+    { name: 'text', type: 'instruction', required: false, default: null },
+  ],
+  options: [
+    ...globalOptions,
+    bodyFileOption,
+    {
+      ...flag(
+        '--run',
+        'Require <run-id> from task show --json (default: current run)',
+      ),
+      type: 'run id',
+      default: null,
+    },
+    flag(
+      '--yes',
+      'Confirm only the redirect (required with --body-file -, in CI, in JSON or without a terminal)',
+      '-y',
+    ),
+    flag(
+      '--follow',
+      'Watch after confirmation, without --json. Ctrl+C stops watching (exit 130)',
+      '-f',
+    ),
+  ],
+  examples: [
+    'nigel task redirect api#42 "Use HTTPS"',
+    'nigel task redirect api#42 --body-file - --yes -f',
+  ],
+  commands: [],
+}
 const skip = {
   name: 'skip',
   description: 'Close one question without an answer',
@@ -464,6 +500,7 @@ const task = {
     answer,
     skip,
     postComment,
+    redirect,
     retry,
     raise,
     cancel,
@@ -499,6 +536,7 @@ export function parse(argv: string[], tty = false) {
   let timeout: number | undefined
   let duration: number | undefined
   let bodyFile: string | undefined
+  let run: string | undefined
   let comment: string | undefined
   let failure: string | undefined
   let project: string | undefined
@@ -613,9 +651,18 @@ export function parse(argv: string[], tty = false) {
           else if (arg === '--digest') digest = value
           else output = value
         }
+      } else if (current === redirect && arg === '--run') {
+        run = argv[i + 1]
+        if (!run || !isId('run', run))
+          error ??= 'Expected a run id after --run.'
+        else i++
       } else if (arg === bodyFileOption.name) {
-        if (current !== answer && current !== postComment) {
-          error ??= 'Use --body-file after task answer or task comment.'
+        if (
+          current !== answer &&
+          current !== postComment &&
+          current !== redirect
+        ) {
+          error ??= 'Use --body-file after task answer, comment or redirect.'
           continue
         }
         const path = argv[i + 1]
@@ -698,13 +745,14 @@ export function parse(argv: string[], tty = false) {
   const [value, second, text] = args
   const walk = current === answer && second === undefined && !bodyFile
   const numbered = (current === answer && !walk) || current === skip
+  const message = current === postComment || current === redirect
   const singleTask =
     current === wait ||
     current === tail ||
     current === show ||
     current === files ||
     current === download ||
-    current === postComment ||
+    message ||
     current === cancel ||
     current === raise ||
     current === retry ||
@@ -793,12 +841,10 @@ export function parse(argv: string[], tty = false) {
       (second === undefined ? execute : !/^[1-9]\d{0,9}$/u.test(second))
     )
       error ??= 'Expected a positive question number.'
-    if (
-      current === postComment &&
-      second !== undefined &&
-      (bodyFile || !second.trim())
-    )
+    if (message && second !== undefined && (bodyFile || !second.trim()))
       error ??= 'Provide either nonblank text or --body-file <path>.'
+    if (current === redirect && flags.has('--json') && flags.has('--follow'))
+      error ??= 'Cannot follow a redirect with --json.'
     if (
       current === answer &&
       !walk &&
@@ -814,7 +860,7 @@ export function parse(argv: string[], tty = false) {
       : current.arguments.map((a) =>
           a.required
             ? `<${a.name}>`
-            : current === postComment
+            : message
               ? '[<text> | --body-file <path>]'
               : current === download
                 ? '(<path> | --cursor <cursor> | --all -o <directory> | --approval <gate> [--digest <digest>] -o <directory>)'
@@ -848,6 +894,15 @@ export function parse(argv: string[], tty = false) {
     }),
     ...(current === postComment && {
       incompatible: [['text', bodyFileOption.name]],
+    }),
+    ...(current === redirect && {
+      incompatible: [
+        ['text', bodyFileOption.name],
+        ['--json', '--follow'],
+      ],
+      requiredWithoutPrompt: ['--yes'],
+      requiredWithStdin: ['--yes'],
+      exactlyOneOfWithoutPrompt: ['text', bodyFileOption.name],
     }),
     ...(current === answer && {
       interactiveOnlyWithout: 'number',
@@ -889,7 +944,8 @@ export function parse(argv: string[], tty = false) {
     digest,
     output,
     stage: current === resultShow ? second : undefined,
-    comment: current === postComment ? second : comment,
+    comment: message ? second : comment,
+    run,
     bodyFile,
     failure,
     submission:

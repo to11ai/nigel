@@ -187,11 +187,16 @@ describe('a zero character in text that enters the engine', () => {
                 actor: nameless,
               }),
             ],
-            ['redirect', 'text', redirectTask({ task, text: zero, ...who })],
+            [
+              'redirect',
+              'text',
+              redirectTask({ run: 'run', task, text: zero, ...who }),
+            ],
             [
               'redirect',
               'actor',
               redirectTask({
+                run: 'run',
                 task,
                 text: 'Use port 8080.',
                 ...who,
@@ -568,6 +573,16 @@ describe('a zero character in text that enters the engine', () => {
             )
           }
           const noRun = [
+            [
+              'redirect',
+              redirectTask({
+                task,
+                run: zero,
+                text: 'Stop.',
+                writer: 'person',
+                actor: alice,
+              }),
+            ],
             ['inspection delay', inspectionDelay(of)],
             ['inspect', inspectExecution({ ...of, evidence: 'unknown' })],
             [
@@ -684,7 +699,10 @@ describe('a zero character in text that enters the engine', () => {
             answerQuestion({ task: zero, question: 1, text: '8080.', ...who }),
           ],
           ['skip', skipQuestion({ task: zero, question: 1, ...who })],
-          ['redirect', redirectTask({ task: zero, text: 'Stop.', ...who })],
+          [
+            'redirect',
+            redirectTask({ run: 'run', task: zero, text: 'Stop.', ...who }),
+          ],
           ['arm', armActions({ task: zero, ...who })],
           ['retry', retryTask({ task: zero, failure: '1', ...who })],
           [

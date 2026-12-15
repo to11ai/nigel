@@ -548,7 +548,7 @@ nigel task answer <id> <number> <text>
 nigel task answer <id> <number> --body-file <path>
 nigel task skip <id> <number>
 nigel task comment <id> [<text> | --body-file <path>]
-nigel task redirect <id> <text>
+nigel task redirect <id> [<text> | --body-file <path>] [--run <run-id>] [-y | --yes] [-f | --follow]
 nigel task approve <id> <gate> [--digest <digest>] [--note <text>]   # without a digest it prints the subject and asks
 nigel task reject <id> <gate> [--digest <digest>] [--note <text>]
 nigel task signal <id> <gate> --digest <digest> --payload <json>
@@ -673,6 +673,16 @@ An interruption uses the [signal exit code](#help-and-arguments-in-01-alpha). Re
 `task comment`, [guided creation](#creating-a-task-in-01-alpha) and [interactive answers](#answering-open-questions-in-01-alpha) run the editor in its own process group with the terminal streams inherited. On interruption, stop the group, including any editor a wrapper started, before removing the draft. Do not send the draft.
 
 Report the [committed destination](http-api.md), cursor and any masking. JSON adds the requested `id` to the receipt or error, including usage errors when the id was supplied. A comment queued for a live run can still go undelivered. A comment kept on the thread waits for the next agent run, even while an action runs. `task tail` names the actor and quotes the comment. Only `steering.delivered` says which messages joined the current turn or started the next one. On an uncertain write, inspect the thread before posting again.
+
+### Redirects in 0.1-alpha
+
+`task redirect` reads the instruction like a [comment](#comments-in-01-alpha). Resolve the task to its stable id and use `run.id` from `task show --json` unless `--run` names the inspected run. Show which run the redirect interrupts and quote the open questions it would skip. Ask for [confirmation](cli-style.md#confirm-the-requested-action) unless `--yes` was given. Without a prompt require `--yes`.
+
+`--body-file -` consumes standard input through EOF, even at a terminal. Require `--yes` before reading and never prompt for a fallback comment in this mode.
+
+Never substitute a new target after a [conflict](http-api.md). On `stale_run`, inspect the task again. On `no_live_run`, suggest `task comment`. Only a separate interactive confirmation can save the instruction as a comment on the same task. A lost reply gives `outcome_unknown`: inspect the thread before trying again.
+
+Report the request cursor, verification head and any masking. JSON includes the requested `id` and targeted `run`. Reject `--json` with `--follow` before connecting. Otherwise print the receipt before following from the request cursor. **Why.** The head can already include skipped questions. A permanent watch failure (1) or interruption (130) leaves the receipt standing. Offer only `task tail` to resume. Show recorded skips and give-backs in ordinary activity. Neither proves delivery.
 
 ### Offline validation in 0.1-alpha
 

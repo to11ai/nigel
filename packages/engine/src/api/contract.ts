@@ -8,10 +8,20 @@ import { TaskState } from '../store/task.ts'
 
 export const Health = Schema.Struct({ ok: Schema.Literal(true) })
 
-export const SteeringText = Schema.Struct({
+const steeringFields = {
   text: Schema.String,
   keepPossibleSecrets: Schema.optionalKey(Schema.Boolean),
-}).pipe(Schema.encodeKeys({ keepPossibleSecrets: 'keep_possible_secrets' }))
+}
+const steeringKeys = {
+  keepPossibleSecrets: 'keep_possible_secrets',
+} as const
+export const SteeringText = Schema.Struct(steeringFields).pipe(
+  Schema.encodeKeys(steeringKeys),
+)
+export const Redirect = Schema.Struct({
+  ...steeringFields,
+  run: Schema.NonEmptyString,
+}).pipe(Schema.encodeKeys(steeringKeys))
 
 const masking = Schema.optionalKey(
   Schema.Struct({ replacements: Schema.Int.check(Schema.isGreaterThan(0)) }),
