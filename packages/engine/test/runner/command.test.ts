@@ -1,6 +1,8 @@
 import { assert, it } from '@effect/vitest'
 import { Deferred, Effect } from 'effect'
 import { TestClock } from 'effect/testing'
+import { listenForApi } from '../../src/api/server.ts'
+import { runCli } from '../../src/cli/run.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { foldTask } from '../../src/engine/fold.ts'
 import { inProcess } from '../../src/runner/api.ts'
@@ -119,7 +121,7 @@ it.effect(
 )
 
 it.effect('a signal fails the action without a verdict or a retry', () =>
-  withStore(() =>
+  withStore(({ app }) =>
     Effect.gen(function* () {
       const { task, run, reads, events } = yield* action({
         end: { kind: 'signaled', signal: 'SIGTERM' },
@@ -135,6 +137,21 @@ it.effect('a signal fails the action without a verdict or a retry', () =>
         text: 'Command ended by SIGTERM.',
       })
       assert.deepInclude(events[2]?.payload, { reason: 'command_killed' })
+      const port = yield* listenForApi('local', app)
+      const lines: string[] = []
+      const code = yield* Effect.promise(() =>
+        runCli(['task', 'tail', 'issue-to-pr#1', '-v'], {
+          env: { NIGEL_URL: `http://127.0.0.1:${port}`, NIGEL_TOKEN: 'local' },
+          stdout: (s) => lines.push(s),
+          stderr: assert.fail,
+        }),
+      )
+      assert.equal(code, 0)
+      const text = lines.join('\n')
+      assert.include(text, '  │ checking')
+      assert.include(text, 'Command ended by SIGTERM.')
+      assert.include(text, 'Run failed without a verdict.')
+      assert.notInclude(text, '(exit ')
     }),
   ),
 )

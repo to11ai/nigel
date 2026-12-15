@@ -652,7 +652,7 @@ for (const path of ['call', 'http'] as const) {
             )
             const by = { task, actor: alice, writer: 'person' } as const
             const plan = yield* claimed
-            yield* redirectTask({ ...by, text: 'Use HTTPS.' })
+            yield* redirectTask({ run: plan.run, ...by, text: 'Use HTTPS.' })
             const beat = { run: plan.run, attempt: 1, activeMs: 0 }
             yield* heartbeat({ attempts: [beat] })
             yield* heartbeat({

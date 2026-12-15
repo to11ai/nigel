@@ -1,9 +1,20 @@
 import { lstat, realpath } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import type { Readable } from 'node:stream'
 import { Effect } from 'effect'
 import { runSuite } from '../cases/suite.ts'
 import { checkSuite } from '../definition/cases.ts'
+import { submitQuestion } from './answer.ts'
+import { applyDefinition } from './apply.ts'
+import { showApproval } from './approval.ts'
+import { cancelTask } from './cancel.ts'
 import { parse, release } from './commands.ts'
+import { sendMessage } from './comment.ts'
+import { createTask } from './create.ts'
+import { decide } from './decision.ts'
+import { downloadFile } from './download.ts'
+import { listTasks } from './list.ts'
+import { raiseTask } from './raise.ts'
 import {
   jsonLine,
   renderCase,
@@ -12,12 +23,24 @@ import {
   renderProblem,
   type Terminal,
 } from './render.ts'
+import { retryTask } from './retry.ts'
+import { showTask } from './show.ts'
+import { signalTask } from './signal.ts'
+import { tailTask } from './tail.ts'
 import { checkLocal, reportValidation, SecretListingError } from './validate.ts'
+import { verifyTask } from './verify.ts'
+import { waitForTask } from './wait.ts'
+import { walkQuestions } from './walk.ts'
 
 export interface CliIo extends Terminal {
+  env?: NodeJS.ProcessEnv
+  stdin?: Readable
   dataDir?: () => string
   stdout: (line: string) => void
   stderr: (line: string) => void
+  readLine?: (signal: AbortSignal) => Promise<string | undefined>
+  writeBytes?: (chunk: Uint8Array) => Promise<void>
+  progress?: (line: string) => void
   errorTty?: boolean
   errorColumns?: number
   signal?: AbortSignal
@@ -36,7 +59,22 @@ async function definitionRoot(top: string) {
 }
 
 export async function runCli(argv: string[], io: CliIo): Promise<number> {
-  const { name, flags, dir, error, help, showHelp } = parse(argv)
+  const parsed = parse(argv, io.tty)
+  const {
+    name,
+    flags,
+    dir,
+    error,
+    help,
+    showHelp,
+    id,
+    stage,
+    timeout,
+    comment,
+    project,
+    submission,
+    walk,
+  } = parsed
   const json = flags.has('--json')
   const noColor = io.noColor || flags.has('--no-color')
   const out = renderer({ ...io, noColor })
@@ -46,10 +84,11 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     tty: io.errorTty ?? io.tty,
     columns: io.errorColumns ?? io.columns,
   })
-  if (error) {
+  function usage(error: string) {
     if (json)
-      io.stdout(
+      (name === 'tail' ? io.stderr : io.stdout)(
         jsonLine({
+          id: name === 'comment' || name === 'redirect' ? id : undefined,
           error: { code: 'usage', message: error },
           usage: help.usage,
           example: help.examples[0],
@@ -59,12 +98,70 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       io.stderr(
         `${err.error} ${error}\n  Usage: ${err.command(help.usage)}\n  Example: ${err.command(help.examples[0] ?? help.usage)}\n  [usage]`,
       )
-    return 2
+    return name === 'wait' ? 1 : 2
   }
+  if (error) return usage(error)
   if (flags.has('--version')) {
     io.stdout(json ? jsonLine(release) : `${release.name} ${release.version}`)
     return 0
   }
+  if (!showHelp && parsed.creation)
+    return createTask(parsed.creation, parsed, io, out, err, usage)
+  if (!showHelp && id !== undefined && name === 'tail')
+    return tailTask(id, parsed, io, out, err)
+  if (!showHelp && id !== undefined && name === 'download')
+    return downloadFile(id, parsed, io, out, err)
+  if (!showHelp && id !== undefined && parsed.approval)
+    return showApproval(id, parsed.approval, io, json, out, err)
+  if (!showHelp && id !== undefined && parsed.gate) {
+    if (!parsed.digest && (json || io.ci || !io.tty || !io.readLine))
+      return usage(
+        'Without a prompt, provide --digest from task approval show.',
+      )
+    return decide(id, parsed.gate, parsed, io, out, err)
+  }
+  if (!showHelp && id !== undefined && (name === 'show' || name === 'files'))
+    return showTask(
+      id,
+      { stage, verbose: flags.has('--verbose'), command: name },
+      io,
+      json,
+      out,
+      err,
+    )
+  if (
+    !showHelp &&
+    id !== undefined &&
+    (name === 'comment' || name === 'redirect')
+  )
+    return sendMessage(name, id, parsed, io, json, out, err, usage)
+  if (!showHelp && id !== undefined && name === 'retry')
+    return retryTask(id, parsed, io, out, err, usage)
+  if (!showHelp && id !== undefined && parsed.duration !== undefined)
+    return raiseTask(id, parsed.duration, parsed, io, out, err)
+  if (!showHelp && id !== undefined && name === 'cancel') {
+    const yes = flags.has('--yes')
+    if (!yes && (json || io.ci || !io.tty || !io.readLine))
+      return usage('Cancellation requires --yes without an interactive prompt.')
+    return cancelTask(id, comment, yes, io, json, out, err)
+  }
+  if (!showHelp && id !== undefined && name === 'verify')
+    return verifyTask(id, parsed.head, io, json, out, err)
+  if (!showHelp && id !== undefined && parsed.report)
+    return signalTask(id, parsed.report, io, json, out, err, usage)
+  if (!showHelp && id !== undefined)
+    return waitForTask(id, timeout, io, json, out, err)
+  if (!showHelp && walk) {
+    const input = io.stdin ?? process.stdin
+    if (json || io.ci || !io.tty || !('isTTY' in input && input.isTTY))
+      return usage(
+        'Provide a question number and answer outside an interactive terminal.',
+      )
+    return walkQuestions(walk, input, io, out, err, usage)
+  }
+  if (!showHelp && name === 'list') return listTasks(io, json, out, err)
+  if (!showHelp && submission)
+    return (await submitQuestion(submission, io, json, out, err, usage)).status
   if (showHelp || dir === undefined) {
     io.stdout(json ? jsonLine(help) : renderHelp(help, out))
     return 0
@@ -72,6 +169,12 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   const { signal } = io
   const interruptionStatus = () => (signal?.reason === 'SIGTERM' ? 143 : 130)
   function readFailure(error: unknown, stopped = false) {
+    if (name === 'apply' && (stopped || signal?.aborted)) {
+      const fault = { code: 'interrupted', message: 'Apply interrupted.' }
+      if (json) io.stdout(jsonLine({ error: fault }))
+      else io.stderr(`${err.error} ${fault.message} [${fault.code}]`)
+      return interruptionStatus()
+    }
     const message = error instanceof Error ? error.message : String(error)
     if (json)
       io.stdout(
@@ -89,7 +192,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       )
     else if (stopped)
       io.stderr(
-        `${err.error} Definition ${name === 'validate' ? 'validation' : 'test'} interrupted [failed]`,
+        `${err.error} Definition ${name === 'validate' ? 'validation' : name} interrupted [failed]`,
       )
     else if (error instanceof SecretListingError)
       io.stderr(`${err.error} ${message} [failed]`)
@@ -104,9 +207,11 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   try {
     const top = await realpath(dir)
     const root = await definitionRoot(top)
-    if (name === 'validate') {
+    if (name === 'validate' || name === 'apply') {
       const result = await checkLocal(top, root, io.dataDir)
       if (signal?.aborted) return readFailure('interrupted', true)
+      if (name === 'apply' && result.definition)
+        return applyDefinition(result, project, io, json, out, err)
       return reportValidation(result, flags, io, out)
     }
     checked = await Effect.runPromise(checkSuite(top, { root }))

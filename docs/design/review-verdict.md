@@ -23,7 +23,9 @@ The trusted base selects the union of reviews for all changed paths, including d
 | `ci_security_review` | GitHub workflows or reusable actions | Permissions and handling of inputs in automation |
 | `integrity_review` | Those CI paths, skill evaluation inputs, `.nigel/`, `scripts/` or `docs/agents/` | Whether the change weakens verification or its evidence. Judge proposed rules under the approved rules. |
 
-`evaluateSkills` selects a separate check for the guidance files above, `.agents/skills/`, `.claude/skills/`, `.nigel/agents/`, `.nigel/skills/` and `evaluations/`. Run both cases that should select the skill and controls that should not, and check the resulting behaviour. The verdict command judges review reports only. A passing verdict cannot substitute for this check.
+`evaluateSkills` selects a separate check for the guidance files above, `.agents/skills/`, `.claude/skills/`, `.nigel/agents/`, `.nigel/skills/` and `evaluations/`. The verdict command judges review reports only. A passing verdict cannot substitute for this check.
+
+After `no_plan`, the `evaluate` action repeats measurement in a fresh workspace. It checks [routing and behaviour](../evaluation-selection.md#check-the-build) for the whole change when selected. Otherwise it records a reason for skipping. The result must match the measured base, head and selection. A missing, incomplete or failed evaluation stops the build for a decision. **Why.** The builder cannot supply independent observations or authorize another trial.
 
 ## One local review
 
@@ -36,6 +38,12 @@ Use a trusted `PATH` and a dedicated login-only `HOME` with paid overages and au
 The JSON result gives `durationMs`, the observed `model` and `usage` (`inputTokens` and `outputTokens` as reported by the provider). Unknown model or usage is `null`, not zero. Only `status: complete` includes a validated `report` for `reports[source]`. A completed report can contain blockers. Missing login, exhausted quota, model changes, incomplete output and stale evidence give `status: incomplete` without a report. Keep the result private and use the verdict command to judge the full set.
 
 Claude output is limited to 16 MiB per stream. When Claude lists several models, sum their usage if all counts are known, leave the model unknown and mark the review incomplete. **Why.** The counts alone cannot distinguish an auxiliary call from a different model writing the answer.
+
+## One local round
+
+Run `node scripts/local-review.ts --round < request.json` from the same trusted checkout. Omit `source` and supply `evidence` as an object keyed by source. The trusted caller supplies a separate brief under the rules for one review. The command checks that every selected source has a nonblank brief before starting any session. Extra briefs and supplied reports do not count.
+
+The command measures once and starts all selected sessions concurrently. Each receives the same patch and build identity, its own source and brief, and only for Requirements, the requirement ids and deferrals. It returns the private results in `sessions` keyed by source and judges their reports in selection order with the verdict command's rules. A missing or invalid report gives `verdict: ask` even when every other reviewer passed. SIGINT or SIGTERM stops active reviewer processes and gives `ask`. Never use a partial result or a previous result file if the command did not finish.
 
 ## Version 1 reports
 

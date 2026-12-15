@@ -1,6 +1,14 @@
 import { gunzipSync } from 'node:zlib'
 import { assert, it } from '@effect/vitest'
-import { Deferred, Effect, Logger, Stream } from 'effect'
+import {
+  Clock,
+  Deferred,
+  Duration,
+  Effect,
+  Fiber,
+  Logger,
+  Stream,
+} from 'effect'
 import { TestClock } from 'effect/testing'
 import { commentTask } from '../../src/engine/comment.ts'
 import { createTask } from '../../src/engine/create.ts'
@@ -62,13 +70,35 @@ it.effect(
           'skills/lint/SKILL.md': 'Check style.',
         })
         const { id } = yield* createTask(newTask(project))
-        const { sessions, sandboxes } = yield* runWithFakes(
-          [{ type: 'wait', duration: 2000 }, submit],
-          {
-            answer: () => ({ takes: 3000 }),
+        const run = yield* queuedRun(id)
+        const form = yield* inProcess
+        const setup = yield* Deferred.make<void>()
+        const delivered = yield* Deferred.make<void>()
+        const { sessions, sandboxes, beats } = yield* runWithFakes([submit], {
+          provider: (fake) => ({
+            ...fake,
+            create: (spec) =>
+              Effect.map(fake.create(spec), (sandbox) => ({
+                ...sandbox,
+                // Keep the first setup command open until both messages arrive.
+                spawn: (...args) =>
+                  Effect.tap(sandbox.spawn(...args), () =>
+                    Deferred.await(setup),
+                  ),
+              })),
+          }),
+          // A pending redirect makes the engine refuse submit_result.
+          replyAfter: Deferred.await(delivered),
+          overrides: {
+            heartbeat: (input) =>
+              input.attempts[0]?.confirmed?.length === 2
+                ? Effect.tap(form.heartbeat(input), () =>
+                    Deferred.succeed(delivered, undefined),
+                  )
+                : form.heartbeat(input),
           },
-        )
-        yield* untilTask(id, () => sandboxes.length > 0)
+        })
+        yield* untilTask(id, () => sandboxes[0]?.commands.length === 1, 'hold')
         yield* commentTask({
           task: id,
           writer: 'person',
@@ -76,12 +106,17 @@ it.effect(
           text: 'Check spacing.',
         })
         yield* redirectTask({
+          run,
           task: id,
           writer: 'person',
           actor: alice,
           text: 'Use tabs.',
         })
+        yield* untilTask(id, () => beats.some((b) => b.steering.length === 2))
+        assert.isEmpty(sessions)
+        yield* Deferred.succeed(setup, undefined)
         yield* untilTask(id, (t) => t.state === 'finished')
+        assert.lengthOf(sessions, 1)
         assert.strictEqual(sessions[0]?.interrupts, 0)
         assert.lengthOf(sessions[0]?.messages ?? [], 1)
         assert.match(
@@ -89,14 +124,17 @@ it.effect(
           /# Skills[\s\S]+the stage wins\.\n\nComment from alice:\n\nCheck spacing\.\n\nRedirect from alice:\n\nUse tabs\.$/,
         )
         assert.deepStrictEqual(
-          (yield* eventsOf(id)).find((e) => e.type === 'steering.delivered')
-            ?.payload,
-          {
-            messages: [
-              { id: 1, kind: 'comment', way: 'next_turn' },
-              { id: 2, kind: 'redirect', way: 'next_turn' },
-            ],
-          },
+          (yield* eventsOf(id))
+            .filter((e) => e.type === 'steering.delivered')
+            .map((e) => e.payload),
+          [
+            {
+              messages: [
+                { id: 1, kind: 'comment', way: 'next_turn' },
+                { id: 2, kind: 'redirect', way: 'next_turn' },
+              ],
+            },
+          ],
         )
       }),
     ),
@@ -696,22 +734,44 @@ it.effect(
       Effect.gen(function* () {
         const { project } = yield* applyProcess(plan)
         const { id } = yield* createTask(newTask(project))
+        const clock = yield* Clock.Clock
+        const cleanup = Duration.minutes(2)
+        const sleeping = yield* Deferred.make<void>()
         const { sessions } = yield* runWithFakes([
           { type: 'idle', background: ['build'], after: '9 minutes' },
           submit,
-          { type: 'wait', duration: '2 minutes' },
+          { type: 'wait', duration: cleanup },
           { type: 'say', text: 'Finished cleanup.' },
-        ])
+        ]).pipe(
+          Effect.provideService(Clock.Clock, {
+            ...clock,
+            sleep: (duration) => {
+              // Match the scripted wait alone, even if another timer lasts as long.
+              if (duration !== cleanup) return clock.sleep(duration)
+              return Effect.gen(function* () {
+                const timer = yield* Effect.forkChild(clock.sleep(duration), {
+                  startImmediately: true,
+                })
+                yield* Deferred.succeed(sleeping, undefined)
+                yield* Fiber.join(timer)
+              })
+            },
+          }),
+        )
         yield* untilTask(id, () => sessions[0]?.messages.length === 1)
         yield* TestClock.adjust('9 minutes')
         yield* untilTask(id, (t) =>
           Object.values(t.runs).some((r) => r.result !== null),
         )
-        yield* TestClock.adjust('2 minutes')
+        // The result can commit before the harness gets its reply and sleeps.
+        yield* Deferred.await(sleeping)
+        yield* TestClock.adjust(cleanup)
         yield* untilTask(id, (t) => t.state === 'finished')
         assert.lengthOf(sessions[0]?.messages ?? [], 1)
-        assert.isTrue(
-          (yield* eventsOf(id)).some((e) => e.type === 'agent.message'),
+        assert.deepStrictEqual(
+          (yield* eventsOf(id)).find((e) => e.type === 'agent.message')
+            ?.payload,
+          { text: 'Finished cleanup.' },
         )
       }),
     ),

@@ -15,7 +15,7 @@ import type {
 } from './database.ts'
 import { defaults } from './defaults.ts'
 import type { Actor, Event, Trust } from './event.ts'
-import { eventTypeOf, type PayloadOf } from './event-types.ts'
+import { eventTypeOf, eventTypes, type PayloadOf } from './event-types.ts'
 import { eventHash, payloadHash } from './hash.ts'
 import { Name, storeInput, Text } from './input.ts'
 import { NotFoundError } from './not-found.ts'
@@ -117,19 +117,74 @@ export const readEvent = storeInput(
   }),
 )
 
+const activityTypes = [
+  'task.created',
+  'task.blocked',
+  'task.unblocked',
+  'task.cancelled',
+  'task.finished',
+  'task.moved',
+  'task.needs_decision',
+  'task.retried',
+  'stage.entered',
+  'stage.skipped',
+  'stage.passed',
+  'stage.not_passed',
+  'loop.round_started',
+  'gate.opened',
+  'gate.answered',
+  'gate.closed',
+  'gate.expired',
+  'question.asked',
+  'question.answered',
+  'question.skipped',
+  'run.started',
+  'run.ended',
+  'run.paused',
+  'run.released',
+  'run.retried',
+  'harness.notice',
+  'budget.raised',
+  'comment.added',
+  'redirect.requested',
+  'steering.delivered',
+  'update.posted',
+  'artifact.added',
+  'result.rejected',
+  'condition.evaluated',
+  'payload.removed',
+] satisfies (keyof typeof eventTypes)[]
+export const activity = activityTypes.map(
+  (type) => `${type}:${eventTypes[type].v}`,
+)
+
+interface PageOptions extends Pick<ReadOptions, 'after' | 'class'> {
+  view?: 'activity' | 'all' | undefined
+  through?: string | undefined
+  recent?: number | undefined
+}
+
 /** Keep the lookahead and the deletion totals in the same snapshot. */
 export const readPage = storeInput(
-  Schema.Struct({ task: Name.task, cursor: Schema.optional(Text) }),
-  (
-    _db: Database['Service'],
-    task: string,
-    options: Pick<ReadOptions, 'after' | 'class'>,
-  ) => ({ task, cursor: options.after }),
+  Schema.Struct({
+    task: Name.task,
+    cursor: Schema.Struct({
+      after: Schema.optional(Text),
+      through: Schema.optional(Text),
+    }),
+  }),
+  (_db: Database['Service'], task: string, options: PageOptions) => ({
+    task,
+    cursor: { after: options.after, through: options.through },
+  }),
   Effect.fnUntraced(function* (
-    { task, cursor }: { task: string; cursor?: string | undefined },
+    {
+      task,
+      cursor: { after: cursor, through },
+    }: { task: string; cursor: Pick<PageOptions, 'after' | 'through'> },
     db: Database['Service'],
     _task: unknown,
-    options: Pick<ReadOptions, 'after' | 'class'>,
+    options: PageOptions,
   ) {
     const after = cursor === undefined ? 0 : yield* positionOf(task, cursor)
     return yield* db.transaction((tx) =>
@@ -164,8 +219,47 @@ export const readPage = storeInput(
         const deleted = applied.deleted as
           | PayloadOf<'retention.applied'>['deleted']
           | null
+        if (options.view && !through) {
+          const [last] = yield* tx.query(
+            'select cursor from events where task = $1 order by position desc limit 1',
+            [task],
+          )
+          through = String(last?.cursor)
+        }
+        const end =
+          through === undefined
+            ? null
+            : yield* positionOf(task, through).pipe(
+                Effect.mapError((error) =>
+                  Object.assign(error, { field: 'through' }),
+                ),
+              )
+        const page = yield* boundedPage(
+          tx,
+          task,
+          after,
+          cursor,
+          options.class,
+          end,
+          options,
+        )
+        const ended = page.events
+          .filter((e) => e.type === 'run.ended')
+          .map((e) => e.run)
+        const actions =
+          through && ended.length
+            ? yield* tx.query(
+                `select id from runs where task = $1 and kind = 'action' and id = any($2::text[])`,
+                [task, ended],
+              )
+            : []
         return {
-          ...(yield* boundedPage(tx, task, after, cursor, options.class)),
+          ...page,
+          ...(through && {
+            task,
+            through,
+            actions: actions.map((row) => String(row.id)),
+          }),
           ...(deleted && {
             retention: {
               stream_events_deleted: deleted.stream_events,
@@ -233,14 +327,26 @@ const boundedPage = Effect.fnUntraced(function* (
   cursor?: string,
   kind?: Event['class'],
   end: number | null = null,
+  options: PageOptions = {},
 ) {
+  const matches = options.view === 'activity' ? activity : null
+  const filter = `task = $1 and ($2::bigint is null or position <= $2)
+    and ($3::text[] is null or (type || ':' || v) = any($3))`
+  if (options.recent !== undefined) {
+    // Seek backwards over positions only. The forward cursor reads the payloads once.
+    const [previous] = yield* tx.query(
+      `select position from events where ${filter}
+      order by position desc offset $4 limit 1`,
+      [task, end, matches, options.recent],
+    )
+    after = Number(previous?.position ?? 0)
+  }
   // Why fetch one at a time: the count limit alone can admit a gigabyte of payloads.
   yield* tx.query(
     `declare history no scroll cursor for select ${eventColumns} from events
-            where task = $1 and position > $2 and ($3::text is null or class = $3)
-              and ($5::bigint is null or position <= $5)
-            order by position limit $4`,
-    [task, after, kind ?? null, defaults.thread.page + 1, end],
+            where ${filter} and position > $4 and ($5::text is null or class = $5)
+            order by position limit $6`,
+    [task, end, matches, after, kind ?? null, defaults.thread.page + 1],
   )
   const events: Event[] = []
   let bytes = 0
