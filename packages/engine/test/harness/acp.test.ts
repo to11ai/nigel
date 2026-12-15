@@ -290,6 +290,38 @@ function update(patch: object, sessionId = 'root') {
   }
 }
 
+it.live.each(['first', 'changed'])(
+  'a server input supplied after the request stays bound when repeated as %s',
+  (question) =>
+    Effect.gen(function* () {
+      const session = yield* permissionPeer
+      yield* session.sendFrame(
+        request('ask', {
+          toolCallId: 'call',
+          name: 'mcp__nigel__ask',
+          kind: 'other',
+        }),
+      )
+      const pending = yield* session.permission
+      yield* session.sendFrame(update({ rawInput: { question: 'first' } }))
+      yield* session.sendFrame(update({ rawInput: { question } }))
+      // Wait for the peer's updates to reach the adapter before deciding.
+      yield* session.sendFrame(
+        request('barrier', { ...bash, toolCallId: 'second' }),
+      )
+      const barrier = yield* session.permission
+      yield* session.decidePermission(pending.id, 'allow')
+      assert.deepStrictEqual(yield* session.reply, {
+        id: 'ask',
+        result:
+          question === 'first'
+            ? { outcome: { outcome: 'selected', optionId: 'z' } }
+            : cancelled,
+      })
+      yield* session.decidePermission(barrier.id, 'deny')
+    }),
+)
+
 it.live(
   'only the matching session and call can supply or withdraw a pending operation',
   () =>

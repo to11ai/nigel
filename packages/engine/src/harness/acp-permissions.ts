@@ -88,7 +88,11 @@ export function acpPermissions(
       calls.set(toolCallId, { toolCallId, status })
       return
     }
-    if (open && conflicts(open.call, patch)) open.withdraw()
+    if (
+      open &&
+      (conflicts(open.call, patch) || (previous && conflicts(previous, patch)))
+    )
+      open.withdraw()
     const { name, kind, rawInput } = { ...previous, ...patch }
     calls.set(toolCallId, {
       toolCallId,
