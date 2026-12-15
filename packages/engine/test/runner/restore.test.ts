@@ -2,7 +2,7 @@ import { assert, it } from '@effect/vitest'
 import { Deferred, Effect, Stream } from 'effect'
 import { createTask } from '../../src/engine/create.ts'
 import { engine } from '../../src/engine/enter.ts'
-import { cancelTask } from '../../src/engine/move.ts'
+import { cancelTask, moveTask } from '../../src/engine/move.ts'
 import { inProcess } from '../../src/runner/api.ts'
 import { claimRun } from '../../src/runs/claim.ts'
 import { SandboxError } from '../../src/sandbox/types.ts'
@@ -14,12 +14,21 @@ import { withTask } from '../../src/store/with-task.ts'
 import { memoryBlobs } from '../helpers/blobs.ts'
 import {
   applyProcess,
+  approve,
   eventsOf,
   newTask,
   queuedRun,
+  reject,
 } from '../helpers/engine.ts'
 import { runWithFakes, untilTask } from '../helpers/execution.ts'
-import { claim, claimed, passing, report, runner } from '../helpers/runner.ts'
+import {
+  call,
+  claim,
+  claimed,
+  passing,
+  report,
+  runner,
+} from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
 const path = 'clips/audio.bin'
@@ -53,9 +62,233 @@ const retain = (process: string) =>
       result: { ok: true, exit_code: 0 },
       files: [file, { ...file, path: 'copy' }],
     })
-    return { id, blobs }
+    return { id, blobs, file }
   })
 const retained = retain(recording)
+
+const gated = (selectors: string) =>
+  retain(
+    recording
+      .replace(
+        '    check:\n      needs: record',
+        `    sign:
+      needs: record
+      approval: { who: owner, files: ['**'] }
+    check:
+      needs: sign
+      artifacts: [{ file: ${path} }]`,
+      )
+      .replace('agent: planner', `agent: planner\n      files: [${selectors}]`),
+  )
+
+const replaceApproved = Effect.fnUntraced(function* (selectors: string) {
+  const { id, blobs } = yield* gated(selectors)
+  yield* approve(id, 'sign')
+  const check = yield* claimed
+  const digest = yield* blobs.put(id, Stream.succeed(Uint8Array.of(42)))
+  yield* report(check, {
+    state: 'succeeded',
+    result: { ok: true, exit_code: 0 },
+    files: [{ path, digest, size: 1 }],
+  })
+  return { id, blobs, check }
+})
+
+it.effect(
+  'approved_by restores each approved version once on a fresh attempt after replacement',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, blobs, check } = yield* replaceApproved(
+          '{ approved_by: sign }, copy, { approved_by: sign }',
+        )
+        const first = yield* claimed
+        assert.deepStrictEqual(first.spec.catalogue, check.spec.catalogue)
+        assert.deepStrictEqual(first.spec.files, check.spec.files)
+        const reply = yield* call(first, 'get_task', {})
+        if (!('task' in reply)) return assert.fail('expected the task')
+        assert.deepStrictEqual(
+          reply.task.thread.files,
+          [path, 'copy'].map((path) => ({
+            path,
+            stage: 'record',
+            size: 5,
+            trust: 'external',
+            available: true,
+          })),
+        )
+        yield* passing('1 minute')
+        const { sandboxes, sessions } = yield* runWithFakes(
+          [{ type: 'hang' }],
+          { blobs },
+        )
+        yield* untilTask(id, () => sessions.length > 0)
+        const folder = sessions[0]?.env.NIGEL_FILES
+        for (const name of [path, 'copy'])
+          assert.deepStrictEqual(
+            sandboxes[0]?.files.get(`${folder}/${name}`),
+            bytes,
+          )
+      }),
+    ),
+)
+
+for (const selectors of [
+  `${path}, { approved_by: sign }`,
+  `{ approved_by: sign }, 'clips/**'`,
+]) {
+  it.effect(`refuses conflicting versions before claiming ${selectors}`, () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id } = yield* replaceApproved(selectors)
+        assert.isUndefined(yield* claim())
+        assert.deepInclude((yield* eventsOf(id)).at(-1)?.payload, {
+          reason: 'file_fault',
+          stage: 'review',
+        })
+      }),
+    ),
+  )
+}
+
+it.effect('approval cannot expose files of a hidden producer', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { id } = yield* replaceApproved('{ approved_by: sign }')
+      assert.isUndefined(yield* claimRun(runner, { reads: ['check', 'sign'] }))
+      assert.deepStrictEqual((yield* eventsOf(id)).at(-1)?.payload, {
+        reason: 'file_fault',
+        stage: 'review',
+        files: [{ fault: 'missing', paths: ['approved_by: sign'] }],
+      })
+    }),
+  ),
+)
+
+const move = (task: string, stage: string) =>
+  moveTask({
+    task,
+    stage,
+    writer: 'person',
+    actor: alice,
+    comment: 'Revisit the handoff.',
+  })
+
+const approvedAction = recording.replace(
+  '    check:\n      needs: record',
+  `    sign:
+      needs: record
+      when: task.visits.record == 1
+      approval: { who: owner, files: [copy] }
+    check:
+      needs: sign
+      files: [{ approved_by: sign }]`,
+)
+
+it.effect('skipping a gate does not revive its earlier approval', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { id, file } = yield* retain(approvedAction)
+      yield* approve(id, 'sign')
+      yield* move(id, 'record')
+      yield* report(yield* claimed, {
+        state: 'succeeded',
+        result: { ok: true, exit_code: 0 },
+        files: [file, { ...file, path: 'copy' }],
+      })
+      assert.isUndefined(yield* claim())
+      assert.deepInclude((yield* eventsOf(id)).at(-1)?.payload, {
+        reason: 'file_fault',
+        stage: 'check',
+      })
+    }),
+  ),
+)
+
+for (const decision of ['rejected', 'unanswered', 'approved'] as const) {
+  it.effect(`an action uses only the ${decision} second opening`, () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id } = yield* retain(approvedAction)
+        yield* approve(id, 'sign')
+        yield* move(id, 'sign')
+        if (decision === 'approved') {
+          yield* approve(id, 'sign')
+          assert.deepStrictEqual(
+            (yield* claimed).spec.files.map((file) => file.path),
+            ['copy'],
+          )
+        } else {
+          if (decision === 'rejected') yield* reject(id, 'sign')
+          yield* move(id, 'check')
+          assert.isUndefined(yield* claim())
+          assert.deepInclude((yield* eventsOf(id)).at(-1)?.payload, {
+            reason: 'file_fault',
+            stage: 'check',
+          })
+        }
+      }),
+    ),
+  )
+}
+
+it.effect(
+  'removing one approved version empties the readers and blocks the whole retry',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, check } = yield* replaceApproved('{ approved_by: sign }')
+        const first = yield* claimed
+        const original = check.spec.catalogue.find((file) => file.path === path)
+        assert.isDefined(original)
+        const db = yield* Database
+        const thread = yield* readThread(db, id)
+        const spec = thread.find(
+          (e) => e.type === 'run.spec' && e.run === first.run,
+        )?.payload as { files: { digest: string }; events: string[] }
+        assert.include(spec.events, original.cursor)
+        assert.notInclude(
+          spec.events,
+          thread.filter((e) => e.type === 'artifact.added').at(-1)?.cursor,
+        )
+        assert.include(
+          yield* readContent(db, id, spec.files.digest),
+          original.cursor,
+        )
+        yield* removePayload(
+          id,
+          original.cursor,
+          'Remove approved recording.',
+          alice,
+        )
+        assert.isTrue(
+          yield* Effect.isFailure(readContent(db, id, spec.files.digest)),
+        )
+        assert.deepInclude((yield* eventsOf(id)).at(-1)?.payload, {
+          runs: [check.run, first.run].sort(),
+          emptied: [{ what: 'gate_subject', gate: 'sign', entry: 1 }],
+        })
+        const reply = yield* call(first, 'get_task', {})
+        if (!('task' in reply)) return assert.fail('expected the task')
+        assert.deepStrictEqual(reply.task.thread.files, [
+          { stage: 'record', size: 5, trust: 'external', removed: true },
+          {
+            path: 'copy',
+            stage: 'record',
+            size: 5,
+            trust: 'external',
+            available: true,
+          },
+        ])
+        yield* passing('1 minute')
+        assert.isUndefined(yield* claim())
+        assert.deepInclude((yield* eventsOf(id)).at(-1)?.payload, {
+          reason: 'file_fault',
+          stage: 'review',
+        })
+      }),
+    ),
+)
 
 const hidden = 'clips/private.bin'
 const review = Effect.fnUntraced(function* (files: string) {

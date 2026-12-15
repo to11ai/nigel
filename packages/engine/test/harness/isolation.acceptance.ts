@@ -85,8 +85,10 @@ function plant(folder: string, label: string) {
 function unprotected(box: Sandbox): Sandbox {
   return {
     ...box,
-    spawn: (command, options) =>
-      Effect.map(box.spawn(command, options), (peer) => ({
+    spawn: (command, options) => {
+      // Why: disabling attachments also hides the planted skill descriptions.
+      const env = { ...options.env, CLAUDE_CODE_DISABLE_ATTACHMENTS: '0' }
+      return Effect.map(box.spawn(command, { ...options, env }), (peer) => ({
         ...peer,
         stdin: Sink.mapInput(peer.stdin, (bytes: Uint8Array) => {
           const frame = JSON.parse(Buffer.from(bytes).toString())
@@ -94,7 +96,8 @@ function unprotected(box: Sandbox): Sandbox {
           delete frame.params._meta.claudeCode.options
           return Buffer.from(`${JSON.stringify(frame)}\n`)
         }),
-      })),
+      }))
+    },
   }
 }
 
@@ -158,20 +161,7 @@ const attempt = Effect.fnUntraced(function* (
       ANTHROPIC_API_KEY: 'dummy',
     },
   })
-  const cancelled = yield* Deferred.make<void>()
-  yield* Effect.forkScoped(
-    session.raw.pipe(
-      Stream.decodeText(),
-      Stream.splitLines,
-      Stream.runForEach((line) =>
-        Effect.sync(() => {
-          const update = JSON.parse(line).params?.update
-          if (update?.state === 'idle' && update.stopReason === 'cancelled')
-            Deferred.doneUnsafe(cancelled, Effect.void)
-        }),
-      ),
-    ),
-  )
+  yield* Effect.forkScoped(Stream.runDrain(session.raw))
   assert.isDefined(session.ready)
   yield* session.ready
   assert.strictEqual(yield* session.send('Orchard', 'first'), 'next_turn')
@@ -199,7 +189,6 @@ const attempt = Effect.fnUntraced(function* (
     saved,
     seen,
     next,
-    cancelled: Deferred.await(cancelled),
     ambient: () => ambient,
   }
 })
@@ -233,12 +222,15 @@ it.live('the root calls every engine tool on the first turn', () =>
 
 it.live('a write needs a fresh decision and interruption withdraws it', () =>
   Effect.gen(function* () {
-    const { session, sandbox, next, cancelled } = yield* attempt()
+    const { session, sandbox, next } = yield* attempt()
+    const stopped = yield* Deferred.make<string>()
     const permissions = yield* Queue.unbounded<string>()
     const command = 'printf x >> fruit'
     const path = join(sandbox.workspace, 'fruit')
     yield* Effect.forkScoped(
       Stream.runForEach(session.events, (event) => {
+        if (event.type === 'turn_end')
+          return Deferred.succeed(stopped, event.reason)
         if (event.type === 'permission' && event.subject === command)
           return Queue.offer(permissions, event.id)
         return Effect.void
@@ -251,7 +243,7 @@ it.live('a write needs a fresh decision and interruption withdraws it', () =>
       if (decision === 'interrupt') {
         yield* session.interrupt()
         yield* session.decidePermission(id, 'allow')
-        yield* cancelled
+        assert.strictEqual(yield* Deferred.await(stopped), 'cancelled')
       } else {
         yield* session.decidePermission(
           id,
