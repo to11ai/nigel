@@ -24,7 +24,6 @@ export const laterKeys = {
     publish: ['0.2', 'publishing by the engine'],
     engine_tools: ['0.2', 'the engine tools that create and read other tasks'],
     status: ['0.3', 'a status that the engine reports to an outside system'],
-    reads: ['0.3', 'stages that declare what they read'],
     retries: ['0.3', 'runs that are tried again for a named reason'],
     tool: ['0.3', 'connector stages'],
     resource: ['0.3', 'limits of a project'],

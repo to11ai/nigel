@@ -20,7 +20,7 @@ import { TaskRefusedError } from './errors.ts'
 import { foldEvents } from './fold.ts'
 import { graphOf } from './graph.ts'
 import { ownerInput } from './input.ts'
-import { filesOf, structured } from './prompt.ts'
+import { catalogueOf, structured } from './prompt.ts'
 import { retryFailure } from './retry.ts'
 import { steeringOf } from './steering.ts'
 
@@ -352,7 +352,8 @@ export const inspectTask = ownerInput(
         )
         const gates = yield* tx.query(
           `select gate, entry, kind, digest, role, subject_stage, subject_field,
-                  subject_stage is not null and subject is null as removed from gates
+                  cardinality(file_cursors) as file_count,
+                  subject_size is not null and subject is null as removed from gates
             where task = $1 and state = 'open' order by gate`,
           [id],
         )
@@ -364,9 +365,13 @@ export const inspectTask = ownerInput(
         )
         const declared =
           current && graphOf(loaded).stage(String(current.stage))?.stage
-        const files = yield* filesOf(tx, id)
-        const steering = { outstanding: 0, unconfirmedAtAttemptEnd: 0 }
-        for (const { state } of yield* steeringOf(tx, id)) {
+        const files = yield* catalogueOf(tx, id)
+        const steering = {
+          messages: yield* steeringOf(tx, id),
+          outstanding: 0,
+          unconfirmedAtAttemptEnd: 0,
+        }
+        for (const { state } of steering.messages) {
           if (state === 'queued' || state === 'pending') steering.outstanding++
           if (state === 'unconfirmed_at_attempt_end')
             steering.unconfirmedAtAttemptEnd++
@@ -428,8 +433,7 @@ export const inspectTask = ownerInput(
                     }),
                   },
             removed: Boolean(g.removed),
-            // Only result subjects can be bound by this engine.
-            fileCount: 0,
+            fileCount: Number(g.file_count),
           })),
           run: current
             ? {
@@ -443,9 +447,7 @@ export const inspectTask = ownerInput(
                 attempt: current.attempt as number | null,
               }
             : null,
-          files: files.flatMap(({ file, stage, event, trust }) =>
-            file ? [{ ...file, stage, cursor: event.cursor, trust }] : [],
-          ),
+          files,
           timeLimitMs:
             row.time_limit_ms === null
               ? (loaded.definition.project.budget.duration ?? null)

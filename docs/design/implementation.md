@@ -451,6 +451,7 @@ The table gives the file limits for 0.1-alpha and 0.1. In 0.2 they rise to **5 G
 | One output event | 16 KB |
 | Raw transcript of one attempt | 64 MB after compression; what comes later is left out, and a mark says so |
 | ACP transcript waiting for capture | At most 1 MB before capture starts, then one queued read. After the wrapper stops, wait at most 1 s for capture to drain the pipe. |
+| Buffered ACP conversation | One ACP client message limit (32 MiB) shared by unread events and updates (UTF-8 JSON) and retained conversation data (UTF-8 text and ids plus 64 bytes per entry). Above it the stream fails with `protocol` after draining the queue. |
 | Output of one attempt | 1 MB over all its commands: the first 768 KB and the last 256 KB, with a mark between them that says how much was left out |
 | One result | 256 KB |
 | Results of one run that are refused | 3, then the run fails |
@@ -561,6 +562,7 @@ nigel task reject <id> <gate> [--digest <digest>] [--note <text>] [-f | --follow
 nigel task signal <id> <gate> --digest <digest> (--payload <json> | --payload-file <path>)
 nigel task move <id> <stage> [--comment <text>]                     # the comment is needed when the move closes an open gate
 nigel task retry <id> [--failure <cursor>] [--comment <text>] [-y | --yes] [-f | --follow]
+nigel task recovery <id> [--accept-risk <cursor> --note <text>]
 nigel task raise <id> --duration <duration> [--comment <text>] [-f | --follow]
 nigel task result <id> <stage> --result <json> --comment <text>
 nigel task cancel <id> [--comment <text>] [-y | --yes]
@@ -594,6 +596,10 @@ Keep the [creation reference](http-api.md#creation-references) out of routine ou
 When a dependency uses `project#number`, warn in text before sending that a rename can change which task it names. On an uncertain write, tell the caller in text and JSON to establish the original task ids for `--needs` before repeating the input.
 
 Print `api#42` when given a name, or the stable task id when given a project id. **Why.** The creation reply does not include a project name. Distinguish a replay from a new task. JSON returns the creation reply. In text, offer `nigel task tail <id> -f` with the stable task id. With `-f` or `--follow`, print the confirmed result before starting that feed instead. A watch failure (1) or interruption (130) leaves the creation confirmed. Offer only a watch command for the same task. Refuse either follow flag with `--json` before writing.
+
+### Inspecting local recovery in 0.1-alpha
+
+From 0.1-alpha `task recovery` shows [local execution recovery](http-api.md#local-execution-recovery) even after cancellation. Show the residual risk separately from a verified stop. Only `--accept-risk` with the inspected cursor and `--note` sends a decision. Never choose a cursor or retry for the owner. On an uncertain reply inspect again. JSON returns the inspection view or the decision receipt with `accepted: true` and the `inspection` cursor.
 
 ### Raising the active time limit in 0.1-alpha
 
@@ -656,6 +662,8 @@ Put `--cursor`, `--approval`, `--digest`, `--output` and `-o` after `task downlo
 `task show` reads [one snapshot](http-api.md#task-inspection). Start with the current project name and number, state and stage. Give the reason, who can act and how. List dependencies waiting for a person, needing a decision or cancelled first. Use a readable reference when available and the stable id otherwise. Preview three open questions and five files. Point to `task answer`, `task approval show` for each retained approval and `task files` for further files. Never fetch approval subjects. Show the current agent and attempt when known, and mention a capacity wait only when confirmed. Keep the verdict and exit code of a completed check separate from a run that failed without a result.
 
 Show ended usage and its gaps separately from provisional usage, using the [CLI units](cli-style.md#show-units-for-people). End with the stable task id. `-v` or `--verbose` includes all questions and files, source and attachment cursors, file trust and digests, per-model counts, steering counts, verification head and stream cursor. Only this mode reads the original body from `task.created` by stable task id and creation cursor. Show `(removed)` after removal. JSON always includes the complete client snapshot and `next` actions. Verbose JSON adds `body`, with `null` for removal.
+
+From 0.1 `task show -v` lists each [steering message](http-api.md#task-inspection) under the counts with its run, id, kind, delivery status and source cursors. A confirmed delivery says which turn the message joined. It makes no claim about what the agent understood.
 
 For each retained result, `task show` gives the `task result show` command with the stable task id. That command reads the [current result](http-api.md#task-inspection) once. Show the producing entry, source event, cursor and run or gate before quoting the complete value. JSON returns the client result. A failed check with a verdict is a successful read (exit 0). A missing or removed result gives `result_not_found` or `result_removed` (exit 1). Never search earlier entries for a replacement.
 
@@ -792,6 +800,8 @@ The report selects [specialist reviews and skill evaluation](review-verdict.md#s
   - `pnpm test:flake 731` runs the [leases](../../packages/engine/test/runs/leases.test.ts) and [steering](../../packages/engine/test/runs/steering.test.ts) files uncached. Two messages written in reverse order share a handoff time of 10,000 ms. Compare one worker in normal order with one in seeded order and two in normal order. Tests within a file stay serial. The first failure stops the comparison after one diagnostic rerun with identical settings. Its original exit status stands. Neither CI nor `pnpm check` retries the suite.
   - Each invocation prints a fresh `.amp/out/flake-…/attempts.jsonl` path. It records settings before each attempt, case results in reporter order, numeric assertion evidence and exits, without names of cases, messages or raw logs. To replay, restore the same checkout (including local changes if any) and run the command with the recorded seed. The seed controls the shuffle, not random ids, database latency or OS scheduling. A passing replay cannot explain away the failure.
   - `pnpm --filter @nigel/engine test test/guards` runs the source guards without starting or connecting to PostgreSQL. Use `--project pure` in place of `test/guards` for all files that need no database. [The Vitest configuration](../../packages/engine/vitest.config.ts) gives every other test file to the `database` project. A file with both kinds of test belongs there. A run that selects files from both projects starts the shared server once.
+  - `pnpm test:harness` runs `test/harness/*.acceptance.ts` separately from `pnpm check`. It uses `it.live` for the real process and its deadlines in a local sandbox. Each attempt starts the pinned optional Claude Code installation with a fresh home, configuration and workspace and a dummy key for a scripted loopback server. The adapter disables prompt suggestions, terminal titles and nonessential traffic. The server counts `/v1/messages` requests separately from model listings and tool discovery, even when it rejects them. Startup, stalled discovery and failed model selection must make none. The check verifies the first turn carries the prompt and tools, and injects an early request to prove the counter works.
+    - The [root isolation check](../../packages/engine/test/harness/isolation.acceptance.ts) inspects the tools on each inference and calls all seven through the authenticated listener in one turn. It checks the file after denial, allowance, repetition and interruption of the same command. Two fresh attempts face planted settings, memory, hooks, skills and a loopback address for an ambient server. The second receives the first one's memory file. A read enters a nested folder planted during the turn. Removing the session options and enabling attachments must expose the planted context, contact the address, run hooks and skill code and allow a write without asking.
   - `pnpm test:live` runs the tests under `test/live`, which need a model or a login.
   - `pnpm test:crash` runs the tests that inject faults (see below).
   - `NIGEL_TEST_DATABASE_URL` names a PostgreSQL server of the contributor in place of the embedded test server. The address logs in as the owner role, and such a server serves one run at a time. An empty value starts the embedded server.

@@ -31,6 +31,8 @@ From 0.1-alpha the CLI and scripts use the [authenticated local API](implementat
 | `POST /tasks/:id/gates/:name/signal` | Supply the payload for the inspected opening. |
 | `POST /tasks/:id/retry` | Required `failure` cursor, optional `comment`. Include `run` when queued. A retry of an engine fault rearms the background action without a new run. |
 | `POST /tasks/:id/raise` | `duration_ms` sets the new task time limit. Optional `comment`. |
+| `GET /tasks/:id/recovery` | [Local execution recovery](#local-execution-recovery) for this task, including resolved inspections. No query parameters. |
+| `POST /tasks/:id/accept-risk` | Accept the residual execution risk for one `inspection` cursor. Require a nonblank `note`. |
 | `POST /tasks/:id/cancel` | Optional `comment`. Cancel the task. |
 
 The engine returns evidence from the transaction that made the change. For a human action, return the initiating event's `cursor` and the resulting process `head` when these can differ. Record an accompanying comment in the same transaction. **Why.** Looking up the newest event after committing could return another person's action.
@@ -40,6 +42,14 @@ An answer, skip or redirect returns 200 with `cursor` and `head` (`task`, `curso
 Verification returns 200 even when the [thread does not verify](tasks-and-process.md#what-the-thread-proves). `fits: true` gives the event count and any retention report. `fits: false` identifies the first mismatch by cursor, field and event type when known. A missing or mismatched retained head gives `field: "head"` and no type. An incomplete head gives 422 `invalid_input` on `head`. A bad cursor gives 400 `invalid_cursor` on `head` or `after` as applicable.
 
 Send `{}` to verify without a saved head. On success `events` counts the events and `retention`, when present, lists `run`, `attempt` and `stream_events` for each affected attempt. The client [bounds the reply](implementation.md#default-numbers) separately from health and lets the caller interrupt the read. **Why.** Walking the thread can outlast a health check and the retention report grows with the number of attempts.
+
+## Local execution recovery
+
+From 0.1-alpha `recovery(id)` returns the stable `task` id and `executions` in start order. One snapshot pairs each outstanding obligation or inspected attempt (`run`, `attempt`) with its `scope`, original `policy` (`null` if unrecorded), `termination_pending` and `cleanup_pending`. The latest `inspection` gives its `cursor`, `evidence`, `outcome` and `risk`. A separate `accepted` gives the decision cursor, who accepted (`by`) and the inspection cursor. Each is `null` before its event. Read the decision event for the retained note. A `verified` policy alone proves no stop.
+
+An ended attempt that still has a holder shows both termination and cleanup pending, even before the runner confirms or its lease expires. A live claim alone is not a recovery obligation.
+
+`acceptRisk(id, { inspection, note })` resolves the run and attempt from that task's event. The [execution decision](runs-and-sandboxes.md#runs-runners-and-workspaces) still checks the latest inspection under lock, even after cancellation. A foreign cursor gives 400 `invalid_cursor`. An inspection that no longer allows acceptance, including an occupied group or a repeat, gives 409 `stale_inspection`. Success returns the `execution.risk_accepted` cursor, head and any masking count. It leaves cleanup and outside effects alone.
 
 ## Requests and compatibility
 
@@ -114,7 +124,7 @@ The client reads `task(id)` and `result(id, stage)` under the [inspection limits
 - **Results.** Give the stage, producing visit, source event type and cursor, and the run or gate that supplied each current result. Use `run.ended` for agent, action and manual results (`by_hand` for a manual result), and `gate.answered` for an approval or signal. Never infer the source from equal values or the current visit. **Why.** Visit 3 can still hold the result of visit 2.
 - **Current result.** `GET /tasks/:id/results/:stage` returns the complete current value with that provenance. An unknown task gives 404 `not_found`, an unknown stage 422 `invalid_input` on `stage`, and a stage without a result 404 `result_not_found`. Show an affected stage in task detail but omit its removed result. The result read gives 409 `result_removed` until a new result replaces it. Never fall back to an older value. Read the source event by cursor for an exact historical value.
 - **Usage.** `used` gives `active_ms`, `tokens` by model and kind, `cost_usd` and counts of ended agent attempts by [coverage](tasks-and-process.md#the-event-contract): `complete`, `partial` and `unknown`. Include known partial amounts. Preserve reported zeros, omit missing token kinds, use `null` for missing cost and decimal text for token totals beyond the safe integer range. Show the current attempt's latest measurements separately as provisional. Count them in durable totals only once the attempt ends. Actions contribute no coverage counts.
-- **Steering.** Count queued and pending messages as `outstanding`. Count messages retired without confirmation as `unconfirmed_at_attempt_end`. Exclude removed messages from both. The [per-message read](runs-and-sandboxes.md#runs-runners-and-workspaces) comes with 0.1.
+- **Steering.** Count queued and pending messages as `outstanding`. Count messages retired without confirmation as `unconfirmed_at_attempt_end`. Exclude removed messages from both. From 0.1 return the [same evidence](runs-and-sandboxes.md#runs-runners-and-workspaces) used to compute both counts in `steering.messages`, ordered by run and id. Each entry gives `run`, `id`, `kind`, source cursors in `events` and `state`. Only `delivered` includes `way`. Return no message text and an empty array when there are no messages.
 - **Queue.** `queued_run` is `null` without a queued run. Otherwise give its `id` and `waits_for_place`: `true` when the runner holds every place, `false` when it has capacity and `null` when capacity is unknown. This observation creates no event.
 - **Cost of a read.** In alpha compute usage and steering summaries on demand in the same snapshot, using only the relevant rows and event types and the engine's accounting rules. The work can grow with attempts and messages. Keep no extra counters and do not load the whole thread or return its history.
 - **Waiting.** `GET /tasks/:id/wait` reads only state, reason, open gate names, open question numbers and the process head in one snapshot per check. **Why.** Polling should not repeat the work of task inspection.
@@ -163,7 +173,7 @@ From 0.1-alpha `GET /tasks/:id/gates/:name` returns the complete open gate: `gat
 
 ## Downloading a file version
 
-From 0.1-alpha the `cursor` of `artifact.added` identifies one file version within its task. The catalogue and approval manifest give the path, size, producing stage, cursor and content digest. `GET /tasks/:id/files/:cursor` streams only that committed attachment. Never resolve a download by digest, latest path, provider URL or workspace location.
+From 0.1-alpha the `cursor` of `artifact.added` identifies one file version within its task. The catalogue and approval manifest give the path, size, producing stage, cursor and content digest. `GET /tasks/:id/files/:cursor` streams only that committed attachment. Reject query fields with 422 `invalid_input` before opening storage. Never resolve a download by digest, latest path, provider URL or workspace location.
 
 Return 200 with `application/octet-stream`, exact `Content-Length` (including zero), `Content-Disposition: attachment`, `Cache-Control: private, no-store` and the [board's download headers](people-and-boards.md#boards). Derive a strong `ETag` from the immutable attachment identity and content digest. Release database locks before streaming. Respect backpressure and stop on disconnect.
 

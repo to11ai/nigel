@@ -357,6 +357,7 @@ export const filesOf = Effect.fnUntraced(function* (
   tx: Statements,
   task: string,
   pinned?: ReadonlySet<string>,
+  approved?: ReadonlySet<string>,
 ) {
   const read = yield* structured(
     tx,
@@ -380,9 +381,16 @@ export const filesOf = Effect.fnUntraced(function* (
         (latest.has(placed) && !paths.has(membersOf(placed.event).path)),
     )
   }
+  // Path selectors still see the current version, even when a gate names another.
+  const current = new Set(selected)
+  if (approved?.size)
+    selected = files.filter(
+      (placed) => current.has(placed) || approved.has(placed.event.cursor),
+    )
   return selected.map((placed) => {
     const { path, digest, size, stage } = membersOf(placed.event)
     return {
+      current: current.has(placed),
       file: wasRemoved(placed.event)
         ? undefined
         : {
@@ -395,6 +403,15 @@ export const filesOf = Effect.fnUntraced(function* (
       event: placedEvent(placed),
     }
   })
+})
+
+export const catalogueOf = Effect.fnUntraced(function* (
+  tx: Statements,
+  task: string,
+) {
+  return (yield* filesOf(tx, task)).flatMap(({ file, stage, event, trust }) =>
+    file ? [{ ...file, stage, cursor: event.cursor, trust }] : [],
+  )
 })
 
 /**
@@ -818,7 +835,7 @@ export const threadOfAttempt = Effect.fnUntraced(function* (
   task: string,
   run: string,
   attempt: number,
-  selected: (path: string) => boolean,
+  selected: (path: string, cursor: string) => boolean,
 ) {
   const specs = yield* structured(
     tx,
@@ -880,7 +897,8 @@ export const threadOfAttempt = Effect.fnUntraced(function* (
         : {
             ...source,
             path: String(path),
-            available: position < spec.position && selected(String(path)),
+            available:
+              position < spec.position && selected(String(path), event.cursor),
           }
     }),
     memories: memoriesOf(
@@ -1002,7 +1020,8 @@ export const promptParts = Effect.fnUntraced(function* (
       `select distinct g.subject_stage as stage
          from gates g join tasks t on t.id = g.task
         where g.task = $1 and g.state = 'approved' and g.subject is not null
-          and g.subject = case when g.subject_field is null
+          and case when cardinality(g.file_cursors) = 0 then g.subject else g.subject -> 'result' end
+                          = case when g.subject_field is null
                                then t.results -> g.subject_stage
                                else t.results -> g.subject_stage
                                               -> g.subject_field end`,
