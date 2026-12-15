@@ -482,6 +482,31 @@ const steeringPeer = Effect.gen(function* () {
   return session
 })
 
+it.effect(
+  'interrupting a held fallback send retires its key before dispatch',
+  () =>
+    Effect.gen(function* () {
+      const session = yield* scriptedSession('fallback', {
+        ...tools,
+        connected: Effect.void,
+      })
+      assert.isDefined(session.ready)
+      yield* session.ready
+      const first = yield* Effect.forkScoped(session.send('Start', 'first'))
+      const { id } = yield* Queue.take(session.submissions)
+      const held = session.send('Discard', 'held')
+      const owner = yield* Effect.forkScoped(held, { startImmediately: true })
+      const repeat = yield* Effect.forkScoped(held, { startImmediately: true })
+      yield* Fiber.interrupt(owner)
+      yield* session.update({ sessionUpdate: 'user_message', messageId: 'one' })
+      yield* session.sendFrame({ id, result: { messageId: 'one' } })
+      assert.strictEqual(yield* Fiber.join(first), 'next_turn')
+      assert.strictEqual(yield* Fiber.join(repeat), 'not_delivered')
+      assert.strictEqual(yield* held, 'not_delivered')
+      assert.strictEqual(yield* Queue.size(session.submissions), 0)
+    }),
+)
+
 it.effect.each(['steering', 'fallback'])(
   'keeps later sends literal without repeating standing instructions (%s)',
   (scenario) =>

@@ -462,16 +462,8 @@ export const startAcpSession = Effect.fnUntraced(function* (
   const closed = Effect.promise(() => connection.closed)
   const prefix = !append && spec.instructions ? `${spec.instructions}\n\n` : ''
   const send = Effect.fnUntraced(function* (message: string, key: string) {
-    // Why: only one prompt can carry the fallback instructions. If it is
-    // refused, the next prompt must carry them instead.
-    for (;;) {
-      const saved = prompts.saved(key)
-      if (saved) return yield* Deferred.await(saved)
-      if (!prefix || prompts.delivered()) break
-      const first = prompts.firstPending()
-      if (!first) break
-      yield* Deferred.await(first)
-    }
+    const saved = prompts.saved(key)
+    if (saved) return yield* Deferred.await(saved)
     if (fault) return yield* sessionError(fault)
     if (connection.signal.reason === disposed) return 'not_delivered' as const
     if (exited) return yield* sessionError(gone)
@@ -479,12 +471,23 @@ export const startAcpSession = Effect.fnUntraced(function* (
     if (!discovered || !Exit.isSuccess(discovered))
       return 'not_delivered' as const
     if (!reserve(64 + Buffer.byteLength(key))) return yield* sessionError(fault)
+    const answer = prompts.begin(key)
+    // Why: only one prompt can carry the fallback instructions. If it is
+    // refused, the next prompt must carry them instead.
+    while (prefix && !prompts.delivered()) {
+      const first = prompts.firstPending()
+      if (!first) break
+      yield* Deferred.await(first).pipe(
+        Effect.onInterrupt(() => Deferred.succeed(answer, 'not_delivered')),
+      )
+      if (Deferred.isDoneUnsafe(answer)) return yield* Deferred.await(answer)
+    }
     const content = prompts.delivered() ? message : prefix + message
     // Why: disabling slash commands can swallow the prompt instead of forwarding it.
     const text = content.trimStart().startsWith('/')
       ? `Literal text follows:\n${content}`
       : content
-    return yield* prompts.send(text, key)
+    return yield* prompts.send(text, key, answer)
   })
   return {
     raw,

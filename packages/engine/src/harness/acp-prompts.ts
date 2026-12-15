@@ -86,9 +86,13 @@ export function acpPrompts(
     else remember(id, echo)
   }
 
-  function send(message: string, key: string) {
+  function begin(key: string) {
     const answer: Answer = Deferred.makeUnsafe()
     answers.set(key, answer)
+    return answer
+  }
+
+  function send(message: string, key: string, answer: Answer) {
     const submission = { answer, turn, before: delivered }
     pending.add(submission)
     expected++
@@ -117,14 +121,14 @@ export function acpPrompts(
   }
 
   function close(error?: HarnessError) {
-    for (const { answer } of pending)
-      Deferred.doneUnsafe(
-        answer,
-        error ? Effect.fail(error) : Effect.succeed('not_delivered'),
-      )
+    const result = error
+      ? Effect.fail(error)
+      : Effect.succeed('not_delivered' as const)
+    for (const answer of answers.values()) Deferred.doneUnsafe(answer, result)
     pending.clear()
   }
   return {
+    begin,
     send,
     update,
     close,
