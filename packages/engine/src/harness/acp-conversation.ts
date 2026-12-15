@@ -7,6 +7,7 @@ import {
 import { Schema } from 'effect'
 import { eventTypes } from '../store/event-types.ts'
 import { claudeStop } from './claude-stop.ts'
+import { claudeUsage, snapshots } from './claude-usage.ts'
 import type { HarnessEvent } from './types.ts'
 
 const knownKind = Schema.is(eventTypes['tool.call'].payload.fields.kind)
@@ -21,6 +22,7 @@ const idBytes = (id: string) => 64 + Buffer.byteLength(id)
 type Texts = Map<string, { value: string; bytes: number }>
 
 export function conversation() {
+  const snapshot = snapshots()
   let retained = 0
   let active = false
   let lastDelivered = 0
@@ -145,6 +147,8 @@ export function conversation() {
           text: description ? `${title}\n${description}` : title,
         },
       ]
+    } else if (SessionUpdate.isUsageUpdate(update)) {
+      return snapshot(update)
     } else if (SessionUpdate.isStateUpdate(update)) {
       if (StateUpdate.isRunning(update) || StateUpdate.isRequiresAction(update))
         active = true
@@ -152,6 +156,7 @@ export function conversation() {
       const events = flush()
       if (!active) return events
       active = false
+      events.push(claudeUsage(update))
       events.push({
         type: 'turn_end',
         delivered,
@@ -170,5 +175,11 @@ export function conversation() {
     return []
   }
 
-  return { collect, retainedBytes: () => retained }
+  function finish() {
+    const events = flush()
+    if (active) events.push({ type: 'usage', partial: true })
+    return events
+  }
+
+  return { collect, finish, retainedBytes: () => retained }
 }

@@ -227,7 +227,7 @@ export const startAcpSession = Effect.fnUntraced(function* (
   let firstKey: string | undefined
   let exited = false
   let unread = 0
-  const { collect, retainedBytes } = conversation()
+  const { collect, finish, retainedBytes } = conversation()
   type Item = UpdateSessionNotification | HarnessEvent
   const events = yield* Queue.unbounded<
     { item: Item; bytes: number; delivered: number },
@@ -494,9 +494,7 @@ export const startAcpSession = Effect.fnUntraced(function* (
         return [...collect(undefined), item]
       }),
       Stream.flattenIterable,
-      Stream.concat(
-        Stream.suspend(() => Stream.fromIterable(collect(undefined))),
-      ),
+      Stream.concat(Stream.suspend(() => Stream.fromIterable(finish()))),
       Stream.concat(
         Stream.suspend(() =>
           fault ? Stream.fail(sessionError(fault)) : Stream.empty,
