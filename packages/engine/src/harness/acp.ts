@@ -280,18 +280,14 @@ export const startAcpSession = Effect.fnUntraced(function* (
       message: fault?.message ?? 'The first ACP prompt could not be confirmed.',
       cause,
     })
-  const receipt = yield* Deferred.make<'next_turn', HarnessError>()
-  const send = Effect.fnUntraced(function* (message: string, key: string) {
-    if (fault) return yield* sessionError(fault)
-    const discovered = discovery.pollUnsafe()
-    if (!discovered || !Exit.isSuccess(discovered))
-      return 'not_delivered' as const
-    if (firstKey !== undefined)
-      return key === firstKey
-        ? yield* Deferred.await(receipt)
-        : ('not_delivered' as const)
-    firstKey = key
-    const insert = Effect.gen(function* () {
+  const prompt = yield* Deferred.make<{ message: string; key: string }>()
+  let withdrawn = false
+  // Why: a caller can stop waiting after the wrapper has taken the prompt.
+  const receipt = yield* Effect.forkScoped(
+    Effect.gen(function* () {
+      const { message, key } = yield* Deferred.await(prompt)
+      if (withdrawn) return 'not_delivered' as const
+      if (fault) return yield* sessionError(fault)
       const reply = yield* Effect.tryPromise({
         try: () =>
           connection.agent.request('session/prompt', {
@@ -312,8 +308,21 @@ export const startAcpSession = Effect.fnUntraced(function* (
           cause: undefined,
         })
       return 'next_turn' as const
-    })
-    return yield* Effect.onExit(insert, (exit) => Deferred.done(receipt, exit))
+    }),
+  )
+  const send = Effect.fnUntraced(function* (message: string, key: string) {
+    if (firstKey === key) return yield* Fiber.join(receipt)
+    if (fault) return yield* sessionError(fault)
+    const discovered = discovery.pollUnsafe()
+    if (firstKey !== undefined || !discovered || !Exit.isSuccess(discovered))
+      return 'not_delivered' as const
+    firstKey = key
+    Deferred.doneUnsafe(prompt, Effect.succeed({ message, key }))
+    return yield* Effect.onInterrupt(Fiber.join(receipt), () =>
+      Effect.sync(() => {
+        withdrawn = true
+      }),
+    )
   })
   const unsupported = () =>
     Effect.fail(
@@ -325,10 +334,13 @@ export const startAcpSession = Effect.fnUntraced(function* (
     )
   return {
     raw,
-    ready: Effect.raceFirst(
-      Fiber.join(discovery),
-      Effect.flatMap(closed, () => Effect.fail(fault ?? gone)),
-    ),
+    ready: Effect.gen(function* () {
+      yield* Effect.raceFirst(
+        Fiber.join(discovery),
+        Effect.flatMap(closed, () => Effect.fail(fault ?? gone)),
+      )
+      if (fault) return yield* fault
+    }),
     events: Stream.drain(
       Stream.fromEffect(
         Effect.flatMap(closed, () =>

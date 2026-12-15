@@ -80,6 +80,7 @@ const scriptedSession = Effect.fnUntraced(function* (
   scenario: string,
   engine = tools,
   prompts: string[] = [],
+  beforeReply: Effect.Effect<void> = Effect.void,
 ) {
   const model = scenario === 'minimal' ? undefined : 'large'
   let current = 'small'
@@ -210,6 +211,7 @@ const scriptedSession = Effect.fnUntraced(function* (
             },
           },
         })
+        yield* beforeReply
         yield* send({
           id,
           result: { messageId: scenario === 'mismatch' ? 'two' : 'one' },
@@ -351,6 +353,46 @@ it.live.each(['before', 'after'])(
       assert.strictEqual(yield* session.send('Start', 'first'), 'next_turn')
       assert.deepStrictEqual(prompts, ['Start'])
     }),
+)
+
+it.live(
+  'cancelling the first waiter preserves the answer for the same key',
+  () =>
+    Effect.gen(function* () {
+      const received = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const prompts: string[] = []
+      const session = yield* scriptedSession(
+        'send',
+        { ...tools, connected: Effect.void },
+        prompts,
+        Effect.andThen(
+          Deferred.succeed(received, undefined),
+          Deferred.await(release),
+        ),
+      )
+      const waiting = yield* Effect.forkChild(session.send('Start', 'first'))
+      yield* Deferred.await(received)
+      yield* Fiber.interrupt(waiting)
+      yield* Deferred.succeed(release, undefined)
+      assert.strictEqual(yield* session.send('Start', 'first'), 'next_turn')
+      assert.deepStrictEqual(prompts, ['Start'])
+    }),
+)
+
+it.live('completed discovery cannot hide an observed server refusal', () =>
+  Effect.gen(function* () {
+    const session = yield* scriptedSession('late-server', {
+      ...tools,
+      connected: Effect.void,
+    })
+    yield* Effect.flip(Stream.runDrain(session.events))
+    assert.isDefined(session.ready)
+    assert.strictEqual(
+      (yield* Effect.flip(session.ready)).reason,
+      'tool_server',
+    )
+  }),
 )
 
 it.live('a refusal while waiting for discovery fails readiness', () =>
