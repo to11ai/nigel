@@ -95,7 +95,13 @@ async function secure(
     allowed.add('settings.json')
     allowed.add('secrets')
     if (state !== 'prepared')
-      for (const name of ['db.json', 'pg', 'token', 'trusted_local'])
+      for (const name of [
+        'db.json',
+        'pg',
+        'token',
+        'trusted_local',
+        'trusted_local.id',
+      ])
         allowed.add(name)
   }
   if (names.some((name) => !allowed.has(name)))

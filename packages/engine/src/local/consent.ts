@@ -94,41 +94,56 @@ export async function withLocalStart<A>(
     const identity = await context()
     const root = await lstat(data, { bigint: true })
     const file = join(data, 'trusted_local')
+    const marker = join(data, 'trusted_local.id')
     const saved = await inspect(file)
-    function record(info: typeof root) {
+    const stamp = await inspect(marker)
+    function record(info: typeof root, id: typeof root) {
+      if (
+        !identity ||
+        id.size !== 0n ||
+        id.ctimeNs <= 0n ||
+        !root.ino ||
+        !info.ino ||
+        !id.ino
+      )
+        return undefined
       return sha256(
         JSON.stringify([
           'trusted_local',
           identity,
           String(root.dev),
           String(root.ino),
-          String(root.birthtimeNs),
           String(info.ino),
-          String(info.birthtimeNs),
+          String(id.ino),
+          String(id.ctimeNs),
         ]),
       )
     }
     const remembered =
-      identity &&
+      stamp &&
       saved &&
       saved.size === 64n &&
-      (await readFile(file, 'utf8')) === record(saved)
+      (await readFile(file, 'utf8')) === record(saved, stamp)
     if (!remembered) {
       if (!missing && !explicit) await confirm(io, json)
       io.signal?.throwIfAborted()
       if (folder.state === 'new' || folder.state === 'prepared')
         await folder.begin()
-      await using handle = await open(
-        file,
+      const flags =
         constants.O_WRONLY |
-          constants.O_CREAT |
-          constants.O_TRUNC |
-          constants.O_NOFOLLOW,
-        0o600,
+        constants.O_CREAT |
+        constants.O_TRUNC |
+        constants.O_NOFOLLOW
+      await using handle = await open(file, flags, 0o600)
+      // Why a separate marker: birth time can track writes to the folder or
+      // the record. Nothing touches the empty marker after its sync.
+      await using id = await open(marker, flags, 0o600)
+      await id.sync()
+      const digest = record(
+        await handle.stat({ bigint: true }),
+        await id.stat({ bigint: true }),
       )
-      await handle.writeFile(
-        identity ? record(await handle.stat({ bigint: true })) : 'unverified',
-      )
+      await handle.writeFile(digest ?? 'unverified')
       await handle.sync()
       await using directory = await open(data, constants.O_DIRECTORY)
       await directory.sync()

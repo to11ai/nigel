@@ -3,6 +3,7 @@ import {
   mkdir,
   mkdtempDisposable,
   readdir,
+  unlink,
   writeFile,
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -35,6 +36,9 @@ it('requires fresh consent for another account, machine or unknown context', asy
     )
   await run(local, '--trusted-local')
   await run(local, '--json')
+  await unlink(join(data, 'trusted_local.id'))
+  await expect(run(local)).rejects.toThrow('--trusted-local')
+  await run(local, '--trusted-local')
   for (const changed of [
     { ...local, username: 'bob' },
     { ...local, uid: 1002 },
@@ -81,6 +85,7 @@ it('keeps consent through a later failure but never transfers it to a copy', asy
       up,
       yes,
       async () => {
+        await writeFile(join(data, 'token'), 'example')
         throw new Error('later failure')
       },
       context,
