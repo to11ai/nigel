@@ -1,8 +1,9 @@
-import { mkdtempDisposable, writeFile } from 'node:fs/promises'
+import { mkdtempDisposable, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { text } from 'node:stream/consumers'
+import { setTimeout as delay } from 'node:timers/promises'
 import { assert, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import { ContentCheck } from '../../src/api/content.ts'
@@ -59,6 +60,69 @@ it('reads only the selected source and posts immediately, interpreting /edit onl
   ])
 })
 
+it('distinguishes editor failures from editor-first interruptions without posting a draft', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'comment-'))
+  const editor = join(dir.path, 'editor')
+  const edit = (EDITOR?: string) =>
+    invoke(args, { tty: true, readLine: async () => '/edit', env: { EDITOR } })
+  assert.include((await edit()).stderr.join(''), 'VISUAL or EDITOR')
+  assert.include((await edit(editor)).stderr.join(''), 'Cannot start')
+  for (const [script, code, message] of [
+    ['exit 3', 1, 'exit 3'],
+    [`printf '\\377' > "$1"`, 1, 'UTF-8'],
+    ['exit 130', 130, 'interrupted'],
+    ['kill -TERM $$', 143, 'interrupted'],
+  ] as const) {
+    await writeFile(editor, `#!/bin/sh\necho draft > "$1"\n${script}\n`, {
+      mode: 0o700,
+    })
+    const result = await edit(editor)
+    assert.equal(result.code, code)
+    assert.include(result.stderr.join(''), message)
+  }
+})
+
+it('stops the editor behind a wrapper before discarding an interrupted draft', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'comment-'))
+  const editor = join(dir.path, 'editor')
+  const state = `${editor}.state`
+  await writeFile(state, '')
+  await writeFile(
+    editor,
+    `#!/bin/sh
+if [ "$1" != child ]; then
+  "$0" child "$1" &
+  wait
+  exit
+fi
+trap 'echo stopped > "$0.state"; exit' TERM
+echo draft > "$2"
+echo ready > "$0.state"
+while [ -f "$2" ]; do sleep 0.05; done 2>/dev/null
+`,
+    { mode: 0o700 },
+  )
+  const controller = new AbortController()
+  const result = invoke(args, {
+    tty: true,
+    readLine: async () => '/edit',
+    env: { EDITOR: editor },
+    signal: controller.signal,
+  })
+  try {
+    while (!(await readFile(state, 'utf8')).trim()) {
+      await Promise.race([
+        delay(10),
+        result.then(() => assert.fail('Editor exited before it was ready')),
+      ])
+    }
+  } finally {
+    controller.abort('SIGTERM')
+  }
+  assert.equal((await result).code, 143)
+  assert.equal((await readFile(state, 'utf8')).trim(), 'stopped')
+})
+
 it('refuses blank or conflicting sources and never prompts in pipes, CI or JSON', async () => {
   let prompts = 0
   const io = {
@@ -80,7 +144,9 @@ it('refuses blank or conflicting sources and never prompts in pipes, CI or JSON'
       stdin: Readable.from(['\n']),
     })
     assert.equal(result.code, 2)
-    assert.equal(JSON.parse(result.stdout.join('')).error.code, 'usage')
+    const reply = JSON.parse(result.stdout.join(''))
+    assert.equal(reply.error.code, 'usage')
+    assert.equal(reply.id, 'api#42')
   }
   assert.equal((await invoke(args, { ...io, ci: true })).code, 2)
   assert.equal((await invoke(args, { ...io, tty: false })).code, 2)

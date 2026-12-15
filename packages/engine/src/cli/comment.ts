@@ -71,12 +71,7 @@ export async function postComment(
         const draft = await editBody(io)
         if (io.signal?.aborted) return interrupted()
         if (typeof draft === 'number') return interrupted(draft)
-        if (draft === undefined)
-          return fail({
-            code: 'failed',
-            message:
-              'Cannot edit comment. Set VISUAL or EDITOR to an executable.',
-          })
+        if (typeof draft === 'object') return fail({ code: 'failed', ...draft })
         text = draft
       }
     }

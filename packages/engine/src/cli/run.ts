@@ -79,6 +79,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     if (json)
       (name === 'tail' ? io.stderr : io.stdout)(
         jsonLine({
+          id: name === 'comment' ? id : undefined,
           error: { code: 'usage', message: error },
           usage: help.usage,
           example: help.examples[0],
