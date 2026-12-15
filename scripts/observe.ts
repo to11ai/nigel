@@ -78,6 +78,18 @@ function snapshot() {
         eventLabels === undefined)
     )
       return unavailable('missing', 'Missing PR event fields')
+    const result = decide(current)
+    const reasons = result.reasons.map(({ reason }) => reason)
+    if (pr.baseRef?.target?.oid === env.TRUSTED_SHA && base !== env.TRUSTED_SHA)
+      return {
+        observation: 'stale',
+        status: result.status,
+        revision,
+        reasons: [
+          'The recorded PR base differs from the main tip. Update the PR branch against main.',
+          ...reasons,
+        ],
+      }
     if (
       (!manual &&
         (expected.base.sha !== revision.base ||
@@ -98,7 +110,6 @@ function snapshot() {
         ),
         revision,
       }
-    const result = decide(current)
     const incomplete =
       current.reasons.some((reason) => reason.status === 'unknown') ||
       !revision.updatedAt ||
@@ -108,7 +119,7 @@ function snapshot() {
       observation: incomplete ? 'incomplete' : 'observed',
       status: result.status,
       revision,
-      reasons: result.reasons.map(({ reason }) => reason),
+      reasons,
     }
   } catch {
     if (nonzero) return failed

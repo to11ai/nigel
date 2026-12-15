@@ -255,6 +255,27 @@ test('refresh reads draft and objections, stale events never report a current de
   }
 })
 
+test('a refresh cannot update a lagging PR base or clear a hold', () => {
+  const tip = 'e'.repeat(40)
+  const labels = [{ name: 'hold' }]
+  const lagging = page({
+    baseRef: { target: { oid: tip } },
+    mergeStateStatus: 'BEHIND',
+    labels: connection(...labels),
+  })
+  for (const event of [null, { labels, base: { ref: 'main', sha: tip } }]) {
+    const { result, summary } = report(lagging, event, tip)
+    assert.equal(result.observation, 'stale')
+    assert.equal(result.status, 'blocked')
+    assert.equal(result.revision.base, revision.base)
+    assert.equal(result.revision.tree, '')
+    assert.ok(result.reasons.includes('PR on hold'))
+    assert.match(summary, /GitHub merge state: BEHIND/)
+    assert.match(summary, /Update the PR branch/)
+    assert.doesNotMatch(summary, /Refresh on main/)
+  }
+})
+
 test('a moved tip or mismatched merge parents cannot attach a tree to the wrong revision', () => {
   const moved = { target: { oid: 'e'.repeat(40) } }
   for (const fields of [
