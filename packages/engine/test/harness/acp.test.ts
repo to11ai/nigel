@@ -553,6 +553,67 @@ it.live(
     }),
 )
 
+it.live('draining updates does not free retained conversation data', () =>
+  Effect.gen(function* () {
+    const session = yield* scriptedSession('minimal')
+    yield* Effect.forkScoped(Stream.runDrain(session.raw), {
+      startImmediately: true,
+    })
+    const lengths: number[] = []
+    const reading = yield* Effect.forkScoped(
+      Stream.runForEach(session.events, (event) =>
+        Effect.sync(() => {
+          if (event.type === 'message') lengths.push(event.text.length)
+        }),
+      ),
+      { startImmediately: true },
+    )
+    const part = 'x'.repeat(1024 * 1024)
+    yield* session.update(chunk('old', part))
+    yield* session.update(chunk('old', part))
+    yield* session.update(idle)
+    yield* session.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: part,
+      status: 'completed',
+    })
+    yield* session.update({
+      sessionUpdate: 'compaction_update',
+      compactionId: part,
+      status: 'completed',
+    })
+    yield* session.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'open',
+      title: part,
+    })
+    for (let i = 0; i < 14; i++) {
+      yield* session.update(chunk(i % 2 ? 'a' : 'c', part))
+      yield* session.update({
+        sessionUpdate: 'compaction_summary_chunk',
+        compactionId: i % 2 ? 'b' : 'd',
+        content: text(part),
+      })
+    }
+    // The flushed 2 MiB must leave room for the next 31 MiB.
+    yield* session.sendFrame(request('barrier', bash))
+    assert.deepStrictEqual(yield* session.reply, {
+      id: 'barrier',
+      result: cancelled,
+    })
+    yield* session.update(chunk('a', part))
+    yield* session.finish
+    assert.strictEqual(
+      (yield* Effect.flip(Fiber.join(reading))).reason,
+      'protocol',
+    )
+    assert.deepStrictEqual(
+      lengths,
+      [2, 7, 7].map((n) => n * part.length),
+    )
+  }),
+)
+
 it.live('reconciles interleaved messages before a notice, idle and close', () =>
   Effect.gen(function* () {
     assert.deepStrictEqual(

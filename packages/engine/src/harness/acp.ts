@@ -185,6 +185,7 @@ export const startAcpSession = Effect.fnUntraced(function* (
   let firstKey: string | undefined
   let exited = false
   let unread = 0
+  const { collect, retainedBytes } = conversation()
   type Item = UpdateSessionNotification | HarnessEvent
   const events = yield* Queue.unbounded<
     { item: Item; bytes: number },
@@ -195,10 +196,10 @@ export const startAcpSession = Effect.fnUntraced(function* (
     // Why bytes: the SDK dispatches the next frame without awaiting this
     // handler. A pending offer per frame would still grow without bound.
     const bytes = Buffer.byteLength(JSON.stringify(item))
-    if (unread + bytes > DEFAULT_MAX_MESSAGE_BYTES) {
+    if (unread + retainedBytes() + bytes > DEFAULT_MAX_MESSAGE_BYTES) {
       fault = failure(
         'protocol',
-        `Unread ACP updates exceeded ${DEFAULT_MAX_MESSAGE_BYTES} bytes.`,
+        `Buffered ACP conversation exceeded ${DEFAULT_MAX_MESSAGE_BYTES} bytes.`,
       )
       connection.close(fault)
     } else if (Queue.offerUnsafe(events, { item, bytes })) unread += bytes
@@ -407,7 +408,6 @@ export const startAcpSession = Effect.fnUntraced(function* (
         cause: undefined,
       }),
     )
-  const collect = conversation()
   return {
     raw,
     ready: Effect.gen(function* () {

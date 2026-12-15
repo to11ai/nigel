@@ -13,44 +13,70 @@ function text(block: ContentBlock) {
   return ContentBlock.isText(block) ? block.text : ''
 }
 
+// Charge for the entry even when its id and text are empty.
+const idBytes = (id: string) => 64 + Buffer.byteLength(id)
+type Texts = Map<string, { value: string; bytes: number }>
+
 export function conversation() {
-  const messages = new Map<string, string>()
+  let retained = 0
+  const messages: Texts = new Map()
   const calls = new Map<
     string,
     { title: string; name: string; kind: Call['kind']; started: boolean }
   >()
   const ended = new Set<string>()
-  const summaries = new Map<string, string>()
+  const summaries: Texts = new Map()
   const settled = new Set<string>()
+
+  function store(map: Texts, id: string, value: string, append: boolean) {
+    const previous = map.get(id)
+    if (previous === undefined) retained += idBytes(id)
+    else if (!append) retained -= previous.bytes
+    // Why only the new text: rescanning the prefix for every chunk is quadratic.
+    const bytes = Buffer.byteLength(value)
+    retained += bytes
+    if (append && previous) {
+      previous.value += value
+      previous.bytes += bytes
+    } else map.set(id, { value, bytes })
+  }
 
   function flush() {
     const events: HarnessEvent[] = []
-    for (const text of messages.values())
+    for (const [id, { value: text, bytes }] of messages) {
+      retained -= idBytes(id) + bytes
       if (text) events.push({ type: 'message', text })
+    }
     messages.clear()
     return events
   }
 
-  return (update: SessionUpdate | undefined): HarnessEvent[] => {
+  function collect(update: SessionUpdate | undefined): HarnessEvent[] {
     if (!update) return flush()
     if (SessionUpdate.isAgentMessageChunk(update)) {
       const { messageId, content } = update
-      messages.set(messageId, (messages.get(messageId) ?? '') + text(content))
+      store(messages, messageId, text(content), true)
     } else if (SessionUpdate.isAgentMessage(update)) {
       const { messageId, content } = update
       if (content !== undefined || !messages.has(messageId))
-        messages.set(messageId, content?.map(text).join('') ?? '')
+        store(messages, messageId, content?.map(text).join('') ?? '', false)
     } else if (SessionUpdate.isToolCallUpdate(update)) {
-      const { toolCallId: id, status, kind, name, title } = update
+      const { toolCallId: id, status, kind } = update
       if (ended.has(id)) return []
+      if (!calls.has(id)) retained += idBytes(id)
       const call = calls.get(id) ?? {
         title: '',
         name: '',
         kind: 'other',
         started: false,
       }
-      if (title !== undefined) call.title = title ?? ''
-      if (name !== undefined) call.name = name ?? ''
+      for (const field of ['title', 'name'] as const) {
+        const value = update[field]
+        if (value === undefined) continue
+        retained +=
+          Buffer.byteLength(value ?? '') - Buffer.byteLength(call[field])
+        call[field] = value ?? ''
+      }
       if (kind !== undefined) call.kind = knownKind(kind) ? kind : 'other'
       calls.set(id, call)
       const terminal =
@@ -74,19 +100,19 @@ export function conversation() {
           ...report,
           status: status === 'completed' ? 'completed' : 'failed',
         })
+        retained -= Buffer.byteLength(call.title) + Buffer.byteLength(call.name)
         calls.delete(id)
         ended.add(id)
       }
       return events
     } else if (SessionUpdate.isCompactionSummaryChunk(update)) {
       const { compactionId: id, content } = update
-      if (!settled.has(id))
-        summaries.set(id, (summaries.get(id) ?? '') + text(content))
+      if (!settled.has(id)) store(summaries, id, text(content), true)
     } else if (SessionUpdate.isCompactionUpdate(update)) {
       const { compactionId: id, status, summary } = update
       if (settled.has(id)) return []
-      if (summary !== undefined)
-        summaries.set(id, summary?.map(text).join('') ?? '')
+      if (summary !== undefined || !summaries.has(id))
+        store(summaries, id, summary?.map(text).join('') ?? '', false)
       if (
         status !== 'completed' &&
         status !== 'failed' &&
@@ -94,12 +120,13 @@ export function conversation() {
       )
         return []
       const final = summaries.get(id)
+      retained -= final?.bytes ?? 0
       summaries.delete(id)
       settled.add(id)
       if (status === 'completed')
         return [
           ...flush(),
-          { type: 'compaction', ...(final && { summary: final }) },
+          { type: 'compaction', ...(final?.value && { summary: final.value }) },
         ]
     } else if (SessionUpdate.isNotice(update)) {
       const { title, description } = update
@@ -114,4 +141,6 @@ export function conversation() {
       return flush()
     return []
   }
+
+  return { collect, retainedBytes: () => retained }
 }
