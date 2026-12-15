@@ -12,7 +12,7 @@ import {
   type HarnessAdapter,
   HarnessError,
 } from '../../src/harness/types.ts'
-import { inProcess, losing } from '../../src/runner/api.ts'
+import { inProcess } from '../../src/runner/api.ts'
 import { memoryTranscripts } from '../../src/runner/transcripts.ts'
 import { heartbeat } from '../../src/runs/heartbeat.ts'
 import { Database } from '../../src/store/database.ts'
@@ -4270,20 +4270,27 @@ it.effect(
               const { id, run, waiting, answer } = yield* asking('2s')
               const transcripts = memoryTranscripts()
               const reports: string[] = []
-              const form = yield* losing(yield* inProcess, [
-                { call: 'heartbeat', when: 'before' },
-                { call: 'heartbeat', when: 'before' },
-              ])
+              const form = yield* inProcess
+              const expired = yield* Deferred.make<void>()
               const { sessions } = yield* runWithFakes(
                 (_, prompt) => (prompt.includes('8080.') ? [submit] : [ask]),
                 {
                   places: 1,
                   transcripts,
                   overrides: {
-                    ...form,
+                    // Why: retries can start during setup and reach the runner
+                    // with the answer before the warm period ends.
+                    heartbeat: (beat) =>
+                      Effect.andThen(
+                        Deferred.await(expired),
+                        form.heartbeat(beat),
+                      ),
                     pause: (input) => {
                       if (transcripts.read(input)) reports.push('pause')
-                      return form.pause(input)
+                      return Effect.andThen(
+                        Deferred.succeed(expired, undefined),
+                        form.pause(input),
+                      )
                     },
                     giveBack: (input) => {
                       if (transcripts.read(input)) reports.push('giveBack')
