@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
+  cpSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -163,6 +164,7 @@ function report(
   trusted = revision.base,
   ghPath = '',
   cwd = process.cwd(),
+  observer = resolve('scripts/observe.ts'),
 ) {
   mkdirSync('.amp/in/orb-backup', { recursive: true })
   const dir = mkdtempSync(resolve('.amp/in/orb-backup/report-'))
@@ -173,10 +175,7 @@ function report(
     writeFileSync(`${dir}/event`, JSON.stringify(event))
     const run = spawnSync(
       process.execPath,
-      [
-        resolve('scripts/observe.ts'),
-        ...(input === undefined ? [] : ['--replay']),
-      ],
+      [observer, ...(input === undefined ? [] : ['--replay'])],
       {
         cwd,
         input: JSON.stringify(input),
@@ -228,6 +227,38 @@ test('Actions checks synthetic attestations without trusting a PR record', () =>
   assert.match(summary, /Live attestation: unverified/)
   assert.match(summary, /Attestation fixtures only.*matched/)
   assert.doesNotMatch(summary + JSON.stringify(result), /confirmation-8/)
+})
+
+test('fixture failures do not change live trust or eligibility', (t) => {
+  const input = page()
+  const baseline = report(input).result
+  const root = mkdtempSync(resolve('.amp/in/orb-backup/fixtures-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  cpSync('scripts', `${root}/scripts`, { recursive: true })
+  mkdirSync(`${root}/docs/design`, { recursive: true })
+  const file = 'docs/design/attestation.example.json'
+  const example = JSON.parse(readFileSync(file, 'utf8'))
+  example.record.repository = 'acme/other'
+  for (const status of ['incomplete', 'mismatch']) {
+    if (status === 'mismatch')
+      writeFileSync(`${root}/${file}`, JSON.stringify(example))
+    const { result, summary } = report(
+      input,
+      {},
+      revision.base,
+      '',
+      root,
+      `${root}/scripts/observe.ts`,
+    )
+    assert.equal(result.fixtures.status, status)
+    if (status === 'mismatch')
+      assert.equal(result.fixtures.cases['untrusted origin'], 'mismatch')
+    assert.ok(summary.includes(`Attestation fixtures only | ${status}`))
+    assert.equal(result.attestation, 'unverified')
+    assert.equal(result.observation, baseline.observation)
+    assert.equal(result.status, baseline.status)
+    assert.deepEqual(result.reasons, baseline.reasons)
+  }
 })
 
 test('Actions previews the local reviews and separately lists verification changes', (t) => {
