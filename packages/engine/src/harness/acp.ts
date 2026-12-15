@@ -1,11 +1,13 @@
 import {
   type AnyMessage,
+  BackgroundWork,
   client,
   DEFAULT_MAX_MESSAGE_BYTES,
   ndJsonStream,
   RequestError,
   SessionConfigOption,
   SessionUpdate,
+  StateUpdate,
   type UpdateSessionNotification,
 } from '@agentclientprotocol/sdk/experimental/v2'
 import {
@@ -16,6 +18,7 @@ import {
   Fiber,
   Predicate,
   Queue,
+  Schema,
   type Scope,
   Stream,
 } from 'effect'
@@ -25,6 +28,7 @@ import { conversation } from './acp-conversation.ts'
 import { acpPermissions } from './acp-permissions.ts'
 import { openAcpStdio } from './acp-stdio.ts'
 import type { ClaudeInstallation } from './claude-code.ts'
+import { claudeStop } from './claude-stop.ts'
 import {
   HarnessError,
   type HarnessEvent,
@@ -88,6 +92,44 @@ function refusedMode(options: SessionConfigOption[], cause?: unknown) {
   })
 }
 
+const terminalError = Schema.is(
+  Schema.Struct({
+    code: Schema.Int.check(Schema.isInt32()),
+    message: Schema.String,
+  }),
+)
+
+// Why: the SDK drops unreadable notifications and treats malformed optional
+// stop fields as absent. Neither is evidence of a provider failure.
+function checkUpdate(params: unknown) {
+  if (!Predicate.isObject(params) || typeof params.sessionId !== 'string')
+    throw failure('protocol', 'Invalid ACP session update.')
+  const update = params.update
+  if (!Predicate.isObject(update) || typeof update.sessionUpdate !== 'string')
+    throw failure('protocol', 'Invalid ACP update kind.')
+  if (update.sessionUpdate !== 'state_update') return
+  if (typeof update.state !== 'string')
+    throw failure('protocol', 'Invalid ACP foreground state.')
+  if (update.state !== 'idle') return
+  const { stopReason, error, background } = update
+  if (stopReason != null && typeof stopReason !== 'string')
+    throw failure('protocol', 'Invalid ACP stop reason.')
+  if (stopReason === 'error' && error != null && !terminalError(error))
+    throw failure('protocol', 'Invalid ACP terminal error.')
+  if (
+    background != null &&
+    (!Array.isArray(background) ||
+      !background.every(
+        (work) =>
+          BackgroundWork.isTerminal(work) ||
+          BackgroundWork.isToolCall(work) ||
+          BackgroundWork.isSubagent(work) ||
+          BackgroundWork.isCustom(work),
+      ))
+  )
+    throw failure('protocol', 'Invalid ACP background work.')
+}
+
 function handshake(
   input: ReadableStream<Uint8Array>,
   output: WritableStream<Uint8Array>,
@@ -105,7 +147,7 @@ function handshake(
       write(bytes) {
         const frame = JSON.parse(Buffer.from(bytes).toString())
         if (frame.id === null && frame.error)
-          throw failure('protocol', 'Unreadable ACP handshake.')
+          throw failure('protocol', 'Unreadable ACP frame.')
         if (frame.method === 'session/prompt') prompted = true
         if (frame.method && frame.id !== undefined)
           pending = {
@@ -139,7 +181,7 @@ function handshake(
           // read, before the fiber awaiting the reply resumes.
           if (pending.setsMode && 'result' in frame) modeAnswered = true
           pending = undefined
-        }
+        } else if (frame.method === 'session/update') checkUpdate(frame.params)
         controller.enqueue(frame)
       },
       flush(controller) {
@@ -183,6 +225,8 @@ export const startAcpSession = Effect.fnUntraced(function* (
   let fault: HarnessStartError | undefined
   const echo = yield* Deferred.make<string>()
   let firstKey: string | undefined
+  let active = false
+  let delivered = 0
   let exited = false
   let unread = 0
   const { collect, retainedBytes } = conversation()
@@ -205,13 +249,21 @@ export const startAcpSession = Effect.fnUntraced(function* (
     } else if (Queue.offerUnsafe(events, { item, bytes })) unread += bytes
   }
   const permissions = acpPermissions(spec.tools.tools, enqueue)
-  const sessionError = (cause: unknown) =>
-    new HarnessError({
-      reason:
-        fault || cause instanceof RequestError ? 'protocol' : 'harness_gone',
-      message: fault?.message ?? 'The first ACP prompt could not be confirmed.',
+  const sessionError = (cause: unknown) => {
+    const lost =
+      !fault &&
+      cause instanceof HarnessStartError &&
+      cause.reason === 'not_started'
+    return new HarnessError({
+      reason: lost ? 'harness_gone' : 'protocol',
+      message:
+        fault?.message ??
+        (lost
+          ? 'The ACP wrapper disconnected.'
+          : 'Invalid ACP stream or response.'),
       cause,
     })
+  }
   const connection = client()
     .onRequest('session/request_permission', ({ params, signal }) =>
       wire.prompted() && root && params.sessionId === root && !fault && !exited
@@ -250,19 +302,44 @@ export const startAcpSession = Effect.fnUntraced(function* (
       if (fault) return
       if (SessionUpdate.isToolCallUpdate(update)) permissions.update(update)
       if (
-        firstKey !== undefined &&
+        wire.prompted() &&
         (SessionUpdate.isUserMessage(update) ||
           SessionUpdate.isUserMessageChunk(update))
       )
         Deferred.doneUnsafe(echo, Effect.succeed(update.messageId))
+      if (!SessionUpdate.isStateUpdate(update)) return
+      if (StateUpdate.isRunning(update) || StateUpdate.isRequiresAction(update))
+        active = true
+      if (!active || !StateUpdate.isIdle(update)) return
+      active = false
+      const previous = delivered
+      delivered = Deferred.isDoneUnsafe(echo) ? 1 : 0
+      enqueue({
+        type: 'turn_end',
+        delivered,
+        ...(previous === delivered && { unprompted: true }),
+        ...claudeStop(update),
+        background: (update.background ?? []).map((work) => {
+          if (BackgroundWork.isToolCall(work)) return work.toolCallId
+          if (BackgroundWork.isTerminal(work)) return work.terminalId
+          if (BackgroundWork.isSubagent(work)) return work.sessionId
+          return work.type
+        }),
+      })
     })
     .connect(wire)
+  const disposed = failure('not_started', 'The ACP session was closed.')
+  let streamError: HarnessError | undefined
   void connection.closed.then(() => {
+    const cause = connection.signal.reason
     root = undefined
     permissions.close()
+    if (cause !== disposed) streamError = sessionError(cause)
     Queue.endUnsafe(events)
   })
-  yield* Effect.addFinalizer(() => Effect.sync(() => connection.close(gone)))
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => connection.close(disposed)),
+  )
   yield* Effect.forkScoped(
     Effect.gen(function* () {
       const error = yield* disconnected
@@ -375,7 +452,9 @@ export const startAcpSession = Effect.fnUntraced(function* (
       })
       const id = yield* Effect.raceFirst(
         Deferred.await(echo),
-        Effect.flatMap(closed, (cause) => Effect.fail(sessionError(cause))),
+        Effect.flatMap(closed, () =>
+          Effect.fail(sessionError(connection.signal.reason)),
+        ),
       )
       if (id !== reply.messageId)
         return yield* new HarnessError({
@@ -431,7 +510,7 @@ export const startAcpSession = Effect.fnUntraced(function* (
       ),
       Stream.concat(
         Stream.suspend(() =>
-          fault ? Stream.fail(sessionError(fault)) : Stream.empty,
+          streamError ? Stream.fail(streamError) : Stream.empty,
         ),
       ),
     ),

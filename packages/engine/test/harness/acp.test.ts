@@ -18,7 +18,12 @@ import {
 } from 'effect'
 import { startAcpSession } from '../../src/harness/acp.ts'
 import { openAcpStdio } from '../../src/harness/acp-stdio.ts'
-import type { EngineTools, HarnessEvent } from '../../src/harness/types.ts'
+import type {
+  EngineTools,
+  HarnessEvent,
+  Session,
+  StopReason,
+} from '../../src/harness/types.ts'
 import { captureTranscript } from '../../src/runner/capture.ts'
 import { catalogue } from '../../src/runner/catalogue.ts'
 import { listenForTools } from '../../src/runner/http-tools.ts'
@@ -326,6 +331,7 @@ const scriptedSession = Effect.fnUntraced(function* (
       send({ method: 'session/update', params: { sessionId, update } }),
     exit: Deferred.succeed(end, { kind: 'exited', code: 0 }),
     reply: Queue.take(replies),
+    malformed: Queue.offer(stdout, Buffer.from('not JSON\n')),
     finish: Queue.end(stdout),
     pollReply: Queue.poll(replies),
   }
@@ -384,13 +390,168 @@ const chunk = (messageId: string, value: string) => ({
   content: text(value),
 })
 const idle = { sessionUpdate: 'state_update', state: 'idle' }
+const running = { ...idle, state: 'running' }
+
+const beforeLoss = Effect.fnUntraced(function* (
+  session: Session,
+  reason = 'harness_gone',
+) {
+  const seen: HarnessEvent[] = []
+  const error = yield* Effect.flip(
+    Stream.runForEach(session.events, (event) =>
+      Effect.sync(() => seen.push(event)),
+    ),
+  )
+  assert.strictEqual(error.reason, reason)
+  return seen
+})
+
+it.live.each([
+  'exit',
+  'malformed',
+  'invalid state',
+  'invalid error',
+  'large code',
+  'invalid background',
+])(
+  '%s during a turn fails the stream after flushing without inventing an end',
+  (scenario) =>
+    Effect.gen(function* () {
+      const session = yield* scriptedSession('minimal')
+      yield* session.update(running)
+      yield* session.update(chunk('a', 'partial'))
+      if (scenario === 'exit') yield* session.exit
+      else if (scenario === 'malformed') yield* session.malformed
+      else if (scenario === 'invalid background')
+        yield* session.update({ ...idle, background: [{ type: 'terminal' }] })
+      else if (scenario === 'invalid error' || scenario === 'large code')
+        yield* session.update({
+          ...idle,
+          stopReason: 'error',
+          error: {
+            code: scenario === 'large code' ? 2147483648 : 'bad',
+            message: 'quota',
+          },
+        })
+      else yield* session.update({ ...idle, state: 42 })
+      yield* session.finish
+      assert.deepStrictEqual(
+        yield* beforeLoss(
+          session,
+          scenario === 'exit' ? 'harness_gone' : 'protocol',
+        ),
+        [{ type: 'message', text: 'partial' }],
+      )
+    }),
+)
+
+it.live('only a root transition to idle ends work, even across a retry', () =>
+  Effect.gen(function* () {
+    const session = yield* scriptedSession('minimal', {
+      ...tools,
+      connected: Effect.void,
+    })
+    const ended = { ...idle, stopReason: 'end_turn' }
+    yield* session.update(ended)
+    assert.strictEqual(yield* session.send('Start', 'first'), 'next_turn')
+    yield* session.update(running)
+    yield* session.update({ ...idle, state: 'requires_action' })
+    yield* session.update(ended, 'child')
+    yield* session.update({
+      sessionUpdate: 'notice',
+      severity: 'error',
+      title: 'Retrying after max_tokens',
+    })
+    yield* session.update({ ...running, stopReason: 'max_tokens' })
+    yield* session.update(chunk('a', 'done'))
+    yield* session.update({
+      ...ended,
+      background: [{ type: 'tool_call', toolCallId: 'job' }],
+    })
+    yield* session.update(ended)
+    yield* session.update(running, 'child')
+    yield* session.update(ended)
+    yield* session.update({ ...idle, state: 'requires_action' })
+    yield* session.update({ ...idle, stopReason: 'cancelled' })
+    yield* session.finish
+    assert.deepStrictEqual(yield* beforeLoss(session), [
+      { type: 'notice', text: 'Retrying after max_tokens' },
+      { type: 'message', text: 'done' },
+      { type: 'turn_end', reason: 'end', delivered: 1, background: ['job'] },
+      {
+        type: 'turn_end',
+        reason: 'cancelled',
+        delivered: 1,
+        unprompted: true,
+        background: [],
+      },
+    ])
+  }),
+)
 
 const conversation = Effect.fnUntraced(function* (updates: object[]) {
   const session = yield* scriptedSession('minimal')
   for (const update of updates) yield* session.update(update)
   yield* session.finish
-  return yield* Stream.runCollect(session.events)
+  return yield* beforeLoss(session)
 })
+
+it.live('classifies only terminal codes and Claude fields, never prose', () =>
+  Effect.gen(function* () {
+    const failure = (code: number, data?: object) => ({
+      stopReason: 'error',
+      error: { code, message: 'Quota exceeded. Run /login. Cancelled.', data },
+    })
+    const provider = (errorKind: string, rateLimit?: object) =>
+      failure(-32603, { errorKind, rateLimit })
+    const rejected = { status: 'rejected', resetsAt: 1800000000 }
+    const resetsAt = '2027-01-16T12:00:00.000Z'
+    const cases: [object, StopReason, string?][] = [
+      [{ stopReason: 'refusal' }, 'refused'],
+      [{ stopReason: 'max_tokens' }, 'limit'],
+      [{ stopReason: 'max_turn_requests' }, 'limit'],
+      [{ stopReason: 'future' }, 'error'],
+      [{}, 'error'],
+      [failure(-32000), 'login'],
+      [failure(-32800), 'cancelled'],
+      [failure(-32003, { resetsAt, rateLimit: rejected }), 'quota', resetsAt],
+      [failure(-32003, { resetsAt: '2027-02-30T12:00:00Z' }), 'quota'],
+      [provider('rate_limit', rejected), 'quota', '2027-01-15T08:00:00.000Z'],
+      [provider('rate_limit', { status: 'rejected', resetsAt: 1e30 }), 'quota'],
+      [
+        provider('rate_limit', { ...rejected, status: 'allowed_warning' }),
+        'rate_limit',
+      ],
+      [provider('rate_limit'), 'rate_limit'],
+      [provider('account_on_hold'), 'owner_limit'],
+      [provider('billing_error'), 'owner_limit'],
+      [provider('verification_required'), 'owner_limit'],
+      [provider('authentication_failed'), 'login'],
+      [provider('oauth_org_not_allowed'), 'login'],
+      [provider('cloud_credential_error'), 'login'],
+      [provider('max_output_tokens'), 'limit'],
+      [provider('overloaded'), 'overloaded'],
+      [provider('server_error'), 'unreachable'],
+      [provider('model_not_found'), 'unsupported'],
+      [provider('invalid_request'), 'error'],
+      [provider('future', rejected), 'error'],
+      [failure(-32123, { errorKind: 'billing_error' }), 'error'],
+    ]
+    assert.deepStrictEqual(
+      yield* conversation(
+        cases.flatMap(([stop]) => [running, { ...idle, ...stop }]),
+      ),
+      cases.map(([, reason, resetAt]) => ({
+        type: 'turn_end',
+        reason,
+        ...(resetAt && { resetAt }),
+        delivered: 0,
+        unprompted: true,
+        background: [],
+      })),
+    )
+  }),
+)
 
 it.live(
   'orders text and a one-shot decision around the first gated prompt',
@@ -511,7 +672,7 @@ it.live(
       yield* session.exit
       yield* session.finish
       yield* Fiber.join(raw)
-      assert.deepStrictEqual(yield* Stream.runCollect(session.events), [
+      assert.deepStrictEqual(yield* beforeLoss(session), [
         ...Array.from({ length: 100 }, (_, i) => ({
           type: 'notice' as const,
           text: String(i),
@@ -922,7 +1083,7 @@ it.live(
       if (event._tag !== 'Some' || event.value.type !== 'permission')
         return assert.fail('Missing permission before close')
       yield* session.finish
-      assert.deepStrictEqual(yield* Stream.runCollect(session.events), [])
+      assert.deepStrictEqual(yield* beforeLoss(session), [])
       yield* session.decidePermission(event.value.id, 'allow')
       assert.strictEqual((yield* session.pollReply)._tag, 'None')
     }),
