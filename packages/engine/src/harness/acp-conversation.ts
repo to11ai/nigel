@@ -17,7 +17,18 @@ function text(block: ContentBlock) {
 const idBytes = (id: string) => 64 + Buffer.byteLength(id)
 type Texts = Map<string, { value: string; bytes: number }>
 
-export function conversation() {
+export function conversation(
+  builtins: readonly string[],
+  engine: ReadonlySet<string>,
+) {
+  function source(name: string) {
+    if (!name.trim() || builtins.includes(name)) return {}
+    const tool = name.slice('mcp__nigel__'.length)
+    if (name.startsWith('mcp__nigel__') && engine.has(tool))
+      return { source: { server: 'nigel', tool } }
+    return { source: 'prohibited' as const }
+  }
+
   let retained = 0
   const messages: Texts = new Map()
   const calls = new Map<
@@ -92,6 +103,7 @@ export function conversation() {
         id,
         title: call.title || call.name,
         kind: call.kind,
+        ...source(call.name),
       } as const
       if (!call.started) events.push({ ...report, status: 'started' })
       call.started = true

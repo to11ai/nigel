@@ -1,8 +1,4 @@
-import { once } from 'node:events'
-import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { assert, it } from '@effect/vitest'
 import { Deferred, Effect, Stream } from 'effect'
 import { startAcpSession } from '../../src/harness/acp.ts'
@@ -10,7 +6,7 @@ import { claudeCodeAdapter } from '../../src/harness/claude-code.ts'
 import type { EngineTools } from '../../src/harness/types.ts'
 import { catalogue } from '../../src/runner/catalogue.ts'
 import { listenForTools } from '../../src/runner/http-tools.ts'
-import { localSandboxProvider } from '../../src/sandbox/local.ts'
+import { freshSandbox, listen } from './loopback.ts'
 
 const model = Effect.gen(function* () {
   let inference = 0
@@ -46,21 +42,8 @@ const model = Effect.gen(function* () {
       )
     })
   })
-  yield* Effect.acquireRelease(
-    Effect.promise(() => once(server.listen(0, '127.0.0.1'), 'listening')),
-    () =>
-      Effect.promise(() => {
-        const closed = once(server, 'close')
-        server.close()
-        server.closeAllConnections()
-        return closed
-      }),
-  )
-  const address = server.address()
-  if (!address || typeof address === 'string')
-    return yield* Effect.die('Expected TCP')
   return {
-    url: `http://127.0.0.1:${address.port}`,
+    url: yield* listen(server),
     received: Deferred.await(received),
     discovery: Deferred.await(discovery),
     listings: () => listings,
@@ -73,12 +56,7 @@ const start = Effect.fnUntraced(function* (
   tools: EngineTools,
   model?: string,
 ) {
-  const root = yield* Effect.acquireRelease(
-    Effect.promise(() => mkdtemp(join(tmpdir(), 'nigel-'))),
-    (path) => Effect.promise(() => rm(path, { recursive: true, force: true })),
-  )
-  const provider = yield* localSandboxProvider({ root })
-  const sandbox = yield* provider.create({ id: 'startup' })
+  const sandbox = yield* freshSandbox
   const adapter = yield* claudeCodeAdapter(startAcpSession)
   const session = yield* adapter.start({
     sandbox,
@@ -109,7 +87,16 @@ it.live('Claude discovers the engine tools without inference until send', () =>
     // Why short: the wrapper can request a title for ten or more characters.
     assert.strictEqual(yield* session.send('Orchard', 'first'), 'next_turn')
     const turn = JSON.parse(yield* endpoint.received)
-    assert.isNotEmpty(turn.tools)
+    assert.sameMembers(
+      turn.tools.map((tool: { name: string }) => tool.name),
+      [
+        'Read',
+        'Write',
+        'Edit',
+        'Bash',
+        ...catalogue().map(({ name }) => `mcp__nigel__${name}`),
+      ],
+    )
     assert.include(JSON.stringify(turn.messages), 'Orchard')
   }),
 )
