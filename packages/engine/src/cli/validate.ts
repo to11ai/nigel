@@ -6,7 +6,10 @@ import { processGraph } from '../definition/checks/graph.ts'
 import { parseDefinition } from '../definition/parse.ts'
 import { readDefinitionDir } from '../definition/read.ts'
 import { validateParsedDefinition } from '../definition/validate.ts'
-import { requestedOperations } from '../definition/working-tools.ts'
+import {
+  readablePolicies,
+  requestedOperations,
+} from '../definition/working-tools.ts'
 import { jsonLine, type renderer, renderProblem, summary } from './render.ts'
 import type { CliIo } from './run.ts'
 
@@ -56,33 +59,32 @@ export async function checkLocal(
         command === 'apply'
           ? undefined
           : Object.fromEntries(
-              Object.entries(parsed.definition?.agents ?? {}).map(
-                ([name, agent]) => {
-                  const requested = checked.requests?.get(name)
-                  const defaults =
-                    requested?.defaults ??
-                    requestedCapabilities(agent.capabilities)
-                  return [
-                    name,
-                    {
-                      request: agent.capabilities ?? 'baseline',
-                      defaults: defaults ?? {
-                        delegation: 'auto',
-                        enforcement: 'report',
-                      },
-                      requested:
-                        requested?.operations ??
-                        (defaults ? requestedOperations(defaults) : null),
-                      unavailable: requested?.missing ?? null,
-                      delegation:
-                        delegationFor(agent.capabilities, false) ?? null,
-                      effective:
-                        checked.workingTools?.get(name)?.operations ?? null,
-                      enforcement: checked.enforcement?.get(name) ?? null,
+              Array.from(readablePolicies(parsed), (agent) => {
+                const { name } = agent
+                const requested = checked.requests?.get(name)
+                const defaults =
+                  requested?.defaults ??
+                  requestedCapabilities(agent.capabilities)
+                return [
+                  name,
+                  {
+                    request: agent.capabilities ?? 'baseline',
+                    defaults: defaults ?? {
+                      delegation: 'auto',
+                      enforcement: 'report',
                     },
-                  ] as const
-                },
-              ),
+                    requested:
+                      requested?.operations ??
+                      (defaults ? requestedOperations(defaults) : null),
+                    unavailable: requested?.missing ?? null,
+                    delegation:
+                      delegationFor(agent.capabilities, false) ?? null,
+                    effective:
+                      checked.workingTools?.get(name)?.operations ?? null,
+                    enforcement: checked.enforcement?.get(name) ?? null,
+                  },
+                ] as const
+              }),
             )
       return { definition, problems, stages, files, capabilities }
     }),

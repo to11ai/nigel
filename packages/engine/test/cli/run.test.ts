@@ -232,6 +232,35 @@ const proof: ToolEvidence = {
   services: [{ name: 'publisher', operations: ['file write'] }],
 }
 
+test('validate keeps readable policies without treating a malformed policy as the baseline', async () => {
+  await reviewer('{ files: read }')
+  await writeFile(
+    join(dir, 'agents/broken.md'),
+    `---
+harness: { type: notebook, model: private-model, auth: PRESENT }
+environment: paper
+capabilities: { files: invalid }
+---
+Review.
+`,
+  )
+  const workingTools = new Map([
+    ['editor', proof],
+    ['broken', proof],
+  ])
+  for (const options of [{}, { workingTools }]) {
+    const result = await invoke(['validate', dir, '--json'], options)
+    expect(result.code).toBe(1)
+    const { capabilities } = JSON.parse(result.text)
+    expect(Object.keys(capabilities)).toEqual(['editor'])
+    expect(capabilities.editor.effective).toEqual(
+      options.workingTools
+        ? ['file read', 'file listing', 'file search']
+        : null,
+    )
+  }
+})
+
 test('validate explains alternative routes offline and withholds a refused menu', async () => {
   const start = vi.spyOn(guard, 'startProcess').mockImplementation(() => {
     throw Error('unexpected launch')

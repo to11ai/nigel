@@ -710,6 +710,8 @@ When the definition is valid, show the project and counts of stages (including l
 
 From 0.1 `validate` also shows each agent's [working tool policy](plug-ins.md#plug-in-interfaces). JSON puts these reports under `capabilities` by agent name. Compare `request` (`baseline` or the explicit map), `defaults` (the request with defaults), `requested` operations and effective `delegation`. With matching offline evidence, show `unavailable` operations and `enforcement` by provider, environment and placement, including gaps and alternative routes. A refusal leaves `effective` null. An empty list means the check selected no working tools.
 
+Keep reports for readable policies when another part of the definition fails to parse. Omit a report when the agent's policy, harness or environment reference cannot be read. **Why.** A malformed policy must never look like a request for the adapter baseline.
+
 The deployment can supply `workingTools` to `runCli`. The standalone command has no qualification data. Without evidence, show unknown operations and restrictions as not checked (`null`), never as proven. Required enforcement still fails. **Why.** Neither an agent file nor a permission rule can qualify its own restrictions. Validation starts no harness and discovers no services.
 
 ### One pull request per task in 0.1-alpha
