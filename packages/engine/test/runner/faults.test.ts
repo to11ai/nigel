@@ -2,7 +2,7 @@ import { assert, it } from '@effect/vitest'
 import { Deferred, Effect, Metric, Scheduler, Sink, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
-import { HarnessError } from '../../src/harness/types.ts'
+import { HarnessError, HarnessStartError } from '../../src/harness/types.ts'
 import { inProcess, losing } from '../../src/runner/api.ts'
 import { ToolServer } from '../../src/runner/tools.ts'
 import { outstandingExecutions } from '../../src/runs/executions.ts'
@@ -708,6 +708,34 @@ it.effect('a sandbox lost mid-turn leaves open calls in the next prompt', () =>
       yield* TestClock.adjust('11 seconds')
       yield* untilTask(id, () => !!sessions[1]?.messages.length)
       assert.include(sessions[1]?.messages[0] ?? '', 'unfinished read')
+    }),
+  ),
+)
+
+it.effect('a server refusal after start ends the wait without a prompt', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { ended } = yield* queued
+      const { sessions } = yield* runWithFakes([], {
+        connected: Effect.never,
+        adapter: (fake) => ({
+          ...fake,
+          engineTools: 'http',
+          start: (spec) =>
+            Effect.map(fake.start(spec), (session) => ({
+              ...session,
+              ready: Effect.fail(
+                new HarnessStartError({
+                  reason: 'tool_server',
+                  message: 'Server refused',
+                  cause: undefined,
+                }),
+              ),
+            })),
+        }),
+      })
+      yield* ended('tool_server')
+      assert.deepInclude(sessions[0], { ended: true, messages: [] })
     }),
   ),
 )
