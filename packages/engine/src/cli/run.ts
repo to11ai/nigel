@@ -8,6 +8,7 @@ import { submitQuestion } from './answer.ts'
 import { applyDefinition } from './apply.ts'
 import { cancelTask } from './cancel.ts'
 import { parse, release } from './commands.ts'
+import { postComment } from './comment.ts'
 import { downloadFile } from './download.ts'
 import { listTasks } from './list.ts'
 import {
@@ -107,6 +108,8 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       out,
       err,
     )
+  if (!showHelp && id !== undefined && name === 'comment')
+    return postComment(id, comment, parsed.bodyFile, io, json, out, err, usage)
   if (!showHelp && id !== undefined && name === 'cancel') {
     const yes = flags.has('--yes')
     if (!yes && (json || io.ci || !io.tty || !io.readLine))

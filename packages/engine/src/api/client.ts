@@ -650,12 +650,17 @@ export function apiClient(port: number, token: string) {
         defaults.health.replyBytes,
         Schema.encodeSync(SteeringText)(input),
       ),
-    comment: (task: string, input: typeof SteeringText.Type) =>
+    comment: (
+      task: string,
+      input: typeof SteeringText.Type,
+      onDispatch?: () => void,
+    ) =>
       write(
         `${taskPath(task)}/comments`,
         Comment,
         defaults.health.replyBytes,
         Schema.encodeSync(SteeringText)(input),
+        onDispatch,
       ),
     apply: (input: typeof Apply.Type, onDispatch?: () => void) =>
       write(
