@@ -5,13 +5,13 @@ import { fileNamePattern } from '../definition/forms.ts'
 import { readYaml } from '../definition/yaml.ts'
 import { defaults } from '../store/defaults.ts'
 import { isId } from '../store/ids.ts'
-import { readBody } from './answer.ts'
+import { editBody, readBody } from './body.ts'
 import { configuredClient, readFault } from './client.ts'
 import type { parse } from './commands.ts'
 import { jsonLine, type renderer, summary } from './render.ts'
 import type { CliIo } from './run.ts'
 import { tailTask } from './tail.ts'
-import { completeLines, edit } from './walk.ts'
+import { completeLines } from './walk.ts'
 
 type Style = ReturnType<typeof renderer>
 type Parsed = ReturnType<typeof parse>
@@ -181,8 +181,8 @@ export async function createTask(
       body = line
       if (body === '/edit') {
         terminal?.pause()
-        const draft = await edit(io).catch(() => ({
-          error: 'Cannot open the editor or its temporary file.',
+        const draft = await editBody(io, 'description').catch(() => ({
+          message: 'Cannot open the editor or its temporary file.',
         }))
         if (signal?.aborted) return stopped()
         if (typeof draft === 'number')
@@ -194,7 +194,7 @@ export async function createTask(
             draft,
           )
         if (typeof draft !== 'string')
-          return fail({ code: 'failed', message: draft.error })
+          return fail({ code: 'failed', message: draft.message })
         terminal?.resume()
         body = draft
       }

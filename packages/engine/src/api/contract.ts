@@ -131,6 +131,10 @@ const recovery = {
   keepPossibleSecrets: Schema.optionalKey(Schema.Boolean),
 }
 export const Recovery = Schema.Struct(recovery).pipe(Schema.encodeKeys(keep))
+export const Retry = Schema.Struct({
+  ...recovery,
+  failure: Text.check(Schema.isNonEmpty()),
+}).pipe(Schema.encodeKeys(keep))
 export const Raise = Schema.Struct({
   ...recovery,
   // Why accept all numbers here: a nonfinite client value travels as JSON null
@@ -140,6 +144,19 @@ export const Raise = Schema.Struct({
 export const Recovered = Schema.Struct({
   ...Steering.fields,
   run: Schema.optionalKey(Schema.NonEmptyString),
+  budget: Schema.optionalKey(
+    Schema.Struct({
+      oldMs: Schema.NullOr(Schema.Int),
+      newMs: Schema.Int,
+      activeMs: Schema.Int,
+    }).pipe(
+      Schema.encodeKeys({
+        oldMs: 'old_ms',
+        newMs: 'new_ms',
+        activeMs: 'active_ms',
+      }),
+    ),
+  ),
 })
 export const Decision = Schema.Struct({
   ...answer,
@@ -245,6 +262,7 @@ export const TaskDetail = Schema.Struct({
   labels: Schema.Array(text),
   state: TaskState,
   reason: Schema.NullOr(text),
+  failure: Schema.optionalKey(Schema.NonEmptyString),
   stage: Schema.NullOr(text),
   visits: Schema.Record(text, integer),
   needs: Schema.Array(

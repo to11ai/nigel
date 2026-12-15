@@ -1,6 +1,3 @@
-import { readFile } from 'node:fs/promises'
-import { addAbortSignal } from 'node:stream'
-import { buffer } from 'node:stream/consumers'
 import { Cause, Effect, Exit, Option, Schema } from 'effect'
 import type {
   ApiError,
@@ -10,6 +7,7 @@ import type {
 } from '../api/client.ts'
 import { Closure, LateComment } from '../api/contract.ts'
 import { Actor } from '../store/event.ts'
+import { readBody } from './body.ts'
 import { configuredClient, readFault } from './client.ts'
 import type { parse } from './commands.ts'
 import { jsonLine, type renderer, summary } from './render.ts'
@@ -74,19 +72,6 @@ function questionFault(
         : error
     }
   }
-}
-
-export async function readBody(
-  path: string,
-  { signal, stdin = process.stdin }: CliIo,
-) {
-  const bytes =
-    path === '-'
-      ? await buffer(signal ? addAbortSignal(signal, stdin) : stdin)
-      : await readFile(path, { signal })
-  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
-    bytes,
-  )
 }
 
 export async function submitQuestion(
