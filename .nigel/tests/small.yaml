@@ -1,6 +1,7 @@
 task:
   title: Correct the spelling of approval in the README
   body: "spelling: Use approval in the example."
+  labels: ["requirements:spelling"]
 stages:
   triage:
     - kind: change
@@ -41,8 +42,10 @@ stages:
         reason: No guidance or skill evaluation inputs changed
   standards_review: [{ status: complete, summary: No rule violations. }]
   requirements_review: [{ status: complete, summary: The example is correct. }]
-  review_verdict: [{ exit_code: 0 }]
+  review_verdict: [{ exit_code: 0, result: { verdict: pass, sources: [] } }]
+  publish_request: [{ exit_code: 0 }]
 outputs:
+  review_verdict: [{ findings.json: "{}" }]
   standards_review:
     - standards.json: |
         {"version":2,"source":"standards_review","entry":1,"round":1,"approval":"issue","base":"abcdef0123456789abcdef0123456789abcdef01","promptVersion":"abcdef0123456789abcdef0123456789abcdef01","mergeBase":"abcdef0123456789abcdef0123456789abcdef01","head":"bcdef0123456789abcdef0123456789abcdef012","status":"complete","findings":[]}
@@ -58,10 +61,12 @@ expect:
       check,
       measure,
       evaluate,
+      reviews,
       standards_review,
       requirements_review,
       review_verdict,
+      publish_request,
     ]
   state: needs_decision
-  stage: review_verdict
+  stage: publish_request
   reason: not_passed

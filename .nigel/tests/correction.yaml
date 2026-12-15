@@ -1,0 +1,160 @@
+task:
+  title: Name the approver
+  body: "owner: Only the owner approves."
+  labels: ["requirements:owner"]
+stages:
+  triage:
+    - {
+        kind: change,
+        small: true,
+        security: true,
+        base: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,
+      }
+  implement:
+    - { head: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb }
+    - { head: cccccccccccccccccccccccccccccccccccccccc }
+  check:
+    - exit_code: 0
+      result:
+        {
+          classification: passed,
+          entry: 1,
+          round: 1,
+          base: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,
+          head: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb,
+          tree: dddddddddddddddddddddddddddddddddddddddd,
+        }
+    - exit_code: 0
+      result:
+        {
+          classification: passed,
+          entry: 1,
+          round: 2,
+          base: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,
+          head: cccccccccccccccccccccccccccccccccccccccc,
+          tree: eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee,
+        }
+  measure:
+    - exit_code: 0
+      result:
+        base: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        head: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+        mergeBase: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        files: [{ path: README.md }]
+        additions: 1
+        deletions: 1
+        small: true
+        security: false
+        specialists: []
+        evaluateSkills: false
+        patchAvailable: true
+    - exit_code: 0
+      result:
+        base: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        head: cccccccccccccccccccccccccccccccccccccccc
+        mergeBase: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        files: [{ path: README.md }]
+        additions: 1
+        deletions: 1
+        small: true
+        security: false
+        specialists: []
+        evaluateSkills: false
+        patchAvailable: true
+  evaluate:
+    - exit_code: 0
+      result:
+        {
+          base: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,
+          head: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb,
+          status: skipped,
+          reason: Documentation only,
+        }
+    - exit_code: 0
+      result:
+        {
+          base: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,
+          head: cccccccccccccccccccccccccccccccccccccccc,
+          status: skipped,
+          reason: Documentation only,
+        }
+  standards_review:
+    - { status: complete, summary: Private rule }
+    - { status: complete, summary: Rule satisfied }
+  requirements_review:
+    - { status: complete, summary: Private criterion }
+    - { status: complete, summary: Criterion met }
+  security:
+    - { status: complete, summary: Private concern }
+    - { status: complete, summary: Disagreement remains }
+  check_security:
+    - { exit_code: 0, result: { valid: true, pending: true, review: 1 } }
+    - { exit_code: 0, result: { valid: true, pending: true, review: 2 } }
+  review_verdict:
+    - exit_code: 0
+      result:
+        {
+          verdict: correct,
+          sources: [standards_review, requirements_review, security],
+        }
+    - { exit_code: 0, result: { verdict: ask, sources: [] } }
+  correct: [{ exit_code: 0 }]
+  answer: [{ status: complete, summary: One correction and a dispute }]
+  prepare_standards: [{ exit_code: 0, result: { valid: true, visit: 2 } }]
+  prepare_requirements: [{ exit_code: 0, result: { valid: true, visit: 2 } }]
+  prepare_security: [{ exit_code: 0, result: { valid: true, visit: 2 } }]
+outputs:
+  standards_review:
+    - standards.json: '{"findings":[{"id":"rule"}]}'
+    - standards.json: '{"findings":[]}'
+  requirements_review:
+    - requirements.json: '{"findings":[{"id":"criterion"}]}'
+    - requirements.json: '{"findings":[]}'
+  security:
+    - security.json: '{"findings":[{"id":"concern"}]}'
+    - security.json: '{"replies":[{"id":"concern","decision":"unresolved"}]}'
+  review_verdict:
+    - findings.json: '{"reports":"all three reports"}'
+    - findings.json: "{}"
+  answer:
+    - answers.json: '{"version":2,"items":["rule","criterion","concern"]}'
+  prepare_standards:
+    - standards-handoff.json: '{"id":"rule","answer":"rule correction"}'
+  prepare_requirements:
+    - requirements-handoff.json: '{"id":"criterion","answer":"criterion correction"}'
+  prepare_security:
+    - security-handoff.json: '{"id":"concern","answer":"concern disputed"}'
+expect:
+  path:
+    [
+      triage,
+      build,
+      implement,
+      check,
+      measure,
+      evaluate,
+      reviews,
+      standards_review,
+      requirements_review,
+      security,
+      check_security,
+      review_verdict,
+      correct,
+      implement,
+      check,
+      measure,
+      evaluate,
+      reviews,
+      answer,
+      prepare_standards,
+      prepare_requirements,
+      prepare_security,
+      standards_review,
+      requirements_review,
+      security,
+      check_security,
+      review_verdict,
+    ]
+  state: needs_decision
+  stage: review_verdict
+  reason: stopped

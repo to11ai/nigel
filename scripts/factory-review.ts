@@ -24,6 +24,26 @@ function write(path: string, text: string) {
   writeFileSync(join(workspace, path), text, { flag: 'wx' })
 }
 
+if (process.env.HANDOFF === 'true') {
+  const { NIGEL_FILES: files, NIGEL_FILE_CATALOGUE: metadata } = process.env
+  if (!source || !files || !metadata) throw Error('Missing handoff inputs')
+  const name = source.replace('_review', '')
+  const path = `${name}-handoff.json`
+  const catalogue = JSON.parse(readFileSync(metadata, 'utf8'))
+  const input = catalogue.find((file: { path: string }) => file.path === path)
+  if (!input?.available || input.stage !== `prepare_${name}`)
+    throw Error('Missing handoff')
+  const data = readFileSync(join(files, path), 'utf8')
+  const handoff = JSON.parse(data)
+  if (
+    handoff.source !== source ||
+    handoff.answerHead !== head ||
+    handoff.approval !== approval
+  )
+    throw Error('Wrong handoff')
+  write('handoff.json', data)
+}
+
 write(
   'identity.json',
   JSON.stringify({

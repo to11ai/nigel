@@ -6,10 +6,183 @@ import { stageScript, startCase } from '../../src/cases/agent.ts'
 import { checkSuite } from '../../src/definition/cases.ts'
 import { moveTask } from '../../src/engine/move.ts'
 import { Database } from '../../src/store/database.ts'
+import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { runWithFakes, untilTask } from '../helpers/execution.ts'
 import { applyFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
+
+it.effect(
+  'a replacement attempt gets only its own correction and removal clears both copies',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const root = resolve(import.meta.dirname, '../../../..')
+        const { suite, problems } = yield* checkSuite(resolve(root, '.nigel'), {
+          root,
+        })
+        assert.isDefined(suite, JSON.stringify(problems))
+        const example = suite.cases.find((c) => c.name === 'correction')
+        assert.isDefined(example)
+        const { project } = yield* applyFiles(suite.files)
+        const run = yield* startCase(project, example)
+        const replies = new Map<string, string>()
+        const { sessions, sandboxes } = yield* runWithFakes(
+          (turn, message, session) => {
+            const steps = run.script(turn, message, session)
+            if (session.env.HANDOFF === 'true')
+              return [{ type: 'call', name: 'get_task', args: {} }, ...steps]
+            if (session.env.NIGEL_STAGE === 'implement')
+              return [
+                {
+                  type: 'call',
+                  name: 'add_follow_up',
+                  args: {
+                    key: 'example',
+                    title: 'Other example',
+                    reason: 'Outside this change',
+                  },
+                },
+                ...steps,
+              ]
+            return steps
+          },
+          {
+            provider: (fake) => ({ ...fake, name: 'local' }),
+            secrets: [
+              ['ANTHROPIC_API_KEY', 'auth-value'],
+              ['FACTORY_PUSH_TOKEN', 'push-value'],
+            ],
+            answer: (_, command) => run.answer(command),
+            overrides: {
+              callTool: (input) =>
+                Effect.tap(run.form.callTool(input), (reply) =>
+                  Effect.gen(function* () {
+                    if (input.tool !== 'get_task') return
+                    replies.set(
+                      `${input.run}:${input.attempt}`,
+                      JSON.stringify(reply),
+                    )
+                    if (input.attempt === 1)
+                      yield* run.form.giveBack({
+                        run: input.run,
+                        attempt: input.attempt,
+                        activeMs: 0,
+                      })
+                  }),
+                ),
+            },
+          },
+        )
+        yield* untilTask(run.id, (t) => t.visits.answer === 1)
+        yield* untilTask(run.id, (t) => t.state === 'needs_decision')
+        assert.deepStrictEqual((yield* run.observe())?.problems, [])
+        const db = yield* Database
+        const events = yield* readThread(db, run.id)
+        assert.lengthOf(
+          events.filter((e) => e.type === 'follow_up.added'),
+          1,
+        )
+        const reviewers = sessions.filter((s) => s.env.HANDOFF === 'true')
+        assert.lengthOf(reviewers, 6)
+        const roles = ['standards', 'requirements', 'security']
+        for (const name of roles) {
+          const stage = name === 'security' ? name : `${name}_review`
+          const attempts = reviewers.filter((s) => s.env.NIGEL_STAGE === stage)
+          assert.deepStrictEqual(
+            attempts.map((s) => s.env.NIGEL_ATTEMPT),
+            ['1', '2'],
+          )
+          assert.equal(
+            attempts[0]?.env.NIGEL_IDEMPOTENCY_KEY,
+            attempts[1]?.env.NIGEL_IDEMPOTENCY_KEY,
+          )
+          const path = `${name}-handoff.json`
+          const artifact = events.find(
+            (e) =>
+              e.type === 'artifact.added' &&
+              (e.payload as { path: string }).path === path,
+          )
+          assert.isDefined(artifact)
+          for (const { env, messages } of attempts) {
+            assert.equal(env.HEAD_COMMIT, 'c'.repeat(40))
+            assert.equal(env.BUILD_ROUND, '2')
+            const box = sandboxes.find((b) =>
+              b.commands.some(
+                (c) =>
+                  c.env.NIGEL_RUN_ID === env.NIGEL_RUN_ID &&
+                  c.env.NIGEL_ATTEMPT === env.NIGEL_ATTEMPT,
+              ),
+            )
+            assert.isDefined(box)
+            const read = (file: string) =>
+              new TextDecoder().decode(box.files.get(file))
+            assert.deepStrictEqual(
+              [...box.files.keys()].filter((p) =>
+                p.startsWith(`${env.NIGEL_FILES}/`),
+              ),
+              [`${env.NIGEL_FILES}/${path}`],
+            )
+            assert.equal(
+              read(`${env.NIGEL_FILES}/${path}`),
+              example.outputs?.[`prepare_${name}`]?.[0]?.[0]?.[1],
+            )
+            const reply = replies.get(
+              `${env.NIGEL_RUN_ID}:${env.NIGEL_ATTEMPT}`,
+            )
+            assert.isDefined(reply)
+            for (const text of [
+              messages.join(''),
+              reply,
+              read(String(env.NIGEL_FILE_CATALOGUE)),
+            ]) {
+              assert.include(text, path)
+              assert.notMatch(
+                text,
+                /Private |answers\.json|findings\.json|Other example/,
+              )
+              for (const other of roles.filter((role) => role !== name))
+                assert.notInclude(text, `prepare_${other}`)
+            }
+            const spec = events.find(
+              (e) =>
+                e.type === 'run.spec' &&
+                e.run === env.NIGEL_RUN_ID &&
+                e.attempt === Number(env.NIGEL_ATTEMPT),
+            )
+            assert.isDefined(spec)
+            assert.include(
+              (spec.payload as { events: string[] }).events,
+              artifact.cursor,
+            )
+          }
+          if (name === 'standards') {
+            yield* removePayload(
+              run.id,
+              artifact.cursor,
+              'Private handoff',
+              alice,
+            )
+            const after = yield* readThread(db, run.id)
+            const removal = after.findLast((e) => e.type === 'payload.removed')
+            assert.isDefined(removal)
+            const { prompts } = removal.payload as {
+              prompts: { run: string; attempt: number }[]
+            }
+            assert.sameDeepMembers(
+              prompts,
+              attempts.map(({ env }) => ({
+                run: env.NIGEL_RUN_ID,
+                attempt: Number(env.NIGEL_ATTEMPT),
+              })),
+            )
+            assert.include(JSON.stringify(after), 'requirements-handoff.json')
+          }
+        }
+      }),
+    ),
+  30000,
+)
 
 it.effect(
   'independent reviews recheck security findings, then skip security after a clean report',
@@ -128,7 +301,10 @@ it.effect(
               check: [{ exit_code: 0, result: { ...check.result, entry } }],
               security: [{ status: 'complete', summary: 'Owner verified.' }],
               check_security: [
-                { exit_code: 0, result: { valid: true, pending: false } },
+                {
+                  exit_code: 0,
+                  result: { valid: true, pending: false, review: entry },
+                },
               ],
             },
             { ...small.outputs, security: [[['security.json', clean]]] },
@@ -262,12 +438,10 @@ it.effect(
           }),
           [original, clean],
         )
-        for (const verdict of verdicts)
-          assert.isFalse(
-            verdict.files.has(
-              `${verdict.commands.at(-1)?.env.NIGEL_FILES}/security.json`,
-            ),
-          )
+        assert.deepStrictEqual(
+          verdicts.map((box) => box.commands.at(-1)?.env.SECURITY_REQUIRED),
+          ['true', 'true', 'false'],
+        )
         for (const source of ['standards', 'requirements']) {
           const stage = `${source}_review`
           const reports = events.filter(
