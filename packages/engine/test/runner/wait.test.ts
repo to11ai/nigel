@@ -12,7 +12,7 @@ import {
   type HarnessAdapter,
   HarnessError,
 } from '../../src/harness/types.ts'
-import { inProcess, losing } from '../../src/runner/api.ts'
+import { inProcess } from '../../src/runner/api.ts'
 import { memoryTranscripts } from '../../src/runner/transcripts.ts'
 import { heartbeat } from '../../src/runs/heartbeat.ts'
 import { Database } from '../../src/store/database.ts'
@@ -111,21 +111,59 @@ it.effect('only the longest idle wait gives its place to a claimed run', () =>
   withStore(() =>
     Effect.gen(function* () {
       const first = yield* asking()
-      let starts = 0
-      const { sessions, sandboxes } = yield* runWithFakes(
-        () =>
-          ++starts === 1 ? [{ type: 'wait', duration: 3000 }, ask] : [ask],
-        { places: 2 },
-      )
-      yield* untilTask(first.id, () => starts === 1)
+      const form = yield* inProcess
+      const releaseFirst = yield* Deferred.make<void>()
+      let ends = 0
+      let idle = 0
+      const { sessions, sandboxes } = yield* runWithFakes([ask], {
+        places: 2,
+        // The runner chooses before calling claim. An earlier choice must
+        // not pick up the third task while its database query is in flight.
+        overrides: {
+          claim: (input) =>
+            ends === 2 && idle < 2
+              ? Effect.succeed(undefined)
+              : form.claim(input),
+        },
+        adapter: (fake) => ({
+          ...fake,
+          start: (spec) =>
+            Effect.map(fake.start(spec), (session) => ({
+              ...session,
+              events: Stream.flatMap(session.events, (event) => {
+                const emit = Stream.succeed(event)
+                if (event.type !== 'turn_end') return emit
+                const end =
+                  ++ends === 1
+                    ? Stream.concat(
+                        Stream.fromEffectDrain(Deferred.await(releaseFirst)),
+                        emit,
+                      )
+                    : emit
+                // The runner pulls again only after handling the turn end.
+                return Stream.onEnd(
+                  end,
+                  Effect.sync(() => idle++),
+                )
+              }),
+            })),
+        }),
+      })
+      yield* first.waiting
+      yield* untilTask(first.id, () => ends === 1)
       const second = yield* asking()
       yield* second.waiting
-      yield* first.waiting
+      yield* untilTask(second.id, () => idle === 1)
+      yield* TestClock.adjust(1)
+      yield* Deferred.succeed(releaseFirst, undefined)
+      yield* untilTask(first.id, () => idle === 2)
       assert.isFalse(sessions[0]?.ended)
       assert.isFalse(sessions[1]?.ended)
       const third = yield* asking()
       yield* third.waiting
       assert.isTrue(sandboxes[1]?.ended)
+      assert.isTrue(sessions[1]?.ended)
+      assert.isFalse(sandboxes[0]?.ended)
       assert.isFalse(sessions[0]?.ended)
       assert.strictEqual(
         (yield* untilTask(
@@ -763,6 +801,8 @@ it.effect.each([true, false])(
       Effect.gen(function* () {
         const { id, run } = yield* asking()
         const background = backgroundList ? ['build auth-value', 'test'] : []
+        const form = yield* inProcess
+        const confirmed = yield* Deferred.make<void>()
         const { sessions, sandboxes } = yield* runWithFakes(
           (turn) =>
             turn === 1
@@ -773,7 +813,19 @@ it.effect.each([true, false])(
                   submit,
                 ]
               : [{ type: 'idle', background }],
-          { backgroundList },
+          {
+            backgroundList,
+            // Why: the engine refuses a result until the redirect confirmation commits.
+            replyAfter: Deferred.await(confirmed),
+            overrides: {
+              heartbeat: (beat) =>
+                beat.attempts[0]?.confirmed?.length
+                  ? Effect.tap(form.heartbeat(beat), () =>
+                      Deferred.succeed(confirmed, undefined),
+                    )
+                  : form.heartbeat(beat),
+            },
+          },
         )
         yield* untilTask(id, () => sessions[0]?.messages.length === 1)
         yield* redirectTask({
@@ -4232,20 +4284,27 @@ it.effect(
               const { id, run, waiting, answer } = yield* asking('2s')
               const transcripts = memoryTranscripts()
               const reports: string[] = []
-              const form = yield* losing(yield* inProcess, [
-                { call: 'heartbeat', when: 'before' },
-                { call: 'heartbeat', when: 'before' },
-              ])
+              const form = yield* inProcess
+              const expired = yield* Deferred.make<void>()
               const { sessions } = yield* runWithFakes(
                 (_, prompt) => (prompt.includes('8080.') ? [submit] : [ask]),
                 {
                   places: 1,
                   transcripts,
                   overrides: {
-                    ...form,
+                    // Why: retries can start during setup and reach the runner
+                    // with the answer before the warm period ends.
+                    heartbeat: (beat) =>
+                      Effect.andThen(
+                        Deferred.await(expired),
+                        form.heartbeat(beat),
+                      ),
                     pause: (input) => {
                       if (transcripts.read(input)) reports.push('pause')
-                      return form.pause(input)
+                      return Effect.andThen(
+                        Deferred.succeed(expired, undefined),
+                        form.pause(input),
+                      )
                     },
                     giveBack: (input) => {
                       if (transcripts.read(input)) reports.push('giveBack')
