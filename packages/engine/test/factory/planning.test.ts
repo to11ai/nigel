@@ -163,7 +163,11 @@ it.effect(
           return git('rev-parse', 'HEAD')
         }
         mkdirSync(join(repo, 'scripts'))
+        commit('unchanged.ts', 'const link = verifyExpiry(value)')
+        commit('identity.json', 'existing identity')
+        commit('change.patch', 'existing patch')
         for (const file of [
+          'scripts/factory-review.ts',
           'scripts/measure.ts',
           'scripts/measure.json',
           'scripts/evaluations.ts',
@@ -332,8 +336,16 @@ it.effect(
           )
           const read = (path: string) =>
             readFileSync(join(options.cwd, path), 'utf8')
-          assert.isFalse(existsSync(join(options.cwd, '.git')))
-          assert.isFalse(existsSync(join(options.cwd, 'README.md')))
+          assert.isFalse(existsSync(join(options.cwd, 'base/.git')))
+          assert.isFalse(existsSync(join(options.cwd, 'base/README.md')))
+          assert.equal(read('base/identity.json'), 'existing identity')
+          assert.equal(read('base/change.patch'), 'existing patch')
+          assert.include(read('paths.txt'), 'unchanged.ts')
+          assert.include(
+            read('references/ve.txt'),
+            'verifyExpiry\tunchanged.ts',
+          )
+          assert.include(read('base/unchanged.ts'), 'verifyExpiry(value)')
           assert.include(read('change.patch'), '+Correct spelling')
           assert.deepStrictEqual(JSON.parse(read('identity.json')), {
             version: 2,
@@ -349,6 +361,19 @@ it.effect(
           yield* report(attempt, { state: 'failed', reason: 'timeout' })
           yield* moveTask({
             task,
+            stage: 'requirements_review',
+            writer: 'person',
+            actor: alice,
+          })
+          const stale = yield* workspace('requirements_review')
+          assert.notStrictEqual(stale.start.status, 0)
+          assert.isFalse(existsSync(join(stale.options.cwd, 'identity.json')))
+          yield* report(stale.attempt, {
+            state: 'failed',
+            reason: 'setup_failed',
+          })
+          yield* moveTask({
+            task,
             stage: 'implement',
             writer: 'person',
             actor: alice,
@@ -358,7 +383,7 @@ it.effect(
         const large = commit('README.md', 'line\n'.repeat(41))
         yield* handIn('implement', { head: large })
         assert.deepInclude(yield* action('check', large), {
-          entry: 2,
+          entry: 3,
           round: 1,
         })
         const measured = yield* action('measure', large)

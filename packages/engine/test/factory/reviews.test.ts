@@ -45,8 +45,44 @@ it.effect(
                 },
                 ...steps,
               ]
-            if (stage?.endsWith('_review'))
-              return [{ type: 'call', name: 'get_task', args: {} }, ...steps]
+            if (stage?.endsWith('_review')) {
+              const peer =
+                stage === 'standards_review'
+                  ? 'requirements.json'
+                  : 'standards.json'
+              return [
+                ...(
+                  [
+                    ['read', 'references/ve.txt'],
+                    ['read', 'base/unchanged.ts'],
+                    ['execute', 'git grep verifyExpiry'],
+                    ['edit', 'base/unchanged.ts'],
+                    ['edit', 'standards.json'],
+                    ['edit', 'requirements.json'],
+                  ] as const
+                ).map(([kind, subject]) => ({
+                  type: 'permission' as const,
+                  id: `${kind}:${subject}`,
+                  kind,
+                  subject,
+                  title: subject,
+                  allow:
+                    subject === peer
+                      ? [
+                          {
+                            type: 'write' as const,
+                            path: peer,
+                            text: 'Forged report',
+                          },
+                        ]
+                      : [],
+                  deny: [],
+                })),
+                { type: 'call', name: 'add_artifact', args: { path: peer } },
+                { type: 'call', name: 'get_task', args: {} },
+                ...steps,
+              ]
+            }
             return steps
           },
           {
@@ -107,6 +143,18 @@ it.effect(
         for (const { messages, env } of reviews) {
           const id = env.NIGEL_RUN_ID
           assert.isDefined(id)
+          const decisions = events
+            .filter((e) => e.run === id && e.type === 'permission.decided')
+            .map((e) => (e.payload as { decision: string }).decision)
+          assert.deepStrictEqual(decisions, [
+            'allow',
+            'allow',
+            'deny',
+            'deny',
+            ...(env.NIGEL_STAGE === 'standards_review'
+              ? ['allow', 'deny']
+              : ['deny', 'allow']),
+          ])
           const reply = replies.get(id)
           assert.isDefined(reply)
           for (const text of [messages.join(''), reply]) {
@@ -148,18 +196,32 @@ it.effect(
             'evaluate:run.ended',
           ])
         }
-        const verdict = sandboxes.find((b) =>
+        const verdicts = sandboxes.filter((b) =>
           b.commands.some((c) => c.env.NIGEL_STAGE === 'review_verdict'),
         )
-        assert.isDefined(verdict)
-        const folder = verdict.commands.at(-1)?.env.NIGEL_FILES
+        assert.lengthOf(verdicts, 2)
         for (const source of ['standards', 'requirements']) {
-          const file = verdict.files.get(`${folder}/${source}.json`)
-          assert.isDefined(file)
-          assert.deepInclude(JSON.parse(new TextDecoder().decode(file)), {
+          const stage = `${source}_review`
+          const reports = events.filter(
+            (e) =>
+              e.type === 'artifact.added' &&
+              (e.payload as { path: string }).path === `${source}.json`,
+          )
+          assert.lengthOf(reports, 2)
+          for (const report of reports)
+            assert.deepInclude(report.payload, { stage })
+          const expected: string | undefined =
+            small.outputs?.[stage]?.[0]?.[0]?.[1]
+          assert.isDefined(expected)
+          assert.deepInclude(JSON.parse(expected), {
             version: 2,
-            source: `${source}_review`,
+            source: stage,
           })
+          for (const verdict of verdicts) {
+            const folder = verdict.commands.at(-1)?.env.NIGEL_FILES
+            const file = verdict.files.get(`${folder}/${source}.json`)
+            assert.deepStrictEqual(file, new TextEncoder().encode(expected))
+          }
         }
       }),
     ),
