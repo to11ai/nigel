@@ -1,4 +1,4 @@
-import { Context, Effect, Schema } from 'effect'
+import { Context, Effect, Schema, type Scope } from 'effect'
 import { maskerOf, maskText } from '../runner/step.ts'
 import { withHalvesReplaced, zeroCharacterAt } from '../store/canonical.ts'
 
@@ -75,11 +75,12 @@ export class ContentCheck extends Context.Service<
       keepPossibleSecrets?: boolean,
     ): Effect.Effect<
       { content: Content; masking?: { replacements: number } },
-      ContentError
+      ContentError,
+      Scope.Scope
     >
   }
 >()('@nigel/engine/api/ContentCheck') {
-  static local(read: Effect.Effect<LocalValues, unknown>) {
+  static local(read: Effect.Effect<LocalValues, unknown, Scope.Scope>) {
     return ContentCheck.of({
       check: Effect.fnUntraced(function* (
         input: Content,

@@ -2,7 +2,7 @@ import type { BigIntStats } from 'node:fs'
 import { constants, lstat, open, readdir } from 'node:fs/promises'
 import { userInfo } from 'node:os'
 import { join } from 'node:path'
-import { Effect } from 'effect'
+import { Effect, TxReentrantLock } from 'effect'
 import { ContentCheck } from '../api/content.ts'
 import { everyStage } from '../definition/checks/stages.ts'
 import {
@@ -49,8 +49,7 @@ function unchanged(stat: BigIntStats, current: BigIntStats | undefined) {
 
 async function storedValue(path: string) {
   const stat = await inspect(path)
-  if (!stat) return undefined
-  if (!stat.isFile() || stat.nlink !== 1n)
+  if (!stat?.isFile() || stat.nlink !== 1n)
     throw new Error('Expected a regular credential file')
   await using handle = await open(
     path,
@@ -74,14 +73,19 @@ export function localSecrets(data: string, environment: Environment) {
         ? Effect.fail('invalid' as const)
         : Effect.tryPromise({
             try: async () => {
-              const stored =
-                (await directory(dir)) && (await storedValue(join(dir, name)))
-              return (
-                stored?.value ??
-                (Object.hasOwn(environment, name)
-                  ? environment[name]
-                  : undefined)
-              )
+              const before = await directory(dir)
+              if (before) {
+                // A path lookup alone can match a differently cased name.
+                const exact = (await readdir(dir)).includes(name)
+                const file = exact
+                  ? await storedValue(join(dir, name))
+                  : undefined
+                unchanged(before, await directory(dir))
+                if (file) return file.value
+              }
+              return Object.hasOwn(environment, name)
+                ? environment[name]
+                : undefined
             },
             catch: () => 'unreadable' as const,
           }),
@@ -93,11 +97,12 @@ async function storedSecrets(dir: string) {
   const before = await directory(dir)
   if (!before) return stored
   const files = new Map<string, BigIntStats>()
-  for (const name of await readdir(dir)) {
-    if (!valid.test(name)) throw new Error('Invalid secret name')
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    if (!entry.isFile()) throw new Error('Expected a regular credential file')
+    const name = entry.name
+    if (!valid.test(name)) continue
     const path = join(dir, name)
     const file = await storedValue(path)
-    if (!file) throw new Error('Credential disappeared')
     stored.set(name, file.value)
     files.set(path, file.stat)
   }
@@ -125,15 +130,20 @@ function declaredNames(definitions: ReadDefinition[]) {
   return [...names]
 }
 
-export function localContent(
+export const localContent = Effect.fnUntraced(function* (
   data: string,
   environment: Environment,
   token: string,
   app: Statements,
 ) {
+  const declarations = yield* TxReentrantLock.make()
   const read = Effect.fnUntraced(function* (
     files: DefinitionFiles | undefined,
   ) {
+    // Keep the declarations stable until the request commits or rolls back.
+    // Only apply can introduce a new fallback. Other writes can run together.
+    if (files) yield* TxReentrantLock.writeLock(declarations)
+    else yield* TxReentrantLock.readLock(declarations)
     const definitions = yield* maskingDefinitions(app)
     if (files) definitions.push(parseDefinition(files).read)
     const stored = yield* Effect.tryPromise({
@@ -146,4 +156,4 @@ export function localContent(
     check: (input, keep) =>
       ContentCheck.local(read(input.files)).check(input, keep),
   })
-}
+})

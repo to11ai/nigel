@@ -584,6 +584,7 @@ export function apiRoutes(
           ),
           Effect.provideService(Database, commit.database),
           Effect.provideService(TransactionClock, writes.clock),
+          Effect.scoped,
           Effect.result,
         ),
         { signal: c.req.raw.signal },
@@ -658,6 +659,7 @@ export function apiRoutes(
       }).pipe(
         Effect.provideService(Database, commit.database),
         Effect.provideService(TransactionClock, writes.clock),
+        Effect.scoped,
         Effect.result,
       ),
       { signal: c.req.raw.signal },
@@ -777,6 +779,7 @@ export function apiRoutes(
             Effect.provideService(Database, commit.database),
             Effect.provideService(TransactionClock, writes.clock),
             Effect.provideService(Admission, writes.admission),
+            Effect.scoped,
             Effect.catchTag('NoAnswerError', () =>
               Effect.succeed(commit.noAnswer()),
             ),
@@ -879,6 +882,7 @@ export function apiRoutes(
             Effect.provideService(Database, commit.database),
             Effect.provideService(TransactionClock, writes.clock),
             Effect.provideService(Admission, writes.admission),
+            Effect.scoped,
             Effect.result,
           ),
           { signal: c.req.raw.signal },

@@ -2,8 +2,9 @@ import { link, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, it } from '@effect/vitest'
-import { Effect, Stream } from 'effect'
+import { Deferred, Effect, Fiber, Stream } from 'effect'
 import { apiClient } from '../../src/api/client.ts'
+import { ContentCheck } from '../../src/api/content.ts'
 import { listenForApi } from '../../src/api/server.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { localContent, localSecrets } from '../../src/local/secrets.ts'
@@ -20,6 +21,76 @@ const folder = Effect.acquireRelease(
 )
 
 it.effect(
+  'a creation overlapping apply masks the newly declared fallback',
+  () =>
+    withStore(({ app }) =>
+      Effect.gen(function* () {
+        const files = yield* fixtureFiles
+        const { project } = yield* applyFiles(files)
+        const token = 'local-control'
+        const content = yield* localContent(
+          yield* folder,
+          { NEW_KEY: 'fresh-value' },
+          token,
+          app,
+        )
+        const checked = yield* Deferred.make<void>()
+        const creating = yield* Deferred.make<void>()
+        const applied = yield* Deferred.make<void>()
+        const api = apiClient(
+          yield* listenForApi(token, app, {
+            writes: {
+              user: alice,
+              clock: yield* TransactionClock,
+              admission: yield* Admission,
+              content: ContentCheck.of({
+                check: Effect.fnUntraced(function* (input, keep) {
+                  if (input.files) {
+                    const result = yield* content.check(input, keep)
+                    yield* Deferred.succeed(checked, undefined)
+                    yield* Deferred.await(creating)
+                    return result
+                  }
+                  const checking = yield* Effect.forkChild(
+                    content.check(input, keep),
+                    { startImmediately: true },
+                  )
+                  yield* Deferred.succeed(creating, undefined)
+                  const result = yield* Fiber.join(checking)
+                  yield* Deferred.await(applied)
+                  return result
+                }),
+              }),
+            },
+          }),
+          token,
+        )
+        const applying = yield* Effect.forkChild(
+          api.apply({
+            files: {
+              ...files,
+              'environments/docker-node.yaml':
+                'sandbox: docker\nsecrets: [NEW_KEY]',
+            },
+          }),
+        )
+        yield* Deferred.await(checked)
+        const task = yield* Effect.forkChild(
+          api.createTask({ project, title: 'fresh-value' }),
+        )
+        yield* Fiber.join(applying)
+        yield* Deferred.succeed(applied, undefined)
+        const created = yield* Fiber.join(task)
+        assert.notInclude(
+          JSON.stringify(yield* eventsOf(created.id)),
+          'fresh-value',
+        )
+        assert.deepEqual(created.masking, { replacements: 1 })
+      }),
+    ),
+)
+
+it.effect(
   'local writes mask fresh values or fail before taking a task number',
   () =>
     withStore(({ app }) =>
@@ -33,7 +104,7 @@ it.effect(
           ANTHROPIC_API_KEY: 'auth-value',
           OTHER: 'unrelated-value',
         }
-        const content = localContent(data, environment, token, app)
+        const content = yield* localContent(data, environment, token, app)
         const api = apiClient(
           yield* listenForApi(token, app, {
             writes: {
@@ -60,6 +131,10 @@ it.effect(
           await mkdir(dir, { mode: 0o700 })
           await writeFile(file, 'stored-value', { mode: 0o600 })
           await writeFile(join(dir, 'EXTRA'), 'extra-value', { mode: 0o600 })
+          await writeFile(join(dir, '.DS_Store'), 'binary\0metadata', {
+            mode: 0o600,
+          })
+          await writeFile(join(dir, '.gitkeep'), '', { mode: 0o600 })
         })
         const create = api.createTask({
           project,
@@ -92,6 +167,21 @@ it.effect(
         )
       }),
     ),
+)
+
+it.effect('only an exact file name shadows the same environment name', () =>
+  Effect.gen(function* () {
+    const data = yield* folder
+    const dir = join(data, 'secrets')
+    yield* Effect.promise(async () => {
+      await mkdir(dir, { mode: 0o700 })
+      await writeFile(join(dir, 'Access'), 'stored-value', { mode: 0o600 })
+    })
+    const { get } = localSecrets(data, { ACCESS: 'fallback-value' })
+    assert.equal(yield* get('ACCESS'), 'fallback-value')
+    assert.isUndefined(yield* get('access'))
+    assert.equal(yield* get('Access'), 'stored-value')
+  }),
 )
 
 it.effect('refuses invalid names and links without trying a fallback', () =>
