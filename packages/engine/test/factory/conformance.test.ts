@@ -21,7 +21,7 @@ const start = Effect.fnUntraced(function* (name: string) {
   const run = yield* startCase(project, example)
   const id = run.id
   let script = { script: run.script, answer: run.answer }
-  const { sessions } = yield* runWithFakes(
+  const { sessions, sandboxes } = yield* runWithFakes(
     (turn, message, session) => script.script(turn, message, session),
     {
       provider: (fake) => ({ ...fake, name: 'local' }),
@@ -39,6 +39,7 @@ const start = Effect.fnUntraced(function* (name: string) {
   return {
     id,
     sessions,
+    sandboxes,
     paused,
     replay(
       stages: DefinitionCase['stages'],
@@ -72,7 +73,7 @@ it.effect(
         assert.deepInclude(end, {
           state: 'needs_decision',
           stage: 'review_verdict',
-          reason: 'not_passed',
+          reason: 'stopped',
         })
         assert.deepInclude(end.visits, {
           standards_review: 1,
@@ -144,6 +145,102 @@ function revision(head: string, round: number, entry = 1) {
     conformance: [{ ...identity, comparisons }],
   }
 }
+
+it.effect.each(['prepare_standards', 'review_verdict', 'approved_follow_ups'])(
+  'moving past an unanswered second follow-up gate cannot confirm new files at %s',
+  (stage) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, paused, replay, sandboxes } = yield* start('feedback')
+        assert.equal((yield* paused).stage, 'confirm_follow_ups')
+        replay(
+          {
+            ...revision('d'.repeat(40), 2),
+            review_verdict: [
+              {
+                exit_code: 0,
+                result: { verdict: 'correct', sources: ['standards_review'] },
+              },
+            ],
+            correct: [{ exit_code: 0 }],
+          },
+          {
+            review_verdict: [
+              [['findings.json', '{"proposed":[{"id":"expiry"}]}']],
+            ],
+            answer: [
+              [
+                [
+                  'answers.json',
+                  '{"version":2,"items":[{"id":"expiry","disposition":"follow_up"}]}',
+                ],
+              ],
+            ],
+          },
+        )
+        yield* approve(id, 'confirm_follow_ups')
+        yield* untilTask(id, (t) => t.visits.correct === 1)
+        const second = yield* paused
+        assert.equal(second.stage, 'confirm_follow_ups')
+        assert.deepInclude(second.visits, {
+          confirm_follow_ups: 2,
+          answer: 2,
+          review_verdict: 2,
+        })
+        const confirmations = (name: string) =>
+          sandboxes.flatMap((box) =>
+            box.commands
+              .filter(
+                ({ env }) =>
+                  env.NIGEL_STAGE === name &&
+                  env.NIGEL_RESULT_FILE === `${env.TMPDIR}/result.json`,
+              )
+              .map(({ env }) => env.FOLLOW_UPS_CONFIRMED),
+          )
+        assert.deepStrictEqual(confirmations('prepare_standards'), ['true'])
+        assert.deepStrictEqual(confirmations('review_verdict'), [
+          'false',
+          'true',
+        ])
+        replay(
+          {
+            prepare_standards: [
+              { exit_code: 0, result: { valid: false, visit: 3 } },
+            ],
+            review_verdict: [
+              { exit_code: 0, result: { verdict: 'ask', sources: [] } },
+            ],
+          },
+          {
+            prepare_standards: [[['standards-handoff.json', '{}']]],
+            review_verdict: [[['findings.json', '{}']]],
+          },
+        )
+        yield* moveTask({
+          task: id,
+          stage,
+          writer: 'person',
+          actor: alice,
+          comment: 'Skip the unanswered gate.',
+        })
+        const end = yield* paused
+        if (stage === 'approved_follow_ups') {
+          assert.equal(end.reason, 'file_fault')
+        } else {
+          assert.deepStrictEqual(
+            confirmations(stage),
+            stage === 'review_verdict'
+              ? ['false', 'true', 'false']
+              : ['true', 'false'],
+          )
+          assert.equal(end.reason, 'stopped')
+        }
+        assert.equal(end.stage, stage)
+        assert.equal(end.state, 'needs_decision')
+      }),
+    ),
+  30_000,
+)
 
 it.effect.each(['implement', 'approved_plan'])(
   'a replacement plan cannot borrow the earlier approval after a move to %s',
@@ -220,7 +317,7 @@ it.effect(
           ],
         })
         const head = 'b'.repeat(40)
-        replay({ ...revision(head, 2), review_verdict: [{ exit_code: 0 }] })
+        replay({ ...revision(head, 2), publish_request: [{ exit_code: 0 }] })
         yield* reject(id, 'deviations', 'Use a table.')
         const next = yield* paused
         assert.equal(next.stage, 'deviations')
@@ -264,12 +361,230 @@ it.effect(
         yield* approve(id, 'deviations')
         assert.deepInclude(yield* paused, {
           state: 'needs_decision',
-          stage: 'review_verdict',
+          stage: 'publish_request',
           reason: 'not_passed',
         })
       }),
     ),
   20_000,
+)
+
+it.effect(
+  'one regression, one correctable review and two rejected comparisons consume one build entry',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, paused, replay, sessions } = yield* start('planned')
+        assert.equal((yield* paused).stage, 'plan_approval')
+        const head = 'a'.repeat(40)
+        const second = revision('b'.repeat(40), 2)
+        const third = revision('c'.repeat(40), 3)
+        const clean = { status: 'complete', summary: 'Expiry documented' }
+        replay(
+          {
+            ...third,
+            implement: [{ head }, ...second.implement, ...third.implement],
+            check: [
+              {
+                exit_code: 1,
+                result: {
+                  classification: 'regression',
+                  base,
+                  head,
+                  entry: 1,
+                  round: 1,
+                  reports: { head: { tail: 'Invalid link' } },
+                },
+              },
+              ...second.check,
+              ...third.check,
+            ],
+            measure: [...second.measure, ...third.measure],
+            evaluate: [...second.evaluate, ...third.evaluate],
+            standards_review: [clean, clean],
+            requirements_review: [
+              { status: 'complete', summary: 'Missing 410' },
+              clean,
+            ],
+            review_verdict: [
+              {
+                exit_code: 0,
+                result: {
+                  verdict: 'correct',
+                  sources: ['requirements_review'],
+                },
+              },
+              { exit_code: 0, result: { verdict: 'pass', sources: [] } },
+            ],
+            correct: [{ exit_code: 0 }],
+            answer: [
+              { status: 'complete', summary: 'Named 410', followUps: false },
+            ],
+            prepare_requirements: [
+              { exit_code: 0, result: { valid: true, visit: 2 } },
+            ],
+          },
+          {
+            standards_review: [
+              [['standards.json', '{}']],
+              [['standards.json', '{}']],
+            ],
+            requirements_review: [
+              [['requirements.json', '{"findings":[{"id":"expiry"}]}']],
+              [['requirements.json', '{"findings":[]}']],
+            ],
+            review_verdict: [
+              [['findings.json', '{"id":"expiry"}']],
+              [['findings.json', '{}']],
+            ],
+            answer: [
+              [['answers.json', '{"id":"expiry","disposition":"fixed"}']],
+            ],
+            prepare_requirements: [
+              [
+                [
+                  'requirements-handoff.json',
+                  '{"id":"expiry","answer":"Named 410"}',
+                ],
+              ],
+            ],
+          },
+        )
+        yield* approve(id, 'plan_approval')
+        yield* untilTask(id, (t) => t.visits.implement === 2)
+        yield* untilTask(id, (t) => t.visits.correct === 1)
+        yield* untilTask(id, (t) => t.visits.answer === 1)
+        assert.equal((yield* paused).stage, 'deviations')
+        assert.deepInclude((yield* readOpenGate(id, 'deviations')).subject, {
+          entry: 1,
+          round: 3,
+          head: 'c'.repeat(40),
+        })
+        replay(revision('d'.repeat(40), 4))
+        yield* reject(id, 'deviations')
+        assert.equal((yield* paused).stage, 'deviations')
+        assert.deepInclude((yield* readOpenGate(id, 'deviations')).subject, {
+          entry: 1,
+          round: 4,
+          head: 'd'.repeat(40),
+        })
+        yield* reject(id, 'deviations')
+        const end = yield* paused
+        assert.deepStrictEqual((yield* eventsOf(id)).at(-1), {
+          type: 'task.needs_decision',
+          payload: { stage: 'build', reason: 'not_passed', rounds: 4 },
+        })
+        assert.deepInclude(end.visits, {
+          build: 1,
+          plan_approval: 1,
+          implement: 4,
+          check: 4,
+          measure: 3,
+          standards_review: 3,
+          requirements_review: 3,
+          review_verdict: 3,
+          correct: 1,
+          answer: 1,
+          prepare_requirements: 1,
+          conformance: 2,
+          deviations: 2,
+        })
+        assert.isUndefined(end.visits.publish_request)
+        assert.deepStrictEqual(
+          sessions
+            .filter((s) => s.env.NIGEL_STAGE === 'requirements_review')
+            .map((s) => [s.env.HEAD_COMMIT, s.env.HANDOFF]),
+          [
+            ['b'.repeat(40), 'false'],
+            ['c'.repeat(40), 'true'],
+            ['d'.repeat(40), 'false'],
+          ],
+        )
+      }),
+    ),
+  30_000,
+)
+
+it.effect(
+  'a second same-head request stops at the verdict before a sixth reviewer visit',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, paused, replay } = yield* planned
+        const feedback = (head: string, round: number, visit: number) => {
+          const clean = { status: 'complete', summary: 'Expiry documented' }
+          replay(
+            {
+              ...revision(head, round),
+              standards_review: [
+                { status: 'complete', summary: 'Wording' },
+                clean,
+              ],
+              requirements_review: [clean, clean],
+              review_verdict: [
+                {
+                  exit_code: 0,
+                  result: { verdict: 'pass', sources: ['standards_review'] },
+                },
+                { exit_code: 0, result: { verdict: 'pass', sources: [] } },
+              ],
+              answer: [
+                {
+                  status: 'complete',
+                  summary: 'Already explained',
+                  followUps: false,
+                },
+              ],
+              prepare_standards: [
+                { exit_code: 0, result: { valid: true, visit } },
+              ],
+            },
+            {
+              standards_review: [
+                [['standards.json', '{}']],
+                [['standards.json', '{}']],
+              ],
+              requirements_review: [
+                [['requirements.json', '{}']],
+                [['requirements.json', '{}']],
+              ],
+              review_verdict: [
+                [['findings.json', '{"id":"wording"}']],
+                [['findings.json', '{}']],
+              ],
+              answer: [[['answers.json', '{"disposition":"not_applicable"}']]],
+              prepare_standards: [
+                [['standards-handoff.json', '{"id":"wording"}']],
+              ],
+            },
+          )
+        }
+        feedback('b'.repeat(40), 2, 3)
+        yield* reject(id, 'deviations')
+        yield* untilTask(id, (t) => t.visits.answer === 1)
+        assert.equal((yield* paused).stage, 'deviations')
+        replay(revision('c'.repeat(40), 3))
+        yield* reject(id, 'deviations')
+        assert.equal((yield* paused).stage, 'deviations')
+        feedback('d'.repeat(40), 4, 6)
+        yield* reject(id, 'deviations')
+        yield* untilTask(id, (t) => t.visits.review_verdict === 5)
+        const end = yield* paused
+        assert.deepInclude(end, {
+          reason: 'stopped',
+          stage: 'review_verdict',
+          state: 'needs_decision',
+        })
+        assert.deepInclude(end.visits, {
+          implement: 4,
+          standards_review: 5,
+          requirements_review: 5,
+          answer: 1,
+          deviations: 3,
+        })
+      }),
+    ),
+  30_000,
 )
 
 it.effect(

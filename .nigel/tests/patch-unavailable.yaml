@@ -63,6 +63,7 @@ expect:
       measure,
       no_plan,
       evaluate,
+      reviews,
       standards_review,
       requirements_review,
     ]

@@ -16,7 +16,7 @@ function index(items: unknown) {
   return byFinding
 }
 
-function check(input: unknown, reviewer?: string) {
+export function checkAnswers(input: unknown, reviewer?: string) {
   const { build, sources, findings } = review(input)
   if (
     !object(input) ||
@@ -84,9 +84,10 @@ function check(input: unknown, reviewer?: string) {
   return { status: 'complete' }
 }
 
-runReview(
-  (input) =>
-    (process.argv.length <= 3 && check(input, process.argv[2])) || {
-      status: 'ask',
-    },
-)
+if (import.meta.main)
+  runReview(
+    (input) =>
+      (process.argv.length <= 3 && checkAnswers(input, process.argv[2])) || {
+        status: 'ask',
+      },
+  )
