@@ -1,0 +1,75 @@
+task:
+  title: Correct the approval example
+  body: "spelling: Use approval in the example."
+stages:
+  triage:
+    - kind: change
+      small: true
+      security: false
+      base: abcdef0123456789abcdef0123456789abcdef01
+  implement: [{ head: bcdef0123456789abcdef0123456789abcdef012 }]
+  check:
+    - exit_code: 0
+      result:
+        classification: passed
+        entry: 1
+        round: 1
+        base: abcdef0123456789abcdef0123456789abcdef01
+        head: bcdef0123456789abcdef0123456789abcdef012
+        tree: cdef0123456789abcdef0123456789abcdef0123
+  measure:
+    - exit_code: 0
+      result:
+        base: abcdef0123456789abcdef0123456789abcdef01
+        head: bcdef0123456789abcdef0123456789abcdef012
+        mergeBase: abcdef0123456789abcdef0123456789abcdef01
+        files:
+          [{ path: SECURITY.md, additions: 1, deletions: 1, security: true }]
+        additions: 1
+        deletions: 1
+        small: false
+        security: true
+        specialists: []
+        evaluateSkills: false
+        patchAvailable: true
+  evaluate:
+    - exit_code: 0
+      result:
+        base: abcdef0123456789abcdef0123456789abcdef01
+        head: bcdef0123456789abcdef0123456789abcdef012
+        status: skipped
+        reason: No skill changes
+  standards_review: [{ status: complete, summary: No rule violations. }]
+  requirements_review: [{ status: complete, summary: The example is correct. }]
+  security: [{ status: complete, summary: Approval boundary unclear. }]
+  check_security: [{ exit_code: 0, result: { valid: true, pending: true } }]
+  review_verdict: [{ exit_code: 0 }]
+outputs:
+  standards_review:
+    - standards.json: '{"version":2,"source":"standards_review","status":"complete","findings":[]}'
+  requirements_review:
+    - requirements.json: '{"version":2,"source":"requirements_review","status":"complete","findings":[]}'
+  security:
+    - security.json: |
+        {"version":2,"source":"security","entry":1,"round":1,"approval":"issue","base":"abcdef0123456789abcdef0123456789abcdef01","promptVersion":"abcdef0123456789abcdef0123456789abcdef01","mergeBase":"abcdef0123456789abcdef0123456789abcdef01","head":"bcdef0123456789abcdef0123456789abcdef012","status":"complete","findings":[{"id":"scope","severity":"high","route":"correct","location":{"path":"SECURITY.md","side":"new","line":1},"failure":"Any reader can approve.","evidence":"The example omits the owner.","suggestion":"Name the owner."}]}
+gates:
+  no_plan: [approve]
+expect:
+  path:
+    [
+      triage,
+      build,
+      implement,
+      check,
+      measure,
+      no_plan,
+      evaluate,
+      standards_review,
+      requirements_review,
+      security,
+      check_security,
+      review_verdict,
+    ]
+  state: needs_decision
+  stage: review_verdict
+  reason: not_passed
