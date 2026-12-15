@@ -199,6 +199,124 @@ function report(
   }
 }
 
+const comparison = {
+  base_commit: { sha: revision.base },
+  commits: [{ sha: revision.head }],
+}
+
+test('Actions previews both sides of a move even without a closing issue', () => {
+  const paths = ['scripts/ready.test.ts', '.agents/skills/implement/SKILL.md']
+  const { result, summary } = report({
+    ...page({ changedFiles: 1, closingIssuesReferences: connection() }),
+    comparison: {
+      ...comparison,
+      files: [
+        { status: 'renamed', previous_filename: paths[0], filename: paths[1] },
+      ],
+    },
+  })
+  assert.equal(result.observation, 'incomplete')
+  assert.equal(result.evaluation.status, 'selected')
+  assert.equal(result.evaluation.tier, 'focused')
+  assert.deepEqual(result.evaluation.cases, ['build', 'test:ready'])
+  assert.equal(result.evaluation.estimateMicros, 0)
+  assert.match(summary, /focused.*build.*test:ready/)
+  assert.match(summary, /No evaluations run/)
+})
+
+test('a swap or a recreated rename source keeps both evaluation cases', () => {
+  const source = 'scripts/ready.ts'
+  const target = 'scripts/measure.ts'
+  for (const replacement of [
+    { status: 'added', filename: source },
+    { status: 'renamed', previous_filename: target, filename: source },
+  ]) {
+    const { result } = report({
+      ...page({ changedFiles: 2 }),
+      comparison: {
+        ...comparison,
+        files: [
+          { status: 'renamed', previous_filename: source, filename: target },
+          replacement,
+        ],
+      },
+    })
+    assert.equal(result.evaluation.tier, 'focused')
+    assert.deepEqual(result.evaluation.cases, ['measure', 'ready'])
+    assert.equal(result.evaluation.estimateMicros, 0)
+  }
+})
+
+test('the preview agrees with the offline selector and never publishes patches or campaign data', () => {
+  for (const filename of [
+    'scripts/ready.test.ts',
+    'scripts/ready.ts',
+    'AGENTS.md',
+    'README.md',
+  ]) {
+    const local = spawnSync(process.execPath, ['scripts/evaluations.ts'], {
+      input: JSON.stringify({ revision: revision.head, paths: [filename] }),
+      encoding: 'utf8',
+      env: { PATH: '' },
+    })
+    assert.equal(local.status, 0)
+    const { tier, cases, estimateMicros } = JSON.parse(local.stdout)
+    const { result, summary } = report(
+      {
+        ...page({ changedFiles: 1 }),
+        comparison: {
+          ...comparison,
+          files: [
+            {
+              status: 'removed',
+              filename,
+              patch: 'private',
+              campaign: { model: 'private' },
+            },
+          ],
+        },
+      },
+      null,
+    )
+    assert.equal(result.evaluation.tier, tier)
+    assert.deepEqual(result.evaluation.cases, cases)
+    assert.equal(result.evaluation.estimateMicros, estimateMicros)
+    assert.ok(
+      result.evaluation.reason && summary.includes(result.evaluation.reason),
+    )
+    assert.doesNotMatch(summary + JSON.stringify(result), /private/)
+  }
+})
+
+test('partial, inconsistent or oversized selections leave the estimate unknown', () => {
+  const file = { status: 'added', filename: 'README.md' }
+  for (const change of [
+    { files: [] },
+    { commits: [{ sha: revision.base }] },
+    { base_commit: { sha: revision.head } },
+    { files: [{ ...file, status: 'renamed' }] },
+    { files: [{ ...file, previous_filename: 'AGENTS.md' }] },
+    {
+      files: Array.from({ length: 21 }, (_, i) => ({
+        ...file,
+        filename: `scripts/${i}.test.ts`,
+      })),
+    },
+    { files: [{ ...file, filename: '../AGENTS.md' }] },
+    { files: [file, file] },
+    { files: [{ ...file, filename: `scripts/${'x'.repeat(500)}.test.ts` }] },
+  ]) {
+    const { result, summary } = report({
+      ...page({ changedFiles: change.files?.length || 1 }),
+      comparison: { ...comparison, files: [file], ...change },
+    })
+    assert.equal(result.evaluation.status, 'incomplete')
+    assert.equal(result.evaluation.estimateMicros, null)
+    assert.match(summary, /Estimate unavailable/)
+    assert.doesNotMatch(summary, /unrelated|xxxx/)
+  }
+})
+
 test('a fork gets the same advisory reasons as eligibility, even after a hold is removed', () => {
   const labels = [{ name: 'Hold' }]
   const held = report(page({ labels: connection(...labels) }), { labels })
