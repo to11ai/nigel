@@ -49,7 +49,7 @@ The templates are [Standards](../../scripts/review-prompts/standards_review.md),
 
 ## A lease change through two rounds
 
-1. Suppose the only edit is in [leases.ts](../../packages/engine/src/runs/leases.ts). The [offline fixture](../../scripts/local-review.test.ts) expects Standards and Requirements, Adversarial for `src/runs/`, Comments for TypeScript and Security for the sensitive runs directory. No path selects UX, CI security, Integrity or skill evaluation. For an Astra builder the [current model choice](#one-local-review) gives Comments Sonnet and the other four Opus.
+1. Suppose the only edit is in [leases.ts](../../packages/engine/src/runs/leases.ts). The [offline fixture](../../scripts/local-review.test.ts) expects Standards and Requirements, Adversarial for `src/runs/`, Comments for TypeScript and Security for the sensitive runs directory. No path selects UX, CI security, Integrity or skill evaluation. For an Astra builder the [current model choice](#one-local-review) and [settings](#local-review-limits) request Sonnet at medium effort for Comments and Opus at high effort for the other four.
 2. The approved criterion says a late report from attempt A cannot finish its replacement B. Supply the relevant unchanged [end path](../../packages/engine/src/runs/end.ts) and [attempt check](../../packages/engine/src/runs/fence.ts) as evidence. Adversarial can trace a deadline scan that sees A, a retry that claims B before the scan takes the task lock and a delayed report from A. Check both the scan's locked reread and the report's `withAttempt`. Missing context leaves the question open.
 3. If the scan ends B using A's deadline, cite the changed decision and this ordering. A high finding with route `correct` sends the builder back to check the current lease under lock and test that B survives. Record the [answer](#each-finding-keeps-its-own-answer), advance the round, measure the new head and review the whole change again. The first round's clean reports cannot clear the new head.
 
@@ -61,11 +61,24 @@ From the [trusted measurement checkout](implementation.md#measuring-a-pushed-cha
 
 Set `builder` to `astra` for Claude Opus 5.5 (Sonnet 5.5 for `comment_review`) or `claude` for GPT-6.3 Astra. For `unknown`, supply an explicit `reviewer` of `astra` or `claude`. A choice cannot override a known builder.
 
-Use a trusted `PATH` and a dedicated login-only `HOME` with paid overages and automatic credit purchases disabled at the provider. Sign in with `claude auth login` (Claude.ai) or `codex login` (ChatGPT). Do not configure tools, instructions or provider overrides. The command starts in a new empty directory without inherited API keys. Claude runs in safe print mode without tools or session persistence. Codex requires an unconfigured profile and an ephemeral read-only app-server thread. **Why.** The app server reports the resolved model and rerouting; `codex exec --json` alone does not establish model identity. Each CLI process has ten minutes. The command never retries with a different account or API.
+Use a trusted `PATH` and a dedicated login-only `HOME` with paid overages and automatic credit purchases disabled at the provider. Sign in with `claude auth login` (Claude.ai) or `codex login` (ChatGPT). Do not configure tools, instructions or provider overrides. The command starts in a new empty directory without inherited API keys. Claude runs in safe print mode without tools or session persistence. Codex requires an unconfigured profile and an ephemeral read-only app-server thread. **Why.** The app server reports the resolved model and rerouting; `codex exec --json` alone does not establish model identity. The command never retries with a different account or API.
 
 The JSON result gives `durationMs`, the observed `model` and `usage` (`inputTokens` and `outputTokens` as reported by the provider). Unknown model or usage is `null`, not zero. Only `status: complete` includes a validated `report` for `reports[source]`. A completed report can contain blockers. Missing login, exhausted quota, model changes, incomplete output and stale evidence give `status: incomplete` without a report. Keep the result private and use the verdict command to judge the full set.
 
 Claude output is limited to 16 MiB per stream. When Claude lists several models, sum their usage if all counts are known, leave the model unknown and mark the review incomplete. **Why.** The counts alone cannot distinguish an auxiliary call from a different model writing the answer.
+
+## Local review limits
+
+The preview lists `settings` by reviewer. Each session records its own settings and the approved base commit as `settingsVersion`. The command reads [settings.json](../../scripts/review-prompts/settings.json) at that commit. A proposed change selects Integrity and [skill evaluation](../evaluation-selection.md#check-the-build) and cannot change its own limits.
+
+| Reviewer | Requested `effort` | `maxPromptBytes` | `timeoutMs` |
+| --- | --- | ---: | ---: |
+| Comments | medium | 262144 | 300000 |
+| Standards, Requirements, Security, Adversarial, UX, CI security, Integrity | high | 524288 | 600000 |
+
+These are starting limits. Comments checks wording and accuracy. The others may need to trace behaviour across files. Count the full UTF-8 prompt including rules, evidence and patch, before dispatch. This bounds the context we supply, not the provider's token window. Never trim to fit. One deadline covers login through validation. Missing or unsupported settings, an overrun or a reported Codex compaction leave the review incomplete.
+
+Both clients must accept the requested effort. Claude receives `--effort` and disables automatic compaction. Its result does not attest to effort, so `confirmedEffort` stays `null`. Codex receives `model_reasoning_effort` in thread configuration. Its resolved `reasoningEffort` must match before we send evidence. `confirmedEffort` records that setting, not a measure of reasoning performed. Neither token counts nor a successful [scripted round](../../scripts/local-review.test.ts) establish billing, quota remaining or model quality.
 
 ## One local round
 

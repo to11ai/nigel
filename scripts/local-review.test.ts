@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { type TestContext, test } from 'node:test'
 
-function fixture(t: TestContext, change = 'measured change\n') {
+function fixture(t: TestContext, change = 'measured change\n', limits = {}) {
   const home = mkdtempSync(join(tmpdir(), 'review-'))
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const cwd = join(home, 'repo')
@@ -41,6 +41,10 @@ function fixture(t: TestContext, change = 'measured change\n') {
   cpSync('scripts/review-prompts', join(cwd, 'scripts/review-prompts'), {
     recursive: true,
   })
+  const settingsPath = join(cwd, 'scripts/review-prompts/settings.json')
+  const settings = JSON.parse(readFileSync(settingsPath, 'utf8'))
+  Object.assign(settings.standards_review, limits)
+  writeFileSync(settingsPath, JSON.stringify(settings))
   git('add', '.')
   git('commit', '-qm', 'base')
   const base = git('rev-parse', 'HEAD')
@@ -280,7 +284,7 @@ test('all measured reviews overlap, see only their own brief and finish in rever
       const source = prompt.match(/only-(\\w+)!/)[1]
       const sources = ${JSON.stringify(sources)}
       const home = process.env.HOME+'/'
-      log({source,prompt,dir:process.cwd()})
+      log({source,prompt,dir:process.cwd(),effort:args[args.indexOf('--effort')+1]})
       fs.writeFileSync(home+source,'')
       const next = sources[sources.indexOf(source)+1]
       const deadline = Date.now()+5000
@@ -291,7 +295,7 @@ test('all measured reviews overlap, see only their own brief and finish in rever
       const model = args[args.indexOf('--model')+1]
       const findings = [{id:'one',severity:source==='security'?'high':'low',route:'correct',evidence:'private-'+source}]
       const coverage = [{id:'R1',status:'met',evidence:'verified'}]
-      send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{[model]:{}},result:JSON.stringify({version:1,...${JSON.stringify(build)},source,status:'complete',findings,coverage})})
+      send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{[model]:source==='security'?{inputTokens:93,outputTokens:7}:{}},result:JSON.stringify({version:1,...${JSON.stringify(build)},source,status:'complete',findings,coverage})})
       log({finished:source})
       fs.writeFileSync(home+source+'.done','')
     }`,
@@ -315,7 +319,26 @@ test('all measured reviews overlap, see only their own brief and finish in rever
   )
   const dirs = new Set()
   for (const source of sources) {
-    const { prompt, dir } = events.find((e) => e.source === source)
+    const { prompt, dir, effort } = events.find((e) => e.source === source)
+    const session = result.sessions[source]
+    const narrow = source === 'comment_review'
+    assert.equal(effort, narrow ? 'medium' : 'high')
+    assert.equal(session.settingsVersion, build.base)
+    assert.deepEqual(session.settings, {
+      effort,
+      maxPromptBytes: narrow ? 262144 : 524288,
+      timeoutMs: narrow ? 300000 : 600000,
+    })
+    assert.equal(session.confirmedEffort, null)
+    assert.equal(
+      session.model,
+      narrow ? 'claude-sonnet-5-5' : 'claude-opus-5-5',
+    )
+    assert.ok(session.durationMs > 0)
+    assert.deepEqual(
+      session.usage,
+      source === 'security' ? { inputTokens: 93, outputTokens: 7 } : null,
+    )
     dirs.add(dir)
     assert.equal(existsSync(dir), false)
     assert.deepEqual(prompt.match(/only-\w+!/g), [evidence[source]])
@@ -369,6 +392,54 @@ test('a late zero stops review even for sensitive files, while large text reache
   const large = fixture(t, `${prefix}\n`.repeat(41))
   large.run()
   assert.equal(large.calls()[0].args[0], 'auth')
+})
+
+test('one deadline covers login and review even if the client prints a valid result', (t) => {
+  const { fake, run, build } = fixture(t, undefined, { timeoutMs: 500 })
+  const report = {
+    ...build,
+    version: 1,
+    source: 'standards_review',
+    status: 'complete',
+    findings: [],
+  }
+  fake(
+    'claude',
+    `
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,300)
+    if(args[0]==='auth') send({loggedIn:true,authMethod:'claude.ai',subscriptionType:'max'})
+    else send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{'claude-opus-5-5':{}},result:${JSON.stringify(JSON.stringify(report))}})`,
+  )
+  assert.equal(run().status, 'incomplete')
+})
+
+test('a candidate cannot raise the UTF-8 budget or supply an unsupported base setting', (t) => {
+  const { run, home, cwd, git, current } = fixture(t)
+  const path = 'scripts/review-prompts/settings.json'
+  writeFileSync(join(cwd, path), '{}')
+  git('commit', '-qm', 'proposed settings', path)
+  const head = git('rev-parse', 'HEAD')
+  const plan = run({}, '--preview', current.base, head)
+  assert.equal(plan.settingsVersion, current.base)
+  assert.equal(plan.settings.standards_review.maxPromptBytes, 524288)
+  assert.equal(plan.evaluateSkills, true)
+  for (const builder of ['astra', 'claude']) {
+    const result = run({
+      current: { ...current, head, specialists: ['integrity_review'] },
+      builder,
+      evidence: '界'.repeat(180000),
+      settings: { maxPromptBytes: 999999 },
+    })
+    assert.equal(result.status, 'incomplete')
+    assert.equal(result.settingsVersion, current.base)
+  }
+  assert.ok(!existsSync(join(home, 'calls')))
+  const invalid = fixture(t, undefined, { effort: 'unsupported' })
+  assert.deepEqual(
+    invalid.run({ source: undefined, evidence }, '--round').sessions,
+    {},
+  )
+  assert.ok(!existsSync(join(invalid.home, 'calls')))
 })
 
 test('configured homes stop before login or review', (t) => {
@@ -441,7 +512,8 @@ function codex(
     status = 'completed',
     extra = '',
     early = '',
-    response = start,
+    response,
+    round = false,
     plan = 'plus',
     phase = 'final_answer',
   }: {
@@ -450,6 +522,7 @@ function codex(
     extra?: string
     early?: string
     response?: unknown
+    round?: boolean
     plan?: string
     phase?: string | null
   } = {},
@@ -463,16 +536,93 @@ function codex(
       const threadId='fresh',turnId='first'
       if(method==='initialize')reply({})
       if(method==='account/read')reply({account:{type:'${account}',planType:'${plan}'}})
-      if(method==='thread/start')reply(${JSON.stringify(response)})
+      if(method==='thread/start')reply(${JSON.stringify(response)} ?? {...${JSON.stringify(start)},reasoningEffort:params.config.model_reasoning_effort})
       if(method==='turn/start'){
         ${early}
         reply({turn:{id:turnId}})
+        const items = []
         ${extra}
-        send({method:'item/completed',params:{threadId,turnId,item:{type:'agentMessage',phase:${JSON.stringify(phase)},text:${JSON.stringify(JSON.stringify(report))}}}})
-        send({method:'turn/completed',params:{threadId,turn:{id:turnId,status:'${status}',error:null}}})
+        const report = ${JSON.stringify(report)}
+        if (${round}) report.source = params.input[0].text.match(/only-(\\w+)!/)[1]
+        send({method:'item/completed',params:{threadId,turnId,item:{type:'agentMessage',phase:${JSON.stringify(phase)},text:JSON.stringify(report)}}})
+        send({method:'turn/completed',params:{threadId,turn:{id:turnId,status:'${status}',error:null,items}}})
       }
     })`
 }
+
+function cleanRound(build: ReturnType<typeof fixture>['build']) {
+  return {
+    version: 1,
+    ...build,
+    status: 'complete',
+    findings: [],
+    coverage: [{ id: 'R1', status: 'met', evidence: 'change.ts:1' }],
+  }
+}
+
+test('Codex must resolve the requested effort before receiving evidence', (t) => {
+  const { fake, run, calls, build } = fixture(t)
+  const options = { builder: 'claude', source: undefined, evidence }
+  const report = cleanRound(build)
+  fake(
+    'codex',
+    codex(report, {
+      round: true,
+      extra: `if(params.input[0].text.includes('only-security!')) send({method:'thread/tokenUsage/updated',params:{threadId,turnId,tokenUsage:{total:{inputTokens:71,outputTokens:5}}}})`,
+    }),
+  )
+  const result = run(options, '--round')
+  assert.equal(result.verdict, 'pass')
+  assert.equal(result.sessions.security.model, 'gpt-6.3-astra')
+  assert.ok(result.sessions.security.durationMs > 0)
+  assert.deepEqual(result.sessions.security.usage, {
+    inputTokens: 71,
+    outputTokens: 5,
+  })
+  assert.equal(result.sessions.comment_review.usage, null)
+  assert.equal(result.sessions.comment_review.confirmedEffort, 'medium')
+  assert.equal(result.sessions.security.confirmedEffort, 'high')
+  for (const response of [start, { ...start, reasoningEffort: 'low' }]) {
+    fake('codex', codex(report, { response }))
+    const failed = run(options, '--round')
+    assert.equal(failed.verdict, 'ask')
+    assert.equal(
+      failed.sessions.security.confirmedEffort,
+      response.reasoningEffort ?? null,
+    )
+  }
+  assert.equal(
+    calls().filter((e) => e.method === 'turn/start').length,
+    sources.length,
+  )
+})
+
+test('a cancelled or rerouted round never retries with another account or returns a pass', (t) => {
+  for (const extra of [
+    `process.kill(process.ppid,'SIGTERM')`,
+    `send({method:'account/updated',params:{authMode:'apikey'}})`,
+    `send({method:'thread/compacted',params:{threadId,turnId}})`,
+    `send({method:'item/started',params:{threadId,turnId,item:{type:'contextCompaction'}}})`,
+    `items.push({type:'contextCompaction'})`,
+    `send({method:'model/rerouted',params:{threadId,turnId,toModel:'other'}})`,
+    `send({method:'error',params:{threadId,turnId,willRetry:true,error:{codexErrorInfo:'usageLimitExceeded'}}})`,
+  ]) {
+    const { fake, run, calls, build } = fixture(t)
+    fake('codex', codex(cleanRound(build), { round: true, extra }))
+    const result = run(
+      { builder: 'claude', source: undefined, evidence },
+      '--round',
+    )
+    assert.equal(result.verdict, 'ask', extra)
+    const launches = calls().filter((e) => e.args)
+    assert.ok(launches.length <= sources.length)
+    assert.ok(
+      launches.every(
+        (e) => e.args[0] === 'app-server' && !e.keys.includes('OPENAI_API_KEY'),
+      ),
+    )
+  }
+})
 
 test('early items and usage count only for the turn the server confirms', (t) => {
   const { build, run, fake } = fixture(t)
@@ -594,7 +744,7 @@ test('a rejected thread retains its resolved model and receives no evidence', (t
     { instructionSources: ['/rules'] },
     { instructionSources: null },
   ]) {
-    const response = { ...start, ...change }
+    const response = { ...start, reasoningEffort: 'high', ...change }
     fake('codex', codex({}, { response }))
     const result = run({ builder: 'claude' })
     assert.equal(result.status, 'incomplete')
@@ -675,7 +825,7 @@ test('no session starts for unknown authorship, a stale selection or a paid logi
   assert.equal(calls().at(-1).method, 'account/read')
 })
 
-test('a context compaction can precede the final answer', (t) => {
+test('a context compaction leaves the evidence incomplete even with a final answer', (t) => {
   const { build, fake, run } = fixture(t)
   const report = {
     ...build,
@@ -690,7 +840,7 @@ test('a context compaction can precede the final answer', (t) => {
       extra: `send({method:'item/completed',params:{threadId,turnId,item:{type:'contextCompaction'}}})`,
     }),
   )
-  assert.deepEqual(run({ builder: 'claude' }).report, report)
+  assert.equal(run({ builder: 'claude' }).status, 'incomplete')
 })
 
 test('Claude keeps usage for a large response and cannot attribute a mixed-model answer from counts alone', (t) => {
