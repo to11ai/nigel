@@ -10,7 +10,7 @@ import { apiRoutes, listenForApi } from '../../src/api/server.ts'
 import { cancelTask } from '../../src/engine/move.ts'
 import { Admission } from '../../src/runs/admission.ts'
 import { TransactionClock } from '../../src/store/transaction-clock.ts'
-import { applyProcess, chain } from '../helpers/engine.ts'
+import { createProjectAndTask } from '../helpers/engine.ts'
 import { applyFiles, fixtureFiles, named } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
 import { invoke, local } from './task.ts'
@@ -54,6 +54,7 @@ it('submits complete input once without prompting or consuming implicit stdin', 
   )
   assert.equal(result.code, 0, result.stderr.join('\n'))
   assert.include(result.stdout.join('\n'), 'Created api#42')
+  assert.include(result.stderr.join('\n'), 'stable task ids for --needs')
   assert.include(result.stdout.join('\n'), `nigel task tail ${id} -f`)
   assert.lengthOf(writes, 1)
   const { creation_ref, ...input } = writes[0] as Record<string, unknown>
@@ -80,7 +81,7 @@ it.effect(
   () =>
     withStore(({ app }) =>
       Effect.gen(function* () {
-        const { project } = yield* applyProcess(chain)
+        const { project, task: dependency } = yield* createProjectAndTask
         const options = {
           writes: {
             user: alice,
@@ -140,33 +141,36 @@ it.effect(
               { env: { NIGEL_URL: server.url, NIGEL_TOKEN: token } },
             ),
           )
-        const lost = yield* run('issue-to-pr', 'Plan')
+        const lost = yield* run(
+          'issue-to-pr',
+          'Plan',
+          '--needs',
+          'issue-to-pr#1',
+        )
         assert.equal(writes, 1)
         assert.equal(lost.code, 1)
+        assert.deepEqual(lost.stderr, [])
         const { error } = JSON.parse(lost.stdout.join('\n'))
         assert.equal(error.code, 'outcome_unknown')
         assert.include(error.message, 'original project id')
+        assert.include(error.message, 'original task ids for --needs')
         assert.isString(error.creationRef)
         yield* applyFiles(named(yield* fixtureFiles, 'renamed'), { project })
-        yield* applyProcess(chain)
-        const replay = yield* run(
-          project,
-          'Plan',
+        yield* createProjectAndTask
+        const recovery = [
           '--creation-ref',
           error.creationRef,
-        )
+          '--needs',
+          dependency,
+        ]
+        const replay = yield* run(project, 'Plan', ...recovery)
         assert.equal(replay.code, 0)
         assert.deepEqual(JSON.parse(replay.stdout.join('\n')), {
           id: original,
-          number: 1,
+          number: 2,
           replayed: true,
         })
-        const conflict = yield* run(
-          project,
-          'Other',
-          '--creation-ref',
-          error.creationRef,
-        )
+        const conflict = yield* run(project, 'Other', ...recovery)
         assert.equal(conflict.code, 1)
         assert.equal(
           JSON.parse(conflict.stdout.join('\n')).error.code,
@@ -183,8 +187,7 @@ it.effect(
               project,
               '--title',
               'Plan',
-              '--creation-ref',
-              error.creationRef,
+              ...recovery,
               '-f',
             ],
             {
@@ -197,7 +200,8 @@ it.effect(
         )
         assert.equal(followed.code, 0, followed.stderr.join('\n'))
         assert.include(followed.stdout[0], `Already created ${original}`)
-        assert.include(followed.stdout.slice(1).join('\n'), 'renamed#1')
+        assert.include(followed.stdout.slice(1).join('\n'), 'renamed#2')
+        assert.deepEqual(followed.stderr, [])
         assert.notInclude(followed.stdout.join('\n'), error.creationRef)
       }),
     ),
@@ -211,7 +215,7 @@ it('prints the original id and creation reference on interruption after dispatch
     stop.abort()
   })
   const result = await invoke(
-    ['create', '--project', project, '--title', 'Plan'],
+    ['create', '--project', project, '--title', 'Plan', '--needs', 'api#1'],
     {
       env: { NIGEL_URL: server.url, NIGEL_TOKEN: token },
       signal: stop.signal,
@@ -225,6 +229,7 @@ it('prints the original id and creation reference on interruption after dispatch
     `--project ${project} --creation-ref ${creation_ref}`,
   )
   assert.include(result.stderr.join('\n'), '[outcome_unknown]')
+  assert.include(result.stderr.join('\n'), 'original task ids for --needs')
 })
 
 it('offers only a watch on the confirmed id if following fails or is interrupted', async () => {
@@ -290,6 +295,19 @@ it('checks flags and modes before any prompt or request', async () => {
   }
   for (const mode of [{ ci: true }, { tty: false }])
     assert.equal((await invoke(['create'], { ...io, ...mode })).code, 2)
+  for (const supplied of [
+    ['--project', 'api'],
+    ['--title', 'Plan'],
+  ]) {
+    const stdin = Readable.from(['unread'])
+    const result = await invoke(['create', ...supplied, '--body-file', '-'], {
+      ...io,
+      stdin,
+    })
+    assert.equal(result.code, 2)
+    assert.include(result.stderr.join('\n'), '--project and --title')
+    assert.equal(await text(stdin), 'unread')
+  }
   assert.equal(calls, 0)
 })
 

@@ -576,7 +576,11 @@ Show connection loss and recovery on stderr only in text mode. Ctrl+C stops watc
 
 Check flags before prompting. With both `--project` and `--title`, submit without prompting. Otherwise, at an [interactive terminal](cli-style.md#keep-the-terminal-usable-between-commands), keep the supplied arguments and ask for the missing project and title. Suggest the project name from the local `.nigel/project.yaml` only when asking. Offer an optional description with `/edit` if no body was supplied. Review the inputs and [confirm creation](cli-style.md#confirm-the-requested-action). Labels, dependencies and a starting stage need flags. Outside guided mode, missing required arguments are usage errors.
 
-Only `--body-file -` reads a description from standard input. Preserve UTF-8 text including line breaks. Keep the [creation reference](http-api.md#creation-references) out of routine output. For an uncertain write, return it as `error.creationRef` in JSON. Never repeat a write automatically.
+Only `--body-file -` reads a description from standard input. Require both `--project` and `--title` with it. **Why.** Reading through EOF leaves no input for prompts. Guided creation accepts a file path or inline text. Preserve UTF-8 text including line breaks.
+
+Keep the [creation reference](http-api.md#creation-references) out of routine output. For an uncertain write, return it as `error.creationRef` in JSON. Never repeat a write automatically.
+
+When a dependency uses `project#number`, warn in text before sending that a rename can change which task it names. On an uncertain write, tell the caller in text and JSON to establish the original task ids for `--needs` before repeating the input.
 
 Print `api#42` when given a name, or the stable task id when given a project id. **Why.** The creation reply does not include a project name. Distinguish a replay from a new task. JSON returns the creation reply. In text, offer `nigel task tail <id> -f` with the stable task id. With `-f` or `--follow`, print the confirmed result before starting that feed instead. A watch failure (1) or interruption (130) leaves the creation confirmed. Offer only a watch command for the same task. Refuse either follow flag with `--json` before writing.
 

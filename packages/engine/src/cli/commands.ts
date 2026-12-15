@@ -328,7 +328,11 @@ const createValues = [
     type: 'text',
     default: null,
   },
-  bodyFileOption,
+  {
+    ...bodyFileOption,
+    description:
+      'Read <path> instead of text. Standard input (-) requires --project and --title.',
+  },
   {
     ...flag('--label', 'Add a label (repeatable)'),
     type: 'text',
@@ -336,7 +340,10 @@ const createValues = [
     default: null,
   },
   {
-    ...flag('--needs', 'Wait for a task (repeatable)'),
+    ...flag(
+      '--needs',
+      'Wait for a task (repeatable). Use stable task ids for recovery across renames.',
+    ),
     type: 'task id or project#number',
     repeatable: true,
     default: null,
@@ -619,6 +626,9 @@ export function parse(argv: string[], tty = false) {
       error ??= 'Cannot use --follow with --json.'
     if (bodyFile && body !== undefined)
       error ??= 'Choose --body or --body-file.'
+    if (execute && bodyFile === '-' && (!project || !title))
+      error ??=
+        'Provide --project and --title with --body-file - or use a file path for guided creation.'
     if (start && !stageNamePattern.test(start))
       error ??= 'Expected a stage name.'
     if (
@@ -715,7 +725,10 @@ export function parse(argv: string[], tty = false) {
     requiredTogether: [],
     ...(current === create && {
       requiredOutsideInteractive: ['--project', '--title'],
-      requires: { '--creation-ref': '--project <id>' },
+      requires: {
+        '--creation-ref': '--project <id>',
+        '--body-file -': ['--project', '--title'],
+      },
       incompatible: [
         ['--body', '--body-file'],
         ['--follow', '--json'],

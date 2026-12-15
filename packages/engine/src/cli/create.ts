@@ -127,6 +127,11 @@ export async function createTask(
     (body.includes('\0') || Buffer.byteLength(body) > limits.bodyBytes)
   )
     return usage('Invalid or oversized description.')
+  const namedNeeds = needs.some((need) => need.includes('#'))
+  if (namedNeeds && !json)
+    io.stderr(
+      `${err.attention} Use stable task ids for --needs to recover after a project rename. A name can point to a different task.`,
+    )
   if (!project || !title) {
     if (!readLine) return stopped()
     const prompt = async (label: string) => {
@@ -190,12 +195,23 @@ export async function createTask(
       if (answer === '' || answer === 'y' || answer === 'yes') break
     }
   }
+  const byId = isId('prj', project)
+  const recovery = ['Creation unconfirmed.']
+  if (!byId)
+    recovery.push(
+      'Do not resend by name. Establish the original project id first.',
+    )
+  if (namedNeeds)
+    recovery.push(
+      'Use the original task ids for --needs instead of project#number. Do not retry if you cannot establish those ids.',
+    )
+  recovery.push(
+    `To recover, repeat the same input with --project ${byId ? project : '<id>'} --creation-ref ${creationRef}.`,
+  )
   const uncertain = {
     code: 'outcome_unknown',
     creationRef,
-    message: isId('prj', project)
-      ? `Creation unconfirmed. Repeat the same input with --project ${project} --creation-ref ${creationRef}.`
-      : `Creation unconfirmed. Do not resend by name. Establish the original project id first, then repeat the same input with --project <id> --creation-ref ${creationRef}.`,
+    message: recovery.join(' '),
   }
   let dispatched = false
   const result = await Effect.runPromiseExit(
@@ -249,9 +265,7 @@ export async function createTask(
   if (!isId('tsk', reply.id)) return fail(uncertain)
   if (json) io.stdout(jsonLine(reply))
   else {
-    const reference = isId('prj', project)
-      ? reply.id
-      : `${summary(project)}#${reply.number}`
+    const reference = byId ? reply.id : `${summary(project)}#${reply.number}`
     io.stdout(
       `${out.success} ${reply.replayed ? 'Already created' : 'Created'} ${out.command(reference)}`,
     )
