@@ -17,7 +17,7 @@ import {
 } from 'effect'
 import { startAcpSession } from '../../src/harness/acp.ts'
 import { openAcpStdio } from '../../src/harness/acp-stdio.ts'
-import type { EngineTools } from '../../src/harness/types.ts'
+import type { EngineTools, HarnessEvent } from '../../src/harness/types.ts'
 import { catalogue } from '../../src/runner/catalogue.ts'
 import { listenForTools } from '../../src/runner/http-tools.ts'
 import { fakeSandboxProvider } from '../../src/sandbox/fake.ts'
@@ -89,6 +89,7 @@ const scriptedSession = Effect.fnUntraced(function* (
   const box = yield* provider.create({ id: 'acp' })
   const stdout = yield* Queue.unbounded<Uint8Array, SandboxError | Cause.Done>()
   const end = yield* Deferred.make<ProcessEnd>()
+  const replies = yield* Queue.unbounded<{ id: string; result: unknown }>()
   const send = (...frames: object[]) =>
     Queue.offer(
       stdout,
@@ -146,10 +147,17 @@ const scriptedSession = Effect.fnUntraced(function* (
       } else if (id === 'permission') {
         assert.deepStrictEqual(result, { outcome: { outcome: 'cancelled' } })
         if (scenario === 'server') yield* refusal
-        yield* send({
+        const created = {
           id: pending,
           result: { sessionId: 'root', configOptions: options('auto') },
-        })
+        }
+        if (scenario === 'immediate')
+          yield* send(created, update(bash), request('early', bash))
+        else yield* send(created)
+      } else if (!method) {
+        yield* Queue.offer(replies, { id, result })
+        if (id === 'next' && scenario === 'immediate')
+          yield* send({ id: pending, result: { messageId: 'one' } })
       } else if (method === 'session/set_config_option') {
         if (params.configId === 'model') {
           assert.deepStrictEqual(params, {
@@ -222,6 +230,12 @@ const scriptedSession = Effect.fnUntraced(function* (
             },
           },
         })
+        if (scenario === 'immediate') {
+          pending = id
+          return yield* Effect.asVoid(
+            send(request('next', { toolCallId: 'call' })),
+          )
+        }
         yield* beforeReply
         yield* send({
           id,
@@ -282,7 +296,7 @@ const scriptedSession = Effect.fnUntraced(function* (
       }
     }),
   )
-  return yield* start(
+  const session = yield* start(
     {
       ...box,
       spawn: Effect.fnUntraced(function* (
@@ -301,7 +315,377 @@ const scriptedSession = Effect.fnUntraced(function* (
     engine,
     model,
   )
+  return {
+    ...session,
+    sendFrame: send,
+    reply: Queue.take(replies),
+    finish: Queue.end(stdout),
+    pollReply: Queue.poll(replies),
+  }
 })
+
+const choices = [
+  { optionId: 'allow_once', name: 'Allow', kind: 'allow_always' },
+  { optionId: 'a', name: 'Allow', kind: 'reject_once' },
+  { optionId: 'z', name: 'Reject', kind: 'allow_once' },
+]
+
+const bash = {
+  toolCallId: 'call',
+  name: 'Bash',
+  kind: 'execute',
+  rawInput: { command: '  echo "a b"\npwd  ' },
+}
+
+function request(id: string, toolCall: object, overrides = {}) {
+  return {
+    id,
+    method: 'session/request_permission',
+    params: {
+      sessionId: 'root',
+      title: 'Read README',
+      options: choices,
+      subject: { type: 'tool_call', toolCall },
+      ...overrides,
+    },
+  }
+}
+
+const permissionPeer = Effect.gen(function* () {
+  const session = yield* scriptedSession('minimal', {
+    ...tools,
+    connected: Effect.void,
+  })
+  assert.strictEqual(yield* session.send('Start', 'first'), 'next_turn')
+  const events = yield* Queue.unbounded<HarnessEvent>()
+  yield* Effect.forkScoped(
+    Stream.runForEach(session.events, (event) => Queue.offer(events, event)),
+  )
+  const permission = Effect.gen(function* () {
+    const event = yield* Queue.take(events)
+    if (event.type !== 'permission')
+      return assert.fail(`Unexpected ${event.type}`)
+    return event
+  })
+  return { ...session, permission, event: Queue.take(events) }
+})
+
+it.live(
+  'a request before any update asks about the full command without reporting execution',
+  () =>
+    Effect.gen(function* () {
+      const session = yield* permissionPeer
+      yield* session.sendFrame(request('first', bash))
+      const event = yield* session.permission
+      assert.deepStrictEqual(event, {
+        type: 'permission',
+        id: event.id,
+        kind: 'execute',
+        subject: '  echo "a b"\npwd  ',
+        title: 'Read README',
+      })
+      yield* session.decidePermission(event.id, 'allow')
+      assert.deepStrictEqual(yield* session.reply, {
+        id: 'first',
+        result: { outcome: { outcome: 'selected', optionId: 'z' } },
+      })
+    }),
+)
+
+it.live('answers simultaneous file and server requests in reverse order', () =>
+  Effect.gen(function* () {
+    const session = yield* permissionPeer
+    yield* session.sendFrame(
+      request('path', {
+        toolCallId: 'edit',
+        name: 'Write',
+        kind: 'edit',
+        rawInput: { file_path: '/work/My Notes.md' },
+      }),
+    )
+    yield* session.sendFrame(
+      request('server', {
+        toolCallId: 'ask',
+        name: 'mcp__nigel__ask',
+        kind: 'other',
+        rawInput: { command: 'irrelevant' },
+      }),
+    )
+    const file = yield* session.permission
+    const tool = yield* session.permission
+    assert.strictEqual(file.subject, '/work/My Notes.md')
+    assert.strictEqual(tool.subject, 'mcp__nigel__ask')
+    assert.deepStrictEqual(tool.source, { server: 'nigel', tool: 'ask' })
+    yield* session.decidePermission(tool.id, 'deny')
+    yield* session.decidePermission(tool.id, 'allow')
+    yield* session.decidePermission(file.id, 'allow')
+    assert.deepStrictEqual(yield* session.reply, {
+      id: 'server',
+      result: { outcome: { outcome: 'selected', optionId: 'a' } },
+    })
+    assert.deepStrictEqual(yield* session.reply, {
+      id: 'path',
+      result: { outcome: { outcome: 'selected', optionId: 'z' } },
+    })
+  }),
+)
+
+const cancelled = { outcome: { outcome: 'cancelled' } }
+
+function update(patch: object, sessionId = 'root') {
+  return {
+    method: 'session/update',
+    params: {
+      sessionId,
+      update: {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'call',
+        ...patch,
+      },
+    },
+  }
+}
+
+it.live(
+  'keeps a same-read root update but only answers permission during the prompt',
+  () =>
+    Effect.gen(function* () {
+      const session = yield* scriptedSession('immediate', {
+        ...tools,
+        connected: Effect.void,
+      }).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 1))
+      assert.deepStrictEqual(yield* session.reply, {
+        id: 'early',
+        result: cancelled,
+      })
+      const sending = yield* Effect.forkScoped(session.send('Start', 'first'))
+      const event = yield* Stream.runHead(session.events)
+      if (event._tag !== 'Some' || event.value.type !== 'permission')
+        return assert.fail('Missing first permission')
+      assert.strictEqual(event.value.subject, bash.rawInput.command)
+      yield* session.decidePermission(event.value.id, 'deny')
+      assert.deepStrictEqual(yield* session.reply, {
+        id: 'next',
+        result: { outcome: { outcome: 'selected', optionId: 'a' } },
+      })
+      assert.strictEqual(yield* Fiber.join(sending), 'next_turn')
+    }),
+)
+
+it.live(
+  'same-read mode drift fails the stream and withdraws an open permission',
+  () =>
+    Effect.gen(function* () {
+      const session = yield* scriptedSession('minimal', {
+        ...tools,
+        connected: Effect.void,
+      })
+      yield* session.send('Start', 'first')
+      yield* session.sendFrame(request('pending', bash), {
+        method: 'session/update',
+        params: {
+          sessionId: 'root',
+          update: {
+            sessionUpdate: 'config_option_update',
+            configOptions: options('auto'),
+          },
+        },
+      })
+      const event = yield* Stream.runHead(session.events)
+      if (event._tag !== 'Some' || event.value.type !== 'permission')
+        return assert.fail('Missing permission before drift')
+      assert.strictEqual(
+        (yield* Effect.flip(Stream.runDrain(session.events))).reason,
+        'protocol',
+      )
+      yield* session.decidePermission(event.value.id, 'allow')
+      assert.strictEqual((yield* session.pollReply)._tag, 'None')
+    }),
+)
+
+it.live(
+  'closing stdout ends an open permission and ignores a late allowance',
+  () =>
+    Effect.gen(function* () {
+      const session = yield* scriptedSession('minimal', {
+        ...tools,
+        connected: Effect.void,
+      })
+      yield* session.send('Start', 'first')
+      yield* session.sendFrame(request('closing', bash))
+      const event = yield* Stream.runHead(session.events)
+      if (event._tag !== 'Some' || event.value.type !== 'permission')
+        return assert.fail('Missing permission before close')
+      yield* session.finish
+      assert.deepStrictEqual(yield* Stream.runCollect(session.events), [])
+      yield* session.decidePermission(event.value.id, 'allow')
+      assert.strictEqual((yield* session.pollReply)._tag, 'None')
+    }),
+)
+
+it.live(
+  'clearing a bound input withdraws permission but permits a fresh request',
+  () =>
+    Effect.gen(function* () {
+      const session = yield* permissionPeer
+      yield* session.sendFrame(update(bash))
+      yield* session.sendFrame(request('old', { toolCallId: 'call' }))
+      const old = yield* session.permission
+      yield* session.sendFrame(update({ rawInput: null }))
+      assert.deepStrictEqual(yield* session.reply, {
+        id: 'old',
+        result: cancelled,
+      })
+      yield* session.sendFrame(update({ name: null, kind: null }))
+      yield* session.sendFrame(request('fresh', bash))
+      const fresh = yield* session.permission
+      yield* session.decidePermission(old.id, 'allow')
+      yield* session.decidePermission(fresh.id, 'deny')
+      assert.deepStrictEqual(yield* session.reply, {
+        id: 'fresh',
+        result: { outcome: { outcome: 'selected', optionId: 'a' } },
+      })
+    }),
+)
+
+it.live.each(['first', 'changed'])(
+  'a server input supplied after the request stays bound when repeated as %s',
+  (question) =>
+    Effect.gen(function* () {
+      const session = yield* permissionPeer
+      yield* session.sendFrame(
+        request('ask', {
+          toolCallId: 'call',
+          name: 'mcp__nigel__ask',
+          kind: 'other',
+        }),
+      )
+      const pending = yield* session.permission
+      yield* session.sendFrame(update({ rawInput: { question: 'first' } }))
+      yield* session.sendFrame(update({ rawInput: { question } }))
+      // Wait for the peer's updates to reach the adapter before deciding.
+      yield* session.sendFrame(
+        request('barrier', { ...bash, toolCallId: 'second' }),
+      )
+      const barrier = yield* session.permission
+      yield* session.decidePermission(pending.id, 'allow')
+      assert.deepStrictEqual(yield* session.reply, {
+        id: 'ask',
+        result:
+          question === 'first'
+            ? { outcome: { outcome: 'selected', optionId: 'z' } }
+            : cancelled,
+      })
+      yield* session.decidePermission(barrier.id, 'deny')
+    }),
+)
+
+it.live(
+  'only the matching session and call can supply or withdraw a pending operation',
+  () =>
+    Effect.gen(function* () {
+      const session = yield* permissionPeer
+      yield* session.sendFrame(update(bash))
+      yield* session.sendFrame(request('foreign', bash, { sessionId: 'other' }))
+      assert.deepStrictEqual(yield* session.reply, {
+        id: 'foreign',
+        result: cancelled,
+      })
+      yield* session.sendFrame(request('partial', { toolCallId: 'call' }))
+      const first = yield* session.permission
+      assert.strictEqual(first.subject, bash.rawInput.command)
+      yield* session.sendFrame(update({ status: 'cancelled' }, 'other'))
+      yield* session.sendFrame(
+        update({ toolCallId: 'another', status: 'cancelled' }),
+      )
+      yield* session.sendFrame(
+        request('barrier', { ...bash, toolCallId: 'second' }),
+      )
+      yield* session.decidePermission((yield* session.permission).id, 'deny')
+      assert.deepStrictEqual(yield* session.reply, {
+        id: 'barrier',
+        result: { outcome: { outcome: 'selected', optionId: 'a' } },
+      })
+      yield* session.sendFrame(update({ rawInput: { command: 'changed' } }))
+      assert.deepStrictEqual(yield* session.reply, {
+        id: 'partial',
+        result: cancelled,
+      })
+      yield* session.decidePermission(first.id, 'allow')
+    }),
+)
+
+it.live(
+  'withdrawing a request and repeating its tool id cannot transfer a late grant',
+  () =>
+    Effect.gen(function* () {
+      const session = yield* permissionPeer
+      yield* session.sendFrame(request('old', bash))
+      const first = yield* session.permission
+      yield* session.sendFrame({
+        method: '$/cancel_request',
+        params: { requestId: 'old' },
+      })
+      assert.deepStrictEqual(yield* session.reply, {
+        id: 'old',
+        result: cancelled,
+      })
+      yield* session.sendFrame(request('new', bash))
+      const second = yield* session.permission
+      assert.notStrictEqual(first.id, second.id)
+      yield* session.decidePermission(first.id, 'allow')
+      yield* session.decidePermission(second.id, 'deny')
+      assert.deepStrictEqual(yield* session.reply, {
+        id: 'new',
+        result: { outcome: { outcome: 'selected', optionId: 'a' } },
+      })
+    }),
+)
+
+it.live(
+  'no persistent choice substitutes for a missing or ambiguous one-shot id',
+  () =>
+    Effect.gen(function* () {
+      const session = yield* permissionPeer
+      for (const offered of [
+        choices.slice(0, 2),
+        [...choices, { optionId: 'second', kind: 'allow_once', name: 'Allow' }],
+        [...choices, { optionId: 'z', kind: 'allow_always', name: 'Always' }],
+      ]) {
+        yield* session.sendFrame(request('choice', bash, { options: offered }))
+        yield* session.decidePermission((yield* session.permission).id, 'allow')
+        assert.deepStrictEqual(yield* session.reply, {
+          id: 'choice',
+          result: cancelled,
+        })
+        assert.strictEqual((yield* session.event).type, 'notice')
+      }
+    }),
+)
+
+it.live(
+  'cancels unidentified calls and changes of authority without consulting a title',
+  () =>
+    Effect.gen(function* () {
+      const session = yield* permissionPeer
+      for (const call of [
+        { toolCallId: 'unknown' },
+        { ...bash, name: 'ExitPlanMode' },
+        { ...bash, kind: 'switch_mode' },
+        { ...bash, status: 'completed' },
+        { ...bash, name: 'mcp__nigel__unknown', kind: 'other' },
+        { ...bash, rawInput: { command: 'pwd', file_path: 'notes' } },
+        { ...bash, rawInput: { command: ' ', file_path: 'notes' } },
+      ]) {
+        yield* session.sendFrame(request('invalid', call))
+        assert.deepStrictEqual(yield* session.reply, {
+          id: 'invalid',
+          result: cancelled,
+        })
+        assert.strictEqual((yield* session.event).type, 'notice')
+      }
+    }),
+)
 
 it.live(
   'minimal HTTP peer gets a cancelled permission and idle ends no turn',

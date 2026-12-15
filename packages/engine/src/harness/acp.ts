@@ -7,19 +7,23 @@ import {
   SessionUpdate,
 } from '@agentclientprotocol/sdk/experimental/v2'
 import {
+  Cause,
   Deferred,
   Effect,
   Exit,
   Fiber,
   Predicate,
+  Queue,
   type Scope,
   Stream,
 } from 'effect'
 import { catalogue } from '../runner/catalogue.ts'
+import { acpPermissions } from './acp-permissions.ts'
 import { openAcpStdio } from './acp-stdio.ts'
 import type { ClaudeInstallation } from './claude-code.ts'
 import {
   HarnessError,
+  type HarnessEvent,
   HarnessStartError,
   type Session,
   type SessionSpec,
@@ -91,12 +95,14 @@ function handshake(
   // During negotiation there is only one outstanding client request.
   let pending: { method: string; id: number; setsMode: boolean } | undefined
   let modeAnswered = false
+  let prompted = false
   const wire = ndJsonStream(
     new WritableStream({
       write(bytes) {
         const frame = JSON.parse(Buffer.from(bytes).toString())
         if (frame.id === null && frame.error)
           throw failure('protocol', 'Unreadable ACP handshake.')
+        if (frame.method === 'session/prompt') prompted = true
         if (frame.method && frame.id !== undefined)
           pending = {
             method: frame.method,
@@ -137,7 +143,12 @@ function handshake(
       },
     }),
   )
-  return { readable, writable: wire.writable, modeAnswered: () => modeAnswered }
+  return {
+    readable,
+    writable: wire.writable,
+    modeAnswered: () => modeAnswered,
+    prompted: () => prompted,
+  }
 }
 
 export const startAcpSession = Effect.fnUntraced(function* (
@@ -168,10 +179,26 @@ export const startAcpSession = Effect.fnUntraced(function* (
   let fault: HarnessStartError | undefined
   const echo = yield* Deferred.make<string>()
   let firstKey: string | undefined
+  const events = yield* Queue.unbounded<
+    HarnessEvent,
+    HarnessError | Cause.Done
+  >()
+  const permissions = acpPermissions(spec.tools.tools, (event) =>
+    Queue.offerUnsafe(events, event),
+  )
+  const sessionError = (cause: unknown) =>
+    new HarnessError({
+      reason:
+        fault || cause instanceof RequestError ? 'protocol' : 'harness_gone',
+      message: fault?.message ?? 'The first ACP prompt could not be confirmed.',
+      cause,
+    })
   const connection = client()
-    .onRequest('session/request_permission', () => ({
-      outcome: { outcome: 'cancelled' },
-    }))
+    .onRequest('session/request_permission', ({ params, signal }) =>
+      wire.prompted() && root && params.sessionId === root && !fault
+        ? permissions.request(params, signal)
+        : { outcome: { outcome: 'cancelled' as const } },
+    )
     .onNotification('session/update', ({ params: { sessionId, update } }) => {
       if (root === undefined) {
         if (serverRefused(update)) refused.add(sessionId)
@@ -194,7 +221,11 @@ export const startAcpSession = Effect.fnUntraced(function* (
             'Claude Code changed the session configuration.',
           )
       }
-      if (fault) connection.close(fault)
+      if (fault) {
+        connection.close(fault)
+        return
+      }
+      if (SessionUpdate.isToolCallUpdate(update)) permissions.update(update)
       if (
         firstKey !== undefined &&
         (SessionUpdate.isUserMessage(update) ||
@@ -203,6 +234,12 @@ export const startAcpSession = Effect.fnUntraced(function* (
         Deferred.doneUnsafe(echo, Effect.succeed(update.messageId))
     })
     .connect(wire)
+  void connection.closed.then(() => {
+    root = undefined
+    permissions.close()
+    if (fault) Queue.failCauseUnsafe(events, Cause.fail(sessionError(fault)))
+    else Queue.endUnsafe(events)
+  })
   yield* Effect.addFinalizer(() => Effect.sync(() => connection.close(gone)))
   yield* Effect.forkScoped(
     Effect.map(disconnected, (error) => connection.close(error)),
@@ -223,8 +260,8 @@ export const startAcpSession = Effect.fnUntraced(function* (
       'The ACP wrapper does not support HTTP MCP.',
     )
   const { sessionId, configOptions = [] } = yield* Effect.tryPromise({
-    try: () =>
-      connection.agent.request('session/new', {
+    try: async () => {
+      const session = await connection.agent.request('session/new', {
         cwd: spec.sandbox.workspace,
         mcpServers: [
           {
@@ -236,10 +273,12 @@ export const startAcpSession = Effect.fnUntraced(function* (
             ],
           },
         ],
-      }),
+      })
+      if (!connection.signal.aborted) root = session.sessionId
+      return session
+    },
     catch: rejected,
   })
-  root = sessionId
   if (refused.has(sessionId))
     return yield* failure(
       'tool_server',
@@ -282,13 +321,6 @@ export const startAcpSession = Effect.fnUntraced(function* (
     startImmediately: true,
   })
   const closed = Effect.promise(() => connection.closed)
-  const sessionError = (cause: unknown) =>
-    new HarnessError({
-      reason:
-        fault || cause instanceof RequestError ? 'protocol' : 'harness_gone',
-      message: fault?.message ?? 'The first ACP prompt could not be confirmed.',
-      cause,
-    })
   const prompt = yield* Deferred.make<{ message: string; key: string }>()
   let withdrawn = false
   // Why: a caller can stop waiting after the wrapper has taken the prompt.
@@ -350,15 +382,10 @@ export const startAcpSession = Effect.fnUntraced(function* (
       )
       if (fault) return yield* fault
     }),
-    events: Stream.drain(
-      Stream.fromEffect(
-        Effect.flatMap(closed, () =>
-          fault ? Effect.fail(sessionError(fault)) : Effect.void,
-        ),
-      ),
-    ),
+    events: Stream.fromQueue(events),
     send,
     interrupt: unsupported,
-    decidePermission: unsupported,
+    decidePermission: (id, decision) =>
+      Effect.sync(() => permissions.decide(id, decision)),
   }
 })
