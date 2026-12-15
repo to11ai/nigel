@@ -146,11 +146,15 @@ export async function tailTask(
       const client = yield* configuredClient(io.env ?? {})
       let through: string | undefined
       let questions = 0
+      let gates = 0
+      let reason: string | null = null
       if (!json) {
         const task = yield* snapshot(client, reference)
         id = task.id
         state = task.state
+        reason = task.reason
         questions = task.questions.length
+        gates = task.gates.length
         through = task.streamCursor
         io.stdout(taskSummary(task, out).join('\n'))
       }
@@ -212,6 +216,21 @@ export async function tailTask(
           if (!json && event.v === 1) {
             switch (event.type) {
               case 'task.needs_decision':
+                state = 'needs_decision'
+                reason =
+                  isObject(event.payload) &&
+                  typeof event.payload.reason === 'string'
+                    ? event.payload.reason
+                    : null
+                break
+              case 'background.armed':
+                if (state === 'needs_decision' && reason === 'engine_fault')
+                  state = 'blocked'
+                break
+              case 'budget.raised':
+                if (state === 'needs_decision' && reason === 'budget_time')
+                  state = 'open'
+                break
               case 'task.finished':
               case 'task.cancelled':
               case 'task.blocked':
@@ -223,17 +242,26 @@ export async function tailTask(
                 break
               case 'question.answered':
               case 'question.skipped':
-                if (--questions === 0 && state === 'waiting') state = 'open'
+                questions--
+                if (!questions && !gates && state === 'waiting') state = 'open'
                 break
               case 'gate.opened':
+                gates++
                 state = 'waiting'
+                break
+              case 'gate.closed':
+                gates--
                 break
               case 'task.moved':
                 questions = 0
+                gates = 0
                 state = 'open'
                 break
               case 'gate.answered':
               case 'gate.expired':
+                gates--
+                state = 'open'
+                break
               case 'task.retried':
               case 'task.unblocked':
               case 'stage.entered':

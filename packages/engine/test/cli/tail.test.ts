@@ -356,9 +356,10 @@ it.effect('follows from zero through waits and resumes only the watch', () =>
       const old = yield* comment(task, 'old')
       const port = yield* listenForApi('local', app)
       const requests: string[] = []
-      const frame = (type: string, cursor: string) =>
-        `id: ${cursor}\ndata: ${JSON.stringify({ ...old, type, cursor, payload: { text: '? Continue?\x1b', number: 3 } })}\n\n`
+      const frame = (type: string, cursor: string, reason?: string) =>
+        `id: ${cursor}\ndata: ${JSON.stringify({ ...old, type, cursor, payload: { text: '? Continue?\x1b', number: 3, reason } })}\n\n`
       let mode = 'disconnect'
+      let recovery: string
       const server = createServer(async (req, res) => {
         requests.push(`${req.method} ${req.url}`)
         if (!req.url?.includes('/stream')) {
@@ -380,6 +381,7 @@ it.effect('follows from zero through waits and resumes only the watch', () =>
           )
         } else if (mode === 'broken')
           res.end(frame('comment.added', 'new') + 'id: bad\ndata: {}\n\n')
+        else if (mode === 'recover') res.write(recovery)
         else {
           res.write(
             frame('question.asked', 'before') +
@@ -456,6 +458,39 @@ it.effect('follows from zero through waits and resumes only the watch', () =>
         interrupted.stdout.map((line) => JSON.parse(line).cursor),
         ['before', 'move', 'ask', 'paused'],
       )
+      mode = 'recover'
+      const decision = (reason: string, event: string) =>
+        frame('task.needs_decision', 'decision', reason) +
+        frame(event, 'recovery')
+      const waiting =
+        frame('question.asked', 'ask') + frame('gate.opened', 'gate')
+      for (const [events, expected] of [
+        [decision('engine_fault', 'background.armed'), 'blocked'],
+        [decision('budget_time', 'budget.raised'), 'open'],
+        [decision('engine_fault', 'budget.raised'), 'needs_decision'],
+        [decision('budget_time', 'background.armed'), 'needs_decision'],
+        [waiting + frame('question.answered', 'answer'), 'waiting'],
+        [waiting + frame('question.skipped', 'skip'), 'waiting'],
+        [
+          waiting +
+            frame('question.skipped', 'skip') +
+            frame('gate.answered', 'answer'),
+          'open',
+        ],
+      ] as const) {
+        recovery = events + frame('comment.added', 'paused')
+        const resumed = yield* tail(
+          addr.port,
+          ['-f'],
+          false,
+          new AbortController(),
+        )
+        assert.equal(resumed.code, 130)
+        assert.include(
+          resumed.stderr.join('\n'),
+          `Last known state: ${expected}.`,
+        )
+      }
       assert.isTrue(requests.every((request) => request.startsWith('GET ')))
     }),
   ),
