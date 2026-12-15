@@ -1,11 +1,11 @@
 import { randomBytes } from 'node:crypto'
-import { existsSync } from 'node:fs'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, open, readdir, readFile, rename, rm } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { Effect, Schema, Semaphore } from 'effect'
 import EmbeddedPostgres from 'embedded-postgres'
 import { Database } from '../store/database.ts'
+import type { Folder } from './folder.ts'
 
 const host = '127.0.0.1'
 const name = 'postgres'
@@ -41,6 +41,26 @@ const init = Semaphore.makeUnsafe(1)
 // It exposes no liveness check. Use its child handle, never a reusable pid,
 // also when the library's own signal handler calls stop.
 class LocalPostgres extends EmbeddedPostgres {
+  override async initialise() {
+    const target = this.options.databaseDir
+    const stage = join(
+      target,
+      '..',
+      `.pg-init-${randomBytes(8).toString('hex')}`,
+    )
+    await mkdir(stage, { mode: 0o700 })
+    this.options.databaseDir = stage
+    try {
+      await super.initialise()
+      await rename(stage, target)
+    } catch (error) {
+      await rm(stage, { recursive: true, force: true })
+      throw error
+    } finally {
+      this.options.databaseDir = target
+    }
+  }
+
   override async stop() {
     const child = Reflect.get(this, 'process')
     if (child && (child.exitCode !== null || child.signalCode !== null)) return
@@ -48,19 +68,46 @@ class LocalPostgres extends EmbeddedPostgres {
   }
 }
 
-/** The caller owns the data folder and stops the server before removing it. */
-export async function startPostgres(dataDir: string) {
+async function readCredentials(file: string) {
+  try {
+    const pair = Schema.decodeUnknownSync(credentials)(
+      JSON.parse(await readFile(file, 'utf8')),
+      { onExcessProperty: 'error' },
+    )
+    if (pair.owner.password !== pair.app.password) return pair
+  } catch {
+    // Schema and JSON diagnostics can contain the passwords.
+  }
+  throw new Error('Missing or invalid PostgreSQL credentials in db.json')
+}
+
+/** Pass the owned deployment, or a private temporary directory for tests. */
+export async function startPostgres(folder: Folder | string) {
   if (process.getuid?.() === 0)
     throw new Error(
-      'nigel up does not run as root, because Postgres does not. Start it as another user, or set NIGEL_DATABASE_URL and NIGEL_DATABASE_OWNER_URL.',
+      'PostgreSQL cannot run as root. Start nigel as another user.',
     )
-  await mkdir(dataDir, { recursive: true, mode: 0o700 })
+  const dataDir = typeof folder === 'string' ? folder : folder.path
+  const state = typeof folder === 'string' ? 'temporary' : folder.state
+  if (state === 'prepared' || state === 'new')
+    throw new Error('Begin initialization before starting PostgreSQL')
+  const entries = await readdir(dataDir)
   const databaseDir = join(dataDir, 'pg')
   const file = join(dataDir, 'db.json')
-  const fresh = !existsSync(join(databaseDir, 'PG_VERSION'))
-  if (fresh && !existsSync(file)) {
-    await writeFile(
-      file,
+  const fresh = !entries.includes('pg')
+  if (
+    fresh &&
+    state !== 'interrupted' &&
+    !(state === 'temporary' && entries.length === 0)
+  )
+    throw new Error('Missing PostgreSQL database')
+  if (!fresh && !(await readdir(databaseDir)).includes('PG_VERSION'))
+    throw new Error('Incomplete PostgreSQL database')
+  await using directory = await open(dataDir, 'r')
+  if (fresh && !entries.includes('db.json')) {
+    const pending = join(dataDir, '.db-new')
+    await using handle = await open(pending, 'w', 0o600)
+    await handle.writeFile(
       JSON.stringify({
         owner: {
           user: 'nigel_owner',
@@ -68,12 +115,12 @@ export async function startPostgres(dataDir: string) {
         },
         app: { user: 'nigel_app', password: randomBytes(32).toString('hex') },
       }),
-      { mode: 0o600, flag: 'wx' },
     )
+    await handle.sync()
+    await rename(pending, file)
+    await directory.sync()
   }
-  const { owner, app } = Schema.decodeUnknownSync(credentials)(
-    JSON.parse(await readFile(file, 'utf8')),
-  )
+  const { owner, app } = await readCredentials(file)
   const port = await freePort()
   const pg = new LocalPostgres({
     databaseDir,
@@ -97,6 +144,7 @@ export async function startPostgres(dataDir: string) {
           const mask = process.umask(0o077)
           try {
             await pg.initialise()
+            await directory.sync()
           } finally {
             process.umask(mask)
           }
@@ -117,15 +165,21 @@ export async function startPostgres(dataDir: string) {
         const role = yield* db.query(
           "select 1 from pg_roles where rolname = 'nigel_app'",
         )
-        if (!role.length)
+        if (!role.length && (fresh || state === 'interrupted'))
           yield* db.query(
             `create role nigel_app login password '${app.password}'`,
           )
+        const application = yield* Database.connect(url(app))
+        yield* application.query('select 1')
       }).pipe(Effect.scoped),
     )
-  } catch (error) {
+  } catch {
     await stop()
-    throw error
+    throw new Error('Cannot verify PostgreSQL roles and logins. Check db.json.')
   }
-  return { ownerUrl, appUrl: url(app), host, port, name, stop }
+  const notes =
+    process.platform === 'darwin'
+      ? ['On macOS a power loss can lose the last PostgreSQL commits.']
+      : []
+  return { ownerUrl, appUrl: url(app), host, port, name, stop, notes }
 }
