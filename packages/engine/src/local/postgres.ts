@@ -114,9 +114,11 @@ async function recover(
   owner: typeof credentials.Type.owner,
 ) {
   const file = join(directory, 'postmaster.pid')
-  const record = await readFile(file, 'utf8').catch((error) => {
-    if (error.code !== 'ENOENT') throw error
-  })
+  const readRecord = () =>
+    readFile(file, 'utf8').catch((error) => {
+      if (error.code !== 'ENOENT') throw error
+    })
+  const record = await readRecord()
   if (record === undefined) return
   const [id, path, started, service] = record.split('\n')
   const pid = Number(id)
@@ -167,12 +169,20 @@ async function recover(
     )
       throw ambiguous
     process.kill(pid, 'SIGINT')
-    for (let i = 0; i < 200; i++) {
-      await wait(25)
-      if (lock.lost && !(await readdir(directory)).includes('postmaster.pid'))
-        return
+    // Fast shutdown disconnects clients before the final checkpoint finishes.
+    // Wait for that server only, without imposing a deadline on disk writes.
+    await lock.ownership
+    const identity = `${id}\n${path}\n${started}\n${service}\n`
+    while (true) {
+      const current = await readRecord()
+      if (current === undefined) return
+      if (!current.startsWith(identity)) throw ambiguous
+      if ((await ps(pid, 'command')) !== command) {
+        if ((await readRecord()) === undefined) return
+        throw ambiguous
+      }
+      await wait(100)
     }
-    throw new Error('PostgreSQL did not stop. Check the data folder.')
   } finally {
     await lock.release()
   }

@@ -1,6 +1,7 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setTimeout as wait } from 'node:timers/promises'
 import { assert, expect, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import { type Folder, withFolder } from '../../src/local/folder.ts'
@@ -209,6 +210,29 @@ it('refuses a live owner, reports loss and replaces only a proven abandoned serv
       }
     } finally {
       await db.stop()
+    }
+  })
+}, 20000)
+
+it('waits for a slow shutdown checkpoint before starting the replacement', async () => {
+  await deployment(async (folder) => {
+    const pg = await startPostgres(folder)
+    try {
+      const [worker] = await query(
+        pg.ownerUrl,
+        `select pid from pg_stat_activity where backend_type = 'checkpointer'`,
+      )
+      const pid = Number(worker?.pid)
+      assert.isTrue(Number.isInteger(pid) && pid > 1)
+      process.kill(pid, 'SIGSTOP')
+      const resume = wait(6500).then(() => process.kill(pid, 'SIGCONT'))
+      try {
+        await tryStart(folder)
+      } finally {
+        await resume
+      }
+    } finally {
+      await pg.stop()
     }
   })
 }, 20000)
