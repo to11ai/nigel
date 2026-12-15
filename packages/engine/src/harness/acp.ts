@@ -3,8 +3,17 @@ import {
   client,
   ndJsonStream,
   RequestError,
+  type UpdateSessionNotification,
 } from '@agentclientprotocol/sdk/experimental/v2'
-import { Effect, Predicate, type Scope, Stream } from 'effect'
+import {
+  type Cause,
+  Effect,
+  Predicate,
+  Queue,
+  type Scope,
+  Stream,
+} from 'effect'
+import { conversation } from './acp-conversation.ts'
 import { openAcpStdio } from './acp-stdio.ts'
 import type { ClaudeInstallation } from './claude-code.ts'
 import {
@@ -99,13 +108,19 @@ export const startAcpSession = Effect.fnUntraced(function* (
     'harness_version',
     `The wrapper did not report the installed version. Reinstall @agentclientprotocol/claude-agent-acp@${installation.wrapperVersion} and restart the runner.`,
   )
+  const updates = yield* Queue.unbounded<
+    UpdateSessionNotification,
+    Cause.Done
+  >()
   const connection = client()
     .onRequest('session/request_permission', () => ({
       outcome: { outcome: 'cancelled' },
     }))
-    // Initial state snapshots do not complete a turn.
-    .onNotification('session/update', () => {})
+    .onNotification('session/update', ({ params }) => {
+      Queue.offerUnsafe(updates, params)
+    })
     .connect(handshake(input, output, gone, version))
+  void connection.closed.then(() => Queue.endUnsafe(updates))
   yield* Effect.addFinalizer(() => Effect.sync(() => connection.close(gone)))
   yield* Effect.forkScoped(
     Effect.map(disconnected, (error) => connection.close(error)),
@@ -125,7 +140,7 @@ export const startAcpSession = Effect.fnUntraced(function* (
       'protocol',
       'The ACP wrapper does not support HTTP MCP.',
     )
-  yield* Effect.tryPromise({
+  const { sessionId } = yield* Effect.tryPromise({
     try: () =>
       connection.agent.request('session/new', {
         cwd: spec.sandbox.workspace,
@@ -150,10 +165,16 @@ export const startAcpSession = Effect.fnUntraced(function* (
         cause: undefined,
       }),
     )
+  const root = Stream.fromQueue(updates).pipe(
+    Stream.filter((frame) => frame.sessionId === sessionId),
+    Stream.map((frame) => frame.update),
+  )
   return {
     raw,
-    events: Stream.drain(
-      Stream.fromEffect(Effect.promise(() => connection.closed)),
+    events: root.pipe(
+      Stream.concat(Stream.succeed(undefined)),
+      Stream.map(conversation()),
+      Stream.flattenIterable,
     ),
     send: () => Effect.succeed('not_delivered' as const),
     interrupt: unsupported,

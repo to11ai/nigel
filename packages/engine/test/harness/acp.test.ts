@@ -1,6 +1,7 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { gunzipSync } from 'node:zlib'
 import { assert, it } from '@effect/vitest'
 import {
   type Cause,
@@ -16,6 +17,9 @@ import {
 } from 'effect'
 import { startAcpSession } from '../../src/harness/acp.ts'
 import { openAcpStdio } from '../../src/harness/acp-stdio.ts'
+import { captureTranscript } from '../../src/runner/capture.ts'
+import { maskerOf } from '../../src/runner/step.ts'
+import { memoryTranscripts } from '../../src/runner/transcripts.ts'
 import { fakeSandboxProvider } from '../../src/sandbox/fake.ts'
 import { localSandboxProvider } from '../../src/sandbox/local.ts'
 import {
@@ -54,7 +58,10 @@ const start = (box: Sandbox) =>
     },
   })
 
-const scriptedSession = Effect.fnUntraced(function* (scenario: string) {
+const scriptedSession = Effect.fnUntraced(function* (
+  scenario: string,
+  updates: object[] = [],
+) {
   const provider = yield* fakeSandboxProvider({ name: 'peer' })
   const box = yield* provider.create({ id: 'acp' })
   const stdout = yield* Queue.unbounded<Uint8Array, SandboxError | Cause.Done>()
@@ -98,7 +105,20 @@ const scriptedSession = Effect.fnUntraced(function* (scenario: string) {
         })
       } else if (id === 'permission') {
         assert.deepStrictEqual(result, { outcome: { outcome: 'cancelled' } })
-        yield* send({ id: pending, result: { sessionId: 'root' } })
+        if (scenario === 'live') {
+          yield* send({ id: pending, result: { sessionId: 'root' } })
+          yield* send({
+            method: 'session/update',
+            params: { sessionId: 'child', update: chunk('a', 'child only') },
+          })
+        }
+        for (const update of updates)
+          yield* send({
+            method: 'session/update',
+            params: { sessionId: 'root', update },
+          })
+        if (scenario !== 'live')
+          yield* send({ id: pending, result: { sessionId: 'root' } })
       } else {
         assert.strictEqual(method, 'session/new')
         assert.strictEqual(params.cwd, box.workspace)
@@ -166,6 +186,183 @@ const scriptedSession = Effect.fnUntraced(function* (scenario: string) {
     }),
   })
 })
+
+const text = (text: string) => ({ type: 'text', text })
+const chunk = (messageId: string, value: string) => ({
+  sessionUpdate: 'agent_message_chunk',
+  messageId,
+  content: text(value),
+})
+const idle = { sessionUpdate: 'state_update', state: 'idle' }
+
+const conversation = Effect.fnUntraced(function* (updates: object[]) {
+  const scope = yield* Scope.fork(yield* Effect.scope)
+  const session = yield* Scope.provide(scope)(
+    scriptedSession('minimal', updates),
+  )
+  yield* Scope.close(scope, Exit.void)
+  return yield* Stream.runCollect(session.events)
+})
+
+it.live('reconciles interleaved messages before a notice, idle and close', () =>
+  Effect.gen(function* () {
+    assert.deepStrictEqual(
+      yield* conversation([
+        chunk('a', 'draft'),
+        chunk('b', 'two'),
+        chunk('c', 'removed'),
+        {
+          sessionUpdate: 'agent_message',
+          messageId: 'a',
+          content: [text('o'), text('ne')],
+        },
+        { sessionUpdate: 'agent_message', messageId: 'c', content: null },
+        chunk('a', '!'),
+        { sessionUpdate: 'agent_message', messageId: 'b' },
+        {
+          sessionUpdate: 'notice',
+          severity: 'warning',
+          title: 'Wait',
+          description: 'Retrying',
+        },
+        chunk('d', 'three'),
+        idle,
+        idle,
+        chunk('e', 'four'),
+      ]),
+      [
+        { type: 'message', text: 'one!' },
+        { type: 'message', text: 'two' },
+        { type: 'notice', text: 'Wait\nRetrying' },
+        { type: 'message', text: 'three' },
+        { type: 'message', text: 'four' },
+      ],
+    )
+  }),
+)
+
+it.live('reports each call once at start and once at its patched end', () =>
+  Effect.gen(function* () {
+    const first = { sessionUpdate: 'tool_call_update', toolCallId: '1' }
+    const second = { ...first, toolCallId: '2' }
+    const read = {
+      type: 'tool_call',
+      id: '1',
+      kind: 'read',
+      title: 'Inspect',
+    } as const
+    const other = {
+      type: 'tool_call',
+      id: '2',
+      kind: 'other',
+      title: 'Check',
+    } as const
+    assert.deepStrictEqual(
+      yield* conversation([
+        chunk('a', 'before'),
+        { ...first, status: 'pending', title: 'Inspect', kind: 'read' },
+        { ...first, status: 'in_progress' },
+        { ...second, status: 'in_progress', kind: 'future', title: 'Check' },
+        { ...first, status: 'in_progress', title: 'Inspect file' },
+        { ...second, status: 'cancelled' },
+        { ...first, status: 'completed' },
+        { ...first, status: 'completed' },
+      ]),
+      [
+        { type: 'message', text: 'before' },
+        { ...read, status: 'started' },
+        { ...other, status: 'started' },
+        { ...other, status: 'failed' },
+        { ...read, status: 'completed', title: 'Inspect file' },
+      ],
+    )
+  }),
+)
+
+it.live(
+  'keeps the final summary or its absence once per successful compaction',
+  () =>
+    Effect.gen(function* () {
+      const done = { sessionUpdate: 'compaction_update', status: 'completed' }
+      const part = { sessionUpdate: 'compaction_summary_chunk' }
+      assert.deepStrictEqual(
+        yield* conversation([
+          chunk('a', 'before'),
+          { ...part, compactionId: 'a', content: text('draft') },
+          { ...part, compactionId: 'b', content: text('keep') },
+          { ...done, compactionId: 'a', summary: [text('final')] },
+          { ...done, compactionId: 'a' },
+          { ...part, compactionId: 'b', content: text(' both') },
+          { ...done, compactionId: 'b' },
+          { ...done, compactionId: 'c' },
+          { ...done, compactionId: 'c' },
+          { ...done, compactionId: 'd', status: 'failed' },
+          chunk('b', 'after'),
+          idle,
+        ]),
+        [
+          { type: 'message', text: 'before' },
+          { type: 'compaction', summary: 'final' },
+          { type: 'compaction', summary: 'keep both' },
+          { type: 'compaction' },
+          { type: 'message', text: 'after' },
+        ],
+      )
+    }),
+)
+
+it.live(
+  'retains masked inbound frames in wire order even when the conversation replaces them',
+  () =>
+    Effect.gen(function* () {
+      const scope = yield* Scope.fork(yield* Effect.scope)
+      const session = yield* Scope.provide(scope)(
+        scriptedSession('live', [
+          chunk('a', 'private-value'),
+          chunk('b', 'second'),
+          {
+            sessionUpdate: 'agent_message',
+            messageId: 'a',
+            content: [text('first')],
+          },
+          idle,
+          {
+            sessionUpdate: 'user_message_chunk',
+            messageId: 'u',
+            content: text(Array.from({ length: 5000 }, (_, i) => i).join(',')),
+          },
+          { sessionUpdate: 'notice', title: 'done', severity: 'info' },
+        ]),
+      )
+      const capture = yield* Effect.forkScoped(
+        captureTranscript(session.raw, maskerOf(['private-value']), 1024),
+      )
+      assert.deepStrictEqual(
+        yield* Stream.runCollect(Stream.take(session.events, 3)),
+        [
+          { type: 'message', text: 'first' },
+          { type: 'message', text: 'second' },
+          { type: 'notice', text: 'done' },
+        ],
+      )
+      yield* Scope.close(scope, Exit.void)
+      const store = memoryTranscripts()
+      const attempt = { run: 'run_01m904g9m0fparxt416r4hcvva', attempt: 2 }
+      yield* store.put(attempt, yield* Fiber.join(capture))
+      const bytes = store.read(attempt)
+      assert.isDefined(bytes)
+      assert.isAtMost(bytes.length, 1024)
+      const raw = gunzipSync(bytes).toString()
+      assert.notInclude(raw, 'private-value')
+      assert.deepStrictEqual(
+        Array.from(raw.matchAll(/"text":"([^"]+)"/gu), (match) => match[1]),
+        ['child only', '***', 'second', 'first'],
+      )
+      assert.isTrue(raw.endsWith('\n[Remaining transcript left out]\n'))
+      yield* store.delete(attempt)
+      assert.isUndefined(store.read(attempt))
+    }),
+)
 
 it.live(
   'minimal HTTP peer gets a cancelled permission and idle ends no turn',
