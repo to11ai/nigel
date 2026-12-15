@@ -11,7 +11,7 @@ import type { CliIo } from './run.ts'
 type Task = typeof TaskDetail.Type
 type Style = ReturnType<typeof renderer>
 
-function explanation(reason: string) {
+export function explanation(reason: string) {
   if (reason.startsWith('run_failed:'))
     return `Run ended without a result: ${reason.slice(11).replaceAll('_', ' ')}.`
   switch (reason) {
@@ -42,7 +42,7 @@ function explanation(reason: string) {
   }
 }
 
-function actions(task: Task) {
+export function actions(task: Task) {
   const next: string[] = []
   if (task.questions.length) next.push(`Owner: nigel task answer ${task.id}`)
   for (const { role, gate, removed, kind } of task.gates) {
@@ -137,6 +137,12 @@ function usage(
   return lines
 }
 
+export function renderAction(action: string, out: Style) {
+  const line = summary(action)
+  const start = line.indexOf('nigel task ')
+  return `  ${start < 0 ? line : line.slice(0, start) + out.command(line.slice(start))}`
+}
+
 function resultSummary(r: Task['results'][number]) {
   const entry = `${r.stage}, entry ${r.visit}`
   if (r.type !== 'run.ended' || !r.verdict) return entry
@@ -222,13 +228,7 @@ export function taskSummary(
             : out.quote(q.text),
       )
   }
-  for (const action of next) {
-    const line = summary(action)
-    const start = line.indexOf('nigel task ')
-    lines.push(
-      `  ${start < 0 ? line : line.slice(0, start) + out.command(line.slice(start))}`,
-    )
-  }
+  for (const action of next) lines.push(renderAction(action, out))
   if (task.reason) lines.push(`  [${summary(task.reason)}]`)
   return lines
 }
