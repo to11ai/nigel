@@ -151,6 +151,8 @@ it.for([
   'incomplete',
   'foreign',
   'secret link',
+  'blob link',
+  'unknown blob',
   'db link',
   'nested link',
   'hard link',
@@ -190,6 +192,13 @@ it.for([
       }
       if (kind === 'nested link')
         await symlink(outside, join(dir, 'pg', 'base'))
+      if (kind === 'blob link' || kind === 'unknown blob') {
+        const task = join(dir, 'blobs', 'tsk_01m904g9m0fparxt416r4hcvvb')
+        await mkdir(task, { recursive: true })
+        if (kind === 'blob link')
+          await symlink(outside, join(task, 'a'.repeat(64)))
+        else await writeFile(join(task, 'unknown'), 'saved')
+      }
       if (kind === 'db link' || kind === 'hard link') {
         const db = join(dir, 'db.json')
         await rm(db)

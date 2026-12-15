@@ -1,0 +1,133 @@
+import { randomBytes } from 'node:crypto'
+import { mkdir, open, readdir, rename } from 'node:fs/promises'
+import { userInfo } from 'node:os'
+import { join } from 'node:path'
+import { Cause, Effect, Exit, Logger } from 'effect'
+import { ApiListenerError, listenForApi } from '../api/server.ts'
+import type { parseUp } from '../cli/commands.ts'
+import type { CliIo } from '../cli/run.ts'
+import { fileActions } from '../engine/background.ts'
+import { AskablePeople } from '../engine/people.ts'
+import { localBlobs } from '../runner/blobs.ts'
+import { Admission } from '../runs/admission.ts'
+import { Database } from '../store/database.ts'
+import { TransactionClock } from '../store/transaction-clock.ts'
+import { withLocalStart } from './consent.ts'
+import type { Folder } from './folder.ts'
+import { startDatabase } from './postgres.ts'
+import { localContent } from './secrets.ts'
+
+async function localToken(folder: Folder) {
+  const file = join(folder.path, 'token')
+  if (
+    folder.state === 'interrupted' &&
+    !(await readdir(folder.path)).includes('token')
+  ) {
+    const pending = join(folder.path, '.token-new')
+    await using directory = await open(folder.path, 'r')
+    await using handle = await open(pending, 'w', 0o600)
+    await handle.writeFile(randomBytes(32).toString('hex'))
+    await handle.sync()
+    await rename(pending, file)
+    await directory.sync()
+  }
+  await using handle = await open(file, 'r')
+  if ((await handle.stat()).size === 64) {
+    const token = await handle.readFile('utf8')
+    if (/^[0-9a-f]{64}$/.test(token)) return token
+  }
+  throw new Error('Malformed local API token.')
+}
+
+export function withLocalApi<A>(
+  parsed: ReturnType<typeof parseUp>,
+  io: CliIo,
+  use: (people: AskablePeople['Service']) => Promise<A>,
+) {
+  return withLocalStart(parsed, io, async ({ data, port }, folder) => {
+    const { username } = userInfo()
+    const environment = io.env ?? {}
+    const token = await localToken(folder)
+    const run = Effect.gen(function* () {
+      const db = yield* Effect.acquireRelease(
+        Effect.promise(() => startDatabase(folder)),
+        (db) => Effect.promise(db.stop),
+      )
+      let ready = false
+      const serve = Effect.gen(function* () {
+        if (folder.state === 'interrupted')
+          yield* Effect.uninterruptible(Effect.promise(() => folder.finish()))
+        const app = yield* Database.connect(db.appUrl)
+        const people = yield* AskablePeople
+        const content = yield* localContent(data, environment, token, app)
+        const root = join(data, 'blobs')
+        yield* Effect.promise(() =>
+          mkdir(root, { recursive: true, mode: 0o700 }),
+        )
+        const blobs = localBlobs(root)
+        const actions = yield* Effect.provideService(fileActions, Database, app)
+        yield* blobs.recover(actions)
+        yield* listenForApi(token, app, {
+          port,
+          ready: () => ready,
+          blobs,
+          actions,
+          writes: {
+            user: { id: username, name: username },
+            content,
+            clock: yield* TransactionClock,
+            admission: yield* Admission,
+          },
+        })
+        folder.running()
+        ready = true
+        return yield* Effect.promise(() => use(people))
+      }).pipe(
+        Effect.provide([
+          AskablePeople.layer([username]),
+          TransactionClock.layer,
+          Admission.trustedLocal,
+        ]),
+        Effect.provideService(Logger.LogToStderr, true),
+      )
+      const lost = Effect.promise(() => db.ownership).pipe(
+        Effect.andThen(
+          Effect.fail(
+            new ApiListenerError({
+              message: 'Lost PostgreSQL ownership. Restart nigel.',
+              cause: 'lost',
+            }),
+          ),
+        ),
+      )
+      return yield* Effect.raceFirst(serve, lost).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            ready = false
+          }),
+        ),
+      )
+    })
+    const result = await Effect.runPromiseExit(Effect.scoped(run), {
+      signal: io.signal,
+    })
+    if (Exit.isSuccess(result)) return result.value
+    const primary = Cause.squash(result.cause)
+    const error =
+      primary instanceof ApiListenerError && primary.code === 'EADDRINUSE'
+        ? new Error(
+            `Port ${port} is busy. Choose another --port and set NIGEL_URL to http://127.0.0.1:<port>.`,
+          )
+        : primary
+    const cleanup = result.cause.reasons.slice(1).filter(Cause.isDieReason)
+    if (cleanup.length) {
+      const message =
+        error instanceof Error ? error.message : 'Local API failed.'
+      throw new AggregateError(
+        [error, ...cleanup.map((reason) => reason.defect)],
+        `${message} Cleanup also failed.`,
+      )
+    }
+    throw error
+  })
+}

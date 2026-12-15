@@ -13,6 +13,8 @@ import {
 import { connect, createServer } from 'node:net'
 import { userInfo } from 'node:os'
 import { join, resolve } from 'node:path'
+import { isBlobName } from '../runner/blobs.ts'
+import { isId } from '../store/ids.ts'
 
 function code(error: unknown) {
   return (error as NodeJS.ErrnoException).code
@@ -94,6 +96,7 @@ async function secure(
     allowed.add(markers[state])
     allowed.add('settings.json')
     allowed.add('secrets')
+    if (state === 'initialized') allowed.add('blobs')
     if (state !== 'prepared')
       for (const name of [
         'db.json',
@@ -105,6 +108,8 @@ async function secure(
         allowed.add(name)
     if (state === 'interrupted' && !finishing && !names.includes('db.json'))
       allowed.add('.db-new')
+    if (state === 'interrupted' && !finishing && !names.includes('token'))
+      allowed.add('.token-new')
     if (state !== 'prepared' && names.includes('db.json'))
       for (const name of names)
         if (/^\.pg-init-[a-f0-9]{16}$/u.test(name)) allowed.add(name)
@@ -152,6 +157,17 @@ async function secure(
     if (name === 'pg' || name.startsWith('.pg-init-')) {
       await inspect(path, 'directory')
       await database(path, name === 'pg')
+    } else if (name === 'blobs') {
+      await inspect(path, 'directory')
+      for (const task of await readdir(path)) {
+        if (!isId('tsk', task)) throw new Error('Unexpected task folder')
+        const folder = join(path, task)
+        await inspect(folder, 'directory')
+        for (const file of await readdir(folder)) {
+          if (!isBlobName(file)) throw new Error('Unexpected task file')
+          await inspect(join(folder, file), 'file')
+        }
+      }
     } else if (name === 'secrets') {
       await inspect(path, 'directory')
       for (const key of await readdir(path))
