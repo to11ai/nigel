@@ -12,7 +12,7 @@ import {
   symlink,
   writeFile,
 } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from '@effect/vitest'
 import { withFolder } from '../../src/local/folder.ts'
@@ -36,10 +36,10 @@ it('only the winner changes the folder, through startup and operation', async ({
   onTestFinished,
 }) => {
   const dir = await fixture(onTestFinished)
-  const start = () => {
+  const start = (home: string) => {
     const child = fork(new URL('./start.ts', import.meta.url), [dir], {
       execArgv: [],
-      env: {},
+      env: { HOME: home, TMPDIR: home },
     })
     const exit = once(child, 'exit')
     const result = Promise.race([
@@ -48,8 +48,8 @@ it('only the winner changes the folder, through startup and operation', async ({
     ])
     return { child, exit, result }
   }
-  for (const state of ['new', 'initialized']) {
-    const pair = [start(), start()]
+  for (const state of ['new', 'interrupted', 'initialized']) {
+    const pair = [start(`${dir}-one`), start(`${dir}-two`)]
     try {
       const results = await Promise.all(pair.map((p) => p.result))
       expect([...results].sort()).toEqual([
@@ -58,6 +58,7 @@ it('only the winner changes the folder, through startup and operation', async ({
       ])
       const winner = pair[results.indexOf(state)]
       if (!winner) throw new Error('Neither start owns the folder')
+      expect(await mode(join(userInfo().homedir, '.nigel-locks'))).toBe(0o700)
       const ready = once(winner.child, 'message')
       winner.child.send('run')
       expect((await ready)[0]).toBe('ready')
@@ -75,7 +76,8 @@ it('only the winner changes the folder, through startup and operation', async ({
           p.child.kill('SIGKILL')
       await Promise.all(pair.map((p) => p.exit))
     }
-    if (state === 'new')
+    if (state === 'new') continue
+    if (state === 'interrupted')
       await withFolder(dir, async (folder) => {
         expect(folder.state).toBe('interrupted')
         await complete(dir)

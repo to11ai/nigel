@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import {
   constants,
   lstat,
@@ -11,6 +11,7 @@ import {
   unlink,
 } from 'node:fs/promises'
 import { connect, createServer } from 'node:net'
+import { userInfo } from 'node:os'
 import { join, resolve } from 'node:path'
 
 function code(error: unknown) {
@@ -181,7 +182,21 @@ export async function withFolder<A>(
   const root = await lstat(dir, { bigint: true })
   if (!root.isDirectory() || root.uid !== BigInt(uid))
     throw new Error('Expected your own data directory')
-  const base = `/tmp/nigel-${root.uid}`
+  // Why the account record: HOME and temporary directories can differ
+  // between two starts, and another user can reserve a name in /tmp.
+  const { homedir } = userInfo()
+  const home = await lstat(homedir, { bigint: true })
+  if (
+    !home.isDirectory() ||
+    home.uid !== root.uid ||
+    (home.mode & 0o022n) !== 0n
+  )
+    throw new Error('Expected a home directory only you can write')
+  if (home.dev === root.dev && home.ino === root.ino)
+    throw new Error(
+      'Choose a separate data folder outside the home directory root',
+    )
+  const base = join(homedir, '.nigel-locks')
   await mkdir(base, { recursive: true, mode: 0o700 })
   const parent = await lstat(base, { bigint: true })
   if (
@@ -191,8 +206,14 @@ export async function withFolder<A>(
   )
     throw new Error('Unsafe local lock directory')
   const lock = join(base, `${root.dev.toString(36)}-${root.ino.toString(36)}`)
+  const name = randomBytes(16).toString('base64url')
+  // Why check both paths: Unix socket names can be truncated by the runtime.
+  if (
+    Buffer.byteLength(join(lock, name)) > 103 ||
+    Buffer.byteLength(join(base, 'start-XXXXXX', name)) > 103
+  )
+    throw new Error('Home directory path is too long for the local lock socket')
   const candidate = await mkdtemp(join(base, 'start-'))
-  const name = randomUUID()
   let status = 'starting'
   const server = createServer((socket) =>
     socket.on('error', () => {}).end(status),
