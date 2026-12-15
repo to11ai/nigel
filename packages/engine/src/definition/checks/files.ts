@@ -8,8 +8,14 @@ import { everyStage } from './stages.ts'
 export const files: CrossCheck = ({ read }) => {
   const problems: Problem[] = []
   for (const { stage, path } of everyStage(read.project)) {
-    if (stage.kind !== 'agent' && stage.kind !== 'run') continue
-    for (const [index, item] of (stage.files ?? []).entries()) {
+    const selectors =
+      stage.kind === 'approval'
+        ? stage.approval?.files
+        : stage.kind === 'agent' || stage.kind === 'run'
+          ? stage.files
+          : undefined
+    const at = stage.kind === 'approval' ? `${path}/approval` : path
+    for (const [index, item] of (selectors ?? []).entries()) {
       const selector = typeof item === 'string' ? item : item?.path
       if (selector === undefined) continue
       const fault = pathFault(selector)
@@ -22,13 +28,14 @@ export const files: CrossCheck = ({ read }) => {
           level: 'error',
           code: 'file_selector',
           file: 'project.yaml',
-          path: `${path}/files/${index}${typeof item === 'string' ? '' : '/path'}`,
+          path: `${at}/files/${index}${typeof item === 'string' ? '' : '/path'}`,
           message:
             fault?.message ??
             'Use a task path with * within a component or ** as a whole component. No shell expansions or exclusions.',
         })
       }
     }
+    if (stage.kind !== 'agent' && stage.kind !== 'run') continue
     const places = new Map<string, number[]>()
     for (const [index, artifact] of (stage.artifacts ?? []).entries()) {
       if (artifact?.kind !== 'file' || artifact.file === undefined) continue

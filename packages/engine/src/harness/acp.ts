@@ -58,12 +58,14 @@ function rejected(cause: unknown) {
 
 const requestedMode = 'default'
 
-function selected(options: SessionConfigOption[], id: string) {
+function selectOption(options: SessionConfigOption[], id: string) {
   const [option, duplicate] = options.filter((item) => item.configId === id)
   if (duplicate) return undefined
-  return option && SessionConfigOption.isSelect(option)
-    ? option.currentValue
-    : undefined
+  return option && SessionConfigOption.isSelect(option) ? option : undefined
+}
+
+function selected(options: SessionConfigOption[], id: string) {
+  return selectOption(options, id)?.currentValue
 }
 
 function serverRefused(update: SessionUpdate) {
@@ -417,7 +419,16 @@ export const startAcpSession = Effect.fnUntraced(function* (
     'Claude Code did not confirm the requested model.',
   )
   if (spec.model !== undefined) {
-    if (selected(options, 'model') === undefined) return yield* wrongModel
+    // Why: Claude Code can probe an unlisted id with an inference request.
+    const model = selectOption(options, 'model')
+    if (
+      !model?.options.some((entry) =>
+        'options' in entry
+          ? entry.options.some((choice) => choice.value === spec.model)
+          : entry.value === spec.model,
+      )
+    )
+      return yield* wrongModel
     options = (yield* set('model', spec.model)).configOptions
     if (selected(options, 'model') !== spec.model) return yield* wrongModel
   }
