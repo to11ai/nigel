@@ -124,7 +124,7 @@ for (const path of ['call', 'http'] as const) {
             const stop = yield* Deferred.make<void>()
             const receipt = yield* Deferred.make<void>()
             const calls: string[] = []
-            const { task, sessions, beats, call, submit, project, next } =
+            const { task, run, sessions, beats, call, submit, project, next } =
               yield* setup(
                 {
                   callTool: Effect.fnUntraced(function* (input) {
@@ -143,7 +143,7 @@ for (const path of ['call', 'http'] as const) {
             const active = yield* submit('post_update', { text: 'Accepted' })
             const queued = yield* submit('get_task', {})
             yield* createTask(newTask(project))
-            yield* redirectTask({ task, ...by, text: 'Use HTTPS.' })
+            yield* redirectTask({ task, run, ...by, text: 'Use HTTPS.' })
             yield* untilTask(
               task,
               () => Deferred.isDoneUnsafe(stopping) && sessions.length === 2,
@@ -207,7 +207,7 @@ for (const path of ['call', 'http'] as const) {
         Effect.gen(function* () {
           const api = yield* inProcess
           const release = yield* Deferred.make<void>()
-          const { task, sessions, beats, submit, call } = yield* setup(
+          const { task, run, sessions, beats, submit, call } = yield* setup(
             {
               callTool: (input) =>
                 Effect.andThen(Deferred.await(release), api.callTool(input)),
@@ -217,7 +217,7 @@ for (const path of ['call', 'http'] as const) {
           )
           const active = yield* submit('get_task', {})
           yield* TestClock.adjust(1500)
-          yield* redirectTask({ task, ...by, text: 'Use HTTPS.' })
+          yield* redirectTask({ task, run, ...by, text: 'Use HTTPS.' })
           yield* untilTask(task, () =>
             beats.some((beat) => beat.steering.length === 1),
           )
@@ -240,12 +240,12 @@ for (const path of ['call', 'http'] as const) {
       (interrupt) =>
         withStore(() =>
           Effect.gen(function* () {
-            const { task, sessions, tools, next } = yield* setup(
+            const { task, run, sessions, tools, next } = yield* setup(
               {},
               60000,
               interrupt && Effect.never,
             )
-            yield* redirectTask({ task, ...by, text: 'Use HTTPS.' })
+            yield* redirectTask({ task, run, ...by, text: 'Use HTTPS.' })
             yield* untilTask(task, () => sessions[0]?.ended === true)
             yield* untilTask(task, () => sessions.length === 2)
             const replacement = yield* next
@@ -593,8 +593,8 @@ for (const path of ['call', 'http'] as const) {
       () =>
         withStore(() =>
           Effect.gen(function* () {
-            const { task, call } = yield* start
-            yield* redirectTask({ task, ...by, text: 'Use HTTPS.' })
+            const { task, run, call } = yield* start
+            yield* redirectTask({ task, run, ...by, text: 'Use HTTPS.' })
             const pending = { ok: false, fault: 'redirect_pending' } as const
             assert.deepInclude(
               yield* call('ask', { questions: [host] }),

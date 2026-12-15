@@ -19,6 +19,9 @@ const listed: Readonly<Record<string, ReadonlyArray<string>>> = {
   'src/api/files.ts': [
     'streamed bytes: compared with the attachment digest in memory and never kept',
   ],
+  'src/cli/download.ts': [
+    'staged bytes: compared with the selected attachment before publication and never kept as a digest',
+  ],
   'src/definition/run-spec.ts': [
     'each file of a skill, which run.spec records: a file of the definition snapshot, which no removal takes',
     'the instructions of an agent, which run.spec records: a file of the definition snapshot, which no removal takes',

@@ -451,7 +451,7 @@ describe('a confirmation', () => {
             ...byAlice,
           })
           yield* commentTask({ task, text: 'Keep it small.', ...byAlice })
-          yield* redirectTask({ task, text: 'Use port 80.', ...byAlice })
+          yield* redirectTask({ task, run, text: 'Use port 80.', ...byAlice })
           const thread = yield* readThread(yield* Database, task)
           const cursors = (...types: string[]) =>
             thread

@@ -1,0 +1,53 @@
+name: Advisory verification
+
+on:
+  pull_request_target:
+    types:
+      [
+        opened,
+        reopened,
+        synchronize,
+        edited,
+        ready_for_review,
+        converted_to_draft,
+        labeled,
+        unlabeled,
+      ]
+  workflow_dispatch:
+    inputs:
+      pr:
+        type: number
+        required: true
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+  checks: read
+  statuses: read
+
+jobs:
+  observe:
+    if: github.event_name == 'pull_request_target' || github.ref == 'refs/heads/main'
+    concurrency:
+      group: observe-pr-${{ github.event.pull_request.number || inputs.pr }}
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      report: ${{ steps.report.outputs.report }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: trusted
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: node scripts/observe.ts
+        id: report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRUSTED_SHA: ${{ steps.trusted.outputs.commit }}
