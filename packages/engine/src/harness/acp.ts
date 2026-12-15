@@ -503,13 +503,8 @@ export const startAcpSession = Effect.fnUntraced(function* (
         cause,
       }),
   })
-  let interrupted: number | undefined
-  const interrupt = Effect.fnUntraced(function* () {
-    const turn = prompts.currentTurn()
-    if (turn !== undefined && turn === interrupted) return permissions.close()
-    interrupted = turn
+  const cancelTurn = Effect.fnUntraced(function* (turn: number) {
     yield* cancel
-    if (turn === undefined) return
     yield* Effect.forkIn(
       Effect.gen(function* () {
         yield* Effect.sleep(defaults.harness.cancelWaitMs)
@@ -528,6 +523,26 @@ export const startAcpSession = Effect.fnUntraced(function* (
       scope,
       { startImmediately: true },
     )
+  })
+  let interrupted:
+    | { turn: number; sent: Fiber.Fiber<void, HarnessError> }
+    | undefined
+  const interrupt = Effect.fnUntraced(function* () {
+    const turn = prompts.currentTurn()
+    if (turn === undefined) return yield* cancel
+    if (interrupted?.turn === turn) {
+      const result = interrupted.sent.pollUnsafe()
+      if (!result || Exit.isSuccess(result)) {
+        permissions.close()
+        return yield* Fiber.join(interrupted.sent)
+      }
+    }
+    // Why: the runner can stop waiting while the first write is still in flight.
+    const sent = yield* Effect.forkIn(cancelTurn(turn), scope, {
+      startImmediately: true,
+    })
+    interrupted = { turn, sent }
+    yield* Fiber.join(sent)
   })
   return {
     raw,

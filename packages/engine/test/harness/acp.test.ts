@@ -497,7 +497,10 @@ it.effect('repeats an ignored cancel once while insertion is pending', () =>
       assert.strictEqual((yield* session.reply).id, 'sync')
     })
     yield* sync
-    yield* session.interrupt()
+    const waiter = yield* Effect.forkScoped(session.interrupt(), {
+      startImmediately: true,
+    })
+    yield* Fiber.interrupt(waiter)
     yield* session.interrupt()
     yield* session.update(idle, 'child')
     yield* session.update({ ...idle, state: 'requires_action' })
