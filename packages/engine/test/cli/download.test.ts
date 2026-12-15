@@ -15,10 +15,11 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { Schema } from 'effect'
+import { Effect, Schema } from 'effect'
 import { expect, test, vi } from 'vitest'
 import { TaskDetail } from '../../src/api/contract.ts'
 import { type CliIo, runCli } from '../../src/cli/run.ts'
+import { gateDigest } from '../../src/engine/digest.ts'
 
 const id = 'tsk_01m904g9m0fparxt416r4hcvvb'
 const data = Buffer.from([0, 255, 10, 1])
@@ -67,11 +68,33 @@ const task = {
   createdCursor: 'first',
 } satisfies typeof TaskDetail.Type
 
+const bound = { ...file, cursor: 'e9.12345678' }
+const other = { ...file, path: 'out/second.bin', cursor: 'e8.12345678' }
+const opening = {
+  task: id,
+  gate: 'review',
+  kind: 'approval',
+  role: 'owner',
+  entry: 1,
+  deadline: '2026-01-01T00:00:00.000Z',
+  salt: 'a'.repeat(32),
+  subject: { files: [bound, other] },
+}
+const pin = Effect.runSync(gateDigest(opening))
+const gate = {
+  ...opening,
+  subject: null,
+  fileCount: 2,
+  digest: pin,
+  removed: false,
+}
+
 async function download(
   args: string[],
   io: Partial<CliIo> = {},
   send: (res: ServerResponse) => void = (res) => res.end(data),
   cwd?: string,
+  inspect?: () => Partial<typeof TaskDetail.Type>,
 ) {
   const paths: string[] = []
   let current = file
@@ -106,6 +129,10 @@ async function download(
       return
     }
     res.writeHead(200, { 'content-type': 'application/json' })
+    if (req.url?.endsWith('/gates/review')) {
+      res.end(JSON.stringify({ ...opening, digest: pin }))
+      return
+    }
     if (req.url?.includes('/events/')) {
       res.end(
         JSON.stringify({
@@ -130,7 +157,11 @@ async function download(
     }
     res.end(
       JSON.stringify(
-        Schema.encodeSync(TaskDetail)({ ...task, files: [current] }),
+        Schema.encodeSync(TaskDetail)({
+          ...task,
+          files: [current],
+          ...inspect?.(),
+        }),
       ),
     )
   }).listen(0, '127.0.0.1')
@@ -402,11 +433,218 @@ test.each(['--output', '-o', '--cursor'])(
   },
 )
 
-test('offline help describes the two selectors and the output alias', async () => {
+test('all publishes the catalogue snapshot at its relative paths', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'download-'))
+  const destination = join(dir.path, 'saved')
+  const result = await download(['--all', '-o', destination, '--json'])
+  expect(result.code).toBe(0)
+  expect(result.paths).toEqual([
+    '/tasks/api%2342',
+    `/tasks/${id}/files/${file.cursor}`,
+  ])
+  expect(JSON.parse(result.text)).toEqual({
+    id,
+    destination,
+    files: [file],
+    verified: true,
+  })
+  expect(await readFile(join(destination, file.path))).toEqual(data)
+  expect(await readdir(dir.path)).toEqual(['saved'])
+  expect(result.stderr).toEqual([])
+  const plain = await download(['--all', '-o', join(dir.path, 'copy')])
+  expect(plain.code).toBe(0)
+  expect(plain.text).toContain('Verified 1 file · 4 B')
+  expect(plain.text).toContain(join(dir.path, 'copy'))
+  expect(plain.stderr).toEqual([])
+})
+
+test('an approval downloads only bound versions and rechecks the stable task', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'download-'))
+  const destination = join(dir.path, 'saved')
+  const result = await download(
+    ['--approval', 'review', '--digest', pin, '-o', destination],
+    {},
+    undefined,
+    undefined,
+    () => ({ gates: [gate] }),
+  )
+  expect(result.paths).toEqual([
+    '/tasks/api%2342',
+    `/tasks/${id}/gates/review`,
+    `/tasks/${id}/files/${bound.cursor}`,
+    `/tasks/${id}/files/${other.cursor}`,
+    `/tasks/${id}`,
+  ])
+  expect(result.code).toBe(0)
+  expect(result.text).toContain('Verified 2 files · 8 B')
+  expect(result.text).toContain(destination)
+  expect(result.text).toContain(pin)
+  expect(result.stderr).toEqual([])
+  for (const f of [bound, other])
+    expect(await readFile(join(destination, f.path))).toEqual(data)
+  const copy = join(dir.path, 'copy')
+  const json = await download(
+    ['--approval', 'review', '-o', copy, '--json'],
+    {},
+    undefined,
+    undefined,
+    () => ({ gates: [gate] }),
+  )
+  expect(json.code).toBe(0)
+  expect(json.stderr).toEqual([])
+  expect(JSON.parse(json.text)).toMatchObject({
+    id,
+    destination: copy,
+    verified: true,
+    files: [bound, other],
+    approval: { digest: pin, gate: 'review', fileCount: 2 },
+  })
+})
+
+test.each([0, 1])(
+  'a gate binding %i files cannot authorize a two-file manifest',
+  async (fileCount) => {
+    await using dir = await mkdtempDisposable(join(tmpdir(), 'download-'))
+    const result = await download(
+      ['--approval', 'review', '-o', join(dir.path, 'saved')],
+      {},
+      undefined,
+      undefined,
+      () => ({ gates: [{ ...gate, fileCount }] }),
+    )
+    expect(result.code).toBe(1)
+    expect(result.paths.some((path) => path.includes('/files/'))).toBe(false)
+    expect(await readdir(dir.path)).toEqual([])
+  },
+)
+
+test('another writer cannot claim an empty destination at publication', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'download-'))
+  const destination = join(dir.path, 'saved')
+  const rename = fs.rename
+  let claimed = false
+  const race = vi
+    .spyOn(fs, 'rename')
+    .mockImplementationOnce(async (from, to) => {
+      try {
+        await fs.mkdir(destination)
+        claimed = true
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+      }
+      await rename(from, to)
+    })
+  syncBuiltinESMExports()
+  try {
+    const result = await download(['--all', '-o', destination, '--force'])
+    expect(claimed).toBe(false)
+    expect(result.code).toBe(0)
+    expect(await readFile(join(destination, file.path))).toEqual(data)
+  } finally {
+    race.mockRestore()
+    syncBuiltinESMExports()
+  }
+})
+
+test.each(['stale', 'reopened', 'removed', 'corrupt', 'interrupt'])(
+  'an approval publishes nothing: %s',
+  async (reason) => {
+    await using dir = await mkdtempDisposable(join(tmpdir(), 'download-'))
+    const controller = new AbortController()
+    let transfers = 0
+    const result = await download(
+      [
+        '--approval',
+        'review',
+        '-o',
+        join(dir.path, 'saved'),
+        '--json',
+        ...(reason === 'stale' ? ['--digest', digest] : []),
+      ],
+      { signal: controller.signal },
+      (res) => {
+        transfers++
+        if (transfers === 2 && reason === 'interrupt') controller.abort()
+        res.end(
+          transfers === 2 && reason === 'corrupt' ? Buffer.alloc(4) : data,
+        )
+      },
+      undefined,
+      () => ({
+        gates: [
+          transfers && reason === 'reopened'
+            ? { ...gate, entry: 2, digest }
+            : { ...gate, removed: transfers > 0 && reason === 'removed' },
+        ],
+      }),
+    )
+    expect(transfers).toBe(reason === 'stale' ? 0 : 2)
+    expect(result.code).toBe(reason === 'interrupt' ? 130 : 1)
+    expect(JSON.parse(result.text).error.code).toBe(
+      {
+        stale: 'digest_mismatch',
+        reopened: 'digest_mismatch',
+        removed: 'subject_removed',
+        corrupt: 'file_integrity_error',
+        interrupt: 'interrupted',
+      }[reason],
+    )
+    expect(await readdir(dir.path)).toEqual([])
+  },
+)
+
+test('a symlink substituted for a staged file cannot enter the published set', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'download-'))
+  let transfers = 0
+  const result = await download(
+    ['--all', '-o', join(dir.path, 'saved')],
+    {},
+    async (res) => {
+      if (++transfers === 2) {
+        const [staging] = await readdir(dir.path)
+        const path = join(dir.path, String(staging), file.path)
+        await fs.unlink(path)
+        await symlink(dir.path, path)
+      }
+      res.end(data)
+    },
+    undefined,
+    () => ({ files: [file, other] }),
+  )
+  expect(transfers).toBe(2)
+  expect(result.code).toBe(1)
+  expect(await readdir(dir.path)).toEqual([])
+})
+
+test('set downloads refuse unsafe paths and existing or linked destinations even with force', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'download-'))
+  const link = join(dir.path, 'link')
+  await symlink(dir.path, link)
+  for (const [destination, path] of [
+    [dir.path, file.path],
+    [link, file.path],
+    [join(link, 'new'), file.path],
+    [join(dir.path, 'new'), '../escaped'],
+    [join(dir.path, 'new'), 'out/../report'],
+  ] as const) {
+    const result = await download(
+      ['--all', '-o', destination, '--force'],
+      {},
+      undefined,
+      undefined,
+      () => ({ files: [{ ...file, path }] }),
+    )
+    expect(result.code).toBe(1)
+    expect(result.paths).toEqual(['/tasks/api%2342'])
+    expect(await readdir(dir.path)).toEqual(['link'])
+  }
+})
+
+test('offline help describes the selectors and the output alias', async () => {
   const result = await download(['--help', '--json'])
   expect(result.paths).toEqual([])
   const help = JSON.parse(result.text)
-  expect(help.exactlyOneOf).toEqual(['path', '--cursor'])
+  expect(help.exactlyOneOf).toEqual(['path', '--cursor', '--all', '--approval'])
   expect(help.options).toContainEqual(
     expect.objectContaining({ name: '--output', aliases: ['-o'] }),
   )
@@ -415,6 +653,12 @@ test('offline help describes the two selectors and the output alias', async () =
 test('wrong modes fail before connecting', async () => {
   for (const args of [
     [],
+    ['--all'],
+    ['--all', '-o', '-'],
+    ['--all', '-o', 'out', file.path],
+    ['--all', '--digest', digest, '-o', 'out'],
+    ['--approval', 'review', '--all', '-o', 'out'],
+    ['--approval', 'review', '--digest', 'invalid', '-o', 'out'],
     [file.path, '--cursor', file.cursor],
     ['--cursor'],
     [file.path, '-o', 'a', '--output', 'b'],

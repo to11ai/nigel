@@ -3,15 +3,18 @@ import { type BigIntStats, createReadStream } from 'node:fs'
 import {
   link,
   lstat,
+  mkdir,
   mkdtemp,
   mkdtempDisposable,
   open,
+  readdir,
   rename,
   rmdir,
   unlink,
 } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { Effect, Result, Schema, Stream } from 'effect'
+import { FileManifest, type TaskDetail } from '../api/contract.ts'
 import { pathFault } from '../definition/file-path.ts'
 import { eventTypes } from '../store/event-types.ts'
 import { isId } from '../store/ids.ts'
@@ -79,6 +82,33 @@ function fileFault(error: Parameters<typeof readFault>[0]) {
   return readFault(error)
 }
 
+const stale = {
+  code: 'digest_mismatch',
+  message: 'Approval changed. Inspect the current opening.',
+}
+const subjectRemoved = {
+  code: 'subject_removed',
+  message: 'The approval subject was removed.',
+}
+const closed = {
+  code: 'not_open',
+  message: 'No open approval at this gate. Check the task.',
+}
+
+function checkApproval(
+  task: typeof TaskDetail.Type,
+  gate: string,
+  digest?: string,
+) {
+  const current = task.gates.find(
+    (g) => g.gate === gate && g.kind === 'approval',
+  )
+  if (!current) return closed
+  if (current.removed) return subjectRemoved
+  if (digest && digest !== current.digest) return stale
+  return current
+}
+
 const select = Effect.fnUntraced(function* (
   reference: string,
   options: Options,
@@ -105,12 +135,50 @@ const select = Effect.fnUntraced(function* (
     return { client, id, file: { path, stage, size, digest, cursor, trust } }
   }
   const task = yield* snapshot(client, reference)
+  if (options.flags.has('--all'))
+    return { client, id: task.id, files: task.files }
+  if (options.approval) {
+    const approval = checkApproval(task, options.approval, options.digest)
+    if ('code' in approval) return yield* Effect.fail(approval)
+    // Why check the count: an ordinary result can itself contain a files field.
+    if (!approval.fileCount)
+      return yield* Effect.fail({
+        code: 'file_not_found',
+        message: 'This approval binds no files.',
+      })
+    const opening = yield* client.gate(task.id, approval.gate).pipe(
+      Effect.mapError((error) => {
+        if (error._tag === 'IntegrityError') return incompatible
+        if (error._tag === 'ApiError') {
+          if (error.error.code === 'subject_removed') return subjectRemoved
+          if (error.error.code === 'not_open') return closed
+        }
+        return readFault(error)
+      }),
+    )
+    if (
+      opening.kind !== 'approval' ||
+      opening.digest !== approval.digest ||
+      opening.entry !== approval.entry
+    )
+      return yield* Effect.fail(stale)
+    if (!opening.salt) return yield* Effect.fail(incompatible)
+    const { files } = yield* Schema.decodeUnknownEffect(
+      Schema.Struct({ files: FileManifest }),
+    )(opening.subject).pipe(Effect.mapError(() => incompatible))
+    if (files.length !== approval.fileCount)
+      return yield* Effect.fail(incompatible)
+    return { client, id: task.id, files, approval }
+  }
   const file = task.files.find((f) => f.path === options.path)
   if (!file) return yield* Effect.fail(missing)
   return { client, id: task.id, file }
 })
 
-type Selection = Effect.Success<ReturnType<typeof select>>
+type Selection = Extract<
+  Effect.Success<ReturnType<typeof select>>,
+  { file: unknown }
+>
 
 class DownloadWriteError extends Schema.TaggedError<DownloadWriteError>()(
   'DownloadWriteError',
@@ -159,20 +227,25 @@ const changed = {
   message: 'Destination changed during download. Check it before retrying.',
 }
 
+function unchangedFile(
+  current: BigIntStats | undefined,
+  original: BigIntStats,
+) {
+  return (
+    current?.isFile() &&
+    current.dev === original.dev &&
+    current.ino === original.ino &&
+    current.ctimeNs === original.ctimeNs
+  )
+}
+
 async function replace(
   path: string,
   destination: string,
   old: BigIntStats,
   signal?: AbortSignal,
 ) {
-  const current = await existing(destination)
-  if (
-    !current?.isFile() ||
-    current.dev !== old.dev ||
-    current.ino !== old.ino ||
-    current.ctimeNs !== old.ctimeNs
-  )
-    return changed
+  if (!unchangedFile(await existing(destination), old)) return changed
 
   // Why separate from staging: failed restoration must survive staging cleanup.
   const dir = await mkdtemp(join(dirname(destination), '.nigel-backup-'))
@@ -280,6 +353,20 @@ async function save(
     join(dirname(destination), '.nigel-'),
   )
   const path = join(dir.path, 'file')
+  const staged = await stage(selection, path, io, options)
+  if ('code' in staged) return staged
+  // Why await: leaving this scope disposes the staged file that replace links.
+  if (old) return await replace(path, destination, old, io.signal)
+  io.signal?.throwIfAborted()
+  await link(path, destination)
+}
+
+async function stage(
+  selection: Selection,
+  path: string,
+  io: CliIo,
+  options: Options,
+) {
   {
     await using handle = await open(path, 'wx', 0o600)
     const progress =
@@ -313,6 +400,8 @@ async function save(
       if (visible) io.progress?.('')
     }
   }
+  const staged = await lstat(path, { bigint: true })
+  if (!staged.isFile()) return changed
   const hash = createHash('sha256')
   let size = 0
   for await (const part of createReadStream(path, { signal: io.signal })) {
@@ -324,10 +413,90 @@ async function save(
     hash.digest('hex') !== selection.file.digest
   )
     return integrity
-  // Why await: leaving this scope disposes the staged file that replace links.
-  if (old) return await replace(path, destination, old, io.signal)
+  return staged
+}
+
+type FileSet = Extract<
+  Effect.Success<ReturnType<typeof select>>,
+  { files: unknown }
+>
+
+async function saveSet(
+  { client, id, files, approval }: FileSet,
+  destination: string,
+  io: CliIo,
+  options: Options,
+) {
+  if (files.some((file) => pathFault(file.path))) return incompatible
+  for (let parent = dirname(destination); ; parent = dirname(parent)) {
+    if (!(await lstat(parent)).isDirectory()) return failed
+    if (dirname(parent) === parent) break
+  }
+  if (await existing(destination))
+    return {
+      code: 'failed',
+      message: 'Choose a new output directory, even with --force.',
+    }
+  await using dir = await mkdtempDisposable(
+    join(dirname(destination), '.nigel-'),
+  )
+  const staged = new Map<string, BigIntStats>()
+  const directories = new Set<string>()
+  for (const file of files) {
+    let parent = dir.path
+    for (const part of file.path.split('/').slice(0, -1)) {
+      parent = join(parent, part)
+      const entry = await existing(parent)
+      if (!entry) {
+        await mkdir(parent)
+        directories.add(parent)
+      } else if (!entry.isDirectory() || !directories.has(parent))
+        return changed
+    }
+    const path = join(dir.path, file.path)
+    const result = await stage({ client, id, file }, path, io, options)
+    if ('code' in result) return result
+    staged.set(path, result)
+  }
+  if (approval) {
+    const result = await Effect.runPromise(
+      Effect.result(snapshot(client, id)),
+      { signal: io.signal },
+    )
+    if (Result.isFailure(result)) return result.failure
+    const current = checkApproval(
+      result.success,
+      approval.gate,
+      approval.digest,
+    )
+    if ('code' in current) return current
+    if (current.entry !== approval.entry || current.fileCount !== files.length)
+      return stale
+  }
+  // Earlier files can change while the remaining transfers or gate read run.
+  if (!(await lstat(dir.path)).isDirectory()) return changed
+  for (const entry of await readdir(dir.path, {
+    recursive: true,
+    withFileTypes: true,
+  })) {
+    const path = join(entry.parentPath, entry.name)
+    const current = await lstat(path, { bigint: true })
+    if (current.isDirectory() && directories.delete(path)) continue
+    const original = staged.get(path)
+    if (!original || !unchangedFile(current, original)) return changed
+    staged.delete(path)
+  }
+  if (directories.size || staged.size) return changed
   io.signal?.throwIfAborted()
-  await link(path, destination)
+  // Why claim the name: POSIX rename can silently replace an empty directory.
+  await mkdir(destination, { mode: 0o700 })
+  try {
+    io.signal?.throwIfAborted()
+    await rename(dir.path, destination)
+  } catch (error) {
+    await rmdir(destination)
+    throw error
+  }
 }
 
 export async function downloadFile(
@@ -354,6 +523,23 @@ export async function downloadFile(
       { signal: io.signal },
     )
     if (Result.isFailure(result)) return fail(result.failure)
+    if (result.success.files && options.output) {
+      const { files, id, approval } = result.success
+      const destination = options.output
+      const error = await saveSet(result.success, destination, io, options)
+      if (error) return fail(error)
+      const total = files.reduce((sum, file) => sum + file.size, 0)
+      const opening = approval
+        ? `\n  Approval: ${approval.gate} · ${approval.digest}`
+        : ''
+      io.stdout(
+        json
+          ? jsonLine({ id, files, destination, verified: true, approval })
+          : `${out.success} Verified ${files.length} file${files.length === 1 ? '' : 's'} · ${bytes(total)}${opening}\n${out.quote(destination)}`,
+      )
+      return 0
+    }
+    if (!result.success.file) return fail(failed)
     const { file, id } = result.success
     if (pathFault(file.path)) return fail(incompatible)
     if (options.output === '-') {

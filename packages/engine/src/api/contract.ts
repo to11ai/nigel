@@ -183,6 +183,17 @@ export const TaskList = Schema.Struct({
   ).check(Schema.isMaxLength(defaults.inspection.recentTasks)),
 })
 
+export const FileManifest = Schema.Array(
+  Schema.Struct({
+    path: text,
+    digest: text,
+    size: integer,
+    stage: text,
+    cursor: text,
+    trust: text,
+  }),
+)
+
 export const TaskDetail = Schema.Struct({
   used: Schema.Struct({
     activeMs: integer,
@@ -282,16 +293,7 @@ export const TaskDetail = Schema.Struct({
       waitsForPlace: Schema.NullOr(Schema.Boolean),
     }).pipe(Schema.encodeKeys({ waitsForPlace: 'waits_for_place' })),
   ),
-  files: Schema.Array(
-    Schema.Struct({
-      path: text,
-      digest: text,
-      size: integer,
-      stage: text,
-      cursor: text,
-      trust: text,
-    }),
-  ),
+  files: FileManifest,
   timeLimitMs: Schema.NullOr(integer),
   head,
   streamCursor: text,

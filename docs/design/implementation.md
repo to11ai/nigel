@@ -538,6 +538,8 @@ nigel task list [--project <name>] [--state <state>]   # filters from 0.1
 nigel task show <id> [--verbose]
 nigel task files <id> [--verbose]
 nigel task download <id> (<path> | --cursor <cursor>) [-o <file>] [--force]
+nigel task download <id> --all -o <directory>
+nigel task download <id> --approval <gate> [--digest <digest>] -o <directory>
 nigel task result show <id> <stage>
 nigel task tail <id> [--from-start] [--follow] [--raw]
 nigel task answer <id> <number> <text>
@@ -594,7 +596,9 @@ For a cancellation comment starting with a dash, use `nigel task cancel api#42 -
 
 To replace a file, move it aside and check the identity of the file actually moved. The name is briefly vacant. Publish or restore only into a vacant name. If another writer takes it, leave that writer's file intact and report the saved original's path (`error.backup` in JSON). If backup cleanup fails, exit nonzero, say whether the verified download was saved or the destination restored, and report the backup path if the original remains there.
 
-Put `--cursor`, `--output` and `-o` after `task download`. Only explicit `-o -` streams bytes to redirected stdout. Send diagnostics to stderr. A late failure exits nonzero even if bytes have already arrived. Reject terminal stdout or `--json` with this mode before connecting. An interruption does not wait indefinitely for a blocked pipe to drain.
+`--all` takes one snapshot of the catalogue. `--approval` takes the [manifest of one opening](http-api.md#gate-inspection-and-answers). When given `--digest`, require that opening. Both forms require a new output directory, even with `--force`. Stage the exact versions at their validated relative paths in a private sibling directory. Refuse symlinks. Only after all files verify and the stable task still shows the selected approval, claim the destination with an exclusive directory creation and rename the set over that briefly empty directory. **Why.** A rename alone can replace another writer's empty directory. Discard staging on failure. Report the file count, size, destination and any selected gate and digest. JSON returns `id`, `files`, `destination`, `verified: true` and the gate summary in `approval` when selected.
+
+Put `--cursor`, `--approval`, `--digest`, `--output` and `-o` after `task download`. Only explicit `-o -` for a single file streams bytes to redirected stdout. Send diagnostics to stderr. A late failure exits nonzero even if bytes have already arrived. Reject terminal stdout or `--json` with this mode before connecting. An interruption does not wait indefinitely for a blocked pipe to drain.
 
 `task list` shows [recent tasks](http-api.md#task-inspection) in a compact table with the reference, state, stage (`-` when absent) and quoted title. JSON keeps the API reply, including the stable ids. Filtering, sorting and pagination controls start in 0.1.
 
