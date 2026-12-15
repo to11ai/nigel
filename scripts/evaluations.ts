@@ -178,7 +178,7 @@ type Input = {
   run?: Run
 }
 
-function evaluate(input: Input, reporting: boolean) {
+export function evaluate(input: Input, reporting: boolean) {
   const { revision, paths, campaign, approval, run } = input
   if (
     Object.keys(input).some(
@@ -377,25 +377,27 @@ async function main() {
   return evaluate(JSON.parse(readFileSync(0, 'utf8')), reporting)
 }
 
-try {
-  const result = await main()
-  if (
-    result.status === 'failed' ||
-    ('actualMicros' in result && result.status === 'over-budget')
-  )
-    process.exitCode = 1
-  else if (!['planned', 'complete', 'skipped'].includes(result.status))
+if (import.meta.main) {
+  try {
+    const result = await main()
+    if (
+      result.status === 'failed' ||
+      ('actualMicros' in result && result.status === 'over-budget')
+    )
+      process.exitCode = 1
+    else if (!['planned', 'complete', 'skipped'].includes(result.status))
+      process.exitCode = 2
+    console.log(JSON.stringify(result))
+  } catch (error) {
     process.exitCode = 2
-  console.log(JSON.stringify(result))
-} catch (error) {
-  process.exitCode = 2
-  console.log(
-    JSON.stringify({
-      ...(process.argv[2] === '--check'
-        ? { base: process.argv[3], head: process.argv[4] }
-        : {}),
-      status: 'incomplete',
-      reason: error instanceof SyntaxError ? 'Invalid JSON' : String(error),
-    }),
-  )
+    console.log(
+      JSON.stringify({
+        ...(process.argv[2] === '--check'
+          ? { base: process.argv[3], head: process.argv[4] }
+          : {}),
+        status: 'incomplete',
+        reason: error instanceof SyntaxError ? 'Invalid JSON' : String(error),
+      }),
+    )
+  }
 }

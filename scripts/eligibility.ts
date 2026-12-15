@@ -14,7 +14,7 @@ const query = `query($owner:String!, $name:String!, $number:Int!) {
   repository(owner:$owner, name:$name) {
     nameWithOwner defaultBranchRef { name } viewerPermission
     pullRequest(number:$number) {
-      number url updatedAt state isDraft mergeStateStatus baseRefName baseRefOid headRefOid
+      number url updatedAt state isDraft mergeStateStatus baseRefName baseRefOid headRefOid changedFiles
       labels(first:100) { totalCount nodes { name } }
       baseRef { target { oid } }
       potentialMergeCommit { oid tree { oid } parents(first:2) { totalCount nodes { oid } } }
@@ -91,6 +91,7 @@ export type Page = {
         baseRefName: string
         baseRefOid: string
         headRefOid: string
+        changedFiles: number
         potentialMergeCommit:
           | (Commit & { tree: Commit; parents: Connection<Commit> })
           | null

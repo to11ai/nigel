@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { appendFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { github, observe, type Page } from './eligibility.ts'
+import { evaluate } from './evaluations.ts'
 import { decide } from './merge-decision.ts'
 import { requiredReviews, specialistSources } from './review.ts'
 
@@ -12,6 +13,85 @@ const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH ?? '', 'utf8'))
 const manual = env.GITHUB_EVENT_NAME === 'workflow_dispatch'
 const expected = event.pull_request
 const number = Number(manual ? event.inputs?.pr : expected?.number)
+const replay = process.argv.includes('--replay')
+
+function incompleteSelection(reason: string) {
+  return { status: 'incomplete', reason, estimateMicros: null } as const
+}
+
+function preview(base: string, head: string, count: number, recorded: unknown) {
+  const missing = incompleteSelection('Missing or incomplete changed files')
+  if (
+    !Number.isInteger(count) ||
+    count < 1 ||
+    count > 300 ||
+    ![base, head].every((id) => /^[a-f0-9]{40}$/.test(id))
+  )
+    return missing
+  try {
+    const comparison = replay
+      ? recorded
+      : JSON.parse(
+          execFileSync(
+            'gh',
+            ['api', `repos/${repository}/compare/${base}...${head}`],
+            {
+              timeout: 30_000,
+              maxBuffer: 16 * 1024 * 1024,
+              encoding: 'utf8',
+              stdio: ['ignore', 'pipe', 'ignore'],
+            },
+          ),
+        )
+    if (
+      comparison?.base_commit?.sha !== base ||
+      comparison.commits?.at(-1)?.sha !== head ||
+      !Array.isArray(comparison.files) ||
+      comparison.files.length !== count
+    )
+      return missing
+    // Why: a move can reuse a name from the other revision.
+    const before: string[] = []
+    const after: string[] = []
+    for (const file of comparison.files) {
+      if (file.status === 'renamed') {
+        if (file.previous_filename === file.filename) return missing
+        before.push(file.previous_filename)
+      } else if (
+        file.previous_filename !== undefined ||
+        !['added', 'modified', 'removed', 'changed', 'copied'].includes(
+          file.status,
+        )
+      )
+        return missing
+      else if (file.status !== 'added' && file.status !== 'copied')
+        before.push(file.filename)
+      if (file.status !== 'removed') after.push(file.filename)
+    }
+    const paths = [...before, ...after]
+    if (
+      new Set(before).size !== before.length ||
+      new Set(after).size !== after.length ||
+      paths.some((path) => !path || path.includes('\ufffd'))
+    )
+      return missing
+    const { tier, cases, estimateMicros } = evaluate(
+      { revision: head, paths },
+      false,
+    )
+    if (cases.length > 20 || cases.some((name) => name.length > 180))
+      return incompleteSelection('Selected cases exceed display limits')
+    const reason = {
+      shared: 'Shared guidance or verification inputs changed',
+      focused: 'Changed inputs select behavioral cases',
+      structural: 'Only tests or process fixtures matched',
+      unrelated: 'No evaluation inputs matched',
+    }[tier]
+    return { status: 'selected', tier, cases, estimateMicros, reason } as const
+  } catch {
+    return incompleteSelection('Comparison or selection failed or timed out')
+  }
+}
 
 function verification(base: string, head: string) {
   const options = {
@@ -44,7 +124,7 @@ function verification(base: string, head: string) {
       return
     // Why: a shallow boundary can hide another merge base. Fetch objects only,
     // using the public repository's PR ref, never a contributor's remote.
-    if (!process.argv.includes('--replay')) {
+    if (!replay) {
       const depth =
         git('rev-parse', '--is-shallow-repository') === 'true'
           ? ['--unshallow']
@@ -134,14 +214,12 @@ function snapshot() {
     !env.TRUSTED_SHA
   )
     return unavailable('missing', 'Missing PR or trusted checkout identity')
-  const response = process.argv.includes('--replay')
-    ? undefined
-    : github(number, 30_000)
+  const response = replay ? undefined : github(number, 30_000)
   const failed = unavailable('failed', 'GitHub read failed or timed out')
   if (response?.error || response?.signal) return failed
   const nonzero = response && response.status !== 0
   try {
-    const page: Page = JSON.parse(
+    const page: Page & { comparison?: unknown } = JSON.parse(
       response ? response.stdout : readFileSync(0, 'utf8'),
     )
     const repo = page.data?.repository
@@ -218,15 +296,17 @@ function snapshot() {
       !revision.updatedAt ||
       !revision.tree ||
       !revision.merge
+    const matchingTips =
+      pr.baseRef?.target?.oid === base && pr.headRef?.target?.oid === head
     return {
       observation: incomplete ? 'incomplete' : 'observed',
       status: result.status,
       revision,
       reasons,
-      verification:
-        pr.baseRef?.target?.oid === base && pr.headRef?.target?.oid === head
-          ? verification(base, head)
-          : undefined,
+      verification: matchingTips ? verification(base, head) : undefined,
+      evaluation: matchingTips
+        ? preview(base, head, pr.changedFiles, page.comparison)
+        : undefined,
     }
   } catch {
     if (nonzero) return failed
@@ -245,14 +325,18 @@ function safe(text: string) {
 
 const current = snapshot()
 const { revision, observation, status, reasons } = current
-const preview = 'verification' in current ? current.verification : undefined
-const { inventory, reviews } = preview ?? {}
+const { inventory, reviews } =
+  ('verification' in current && current.verification) || {}
+const evaluation =
+  ('evaluation' in current && current.evaluation) ||
+  incompleteSelection('No confirmed current PR revision')
 const report = {
   repository,
   number,
   inventory: inventory ?? { status: 'incomplete' },
   reviews: reviews ?? { status: 'incomplete' },
   observation,
+  evaluation,
   status,
   revision:
     revision &&
@@ -296,6 +380,12 @@ const summary = [
         `Skipped (no matching paths): ${reviews.skipped.join(', ') || 'none'}`,
       ]
     : ['Incomplete: current revision or full measurement unavailable']),
+  '',
+  'Skill evaluation preview | No evaluations run or approved',
+  evaluation.status === 'selected'
+    ? `${evaluation.tier} | ${evaluation.cases.join(', ') || 'no cases'} | Offline API estimate: ${evaluation.estimateMicros} micro-USD`
+    : 'incomplete | Estimate unavailable',
+  evaluation.reason,
   '```',
   '',
 ]
