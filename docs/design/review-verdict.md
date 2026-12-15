@@ -71,6 +71,14 @@ For an ASCII identifier such as `withAttempt`, read `references/wi.txt` (the fir
 
 Both sessions [read](tasks-and-process.md#the-process) triage, the plan and approval, checks, measurement, permission to proceed without a plan and evaluation. Neither receives task files, builder updates or earlier review results. Each submits a status and short summary. Its edit rule allows only its own report, `standards.json` or `requirements.json`. An incomplete summary stops the build after both reviews. Complete means the reviewer finished, not that the change passed. The [current stop](../roadmap.md#01-nigel-builds-nigel) keeps the reports separate and grants no verdict.
 
+## Plan comparison (0.1-alpha)
+
+When the person approves the whole plan, `approved_plan` records the visit numbers of `plan` and `plan_approval` without a checkout. **Why.** A [move](tasks-and-process.md#the-process) past an open gate can leave an earlier approval in the results. The visit numbers distinguish a replacement, even one that changes only the files or tests. A new build round leaves them alone.
+
+After the reviews, `conformance` runs in a fresh read-only review workspace if the task entered `plan`, even when the measured change is small. It reads only the plan, its approval, the check and the measurement from earlier stages. Its [report](../../.nigel/schemas/conformance.yaml) names the measured base and head, build entry and round. It repeats each step in order with evidence and a status of `matched`, `deviated` or `unverified`. A missing or stale approval, a different revision or round, a different list of steps or an unverified step stops the build for a decision.
+
+`deviations` shows the entire report to an approver, even when every step matches. Only a person's rejection starts another round at `implement`, subject to the [shared build limit](../roadmap.md#01-nigel-builds-nigel). Neither a small task without a plan nor permission at `no_plan` requires a comparison.
+
 ## One local review
 
 From the [trusted measurement checkout](implementation.md#measuring-a-pushed-change-01), run `node scripts/local-review.ts < request.json`. Supply `current` as above, one selected `source`, and `evidence`: nonblank text with that reviewer's approved criteria and supporting context only. Never include credentials, builder commentary or another review. The command repeats measurement, checks the security flag and ordered specialist list, and sends the patch from the measured merge base to the recorded head. Binary changes, invalid UTF-8 and patches over 16 MiB leave the review incomplete rather than sending a partial change.

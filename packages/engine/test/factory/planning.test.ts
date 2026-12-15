@@ -433,6 +433,19 @@ it.effect(
         )
         yield* handIn('plan_review', { findings: [] }, revision)
         yield* approve(task, 'plan_approval')
+        const receipt = yield* workspace('approved_plan')
+        ok(receipt.attempt.spec.kind === 'action')
+        execFileSync(
+          'sh',
+          ['-ec', receipt.attempt.spec.command],
+          receipt.options,
+        )
+        const file = JSON.parse(readFileSync(receipt.result, 'utf8'))
+        assert.deepStrictEqual(file, { plan: 1, approval: 1 })
+        yield* report(receipt.attempt, {
+          state: 'succeeded',
+          result: { ok: true, exit_code: 0, file },
+        })
         git('checkout', small, '--', 'README.md')
         const sensitive = commit('AGENTS.md', 'Check links')
         yield* handIn('implement', { head: sensitive })

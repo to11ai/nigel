@@ -1,0 +1,329 @@
+import { resolve } from 'node:path'
+import { assert, it } from '@effect/vitest'
+import { Effect } from 'effect'
+import { stageScript, startCase } from '../../src/cases/agent.ts'
+import { checkSuite, type DefinitionCase } from '../../src/definition/cases.ts'
+import { moveTask } from '../../src/engine/move.ts'
+import { approve, eventsOf, readOpenGate, reject } from '../helpers/engine.ts'
+import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import { applyFiles } from '../helpers/snapshots.ts'
+import { alice, withStore } from '../helpers/store.ts'
+
+const start = Effect.fnUntraced(function* (name: string) {
+  const root = resolve(import.meta.dirname, '../../../..')
+  const { suite, problems } = yield* checkSuite(resolve(root, '.nigel'), {
+    root,
+  })
+  assert.isDefined(suite, JSON.stringify(problems))
+  const example = suite.cases.find((c) => c.name === name)
+  assert.isDefined(example)
+  const { project } = yield* applyFiles(suite.files)
+  const run = yield* startCase(project, example)
+  const id = run.id
+  let script = { script: run.script, answer: run.answer }
+  const { sessions } = yield* runWithFakes(
+    (turn, message, session) => script.script(turn, message, session),
+    {
+      provider: (fake) => ({ ...fake, name: 'local' }),
+      secrets: [
+        ['ANTHROPIC_API_KEY', 'auth-value'],
+        ['FACTORY_PUSH_TOKEN', 'push-value'],
+      ],
+      answer: (_, command) => script.answer(command),
+    },
+  )
+  const paused = untilTask(
+    id,
+    (t) => t.state === 'waiting' || t.state === 'needs_decision',
+  )
+  return {
+    id,
+    sessions,
+    paused,
+    replay(stages: DefinitionCase['stages']) {
+      script = stageScript({ ...example.stages, ...stages }, example.outputs)
+    },
+  }
+})
+
+const planned = Effect.gen(function* () {
+  const run = yield* start('planned')
+  assert.equal((yield* run.paused).stage, 'plan_approval')
+  yield* approve(run.id, 'plan_approval')
+  assert.equal((yield* run.paused).stage, 'deviations')
+  return run
+})
+
+it.effect(
+  'permission to proceed without a plan keeps both reviews but skips comparison',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, paused, replay } = yield* start('without-plan')
+        assert.equal((yield* paused).stage, 'no_plan')
+        replay({
+          requirements_review: [
+            { status: 'complete', summary: 'Correct wording.' },
+          ],
+          review_verdict: [{ exit_code: 0 }],
+        })
+        yield* approve(id, 'no_plan')
+        const end = yield* paused
+        assert.deepInclude(end, {
+          state: 'needs_decision',
+          stage: 'review_verdict',
+          reason: 'not_passed',
+        })
+        assert.deepInclude(end.visits, {
+          standards_review: 1,
+          requirements_review: 1,
+        })
+        assert.isUndefined(end.visits.conformance)
+        assert.isUndefined(end.visits.deviations)
+      }),
+    ),
+  20_000,
+)
+
+const base = 'abcdef0123456789abcdef0123456789abcdef01'
+const expiry = {
+  step: 'Document expiry',
+  status: 'matched',
+  evidence: 'Names 410.',
+}
+const comparisons = [
+  expiry,
+  {
+    step: 'Give an example',
+    status: 'deviated',
+    evidence: 'Uses a table instead.',
+  },
+]
+
+function revision(head: string, round: number, entry = 1) {
+  const identity = { base, head, round, entry }
+  return {
+    implement: [{ head }],
+    check: [
+      {
+        exit_code: 0,
+        result: { ...identity, classification: 'passed', tree: 'c'.repeat(40) },
+      },
+    ],
+    measure: [
+      {
+        exit_code: 0,
+        result: {
+          base,
+          head,
+          mergeBase: base,
+          files: [{ path: 'README.md' }],
+          additions: 3,
+          deletions: 0,
+          small: true,
+          security: false,
+          specialists: [],
+          evaluateSkills: false,
+          patchAvailable: true,
+        },
+      },
+    ],
+    evaluate: [
+      {
+        exit_code: 0,
+        result: {
+          base,
+          head,
+          status: 'skipped',
+          reason: 'No guidance changed',
+        },
+      },
+    ],
+    conformance: [{ ...identity, comparisons }],
+  }
+}
+
+it.effect(
+  'a replacement plan cannot borrow the earlier approval after a move',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, paused, replay } = yield* planned
+        replay({
+          ...revision('a'.repeat(40), 1, 2),
+          plan: [
+            {
+              steps: ['Document expiry', 'Give an example'],
+              files: ['other.md'],
+              tests: ['Check links'],
+              risks: ['Broken links'],
+            },
+          ],
+        })
+        const move = (stage: string) =>
+          moveTask({
+            task: id,
+            stage,
+            writer: 'person',
+            actor: alice,
+            comment: 'Revisit the change.',
+          })
+        yield* move('plan')
+        assert.equal((yield* paused).stage, 'plan_approval')
+        yield* move('implement')
+        assert.deepInclude(yield* paused, {
+          state: 'needs_decision',
+          stage: 'conformance',
+          reason: 'stopped',
+        })
+      }),
+    ),
+  20_000,
+)
+
+it.effect(
+  'a person can reject a clean comparison and accept a deviation on the next commit',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, sessions, paused, replay } = yield* planned
+        const first = yield* readOpenGate(id, 'deviations')
+        assert.deepInclude(first.subject, {
+          head: 'a'.repeat(40),
+          comparisons: [
+            {
+              step: 'Document expiry',
+              status: 'matched',
+              evidence: 'README names 410.',
+            },
+            {
+              step: 'Give an example',
+              status: 'matched',
+              evidence: 'README shows an expired link.',
+            },
+          ],
+        })
+        const head = 'b'.repeat(40)
+        replay({ ...revision(head, 2), review_verdict: [{ exit_code: 0 }] })
+        yield* reject(id, 'deviations', 'Use a table.')
+        const next = yield* paused
+        assert.equal(next.stage, 'deviations')
+        assert.deepInclude(next.visits, {
+          plan_approval: 1,
+          implement: 2,
+          check: 2,
+          measure: 2,
+          standards_review: 2,
+          requirements_review: 2,
+          conformance: 2,
+        })
+        const second = yield* readOpenGate(id, 'deviations')
+        assert.notEqual(first.digest, second.digest)
+        assert.deepStrictEqual(second.subject, {
+          base,
+          head,
+          entry: 1,
+          round: 2,
+          comparisons,
+        })
+        const reviews = sessions.filter(
+          (s) => s.env.NIGEL_STAGE === 'conformance',
+        )
+        assert.deepStrictEqual(
+          reviews.map((s) => s.env.HEAD_COMMIT),
+          ['a'.repeat(40), head],
+        )
+        for (const { messages, env } of reviews) {
+          const prompt = messages.join('')
+          assert.include(prompt, 'Confusing missing and expired links')
+          assert.include(prompt, 'Give an example')
+          assert.notMatch(
+            prompt,
+            /No violations|Expiry documented|standards\.json|requirements\.json/,
+          )
+          assert.isUndefined(env.FACTORY_PUSH_TOKEN)
+        }
+        yield* approve(id, 'deviations')
+        assert.deepInclude(yield* paused, {
+          state: 'needs_decision',
+          stage: 'review_verdict',
+          reason: 'not_passed',
+        })
+      }),
+    ),
+  20_000,
+)
+
+it.effect(
+  'a check regression and three human rejections exhaust one build entry',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, paused, replay } = yield* planned
+        const head = 'b'.repeat(40)
+        const third = revision('c'.repeat(40), 3)
+        replay({
+          ...third,
+          implement: [{ head }, ...third.implement],
+          check: [
+            {
+              exit_code: 1,
+              result: {
+                classification: 'regression',
+                base,
+                head,
+                entry: 1,
+                round: 2,
+                reports: { head: { tail: 'Invalid link' } },
+              },
+            },
+            ...third.check,
+          ],
+        })
+        yield* reject(id, 'deviations')
+        assert.equal((yield* paused).rounds.build, 3)
+        replay(revision('d'.repeat(40), 4))
+        yield* reject(id, 'deviations')
+        assert.equal((yield* paused).rounds.build, 4)
+        yield* reject(id, 'deviations')
+        const end = yield* paused
+        assert.deepStrictEqual((yield* eventsOf(id)).at(-1), {
+          type: 'task.needs_decision',
+          payload: { stage: 'build', reason: 'not_passed', rounds: 4 },
+        })
+        assert.deepInclude(end.visits, {
+          plan_approval: 1,
+          implement: 4,
+          check: 4,
+          deviations: 3,
+        })
+      }),
+    ),
+  20_000,
+)
+
+it.effect.each([
+  { head: 'a'.repeat(40) },
+  { comparisons: [expiry, expiry] },
+  { comparisons: comparisons.map((c) => ({ ...c, status: 'unverified' })) },
+])(
+  'a stale or incomplete comparison stops before another decision: %j',
+  (change) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, paused, replay } = yield* planned
+        const second = revision('b'.repeat(40), 2)
+        replay({
+          ...second,
+          conformance: [{ ...second.conformance[0], ...change }],
+        })
+        yield* reject(id, 'deviations')
+        assert.deepInclude(yield* paused, {
+          state: 'needs_decision',
+          stage: 'conformance',
+          reason: 'stopped',
+        })
+      }),
+    ),
+  20_000,
+)

@@ -18,6 +18,7 @@ stages:
   plan_review:
     - findings: [{ severity: medium, detail: Add an equality test. }]
     - findings: [{ severity: low, detail: Name the fixture by expiry time. }]
+  approved_plan: [{ exit_code: 0, result: { plan: 2, approval: 2 } }]
   implement:
     - head: bcdef0123456789abcdef0123456789abcdef012
     - timeout
@@ -42,6 +43,7 @@ expect:
       plan,
       plan_review,
       plan_approval,
+      approved_plan,
       build,
       implement,
       check,
