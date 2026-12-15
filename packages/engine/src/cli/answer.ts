@@ -122,7 +122,7 @@ export async function submitQuestion(
       lines.push(`  [${error.code}]`)
       io.stderr(lines.join('\n'))
     }
-    return status
+    return { status, code: error.code }
   }
   const interrupted = (submitting: boolean) =>
     failure(
@@ -156,7 +156,8 @@ export async function submitQuestion(
         message: 'Cannot read answer. Check the path and UTF-8 encoding.',
       })
     }
-    if (!text.trim()) return usage('Expected a nonblank answer.')
+    if (!text.trim())
+      return { status: usage('Expected a nonblank answer.'), code: 'usage' }
   }
   let dispatched = false
   const onDispatch = () => {
@@ -191,5 +192,5 @@ export async function submitQuestion(
     if (reply.masking) lines.push(out.masked(reply.masking.replacements))
     io.stdout(lines.join('\n'))
   }
-  return 0
+  return { status: 0, code: 'ok' }
 }
