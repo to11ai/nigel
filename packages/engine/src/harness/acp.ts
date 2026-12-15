@@ -3,12 +3,22 @@ import {
   client,
   ndJsonStream,
   RequestError,
+  SessionUpdate,
 } from '@agentclientprotocol/sdk/experimental/v2'
-import { Effect, Predicate, type Scope, Stream } from 'effect'
+import {
+  type Cause,
+  Effect,
+  Predicate,
+  Queue,
+  type Scope,
+  Stream,
+} from 'effect'
+import { acpPermissions } from './acp-permissions.ts'
 import { openAcpStdio } from './acp-stdio.ts'
 import type { ClaudeInstallation } from './claude-code.ts'
 import {
   HarnessError,
+  type HarnessEvent,
   HarnessStartError,
   type Session,
   type SessionSpec,
@@ -99,13 +109,26 @@ export const startAcpSession = Effect.fnUntraced(function* (
     'harness_version',
     `The wrapper did not report the installed version. Reinstall @agentclientprotocol/claude-agent-acp@${installation.wrapperVersion} and restart the runner.`,
   )
+  const events = yield* Queue.unbounded<HarnessEvent, Cause.Done>()
+  const permissions = acpPermissions(spec.tools.tools, (event) =>
+    Queue.offerUnsafe(events, event),
+  )
+  let root: string | undefined
   const connection = client()
-    .onRequest('session/request_permission', () => ({
-      outcome: { outcome: 'cancelled' },
-    }))
-    // Initial state snapshots do not complete a turn.
-    .onNotification('session/update', () => {})
+    .onRequest('session/request_permission', ({ params, signal }) =>
+      root && params.sessionId === root
+        ? permissions.request(params, signal)
+        : { outcome: { outcome: 'cancelled' as const } },
+    )
+    .onNotification('session/update', ({ params: { sessionId, update } }) => {
+      if (root && sessionId === root && SessionUpdate.isToolCallUpdate(update))
+        permissions.update(update)
+    })
     .connect(handshake(input, output, gone, version))
+  void connection.closed.then(() => {
+    permissions.close()
+    Queue.endUnsafe(events)
+  })
   yield* Effect.addFinalizer(() => Effect.sync(() => connection.close(gone)))
   yield* Effect.forkScoped(
     Effect.map(disconnected, (error) => connection.close(error)),
@@ -125,7 +148,7 @@ export const startAcpSession = Effect.fnUntraced(function* (
       'protocol',
       'The ACP wrapper does not support HTTP MCP.',
     )
-  yield* Effect.tryPromise({
+  const session = yield* Effect.tryPromise({
     try: () =>
       connection.agent.request('session/new', {
         cwd: spec.sandbox.workspace,
@@ -142,6 +165,7 @@ export const startAcpSession = Effect.fnUntraced(function* (
       }),
     catch: rejected,
   })
+  root = session.sessionId
   const unsupported = () =>
     Effect.fail(
       new HarnessError({
@@ -152,11 +176,10 @@ export const startAcpSession = Effect.fnUntraced(function* (
     )
   return {
     raw,
-    events: Stream.drain(
-      Stream.fromEffect(Effect.promise(() => connection.closed)),
-    ),
+    events: Stream.fromQueue(events),
     send: () => Effect.succeed('not_delivered' as const),
     interrupt: unsupported,
-    decidePermission: unsupported,
+    decidePermission: (id, decision) =>
+      Effect.sync(() => permissions.decide(id, decision)),
   }
 })
