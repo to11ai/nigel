@@ -489,6 +489,46 @@ export const startAcpSession = Effect.fnUntraced(function* (
       : content
     return yield* prompts.send(text, key, answer)
   })
+  const scope = yield* Effect.scope
+  const cancel = Effect.tryPromise({
+    try: () => {
+      const sent = connection.agent.notify('session/cancel', { sessionId })
+      permissions.close()
+      return sent
+    },
+    catch: (cause) =>
+      new HarnessError({
+        reason: 'harness_gone',
+        message: 'Could not interrupt Claude Code.',
+        cause,
+      }),
+  })
+  let interrupted: number | undefined
+  const interrupt = Effect.fnUntraced(function* () {
+    const turn = prompts.currentTurn()
+    if (turn !== undefined && turn === interrupted) return permissions.close()
+    interrupted = turn
+    yield* cancel
+    if (turn === undefined) return
+    yield* Effect.forkIn(
+      Effect.gen(function* () {
+        yield* Effect.sleep(defaults.harness.cancelWaitMs)
+        if (
+          exited ||
+          connection.signal.aborted ||
+          prompts.currentTurn() !== turn
+        )
+          return
+        yield* Effect.catch(cancel, (error) =>
+          Effect.sync(() =>
+            connection.close(failure('not_started', error.message, error)),
+          ),
+        )
+      }),
+      scope,
+      { startImmediately: true },
+    )
+  })
   return {
     raw,
     ready: Effect.gen(function* () {
@@ -517,20 +557,7 @@ export const startAcpSession = Effect.fnUntraced(function* (
       ),
     ),
     send,
-    interrupt: () =>
-      Effect.tryPromise({
-        try: () => {
-          const sent = connection.agent.notify('session/cancel', { sessionId })
-          permissions.close()
-          return sent
-        },
-        catch: (cause) =>
-          new HarnessError({
-            reason: 'harness_gone',
-            message: 'Could not interrupt Claude Code.',
-            cause,
-          }),
-      }),
+    interrupt,
     decidePermission: (id, decision) =>
       Effect.sync(() => permissions.decide(id, decision)),
   }

@@ -16,6 +16,7 @@ import {
   Sink,
   Stream,
 } from 'effect'
+import { TestClock } from 'effect/testing'
 import { startAcpSession } from '../../src/harness/acp.ts'
 import { openAcpStdio } from '../../src/harness/acp-stdio.ts'
 import type {
@@ -37,7 +38,7 @@ import {
   SandboxError,
 } from '../../src/sandbox/types.ts'
 import { connect } from '../helpers/mcp.ts'
-import { insertionContract } from './steering.ts'
+import { steeringContract } from './steering.ts'
 
 const localSandbox = Effect.gen(function* () {
   const root = yield* Effect.acquireRelease(
@@ -128,6 +129,7 @@ const scriptedSession = Effect.fnUntraced(function* (
     },
   })
   let pending: number | undefined
+  let cancels = 0
   const stdin = Sink.forEach(
     Effect.fnUntraced(function* (bytes: Uint8Array) {
       const { method, id, params, result } = JSON.parse(
@@ -267,6 +269,7 @@ const scriptedSession = Effect.fnUntraced(function* (
         }
       } else if (method === 'session/cancel') {
         assert.deepStrictEqual(params, { sessionId: 'root' })
+        cancels++
       } else if (method === 'session/prompt') {
         prompts.push(params.prompt[0].text)
         if (scenario === 'steering' || scenario === 'fallback') {
@@ -406,6 +409,7 @@ const scriptedSession = Effect.fnUntraced(function* (
   return {
     ...session,
     submissions,
+    cancels: () => cancels,
     sendFrame: send,
     update: (update: object, sessionId = 'root') =>
       send({ method: 'session/update', params: { sessionId, update } }),
@@ -481,6 +485,92 @@ const steeringPeer = Effect.gen(function* () {
   yield* session.ready
   return session
 })
+
+it.effect('repeats an ignored cancel once while insertion is pending', () =>
+  Effect.gen(function* () {
+    const session = yield* steeringPeer
+    const pending = yield* Effect.forkScoped(session.send('Start', 'first'))
+    const { id } = yield* Queue.take(session.submissions)
+    yield* session.update(running)
+    const sync = Effect.gen(function* () {
+      yield* session.sendFrame(request('sync', {}))
+      assert.strictEqual((yield* session.reply).id, 'sync')
+    })
+    yield* sync
+    yield* session.interrupt()
+    yield* session.interrupt()
+    yield* session.update(idle, 'child')
+    yield* session.update({ ...idle, state: 'requires_action' })
+    yield* TestClock.adjust(1999)
+    yield* sync
+    assert.strictEqual(session.cancels(), 1)
+    yield* TestClock.adjust(1)
+    yield* sync
+    assert.strictEqual(session.cancels(), 2)
+    yield* TestClock.adjust(4000)
+    yield* sync
+    assert.strictEqual(session.cancels(), 2)
+    yield* session.sendFrame({
+      id,
+      error: { code: -32800, message: 'cancelled' },
+    })
+    assert.strictEqual(yield* Fiber.join(pending), 'not_delivered')
+  }),
+)
+
+it.effect.each(['idle', 'restart', 'close'])(
+  'disarms a pending cancel on %s without waiting for delivery',
+  (boundary) =>
+    Effect.gen(function* () {
+      const scope = yield* Scope.fork(yield* Effect.scope)
+      const session = yield* Scope.provide(scope)(steeringPeer)
+      const pending = yield* Effect.forkScoped(session.send('Start', 'first'))
+      yield* Queue.take(session.submissions)
+      yield* session.update(running)
+      const events = yield* Queue.unbounded<HarnessEvent>()
+      yield* Effect.forkScoped(
+        Stream.runForEach(session.events, (event) =>
+          Queue.offer(events, event),
+        ),
+      )
+      for (const id of ['write', 'again']) {
+        yield* session.sendFrame(request(id, bash))
+        const event = yield* Queue.take(events)
+        if (event.type !== 'permission')
+          return assert.fail(`Unexpected ${event.type}`)
+        yield* session.interrupt()
+        yield* session.decidePermission(event.id, 'allow')
+        assert.deepStrictEqual(yield* session.reply, { id, result: cancelled })
+      }
+      assert.isUndefined(pending.pollUnsafe())
+      if (boundary !== 'close') {
+        yield* session.update({
+          ...idle,
+          stopReason: 'cancelled',
+          background: [{ type: 'tool_call', toolCallId: 'job' }],
+        })
+        if (boundary === 'restart') yield* session.update(running)
+        yield* session.sendFrame(request('sync', {}))
+        yield* session.reply
+        assert.deepStrictEqual(yield* Queue.take(events), gap)
+        assert.deepStrictEqual(yield* Queue.take(events), {
+          type: 'turn_end',
+          reason: 'cancelled',
+          delivered: 0,
+          unprompted: true,
+          background: ['job'],
+        })
+      } else yield* Scope.close(scope, Exit.void)
+      yield* TestClock.adjust(3000)
+      if (boundary !== 'close') {
+        yield* session.sendFrame(request('sync', {}))
+        yield* session.reply
+        yield* Scope.close(scope, Exit.void)
+      }
+      assert.strictEqual(session.cancels(), 1)
+      assert.strictEqual(yield* Fiber.join(pending), 'not_delivered')
+    }),
+)
 
 it.effect(
   'interrupting a held fallback send retires its key before dispatch',
@@ -738,7 +828,7 @@ it.effect.each(['receipt', 'echo'])(
     }),
 )
 
-insertionContract(
+steeringContract(
   Effect.fnUntraced(function* (scenario) {
     const session = yield* steeringPeer
     const requests: string[][] = []
@@ -794,10 +884,16 @@ insertionContract(
               return
             }
             yield* reply
-            if (key !== 'prompt') return
+            if (key !== 'prompt' && key !== 'redirect') return
             yield* session.update(running)
             infer()
-            if (scenario === 'tool' || scenario === 'duplicate idle')
+            if (key === 'redirect') return
+            if (
+              scenario === 'tool' ||
+              scenario === 'duplicate idle' ||
+              scenario === 'late reply' ||
+              scenario === 'ignored interrupt'
+            )
               yield* session.sendFrame(
                 update({ ...bash, status: 'in_progress' }),
               )
@@ -827,6 +923,10 @@ insertionContract(
         yield* Effect.yieldNow
         yield* session.sendFrame(request('sync', {}))
         const reply = yield* session.reply
+        if (scenario === 'late reply' && session.cancels() && !snapshots) {
+          snapshots++
+          yield* session.update({ ...idle, stopReason: 'cancelled' })
+        }
         if (reply.id === 'decision') {
           assert.deepStrictEqual(reply.result, {
             outcome: { outcome: 'selected', optionId: 'a' },

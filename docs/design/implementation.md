@@ -366,6 +366,7 @@ The table gives the file limits for 0.1-alpha and 0.1. In 0.2 they rise to **5 G
 | Unread bytes drained per local pipe at cleanup | 1 MB |
 | Wait for a session or sandbox to clean up, then for the remaining processes to stop together | 15 s per wait |
 | Wait for a turn to end after an interrupt | 15 s (`runner.interruptMs`) |
+| Wait before repeating an ignored ACP cancel once | 2 s (`harness.cancelWaitMs`) |
 | Notice when active work delays a comment | 10 s |
 | A runner that stops waits for the running command of an action | 15 s |
 | Wait for harness startup including its connection to the engine tool server | 5 min |
