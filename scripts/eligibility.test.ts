@@ -204,6 +204,32 @@ function report(
   }
 }
 
+test('Actions checks synthetic attestations without trusting a PR record', () => {
+  const claim = readFileSync('docs/design/attestation.example.json', 'utf8')
+  const { result, summary } = report(page({ body: claim }))
+  assert.equal(result.attestation, 'unverified')
+  assert.equal(result.status, report(page()).result.status)
+  const forged = report(page({ body: claim.replace('acme/api', 'acme/other') }))
+  assert.deepEqual(forged.result.fixtures, result.fixtures)
+  assert.deepEqual(result.fixtures, {
+    status: 'matched',
+    cases: {
+      'untrusted origin': 'valid',
+      'wrong repository': 'invalid',
+      'moved base': 'invalid',
+      'moved head': 'invalid',
+      'wrong tree': 'invalid',
+      'stale decision': 'invalid',
+      'missing hash': 'invalid',
+      'failed required check': 'invalid',
+      'unjustified skip': 'invalid',
+    },
+  })
+  assert.match(summary, /Live attestation: unverified/)
+  assert.match(summary, /Attestation fixtures only.*matched/)
+  assert.doesNotMatch(summary + JSON.stringify(result), /confirmation-8/)
+})
+
 test('Actions previews the local reviews and separately lists verification changes', (t) => {
   mkdirSync('.amp/in/orb-backup', { recursive: true })
   const cwd = mkdtempSync(resolve('.amp/in/orb-backup/reviews-'))
