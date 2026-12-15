@@ -95,7 +95,8 @@ async function secure(
     allowed.add('settings.json')
     allowed.add('secrets')
     if (state !== 'prepared')
-      for (const name of ['db.json', 'pg', 'token']) allowed.add(name)
+      for (const name of ['db.json', 'pg', 'token', 'trusted_local'])
+        allowed.add(name)
   }
   if (names.some((name) => !allowed.has(name)))
     throw new Error('Unrecognized data folder. Choose a separate empty folder.')
@@ -163,7 +164,7 @@ async function secure(
   return state
 }
 
-type Folder = {
+export type Folder = {
   readonly state: State
   begin: () => Promise<void>
   finish: () => Promise<void>

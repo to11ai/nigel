@@ -40,6 +40,9 @@ const listed: Readonly<Record<string, ReadonlyArray<string>>> = {
     'the catalogue and selected files share one salt per attempt: run.spec keeps the salted digest, and removal of any catalogue entry deletes both lists and the salt, even for metadata alone',
     'a long value of a variable, stored with a salt: its reference is content of run.spec, and the salt is deleted with the value',
   ],
+  'src/local/consent.ts': [
+    'local consent for this folder, account and machine: no task content, unaffected by removal',
+  ],
   'src/runner/blobs.ts': [
     'the bytes of a task file: removal takes the digest from the event and queues deletion of the last copy under that digest',
   ],
