@@ -294,29 +294,9 @@ The command checks the definition and all cases before it runs any. It reports e
 
 **Why check the whole path.** A task can finish with the right result even after a change removed an approval. A case that names the approval catches that change.
 
-For example, a writing stage declares `article.md` as an artifact. The editor approves that file and `publish` takes the approved version. The stage result and the file it wrote are separate inputs to the case.
+The [article case](../../packages/engine/test/fixtures/editorial/tests/article.yaml) gives the writer a brief in the task body. The editor rejects the first draft and approves the second. `revise` then replaces `article.md`. The [editorial definition](../../packages/engine/test/fixtures/editorial/project.yaml) gives `publish` the selector `files: [{ approved_by: review }]` because selecting `article.md` by path would deliver the unreviewed copy.
 
-```yaml
-# tests/article.yaml
-task:
-  title: Prepare an article
-  files:
-    brief.txt: Write about renewable energy.
-stages:
-  write: [{ title: Solar energy }]
-  publish: [{ exit_code: 0 }]
-outputs:
-  write:
-    - article.md: |
-        # Solar energy
-
-        Solar panels convert sunlight into electricity.
-gates:
-  editorial_approval: approve
-expect:
-  path: [write, editorial_approval, publish]
-  state: finished
-```
+The case checks the path and final state. The [integration test](../../packages/engine/test/cases/editorial.test.ts) checks the bytes in the publisher's workspace separately. If the approved draft is removed before release, the publisher never starts.
 
 **Running the suite.** The command starts one temporary PostgreSQL instance, applies the definition once and runs one task at a time in order of case name. It ignores `NIGEL_DATABASE_URL` and `NIGEL_TEST_DATABASE_URL`. It uses fake secrets and controlled time. It never advances time to get past an unanswered gate. It cancels any unfinished task before starting the next case and stops the runner and database and removes temporary storage on exit, also after a failure or a handled interruption.
 

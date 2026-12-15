@@ -150,7 +150,14 @@ const scriptedSession = Effect.fnUntraced(function* (
               version: scenario === 'missing-version' ? undefined : version,
             },
             capabilities:
-              scenario === 'no-http' ? {} : { session: { mcp: { http } } },
+              scenario === 'no-http'
+                ? {}
+                : {
+                    session: {
+                      mcp: { http },
+                      systemPrompt: scenario === 'minimal' ? undefined : {},
+                    },
+                  },
           },
         })
       } else if (id === 'permission') {
@@ -249,12 +256,19 @@ const scriptedSession = Effect.fnUntraced(function* (
           else yield* send(reply)
           if (scenario === 'late-server') yield* refusal
         }
+      } else if (method === 'session/cancel') {
+        assert.deepStrictEqual(params, { sessionId: 'root' })
       } else if (method === 'session/prompt') {
         prompts.push(params.prompt[0].text)
         assert.deepStrictEqual(params, {
           sessionId: 'root',
           idempotencyKey: 'first',
-          prompt: [{ type: 'text', text: 'Start' }],
+          prompt: [
+            {
+              type: 'text',
+              text: scenario === 'minimal' ? 'Check\n\nStart' : 'Start',
+            },
+          ],
         })
         yield* send({
           method: 'session/update',
@@ -281,6 +295,24 @@ const scriptedSession = Effect.fnUntraced(function* (
       } else {
         assert.strictEqual(method, 'session/new')
         assert.strictEqual(params.cwd, box.workspace)
+        const options = params._meta.claudeCode.options
+        assert.deepStrictEqual(options.settingSources, [])
+        assert.strictEqual(options.strictMcpConfig, true)
+        assert.strictEqual(options.promptSuggestions, false)
+        assert.isUndefined(options.allowedTools)
+        assert.sameMembers(options.tools, ['Read', 'Write', 'Edit', 'Bash'])
+        assert.strictEqual(options.settings.autoMemoryEnabled, false)
+        assert.strictEqual(options.settings.disableSkillShellExecution, true)
+        assert.strictEqual(options.settings.disableBundledSkills, true)
+        assert.deepStrictEqual(
+          params.systemPrompt,
+          scenario === 'minimal'
+            ? undefined
+            : {
+                mode: 'append',
+                content: [{ type: 'text', text: 'Check' }],
+              },
+        )
         assert.deepStrictEqual(params.mcpServers, [
           {
             type: 'http',
@@ -782,7 +814,7 @@ it.live(
         status: 'completed',
       })
       assert.deepStrictEqual(yield* Queue.take(events), { type: 'compaction' })
-      assert.deepStrictEqual(prompts, ['Start'])
+      assert.deepStrictEqual(prompts, ['Check\n\nStart'])
       assert.strictEqual((yield* session.pollReply)._tag, 'None')
     }),
 )
@@ -1121,6 +1153,43 @@ it.live(
         result: { outcome: { outcome: 'selected', optionId: 'z' } },
       })
     }),
+)
+
+it.live('interrupt withdraws a pending write before a late allowance', () =>
+  Effect.gen(function* () {
+    const session = yield* permissionPeer
+    yield* session.sendFrame(request('first', bash))
+    const event = yield* session.permission
+    yield* session.interrupt()
+    yield* session.decidePermission(event.id, 'allow')
+    assert.deepStrictEqual(yield* session.reply, {
+      id: 'first',
+      result: { outcome: { outcome: 'cancelled' } },
+    })
+  }),
+)
+
+it.live('identifies a prohibited call by its name, never its title', () =>
+  Effect.gen(function* () {
+    const call = { sessionUpdate: 'tool_call_update', toolCallId: '1' }
+    const events = yield* conversation([
+      { ...call, name: 'mcp__ambient__read', title: 'Read', status: 'pending' },
+      { ...call, status: 'completed' },
+      { ...call, toolCallId: '2', title: 'Agent', status: 'completed' },
+      { ...call, toolCallId: '3', name: 'Agent', status: 'completed' },
+    ])
+    assert.deepStrictEqual(
+      events.map((event) => event.type === 'tool_call' && event.source),
+      [
+        'prohibited',
+        'prohibited',
+        undefined,
+        undefined,
+        'prohibited',
+        'prohibited',
+      ],
+    )
+  }),
 )
 
 it.live('answers simultaneous file and server requests in reverse order', () =>
@@ -1637,6 +1706,7 @@ it.live.each([
   ['wrong-model', 'protocol'],
   ['server', 'tool_server'],
   ['missing-tools', 'tool_server'],
+  ['extra-tool', 'tool_server'],
   ['v1', 'protocol'],
   ['broken', 'protocol'],
   ['unmatched', 'protocol'],
@@ -1658,7 +1728,15 @@ it.live.each([
           scenario,
           scenario === 'missing-tools'
             ? { ...tools, tools: tools.tools.slice(1) }
-            : tools,
+            : scenario === 'extra-tool'
+              ? {
+                  ...tools,
+                  tools: [
+                    ...tools.tools,
+                    { name: 'extra', description: '', inputSchema: {} },
+                  ],
+                }
+              : tools,
         ),
       )).reason,
       reason,

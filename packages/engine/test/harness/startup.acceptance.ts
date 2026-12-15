@@ -1,8 +1,4 @@
-import { once } from 'node:events'
-import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer, type ServerResponse } from 'node:http'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { assert, it } from '@effect/vitest'
 import { Deferred, Effect, Queue, Sink, Stream } from 'effect'
 import { startAcpSession } from '../../src/harness/acp.ts'
@@ -10,13 +6,14 @@ import { claudeCodeAdapter } from '../../src/harness/claude-code.ts'
 import type { EngineTools, HarnessEvent } from '../../src/harness/types.ts'
 import { catalogue } from '../../src/runner/catalogue.ts'
 import { listenForTools } from '../../src/runner/http-tools.ts'
-import { localSandboxProvider } from '../../src/sandbox/local.ts'
 import type { Sandbox } from '../../src/sandbox/types.ts'
+import { freshSandbox, listen } from './loopback.ts'
 
 const model = Effect.gen(function* () {
   let inference = 0
   let listings = 0
   const received = yield* Deferred.make<string>()
+  const withTools = yield* Deferred.make<string>()
   const discovery = yield* Deferred.make<void>()
   let respond: ((response: ServerResponse, turn: number) => void) | undefined
   const server = createServer((request, response) => {
@@ -40,6 +37,9 @@ const model = Effect.gen(function* () {
     request.on('end', () => {
       if (!body) return response.writeHead(400).end()
       Deferred.doneUnsafe(received, Effect.succeed(body))
+      // Why: a title request can arrive before the turn. Count both.
+      if (JSON.parse(body).tools?.length)
+        Deferred.doneUnsafe(withTools, Effect.succeed(body))
       if (respond) return respond(response, inference)
       response.writeHead(400, { 'content-type': 'application/json' }).end(
         JSON.stringify({
@@ -49,22 +49,10 @@ const model = Effect.gen(function* () {
       )
     })
   })
-  yield* Effect.acquireRelease(
-    Effect.promise(() => once(server.listen(0, '127.0.0.1'), 'listening')),
-    () =>
-      Effect.promise(() => {
-        const closed = once(server, 'close')
-        server.close()
-        server.closeAllConnections()
-        return closed
-      }),
-  )
-  const address = server.address()
-  if (!address || typeof address === 'string')
-    return yield* Effect.die('Expected TCP')
   return {
-    url: `http://127.0.0.1:${address.port}`,
+    url: yield* listen(server),
     received: Deferred.await(received),
+    withTools: Deferred.await(withTools),
     discovery: Deferred.await(discovery),
     listings: () => listings,
     script: (reply: NonNullable<typeof respond>) => {
@@ -79,20 +67,42 @@ const start = Effect.fnUntraced(function* (
   url: string,
   tools: EngineTools,
   model?: string,
+  literal?: 'append' | 'fallback' | 'control',
   drive?: (sandbox: Sandbox) => Sandbox,
 ) {
-  const root = yield* Effect.acquireRelease(
-    Effect.promise(() => mkdtemp(join(tmpdir(), 'nigel-'))),
-    (path) => Effect.promise(() => rm(path, { recursive: true, force: true })),
-  )
-  const provider = yield* localSandboxProvider({ root })
-  const sandbox = yield* provider.create({ id: 'startup' })
+  const fresh = yield* freshSandbox
+  const sandbox = drive ? drive(fresh) : fresh
+  if (literal) yield* sandbox.writeFile('note', Buffer.from('private orchard'))
   const adapter = yield* claudeCodeAdapter(startAcpSession)
   const session = yield* adapter.start({
-    sandbox: drive ? drive(sandbox) : sandbox,
+    sandbox: {
+      ...sandbox,
+      spawn: Effect.fnUntraced(function* (command, options) {
+        if (literal === 'control')
+          return yield* sandbox.spawn(command, {
+            ...options,
+            env: { ...options.env, CLAUDE_CODE_DISABLE_ATTACHMENTS: '0' },
+          })
+        const peer = yield* sandbox.spawn(command, options)
+        if (literal !== 'fallback') return peer
+        // Hide only the append capability. The same wrapper processes the prompt.
+        return {
+          ...peer,
+          stdout: peer.stdout.pipe(
+            Stream.decodeText(),
+            Stream.splitLines,
+            Stream.map((line) => {
+              const frame = JSON.parse(line)
+              delete frame.result?.capabilities?.session?.systemPrompt
+              return Buffer.from(`${JSON.stringify(frame)}\n`)
+            }),
+          ),
+        }
+      }),
+    },
     tools,
     model,
-    instructions: 'Check',
+    instructions: literal ? standing : 'Check',
     delegation: false,
     env: {
       HOME: sandbox.home,
@@ -215,7 +225,13 @@ it.live(
       const open = yield* listenForTools()
       const tools = yield* open(() => Effect.die('unexpected call'))
       const wire = yield* driver
-      const session = yield* start(endpoint.url, tools, 'sonnet', wire.drive)
+      const session = yield* start(
+        endpoint.url,
+        tools,
+        'sonnet',
+        undefined,
+        wire.drive,
+      )
       assert.isDefined(session.ready)
       yield* session.ready
       const events = yield* Queue.unbounded<HarnessEvent>()
@@ -274,6 +290,52 @@ it.live(
     }),
 )
 
+const standing = ' \t/clear @note\n  Keep “λ” and `a = "b"`.'
+const message =
+  '/init @note ./note alice@example.com @acme/api@1.2.3\n\t`echo "茶"`  \n'
+
+it.live.each(['append', 'fallback', 'control'] as const)(
+  'Claude literal input: %s',
+  (mode) =>
+    Effect.gen(function* () {
+      const endpoint = yield* model
+      const open = yield* listenForTools()
+      const calls: string[] = []
+      const tools = yield* open((name) => {
+        calls.push(name)
+        return Effect.die('unexpected call')
+      })
+      const session = yield* start(endpoint.url, tools, 'sonnet', mode)
+      assert.isDefined(session.ready)
+      yield* session.ready
+      assert.strictEqual(yield* session.send(message, 'first'), 'next_turn')
+      const turn = JSON.parse(yield* endpoint.withTools)
+      const input = JSON.stringify(turn.messages)
+      if (mode === 'control') {
+        assert.include(input, 'Called the Read tool')
+        assert.include(input, 'private orchard')
+        return
+      }
+      assert.isEmpty(calls)
+      assert.notInclude(input, 'Called the Read tool')
+      assert.notInclude(input, 'private orchard')
+      assert.notInclude(input, '<command-name>')
+      const system = turn.system
+        .map((block: { text: string }) => block.text)
+        .join('\n')
+      assert.strictEqual(system.includes(standing), mode === 'append')
+      assert.strictEqual(input.includes('/clear @note'), mode === 'fallback')
+      const expected = mode === 'append' ? message : `${standing}\n\n${message}`
+      const blocks = turn.messages.flatMap(
+        (entry: { content: unknown }) => entry.content,
+      )
+      assert.deepInclude(blocks, {
+        type: 'text',
+        text: `Literal text follows:\n${expected}`,
+      })
+    }),
+)
+
 it.live('Claude discovers the engine tools without inference until send', () =>
   Effect.gen(function* () {
     const endpoint = yield* model
@@ -287,7 +349,16 @@ it.live('Claude discovers the engine tools without inference until send', () =>
     // Why short: the wrapper can request a title for ten or more characters.
     assert.strictEqual(yield* session.send('Orchard', 'first'), 'next_turn')
     const turn = JSON.parse(yield* endpoint.received)
-    assert.isNotEmpty(turn.tools)
+    assert.sameMembers(
+      turn.tools.map((tool: { name: string }) => tool.name),
+      [
+        'Read',
+        'Write',
+        'Edit',
+        'Bash',
+        ...catalogue().map(({ name }) => `mcp__nigel__${name}`),
+      ],
+    )
     assert.include(JSON.stringify(turn.messages), 'Orchard')
   }),
 )
