@@ -204,8 +204,14 @@ function controlBody(
     let bytes = 0
     const stream = c.req.raw.body
     if (stream) {
-      // Why leave cleanup to the adapter: cancelling the stream can close the socket before the 413.
+      // Why cancel only on disconnect: cancellation can close the socket before a refusal arrives.
       const reader = stream.getReader()
+      const signal = upload ? c.req.raw.signal : undefined
+      const cancel = () => {
+        void reader.cancel().catch(() => {})
+      }
+      if (signal?.aborted) cancel()
+      else signal?.addEventListener('abort', cancel)
       try {
         if (upload) {
           const source = uploadReader(reader)
@@ -230,6 +236,7 @@ function controlBody(
           chunks.push(value)
         }
       } finally {
+        signal?.removeEventListener('abort', cancel)
         reader.releaseLock()
       }
     }

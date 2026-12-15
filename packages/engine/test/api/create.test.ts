@@ -247,6 +247,7 @@ it.effect(
           path: string,
           last: Uint8Array | ReadableStream,
           credential = token,
+          signal?: AbortSignal,
         ) => {
           const metadata = Buffer.from(
             JSON.stringify({
@@ -279,6 +280,7 @@ it.effect(
             },
             body,
             duplex: 'half',
+            signal,
           }
           return routes.request('/tasks', init)
         }
@@ -322,6 +324,25 @@ it.effect(
         yield* blobs.recover(actions)
         controller?.error(new Error('interrupted'))
         assert.equal((yield* Effect.promise(() => pending)).status, 422)
+        yield* clean
+        const abort = new AbortController()
+        let cancelled = false
+        const stalled = new ReadableStream(
+          {
+            pull() {
+              abort.abort()
+            },
+            cancel() {
+              cancelled = true
+            },
+          },
+          { highWaterMark: 0 },
+        )
+        const aborted = yield* Effect.promise(() =>
+          send('audio', stalled, token, abort.signal),
+        )
+        assert.isFalse(aborted.ok)
+        assert.isTrue(cancelled)
         yield* clean
         for (const invalid of [
           Buffer.from(token),
