@@ -1,5 +1,6 @@
-import { execFile } from 'node:child_process'
-import { mkdtempDisposable, readFile } from 'node:fs/promises'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { mkdtempDisposable, open, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { text } from 'node:stream/consumers'
@@ -22,34 +23,31 @@ import { local } from './task.ts'
 const bin = fileURLToPath(new URL('../../bin/nigel.mjs', import.meta.url))
 const token = 'local-control'
 
-function command(url: string, args: string[], status = 0) {
-  return new Promise<{ stdout: string; stderr: string; beforeError: string }>(
-    (resolve, reject) => {
-      let output = ''
-      let beforeError = ''
-      const child = execFile(
-        process.execPath,
-        [bin, ...args],
-        {
-          env: { NIGEL_URL: url, NIGEL_TOKEN: token, CI: '1' },
-          timeout: 15000,
-        },
-        (error, stdout, stderr) => {
-          if ((error ? error.code : 0) !== status)
-            return reject(
-              new Error(`${args.join(' ')}: ${error}\n${stdout}\n${stderr}`),
-            )
-          resolve({ stdout, stderr, beforeError })
-        },
-      )
-      child.stdout?.on('data', (chunk) => {
-        output += chunk
-      })
-      child.stderr?.once('data', () => {
-        beforeError = output
-      })
-    },
-  )
+async function command(
+  url: string,
+  args: string[],
+  status = 0,
+  output?: string,
+) {
+  await using file = output ? await open(output, 'wx') : undefined
+  const child = spawn(process.execPath, [bin, ...args], {
+    env: { NIGEL_URL: url, NIGEL_TOKEN: token, CI: '1' },
+    stdio: ['ignore', file?.fd ?? 'pipe', 'pipe'],
+    timeout: 15000,
+    killSignal: 'SIGKILL',
+  })
+  assert.isNotNull(child.stderr)
+  const [[code], stdout, stderr] = await Promise.all([
+    once(child, 'close'),
+    child.stdout ? text(child.stdout) : '',
+    text(child.stderr),
+  ])
+  const result = {
+    stdout: output ? await readFile(output, 'utf8') : stdout,
+    stderr,
+  }
+  assert.equal(code, status, `${args.join(' ')}\n${result.stdout}\n${stderr}`)
+  return result
 }
 
 function draft(greeting: string): Step[] {
@@ -68,10 +66,13 @@ async function disconnect(
   digest: string,
 ) {
   const writes: string[] = []
-  let watching = false
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'decision-'))
+  const output = join(dir.path, 'stdout')
+  let beforeError: string | undefined
   await using proxy = await local(async (req, res) => {
     if (req.url?.includes('/stream')) {
-      watching = true
+      // Why a regular file: Node writes to it synchronously. Separate pipes can deliver stderr first.
+      beforeError ??= await readFile(output, 'utf8')
       res.writeHead(200, { 'content-type': 'text/event-stream' })
       res.end('id: bad\ndata: {}\n\n')
       return
@@ -96,10 +97,11 @@ async function disconnect(
     proxy.url,
     ['task', verb, id, 'review', '--digest', digest, '-f'],
     1,
+    output,
   )
   assert.deepEqual(writes, [`/tasks/${id}/gates/review/decision`])
-  assert.equal(watching, verb === 'approve', result.stderr)
-  return result
+  assert.equal(beforeError !== undefined, verb === 'approve', result.stderr)
+  return { ...result, beforeError: beforeError ?? '' }
 }
 
 it.effect(
