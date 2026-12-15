@@ -3,7 +3,9 @@ import {
   mkdir,
   mkdtempDisposable,
   readFile,
+  readlink,
   stat,
+  symlink,
   unlink,
   writeFile,
 } from 'node:fs/promises'
@@ -175,10 +177,20 @@ it.each(['held', 'cancelled', 'termination', 'cleanup'] as const)(
     await mkdir(unrelated)
     await mkdir(join(data.path, 'transcripts'))
     await writeFile(join(workspace, '.nigel-sandbox'), '')
+    const executable = join(workspace, 'build')
+    const alias = join(workspace, 'current')
+    await writeFile(executable, 'build script')
+    await chmod(executable, 0o751)
+    await chmod(workspace, 0o750)
+    await symlink('build', alias)
     await writeFile(join(unrelated, 'keep'), 'unrelated')
     await writeFile(transcript, 'evidence')
     for (let restart = 1; restart <= 2; restart++) {
       await withLocalApi(up, quiet, async (boot) => {
+        expect((await stat(workspace)).mode & 0o777).toBe(0o750)
+        expect((await stat(executable)).mode & 0o777).toBe(0o751)
+        expect(await readlink(alias)).toBe('build')
+        expect(await readFile(executable, 'utf8')).toBe('build script')
         expect(await readFile(join(workspace, '.nigel-sandbox'), 'utf8')).toBe(
           '',
         )
