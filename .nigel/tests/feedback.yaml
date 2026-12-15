@@ -60,7 +60,7 @@ stages:
   approved_follow_ups:
     - { exit_code: 0, result: { approval: 1, findings: 1, answers: 1 } }
   prepare_standards: [{ exit_code: 0, result: { valid: true, visit: 2 } }]
-  publish_request: [{ exit_code: 0 }]
+  pull_request: [{ exit_code: 1, result: { reason: Pull request closed } }]
 outputs:
   review_verdict:
     - findings.json: '{"proposed":[{"id":"wording"}]}'
@@ -99,8 +99,8 @@ expect:
       standards_review,
       requirements_review,
       review_verdict,
-      publish_request,
+      pull_request,
     ]
   state: needs_decision
-  stage: publish_request
-  reason: not_passed
+  stage: pull_request
+  reason: stopped

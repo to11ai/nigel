@@ -4,7 +4,13 @@ import { Effect } from 'effect'
 import { stageScript, startCase } from '../../src/cases/agent.ts'
 import { checkSuite, type DefinitionCase } from '../../src/definition/cases.ts'
 import { moveTask } from '../../src/engine/move.ts'
-import { approve, eventsOf, readOpenGate, reject } from '../helpers/engine.ts'
+import {
+  approve,
+  eventsOf,
+  readOpenGate,
+  reject,
+  signal,
+} from '../helpers/engine.ts'
 import { runWithFakes, untilTask } from '../helpers/execution.ts'
 import { applyFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
@@ -52,6 +58,104 @@ const start = Effect.fnUntraced(function* (name: string) {
     },
   }
 })
+
+it.effect(
+  'an eligible request waits for the owner and a signal alone cannot finish it',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, paused, sandboxes } = yield* start('small')
+        const waiting = yield* paused
+        assert.deepInclude(waiting, { state: 'waiting', stage: 'merged' })
+        const url = 'https://github.com/acme/api/pull/7'
+        const actions = sandboxes.flatMap((box) =>
+          box.commands.filter(
+            ({ env }) =>
+              env.NIGEL_RESULT_FILE &&
+              ['pull_request', 'eligibility'].includes(env.NIGEL_STAGE ?? ''),
+          ),
+        )
+        assert.deepStrictEqual(
+          actions.map(({ env }) => [
+            env.NIGEL_STAGE,
+            env.READY,
+            env.REQUEST,
+            env.FACTORY_PUSH_TOKEN,
+          ]),
+          [
+            ['pull_request', 'true', undefined, undefined],
+            ['eligibility', undefined, url, undefined],
+          ],
+        )
+        assert.isTrue(
+          (yield* eventsOf(id)).some(
+            (e) =>
+              e.type === 'artifact.added' &&
+              (e.payload as { url?: string }).url === url,
+          ),
+        )
+        yield* signal(id, 'merged', { merged: true })
+        assert.deepInclude(yield* paused, {
+          state: 'needs_decision',
+          stage: 'merged',
+          reason: 'not_passed',
+        })
+      }),
+    ),
+  20_000,
+)
+
+it.effect(
+  'a fresh observation of drift stops the task without discarding the eligible revision',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, paused, replay } = yield* start('small')
+        const waiting = yield* paused
+        assert.equal(waiting.stage, 'merged')
+        const original = waiting.results.eligibility as {
+          revision: Record<string, string>
+        }
+        for (const field of ['head', 'base']) {
+          const revision = { ...original.revision, [field]: 'e'.repeat(40) }
+          replay({
+            eligibility: [
+              {
+                exit_code: 0,
+                result: {
+                  status: 'eligible',
+                  authority: 'denied',
+                  reasons: [],
+                  revision,
+                },
+              },
+            ],
+          })
+          yield* moveTask({
+            task: id,
+            stage: 'eligibility',
+            writer: 'person',
+            actor: alice,
+            comment: 'Refresh before merging.',
+          })
+          const stopped = yield* paused
+          assert.deepInclude(stopped, {
+            state: 'needs_decision',
+            stage: 'eligibility',
+            reason: 'stopped',
+          })
+          assert.equal(stopped.visits.merged, 1)
+          assert.equal(stopped.visits.pull_request, 1)
+          const observations = Object.values(stopped.runs)
+            .filter((run) => run.stage === 'eligibility')
+            .map((run) => (run.result as typeof original).revision)
+          assert.deepInclude(observations, original.revision)
+          assert.deepInclude(observations, revision)
+        }
+      }),
+    ),
+  20_000,
+)
 
 const planned = Effect.gen(function* () {
   const run = yield* start('planned')
@@ -299,7 +403,7 @@ it.effect(
   () =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, sessions, paused, replay } = yield* planned
+        const { id, sessions, paused, replay, sandboxes } = yield* planned
         const first = yield* readOpenGate(id, 'deviations')
         assert.deepInclude(first.subject, {
           head: 'a'.repeat(40),
@@ -317,7 +421,7 @@ it.effect(
           ],
         })
         const head = 'b'.repeat(40)
-        replay({ ...revision(head, 2), publish_request: [{ exit_code: 0 }] })
+        replay({ ...revision(head, 2), pull_request: [{ exit_code: 1 }] })
         yield* reject(id, 'deviations', 'Use a table.')
         const next = yield* paused
         assert.equal(next.stage, 'deviations')
@@ -361,8 +465,20 @@ it.effect(
         yield* approve(id, 'deviations')
         assert.deepInclude(yield* paused, {
           state: 'needs_decision',
-          stage: 'publish_request',
-          reason: 'not_passed',
+          stage: 'pull_request',
+          reason: 'stopped',
+        })
+        const request = sandboxes
+          .flatMap((box) => box.commands)
+          .find(
+            ({ env }) =>
+              env.NIGEL_STAGE === 'pull_request' && env.NIGEL_RESULT_FILE,
+          )
+        assert.deepInclude(request?.env, {
+          READY: 'true',
+          DEVIATIONS: '2',
+          BUILD_ROUND: '2',
+          HEAD_COMMIT: head,
         })
       }),
     ),
@@ -489,7 +605,7 @@ it.effect(
           conformance: 2,
           deviations: 2,
         })
-        assert.isUndefined(end.visits.publish_request)
+        assert.isUndefined(end.visits.pull_request)
         assert.deepStrictEqual(
           sessions
             .filter((s) => s.env.NIGEL_STAGE === 'requirements_review')
