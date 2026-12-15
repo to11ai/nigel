@@ -151,9 +151,25 @@ const scriptedSession = Effect.fnUntraced(function* (
       } else if (id === 'permission') {
         assert.deepStrictEqual(result, { outcome: { outcome: 'cancelled' } })
         if (scenario === 'server') yield* refusal
+        const configOptions = options('auto').map((option) => {
+          if (option.configId !== 'model') return option
+          const choices = scenario.endsWith('unlisted')
+            ? option.options.filter((entry) => entry.value !== 'large')
+            : option.options
+          return {
+            ...option,
+            options: scenario.startsWith('grouped')
+              ? choices.map((choice) => ({
+                  groupId: `group-${choice.value}`,
+                  name: choice.name,
+                  options: [choice],
+                }))
+              : choices,
+          }
+        })
         const created = {
           id: pending,
-          result: { sessionId: 'root', configOptions: options('auto') },
+          result: { sessionId: 'root', configOptions },
         }
         if (scenario === 'immediate')
           yield* send(created, update(bash), request('early', bash))
@@ -163,6 +179,7 @@ const scriptedSession = Effect.fnUntraced(function* (
         if (id === 'next' && scenario === 'immediate')
           yield* send({ id: pending, result: { messageId: 'one' } })
       } else if (method === 'session/set_config_option') {
+        assert.isFalse(scenario.endsWith('unlisted'))
         if (params.configId === 'model') {
           assert.deepStrictEqual(params, {
             sessionId: 'root',
@@ -1264,7 +1281,19 @@ it.live.each(['drift', 'model-drift'])(
     }),
 )
 
+it.live('selects a listed model in the second group', () =>
+  Effect.gen(function* () {
+    const session = yield* scriptedSession('grouped', {
+      ...tools,
+      connected: Effect.void,
+    })
+    assert.strictEqual(yield* session.send('Start', 'first'), 'next_turn')
+  }),
+)
+
 it.live.each([
+  ['grouped-unlisted', 'protocol'],
+  ['unlisted', 'protocol'],
   ['wrong-model', 'protocol'],
   ['server', 'tool_server'],
   ['missing-tools', 'tool_server'],
