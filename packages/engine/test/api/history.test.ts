@@ -128,6 +128,42 @@ it.effect(
           known.map((e) => e.cursor),
           [end.cursor],
         )
+        const recent = yield* client.activity(task, {
+          view: 'activity',
+          recent: 2,
+        })
+        assert.deepEqual(
+          recent.events.map((e) => e.cursor),
+          [after, end.cursor],
+        )
+        assert.equal(recent.through, end.cursor)
+        assert.isFalse(recent.hasMore)
+        const all = yield* client.activity(task, { view: 'all', recent: 2 })
+        assert.deepEqual(
+          all.events.map((e) => e.v),
+          [2, 1],
+        )
+        for (const field of ['through', 'after']) {
+          const failure = yield* Effect.flip(
+            client.activity(task, { view: 'all', after, [field]: 'invalid' }),
+          )
+          assert.deepInclude(failure._tag === 'ApiError' && failure.error, {
+            field,
+            code: 'invalid_cursor',
+          })
+        }
+        const more = yield* Effect.forEach(Array.from({ length: 18 }), () =>
+          comment(task, 'more'),
+        )
+        const twenty = yield* client.activity(task, {
+          view: 'activity',
+          recent: 20,
+        })
+        assert.deepEqual(
+          twenty.events.map((e) => e.cursor),
+          [after, end.cursor, ...more.map((e) => e.cursor)],
+        )
+        assert.isBelow(Buffer.byteLength(JSON.stringify(twenty)), 20000)
       }),
     ),
 )

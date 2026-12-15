@@ -7,10 +7,13 @@ import { Actor } from '../store/event.ts'
 import { eventTypeOf } from '../store/event-types.ts'
 import { isId } from '../store/ids.ts'
 import {
+  ActivityPage,
+  type ActivityQuery,
   Applied,
   Apply,
   Closure,
   Comment,
+  ConditionReads,
   type CreateTask,
   Creation,
   CurrentResult,
@@ -510,6 +513,35 @@ export function apiClient(port: number, token: string) {
       return yield* invalidReply()
     return page
   })
+  const activity = Effect.fnUntraced(function* (
+    task: string,
+    options: typeof ActivityQuery.Type,
+  ) {
+    const query = new URLSearchParams()
+    for (const [key, value] of Object.entries(options))
+      if (value !== undefined) query.set(key, String(value))
+    const page = yield* read(
+      `${taskPath(task)}/events?${query}`,
+      ActivityPage,
+      defaults.thread.replyBytes,
+    )
+    const next = page.events.at(-1)?.cursor
+    const id = task.includes('#') ? page.events[0]?.task : task
+    const seen = new Set([options.after])
+    for (const event of page.events) {
+      if (!event.type || event.task !== id || seen.has(event.cursor))
+        return yield* invalidReply()
+      seen.add(event.cursor)
+    }
+    if (
+      page.nextCursor !== (next ?? options.after ?? null) ||
+      (page.hasMore && !next) ||
+      (options.through !== undefined && options.through !== page.through) ||
+      page.events.length > defaults.thread.page
+    )
+      return yield* invalidReply()
+    return page
+  })
   const history = (task: string, options: typeof PageQuery.Type = {}) =>
     Stream.paginate(
       options.after,
@@ -672,6 +704,13 @@ export function apiClient(port: number, token: string) {
       ),
     download,
     events,
+    activity,
+    conditionReads: (task: string, cursor: string) =>
+      read(
+        `${taskPath(task)}/events/${segment(cursor)}/reads`,
+        ConditionReads,
+        defaults.inspection.replyBytes,
+      ),
     history,
     follow,
     event,

@@ -541,7 +541,8 @@ nigel task download <id> (<path> | --cursor <cursor>) [-o <file>] [--force]
 nigel task download <id> --all -o <directory>
 nigel task download <id> --approval <gate> [--digest <digest>] -o <directory>
 nigel task result show <id> <stage>
-nigel task tail <id> [--from-start] [--follow] [--raw]
+nigel task tail <id> [--lines <number> | --from-start | --after <cursor>] [--follow] [--verbose] [--raw]
+nigel task answer <id>                       # walk through the open questions at a terminal
 nigel task answer <id> <number> <text>
 nigel task answer <id> <number> --body-file <path>
 nigel task skip <id> <number>
@@ -561,6 +562,8 @@ nigel task remove-payload <id> <cursor> --reason <text>
 ```
 
 `<id>` is the id of a task or its short form, `<project>#<number>`. `nigel task verify` checks the hashes of a thread. `nigel task remove-payload` replaces the payload of one event by the removal mark, and `nigel task tail` prints the cursor of each event (see [What the thread proves](tasks-and-process.md#what-the-thread-proves)). `--head` takes the cursor and the hash of a head that a person kept, and the command then also checks that the thread still holds that event. Every command takes `--json`. `nigel task wait` ends with 0 when the task finished, 2 when it was cancelled, 3 when it needs a decision, 4 when it waits for a person and 5 when the timeout passed. 1 is a fault of the command itself.
+
+From 0.1-alpha `task tail` starts with a task summary and prints the last 20 matching [events](http-api.md#reading-events). `-n` or `--lines` counts events, not wrapped lines. Zero omits history. `--from-start` reads all retained matches. `--after` takes an exclusive cursor. `-v` or `--verbose` includes internal activity and command output. `--raw` requires redirected text output. `--json` prints only complete events of both classes, one per line, without a summary. An empty read writes nothing. A permanent failure writes one structured error to stderr and exits 1, even before the first event.
 
 ### Help and arguments in 0.1-alpha
 
@@ -609,6 +612,18 @@ Put `--cursor`, `--approval`, `--digest`, `--output` and `-o` after `task downlo
 Show ended usage and its gaps separately from provisional usage, using the [CLI units](cli-style.md#show-units-for-people). End with the stable task id. `-v` or `--verbose` includes all questions and files, source and attachment cursors, file trust and digests, per-model counts, steering counts, verification head and stream cursor. Only this mode reads the original body from `task.created` by stable task id and creation cursor. Show `(removed)` after removal. JSON always includes the complete client snapshot and `next` actions. Verbose JSON adds `body`, with `null` for removal.
 
 For each retained result, `task show` gives the `task result show` command with the stable task id. That command reads the [current result](http-api.md#task-inspection) once. Show the producing entry, source event, cursor and run or gate before quoting the complete value. JSON returns the client result. A failed check with a verdict is a successful read (exit 0). A missing or removed result gives `result_not_found` or `result_removed` (exit 1). Never search earlier entries for a replacement.
+
+### Answering open questions in 0.1-alpha
+
+At an [interactive terminal](cli-style.md#keep-the-terminal-usable-between-commands), `nigel task answer <id>` takes the questions open at the start in question-number order. Show the question number and progress through that fixed set separately. Leave new questions for the next invocation. Quote the agent's text without inferring choices from it.
+
+Enter submits immediately. `/skip` closes without an answer. `/later` leaves the question open and moves on. Blank input asks again. `/edit` opens a private temporary file with `VISUAL` or, if unset, `EDITOR`. Set it to an executable, without shell syntax. A successful editor exit submits the file as literal UTF-8 unless blank. Only whole prompt lines are controls. `//edit`, `//skip` and `//later` submit the corresponding single-slash text. Other slash text stays unchanged.
+
+If the editor is missing, fails or leaves an unreadable draft, explain the problem and ask the same question again without submitting. An interruption still stops the walk.
+
+Use the stable task id for each [numbered submission](#numbered-questions-in-01-alpha) and refresh before each subsequent prompt. Omit closed questions. Report late comments and continue unless the task ended. A refused submission still gives exit 1. Read the task again at the end. Count confirmed answers and skips, distinguish remaining questions from new ones and give the next command.
+
+Ctrl+C exits with 130 and end of input with 1. An interruption during `/edit` discards the draft even if the editor exits successfully. Send the editor SIGTERM so it can restore the terminal, then SIGKILL only after the local process grace period. Keep earlier submissions. Give confirmed counts and a continuation command without waiting for a read or guessing how many remain. Identify any uncertain submission separately and suggest inspection before resubmitting.
 
 ### Numbered questions in 0.1-alpha
 

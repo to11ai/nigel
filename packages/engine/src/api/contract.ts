@@ -320,6 +320,17 @@ export const PageQuery = Schema.Struct({
   after: Schema.optional(Schema.String),
   class: Schema.optional(Event.fields.class),
 })
+export const ActivityQuery = Schema.Struct({
+  view: Schema.Literals(['activity', 'all']),
+  after: Schema.optional(Schema.NonEmptyString),
+  through: Schema.optional(Schema.NonEmptyString),
+  recent: Schema.optional(
+    Schema.NumberFromString.check(
+      Schema.isInt(),
+      Schema.isGreaterThanOrEqualTo(0),
+    ),
+  ),
+})
 export const Observation = Schema.Struct({
   state: TaskState,
   reason: Schema.NullOr(text),
@@ -365,6 +376,26 @@ export const Page = Schema.Struct({
     ),
   ),
 }).pipe(Schema.encodeKeys({ nextCursor: 'next_cursor', hasMore: 'has_more' }))
+
+// Validate the envelope without projecting away fields added by a newer writer.
+const envelope = Schema.toEncoded(Evidence)
+export const ActivityPage = Schema.Struct({
+  events: Schema.Array(
+    Schema.declare<typeof envelope.Type>(Schema.is(envelope)),
+  ),
+  actions: Schema.Array(Schema.String),
+  through: Schema.NonEmptyString,
+  nextCursor: Schema.NullOr(Schema.String),
+  hasMore: Schema.Boolean,
+}).pipe(Schema.encodeKeys({ nextCursor: 'next_cursor', hasMore: 'has_more' }))
+
+export const ConditionReads = Schema.Array(
+  Schema.Struct({
+    read: Schema.String,
+    value: Schema.optionalKey(Schema.Json),
+    missing: Schema.optionalKey(Schema.Boolean),
+  }),
+)
 
 const DeletedOutput = Schema.Struct({
   run: Schema.NonEmptyString,

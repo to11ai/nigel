@@ -115,15 +115,17 @@ const bodyFileOption = {
 }
 const answer = {
   name: 'answer',
-  description: 'Answer one question with literal text',
+  description:
+    'Answer one question, or omit the number at an interactive terminal outside CI and JSON mode to walk open questions',
   arguments: [
-    ...questionArgs,
+    ...questionArgs.map((arg) => ({ ...arg, required: arg.name !== 'number' })),
     { name: 'text', type: 'literal answer', required: false, default: null },
   ],
   options: [...globalOptions, bodyFileOption],
   examples: [
     'nigel task answer api#42 3 "Use blue"',
     'nigel task answer api#42 3 --body-file -',
+    'nigel task answer api#42',
   ],
   commands: [],
 }
@@ -148,6 +150,42 @@ const show = {
     ),
   ],
   examples: ['nigel task show api#42', 'nigel task show api#42 --verbose'],
+  commands: [],
+}
+const recentCount = 20
+const tail = {
+  name: 'tail',
+  description:
+    'Read recent task activity and exit. Choose one of --lines, --after or --from-start.',
+  arguments: [taskId],
+  options: [
+    ...globalOptions.map((o) =>
+      o.name === '--json'
+        ? flag('--json', 'Write one complete event per line without a snapshot')
+        : o,
+    ),
+    {
+      ...flag(
+        '--lines',
+        `Read the last <number> matching events (default ${recentCount}, zero skips history)`,
+        '-n',
+      ),
+      type: 'count',
+      default: recentCount,
+    },
+    {
+      ...flag('--after', 'Start strictly after <cursor>'),
+      type: 'cursor',
+      default: null,
+    },
+    flag('--from-start', 'Read all retained history'),
+    flag('--verbose', 'Include command output and internal events', '-v'),
+    flag(
+      '--raw',
+      'Print stored text directly on redirected stdout only, without --json',
+    ),
+  ],
+  examples: ['nigel task tail api#42', 'nigel task tail api#42 -n 5 --json'],
   commands: [],
 }
 const files = {
@@ -279,13 +317,28 @@ const task = {
   arguments: [],
   options: globalOptions,
   examples: ['nigel task wait --help'],
-  commands: [list, show, result, files, download, wait, answer, skip, cancel],
+  commands: [
+    list,
+    show,
+    result,
+    files,
+    download,
+    tail,
+    wait,
+    answer,
+    skip,
+    cancel,
+  ],
 }
 interface Command {
   name: string
   description: string
   arguments: ((typeof directory)[number] | typeof taskId)[]
-  options: (ReturnType<typeof flag> | typeof timeoutOption)[]
+  options: (
+    | ReturnType<typeof flag>
+    | typeof timeoutOption
+    | (typeof tail.options)[number]
+  )[]
   examples: string[]
   commands: Command[]
 }
@@ -308,6 +361,8 @@ export function parse(argv: string[], tty = false) {
   let bodyFile: string | undefined
   let comment: string | undefined
   let project: string | undefined
+  let lines: number | undefined
+  let after: string | undefined
   let cursor: string | undefined
   let approval: string | undefined
   let digest: string | undefined
@@ -337,6 +392,20 @@ export function parse(argv: string[], tty = false) {
     else {
       switches.push(arg)
       if (
+        current === tail &&
+        (arg === '--lines' || arg === '-n' || arg === '--after')
+      ) {
+        const value = argv[i + 1]
+        if (!value || value.startsWith('-'))
+          error ??= `Expected a value after ${arg}.`
+        else {
+          i++
+          if (arg === '--after') after = value
+          else if (/^\d+$/u.test(value) && Number.isSafeInteger(Number(value)))
+            lines = Number(value)
+          else error ??= 'Expected a non-negative whole number after --lines.'
+        }
+      } else if (
         ['--cursor', '--approval', '--digest', '--output', '-o'].includes(arg)
       ) {
         if (current !== download) {
@@ -422,9 +491,11 @@ export function parse(argv: string[], tty = false) {
     }
   }
   const [value, second, text] = args
-  const numbered = current === answer || current === skip
+  const walk = current === answer && second === undefined && !bodyFile
+  const numbered = (current === answer && !walk) || current === skip
   const singleTask =
     current === wait ||
+    current === tail ||
     current === show ||
     current === files ||
     current === download ||
@@ -432,7 +503,18 @@ export function parse(argv: string[], tty = false) {
     current === resultShow
   const execute = !flags.has('--help') && !flags.has('--version')
   if (args.length > current.arguments.length) error ??= 'Too many arguments.'
-  else if (singleTask || numbered) {
+  else if (singleTask || numbered || walk) {
+    if (current === tail) {
+      if (
+        ['--from-start', '--after', '--lines'].filter((f) => flags.has(f))
+          .length > 1
+      )
+        error ??= 'Choose one of --lines, --after or --from-start.'
+      if (flags.has('--raw') && flags.has('--json'))
+        error ??= 'Cannot use --raw with --json.'
+      if (flags.has('--raw') && tty)
+        error ??= 'Use --raw only with redirected output.'
+    }
     if (
       value === undefined
         ? execute
@@ -466,6 +548,7 @@ export function parse(argv: string[], tty = false) {
       error ??= 'Expected a positive question number.'
     if (
       current === answer &&
+      !walk &&
       (text === undefined ? execute && !bodyFile : bodyFile || !text.trim())
     )
       error ??= 'Provide either nonblank text or --body-file <path>.'
@@ -473,15 +556,15 @@ export function parse(argv: string[], tty = false) {
   const usage = [
     command,
     ...(current.commands.length ? ['[command]'] : []),
-    ...current.arguments.map((a) =>
-      a.required
-        ? `<${a.name}>`
-        : current === answer
-          ? `(<${a.name}> | ${bodyFileOption.name} <path>)`
-          : current === download
-            ? '(<path> | --cursor <cursor> | --all -o <directory> | --approval <gate> [--digest <digest>] -o <directory>)'
-            : `[<${a.name}>]`,
-    ),
+    ...(current === answer
+      ? ['<id> [<number> (<text> | --body-file <path>)]']
+      : current.arguments.map((a) =>
+          a.required
+            ? `<${a.name}>`
+            : current === download
+              ? '(<path> | --cursor <cursor> | --all -o <directory> | --approval <gate> [--digest <digest>] -o <directory>)'
+              : `[<${a.name}>]`,
+        )),
     '[options]',
   ].join(' ')
   const help = {
@@ -493,7 +576,11 @@ export function parse(argv: string[], tty = false) {
     options,
     requiredTogether: [],
     ...(current === download && download.constraints),
-    ...(current === answer && { exactlyOneOf: ['text', bodyFileOption.name] }),
+    ...(current === answer && {
+      interactiveOnlyWithout: 'number',
+      exactlyOneOfWhen: 'number',
+      exactlyOneOf: ['text', bodyFileOption.name],
+    }),
     examples: current.examples,
     commands: current.commands.map(({ name, description }) => ({
       name,
@@ -509,6 +596,12 @@ export function parse(argv: string[], tty = false) {
     dir:
       current.arguments === directory
         ? (value ?? directory[0]?.default)
+        : undefined,
+    walk: walk ? value : undefined,
+    after,
+    lines:
+      current === tail && after === undefined && !flags.has('--from-start')
+        ? (lines ?? recentCount)
         : undefined,
     id: singleTask ? value : undefined,
     path: current === download ? second : undefined,
