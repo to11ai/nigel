@@ -31,6 +31,8 @@ From 0.1-alpha the CLI and scripts use the [authenticated local API](implementat
 | `POST /tasks/:id/gates/:name/signal` | Supply the payload for the inspected opening. |
 | `POST /tasks/:id/retry` | Required `failure` cursor, optional `comment`. Include `run` when queued. A retry of an engine fault rearms the background action without a new run. |
 | `POST /tasks/:id/raise` | `duration_ms` sets the new task time limit. Optional `comment`. |
+| `GET /tasks/:id/recovery` | [Local execution recovery](#local-execution-recovery) for this task, including resolved inspections. No query parameters. |
+| `POST /tasks/:id/accept-risk` | Accept the residual execution risk for one `inspection` cursor. Require a nonblank `note`. |
 | `POST /tasks/:id/cancel` | Optional `comment`. Cancel the task. |
 
 The engine returns evidence from the transaction that made the change. For a human action, return the initiating event's `cursor` and the resulting process `head` when these can differ. Record an accompanying comment in the same transaction. **Why.** Looking up the newest event after committing could return another person's action.
@@ -40,6 +42,14 @@ An answer, skip or redirect returns 200 with `cursor` and `head` (`task`, `curso
 Verification returns 200 even when the [thread does not verify](tasks-and-process.md#what-the-thread-proves). `fits: true` gives the event count and any retention report. `fits: false` identifies the first mismatch by cursor, field and event type when known. A missing or mismatched retained head gives `field: "head"` and no type. An incomplete head gives 422 `invalid_input` on `head`. A bad cursor gives 400 `invalid_cursor` on `head` or `after` as applicable.
 
 Send `{}` to verify without a saved head. On success `events` counts the events and `retention`, when present, lists `run`, `attempt` and `stream_events` for each affected attempt. The client [bounds the reply](implementation.md#default-numbers) separately from health and lets the caller interrupt the read. **Why.** Walking the thread can outlast a health check and the retention report grows with the number of attempts.
+
+## Local execution recovery
+
+From 0.1-alpha `recovery(id)` returns the stable `task` id and `executions` in start order. One snapshot pairs each outstanding obligation or inspected attempt (`run`, `attempt`) with its `scope`, original `policy` (`null` if unrecorded), `termination_pending` and `cleanup_pending`. The latest `inspection` gives its `cursor`, `evidence`, `outcome` and `risk`. A separate `accepted` gives the decision cursor, who accepted (`by`) and the inspection cursor. Each is `null` before its event. Read the decision event for the retained note. A `verified` policy alone proves no stop.
+
+An ended attempt that still has a holder shows both termination and cleanup pending, even before the runner confirms or its lease expires. A live claim alone is not a recovery obligation.
+
+`acceptRisk(id, { inspection, note })` resolves the run and attempt from that task's event. The [execution decision](runs-and-sandboxes.md#runs-runners-and-workspaces) still checks the latest inspection under lock, even after cancellation. A foreign cursor gives 400 `invalid_cursor`. An inspection that no longer allows acceptance, including an occupied group or a repeat, gives 409 `stale_inspection`. Success returns the `execution.risk_accepted` cursor, head and any masking count. It leaves cleanup and outside effects alone.
 
 ## Requests and compatibility
 
