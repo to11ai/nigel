@@ -3,6 +3,7 @@ import { engine } from '../engine/enter.ts'
 import { TaskRefusedError } from '../engine/errors.ts'
 import { ownerInput } from '../engine/input.ts'
 import { textFault } from '../engine/move.ts'
+import { Database } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
 import { ExecutionEvidence, type PayloadOf } from '../store/event-types.ts'
 import { InputActor, Name, Text } from '../store/input.ts'
@@ -10,6 +11,7 @@ import {
   allowingRemoval,
   isRemovalMark,
   removalsByCursor,
+  withStructure,
 } from '../store/structure.ts'
 import { eventColumns, eventOf } from '../store/thread.ts'
 import { type TaskContext, withTask } from '../store/with-task.ts'
@@ -17,6 +19,70 @@ import { lockRun, taskOfRun } from './fence.ts'
 import { runnerInput } from './input.ts'
 
 const execution = { run: Name.run, attempt: Schema.Int }
+
+interface Execution {
+  run: string
+  attempt: number
+  scope: 'machine'
+  policy: NonNullable<PayloadOf<'run.started'>['recovery']>['policy'] | null
+  terminationPending: boolean
+  cleanupPending: boolean
+  inspection:
+    | (Omit<PayloadOf<'execution.inspected'>, 'scope'> & { cursor: string })
+    | null
+  accepted: { cursor: string; by: string; inspection: string } | null
+}
+
+/** Read holds and the evidence that released them in the same snapshot. */
+export const executionRecovery = ownerInput(
+  Schema.Struct({ task: Name.task }),
+  ({ task }) =>
+    Effect.gen(function* () {
+      const rows = yield* (yield* Database).query(
+        `select e.*, u.termination_pending, u.cleanup_pending from events e
+         left join unresolved_executions u using (run, attempt)
+        where e.task = $1 and e.type in ('run.started', 'execution.inspected',
+          'execution.risk_accepted', 'payload.removed') order by e.position`,
+        [task],
+      )
+      const executions = new Map<string, Execution>()
+      for (const [index, event] of withStructure(rows.map(eventOf)).entries()) {
+        const { run, attempt, cursor, payload } = event
+        if (!run || !attempt) continue
+        const key = `${run}:${attempt}`
+        if (event.type === 'run.started') {
+          const started = payload as PayloadOf<'run.started'>
+          executions.set(key, {
+            run,
+            attempt,
+            scope: 'machine',
+            policy: started.recovery?.policy ?? null,
+            terminationPending: Boolean(rows[index]?.termination_pending),
+            cleanupPending: Boolean(rows[index]?.cleanup_pending),
+            inspection: null,
+            accepted: null,
+          })
+          continue
+        }
+        const current = executions.get(key)
+        if (!current) continue
+        if (event.type === 'execution.inspected') {
+          const { evidence, risk, outcome } =
+            payload as PayloadOf<'execution.inspected'>
+          current.inspection = { cursor, evidence, risk, outcome }
+        } else if (event.type === 'execution.risk_accepted') {
+          const { inspection } = payload as PayloadOf<'execution.risk_accepted'>
+          current.accepted = { cursor, by: event.actor.id, inspection }
+        }
+      }
+      return {
+        task,
+        executions: [...executions.values()].filter(
+          (e) => e.terminationPending || e.cleanupPending || e.inspection,
+        ),
+      }
+    }),
+)
 
 /** The control plane provides this only for an authorized human decision. */
 export class RecoveryOwner extends Context.Service<
@@ -205,7 +271,7 @@ export const acceptExecutionRisk = ownerInput(
           )
             return false
           yield* release(context, run, attempt, current.cleanup)
-          yield* context.append({
+          const event = yield* context.append({
             type: 'execution.risk_accepted',
             run,
             attempt,
@@ -218,7 +284,10 @@ export const acceptExecutionRisk = ownerInput(
               note,
             },
           })
-          return true
+          return {
+            cursor: event.cursor,
+            head: { task, cursor: event.cursor, hash: event.hash },
+          }
         }),
       )
     }),
