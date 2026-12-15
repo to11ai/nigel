@@ -49,6 +49,92 @@ function repository(t: TestContext) {
   return { cwd, git, write, commit, run, measure }
 }
 
+test('only a current, complete security report can clear verification', (t) => {
+  const { cwd, write, commit } = repository(t)
+  for (const path of ['scripts/check-security.ts', 'scripts/review.ts'])
+    write(path, readFileSync(path))
+  const base = commit()
+  write('SECURITY.md', 'Only owners approve.')
+  const head = commit()
+  const report = {
+    version: 2,
+    source: 'security',
+    status: 'complete',
+    approval: 'issue',
+    base,
+    head,
+    mergeBase: base,
+    promptVersion: base,
+    entry: 2,
+    round: 3,
+    findings: [],
+  }
+  function check(change?: object) {
+    if (change) write('security.json', JSON.stringify({ ...report, ...change }))
+    const result = spawnSync(process.execPath, ['scripts/check-security.ts'], {
+      cwd,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        NIGEL_FILES: cwd,
+        NIGEL_FILE_CATALOGUE: join(cwd, 'catalogue.json'),
+        NIGEL_TASK_ID: 'issue',
+        BASE_COMMIT: base,
+        HEAD_COMMIT: head,
+        MERGE_BASE: base,
+        BUILD_ENTRY: '2',
+        BUILD_ROUND: '3',
+      },
+    })
+    assert.equal(result.status, 0, result.stderr)
+    return JSON.parse(result.stdout)
+  }
+  const invalid = { valid: false, pending: true }
+  const catalogue = (stage: string) =>
+    write(
+      'catalogue.json',
+      JSON.stringify([{ stage, path: 'security.json', available: true }]),
+    )
+  catalogue('implement')
+  assert.deepEqual(check({}), invalid)
+  catalogue('security')
+  rmSync(join(cwd, 'security.json'))
+  assert.deepEqual(check(), invalid)
+  for (const change of [
+    { round: 2 },
+    { entry: 1 },
+    { head: base },
+    { base: head },
+    { status: 'incomplete' },
+    { source: 'standards_review' },
+  ])
+    assert.deepEqual(check(change), invalid)
+  const finding = {
+    id: 'scope',
+    severity: 'high',
+    route: 'correct',
+    location: { path: 'SECURITY.md', side: 'new', line: 1 },
+    failure: 'Readers can approve.',
+    evidence: 'Missing owner.',
+    suggestion: 'Require ownership.',
+  }
+  assert.deepEqual(check({ findings: [finding] }), {
+    valid: true,
+    pending: true,
+  })
+  assert.deepEqual(
+    check({ findings: [{ ...finding, severity: 'unknown' }] }),
+    invalid,
+  )
+  assert.deepEqual(
+    check({
+      findings: [{ ...finding, location: { ...finding.location, line: 2 } }],
+    }),
+    invalid,
+  )
+  assert.deepEqual(check({}), { valid: true, pending: false })
+})
+
 function evaluationRepository(t: TestContext) {
   const { cwd, write, git, commit, measure } = repository(t)
   write('scripts/evaluations.ts', readFileSync('scripts/evaluations.ts'))
