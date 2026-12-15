@@ -77,6 +77,14 @@ When Security runs, [`check_security`](../../scripts/check-security.ts) repeats 
 
 When no trigger remains, both stages skip. The [current stop](../roadmap.md#01-nigel-builds-nigel) at `review_verdict` never reads `security.json`. The report remains in the thread for a person. No path grants a verdict.
 
+## Plan comparison (0.1-alpha)
+
+After review, `plan_identity` writes the current plan visit and the next approval visit to `plan-identity.json`. The person approves the whole plan and that file together. `approved_plan` reads only the [approved version](tasks-and-process.md#what-an-approval-binds) and checks both visits. **Why.** A move past an open gate can leave an earlier approval in the results. It cannot supply the file for the unanswered gate. A replacement plan changes the visit even if only its files or tests changed. A new build round leaves both visits alone.
+
+After the reviews, `conformance` runs in a fresh read-only review workspace if the task entered `plan`, even when the measured change is small. It reads only the plan, its approval, the check and the measurement from earlier stages. Its [report](../../.nigel/schemas/conformance.yaml) names the measured base and head, build entry and round. It repeats each step in order with evidence and a status of `matched`, `deviated` or `unverified`. A missing or stale approval, a different revision or round, a different list of steps or an unverified step stops the build for a decision.
+
+`deviations` shows the entire report to an approver, even when every step matches. Only a person's rejection starts another round at `implement`, subject to the [shared build limit](../roadmap.md#01-nigel-builds-nigel). Neither a small task without a plan nor permission at `no_plan` requires a comparison.
+
 ## One local review
 
 From the [trusted measurement checkout](implementation.md#measuring-a-pushed-change-01), run `node scripts/local-review.ts < request.json`. Supply `current` as above, one selected `source`, and `evidence`: nonblank text with that reviewer's approved criteria and supporting context only. Never include credentials, builder commentary or another review. The command repeats measurement, checks the security flag and ordered specialist list, and sends the patch from the measured merge base to the recorded head. Binary changes, invalid UTF-8 and patches over 16 MiB leave the review incomplete rather than sending a partial change.

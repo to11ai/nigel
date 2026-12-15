@@ -102,9 +102,38 @@ process:
             prompt: Check the latest plan against the issue and code. Report every finding with its severity and evidence.
             result: review
             passes: 'result.findings.all(f, f.severity != "critical" && f.severity != "high")'
-          plan_approval:
+          plan_identity:
             needs: plan_review
-            approval: { who: approver, subject: task.results.plan }
+            environment: stop
+            files: []
+            with:
+              PLAN: string(task.visits.plan)
+              APPROVAL: string(task.visits.plan_approval + 1)
+            run: printf '{"plan":%s,"approval":%s}' "$PLAN" "$APPROVAL" > plan-identity.json
+            artifacts: [{ file: plan-identity.json }]
+            repeatable: true
+            stops: "!result.ok"
+          plan_approval:
+            needs: plan_identity
+            approval:
+              who: approver
+              subject: task.results.plan
+              files: [plan-identity.json]
+          approved_plan:
+            needs: plan_approval
+            environment: stop
+            files: [{ approved_by: plan_approval }]
+            run: cat "$NIGEL_FILES/plan-identity.json" > "$NIGEL_RESULT_FILE"
+            repeatable: true
+            result:
+              type: object
+              required: [plan, approval]
+              properties:
+                plan: { type: integer, minimum: 1 }
+                approval: { type: integer, minimum: 1 }
+            stops: >-
+              !result.ok || !task.results.plan_approval.approved ||
+              result.plan != task.visits.plan || result.approval != task.visits.plan_approval
     build:
       needs: planning
       loop:
@@ -317,6 +346,34 @@ process:
                 valid: { type: boolean }
                 pending: { type: boolean }
             stops: "!result.ok || !result.valid"
+          conformance:
+            needs: check_security
+            when: task.visits.plan > 0
+            agent: conformance-reviewer
+            reads: [plan, plan_approval, check, measure]
+            files: []
+            with:
+              BASE_COMMIT: task.results.measure.base
+              HEAD_COMMIT: task.results.measure.head
+              MERGE_BASE: task.results.measure.mergeBase
+              PATCH_AVAILABLE: string(task.results.measure.patchAvailable)
+              BUILD_ENTRY: string(task.visits.build)
+              CHECK_ENTRY: string(task.results.check.entry)
+              BUILD_ROUND: string(task.results.check.round)
+            prompt: Compare the measured change with every approved plan step. A person decides whether to accept the result.
+            result: conformance
+            stops: >-
+              !has(task.results.plan_approval) || !task.results.plan_approval.approved ||
+              !has(task.results.approved_plan) || task.results.approved_plan.plan != task.visits.plan ||
+              task.results.approved_plan.approval != task.visits.plan_approval ||
+              !has(task.results.plan) || result.comparisons.map(c, c.step) != task.results.plan.steps ||
+              result.comparisons.exists(c, c.status == "unverified") ||
+              result.base != task.results.measure.base || result.head != task.results.measure.head ||
+              result.entry != task.visits.build || result.round != task.results.check.round
+          deviations:
+            needs: conformance
+            when: task.visits.plan > 0 && has(task.results.conformance)
+            approval: { who: approver, subject: task.results.conformance }
     review_verdict:
       needs: build
       description: Leave the reports for a person until all required reviews can be judged.
