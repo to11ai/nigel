@@ -61,7 +61,7 @@ function opener<E>(start: Start<E>) {
   })
 }
 
-export function insertionContract<E>(start: Start<E>) {
+function insertionContract<E>(start: Start<E>) {
   const open = opener(start)
   deliveryOutcomes(start)
 

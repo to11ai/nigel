@@ -674,10 +674,49 @@ const root = {
   commands: [validate, test, apply, task],
 }
 
+const apiPort = 4646
+const up = {
+  name: 'up',
+  description: 'Start a local deployment',
+  arguments: [],
+  options: [
+    ...globalOptions,
+    flag('--trusted-local', 'Allow all projects to run as your OS user'),
+    {
+      ...flag('--data', 'Use this data directory'),
+      type: 'directory',
+      default: null,
+    },
+    {
+      ...flag('--port', 'Listen on this API port'),
+      type: 'number',
+      default: apiPort,
+    },
+    {
+      ...flag('--runs', 'Share this many concurrent runs across projects'),
+      type: 'number',
+      default: defaults.runner.places,
+    },
+  ],
+  examples: ['nigel up --trusted-local'],
+  commands: [],
+}
+
+export function parseUp(argv: string[]) {
+  return parseCommand(argv, false, { ...root, commands: [up] })
+}
+
 export function parse(argv: string[], tty = false) {
+  return parseCommand(argv, tty, root)
+}
+
+function parseCommand(argv: string[], tty: boolean, root: Command) {
   const flags = new Set<string>()
   const args: string[] = []
   const switches: string[] = []
+  let data: string | undefined
+  let port = apiPort
+  let capacity: number = defaults.runner.places
   let literal = false
   let error: string | undefined
   let timeout: number | undefined
@@ -727,6 +766,36 @@ export function parse(argv: string[], tty = false) {
     } else if (arg === '--') literal = true
     else {
       switches.push(arg)
+      if (
+        root.commands.includes(up) &&
+        (arg === '--data' || arg === '--port' || arg === '--runs')
+      ) {
+        if (current !== up) {
+          error ??= `Use ${arg} after up.`
+          continue
+        }
+        const value = argv[i + 1]
+        if (!value?.trim() || value.startsWith('-') || value.includes('\0')) {
+          error ??= `Expected a value after ${arg}.`
+          continue
+        }
+        i++
+        const number = Number(value)
+        if (arg === '--data') data = value
+        else if (
+          !/^\d+$/u.test(value) ||
+          !Number.isSafeInteger(number) ||
+          number < 1 ||
+          (arg === '--port' && number > 65535)
+        )
+          error ??=
+            arg === '--port'
+              ? 'Expected --port from 1 to 65535.'
+              : 'Expected a positive integer after --runs.'
+        else if (arg === '--port') port = number
+        else capacity = number
+        continue
+      }
       if (current === create && createValues.some((o) => o.name === arg)) {
         if (argv[i + 1] === '--') {
           literal = true
@@ -1157,6 +1226,10 @@ export function parse(argv: string[], tty = false) {
     name: current.name,
     flags,
     error,
+    local:
+      current === up && execute && !error
+        ? { data, port, capacity }
+        : undefined,
     help,
     showHelp: current.commands.length > 0 || flags.has('--help'),
     dir:
