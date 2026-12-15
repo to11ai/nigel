@@ -164,6 +164,16 @@ it.effect(
         }
         mkdirSync(join(repo, 'scripts'))
         commit('unchanged.ts', 'const link = verifyExpiry(value)')
+        const unusual = 'a\tb\nc.ts'
+        commit(unusual, 'verifyExpiry(input)')
+        if (process.platform === 'linux') {
+          const name = Buffer.concat([
+            Buffer.from(`${repo}/`),
+            Buffer.from([255]),
+          ])
+          writeFileSync(name, 'verifyBytes(input)')
+          git('add', '-A')
+        }
         commit('identity.json', 'existing identity')
         commit('change.patch', 'existing patch')
         for (const file of [
@@ -340,11 +350,18 @@ it.effect(
           assert.isFalse(existsSync(join(options.cwd, 'base/README.md')))
           assert.equal(read('base/identity.json'), 'existing identity')
           assert.equal(read('base/change.patch'), 'existing patch')
-          assert.include(read('paths.txt'), 'unchanged.ts')
-          assert.include(
-            read('references/ve.txt'),
-            'verifyExpiry\tunchanged.ts',
-          )
+          const paths = read('paths.txt').split('\n')
+          const references = read('references/ve.txt').split('\n')
+          for (const path of ['unchanged.ts', unusual]) {
+            const row = JSON.stringify(`base/${path}`)
+            assert.include(paths, row)
+            assert.include(references, `verifyExpiry\t${row}`)
+          }
+          if (process.platform === 'linux') {
+            assert.include(paths, '"source-0.txt"\tff')
+            assert.include(references, 'verifyBytes\t"source-0.txt"')
+            assert.equal(read('source-0.txt'), 'verifyBytes(input)')
+          }
           assert.include(read('base/unchanged.ts'), 'verifyExpiry(value)')
           assert.include(read('change.patch'), '+Correct spelling')
           assert.deepStrictEqual(JSON.parse(read('identity.json')), {
