@@ -182,6 +182,9 @@ it.effect(
           HOME: repo,
           GIT_CONFIG_GLOBAL: '/dev/null',
           GIT_ALLOW_PROTOCOL: 'file',
+          GIT_CONFIG_COUNT: '1',
+          GIT_CONFIG_KEY_0: `url.${repo}.insteadOf`,
+          GIT_CONFIG_VALUE_0: 'https://github.com/to11ai/nigel.git',
         }
         const git = (...args: string[]) =>
           execFileSync('git', args, { cwd: repo, env, encoding: 'utf8' }).trim()
@@ -262,9 +265,6 @@ it.effect(
               ...Object.fromEntries(
                 spec.variables.map(({ name, value }) => [name, value]),
               ),
-              GIT_CONFIG_COUNT: '1',
-              GIT_CONFIG_KEY_0: `url.${repo}.insteadOf`,
-              GIT_CONFIG_VALUE_0: 'https://github.com/to11ai/nigel.git',
               NIGEL_FILES: files,
               NIGEL_RESULT_FILE: result,
             },
@@ -368,6 +368,48 @@ it.effect(
         const small = commit('README.md', 'Correct spelling')
         assert.isTrue((yield* submit(second, { head: small })).ok)
         yield* report(second, { state: 'succeeded' })
+        // Why: definition cases replace setup and start with successful commands.
+        const local = first.spec.environment
+        for (const role of [
+          'adversarial',
+          'ux',
+          'comment',
+          'ci_security',
+          'integrity',
+        ]) {
+          const stage = `prepare_${role}`
+          const cwd = mkdtempSync(join(repo, 'workspace-'))
+          const options = {
+            cwd,
+            encoding: 'utf8' as const,
+            env: {
+              ...env,
+              NIGEL_STAGE: stage,
+              NIGEL_TASK_ID: task,
+              BASE_COMMIT: revision,
+              HEAD_COMMIT: small,
+            },
+          }
+          const start = spawnSync(
+            'sh',
+            ['-ec', [...local.setup, ...local.start].join('\n')],
+            options,
+          )
+          assert.strictEqual(start.status, 0, `${stage}: ${start.stderr}`)
+          assert.equal(
+            execFileSync(
+              'git',
+              ['rev-parse', 'HEAD', 'FETCH_HEAD'],
+              options,
+            ).trim(),
+            `${revision}\n${small}`,
+          )
+          options.env.HEAD_COMMIT = broken
+          assert.notStrictEqual(
+            spawnSync('sh', ['-ec', local.start.join('\n')], options).status,
+            0,
+          )
+        }
         yield* action('check', small)
         assert.deepInclude(yield* action('measure', small), {
           small: true,
