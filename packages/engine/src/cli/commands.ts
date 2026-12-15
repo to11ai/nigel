@@ -115,15 +115,17 @@ const bodyFileOption = {
 }
 const answer = {
   name: 'answer',
-  description: 'Answer one question with literal text',
+  description:
+    'Answer one question, or omit the number at an interactive terminal outside CI and JSON mode to walk open questions',
   arguments: [
-    ...questionArgs,
+    ...questionArgs.map((arg) => ({ ...arg, required: arg.name !== 'number' })),
     { name: 'text', type: 'literal answer', required: false, default: null },
   ],
   options: [...globalOptions, bodyFileOption],
   examples: [
     'nigel task answer api#42 3 "Use blue"',
     'nigel task answer api#42 3 --body-file -',
+    'nigel task answer api#42',
   ],
   commands: [],
 }
@@ -461,7 +463,8 @@ export function parse(argv: string[], tty = false) {
     }
   }
   const [value, second, text] = args
-  const numbered = current === answer || current === skip
+  const walk = current === answer && second === undefined && !bodyFile
+  const numbered = (current === answer && !walk) || current === skip
   const singleTask =
     current === wait ||
     current === tail ||
@@ -472,7 +475,7 @@ export function parse(argv: string[], tty = false) {
     current === resultShow
   const execute = !flags.has('--help') && !flags.has('--version')
   if (args.length > current.arguments.length) error ??= 'Too many arguments.'
-  else if (singleTask || numbered) {
+  else if (singleTask || numbered || walk) {
     if (current === tail) {
       if (
         ['--from-start', '--after', '--lines'].filter((f) => flags.has(f))
@@ -512,6 +515,7 @@ export function parse(argv: string[], tty = false) {
       error ??= 'Expected a positive question number.'
     if (
       current === answer &&
+      !walk &&
       (text === undefined ? execute && !bodyFile : bodyFile || !text.trim())
     )
       error ??= 'Provide either nonblank text or --body-file <path>.'
@@ -519,15 +523,15 @@ export function parse(argv: string[], tty = false) {
   const usage = [
     command,
     ...(current.commands.length ? ['[command]'] : []),
-    ...current.arguments.map((a) =>
-      a.required
-        ? `<${a.name}>`
-        : current === answer
-          ? `(<${a.name}> | ${bodyFileOption.name} <path>)`
-          : current === download
-            ? '(<path> | --cursor <cursor>)'
-            : `[<${a.name}>]`,
-    ),
+    ...(current === answer
+      ? ['<id> [<number> (<text> | --body-file <path>)]']
+      : current.arguments.map((a) =>
+          a.required
+            ? `<${a.name}>`
+            : current === download
+              ? '(<path> | --cursor <cursor>)'
+              : `[<${a.name}>]`,
+        )),
     '[options]',
   ].join(' ')
   const help = {
@@ -539,7 +543,11 @@ export function parse(argv: string[], tty = false) {
     options,
     requiredTogether: [],
     ...(current === download && download.constraints),
-    ...(current === answer && { exactlyOneOf: ['text', bodyFileOption.name] }),
+    ...(current === answer && {
+      interactiveOnlyWithout: 'number',
+      exactlyOneOfWhen: 'number',
+      exactlyOneOf: ['text', bodyFileOption.name],
+    }),
     examples: current.examples,
     commands: current.commands.map(({ name, description }) => ({
       name,
@@ -556,6 +564,7 @@ export function parse(argv: string[], tty = false) {
       current.arguments === directory
         ? (value ?? directory[0]?.default)
         : undefined,
+    walk: walk ? value : undefined,
     after,
     lines:
       current === tail && after === undefined && !flags.has('--from-start')
