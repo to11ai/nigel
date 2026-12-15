@@ -164,16 +164,7 @@ describe('a value of with', () => {
               path: '/process/stages/edit/with/TEXT',
             },
           )
-          const checked = validateDefinition(editorial(selection, permitted))
-          assert.deepStrictEqual(
-            checked.problems
-              .filter((p) => p.level === 'error')
-              .map((p) => p.code),
-            ['later_milestone'],
-          )
-          // The public reader refuses reads. Run the same checked expressions
-          // without the declaration, which changes no part of execution.
-          const { project } = yield* applyFiles(editorial('', permitted))
+          const { project } = yield* applyFiles(editorial(selection, permitted))
           const { id } = yield* createTask(newTask(project))
           const { sessions } = yield* runWithFakes((_, __, session) => [
             {

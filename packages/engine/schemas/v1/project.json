@@ -151,6 +151,13 @@
               },
               "description": "The names of further skills under skills/ that the run gets, as text."
             },
+            "reads": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "The stages whose context the agent receives. Omit for ordinary visibility or use [] for no earlier entries. This does not change needs."
+            },
             "with": {
               "type": "object",
               "additionalProperties": {

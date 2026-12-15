@@ -76,6 +76,50 @@ const process = `process:
           approved: { type: boolean }
 `
 
+it.effect(
+  'a task keeps its selection across reapplications of an older definition',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        for (const restricted of [false, true]) {
+          const selection = chain.replace(
+            'agent: builder',
+            'agent: builder\n      reads: []',
+          )
+          const { project } = yield* applyProcess(
+            restricted ? selection : chain,
+          )
+          const { id } = yield* createTask(newTask(project))
+          yield* applyProcess(restricted ? chain : selection)
+          const plan = yield* claimOf(id)
+          yield* submit(plan, { plan: 'Original plan' })
+          yield* report(plan, { state: 'succeeded' })
+          const build = yield* claimRun(
+            runner,
+            restricted ? { reads: ['plan'] } : {},
+          )
+          assert.isDefined(build)
+          assert.strictEqual(
+            textOf(build).includes('Original plan'),
+            !restricted,
+          )
+          const reply = yield* call(build, 'get_task', {})
+          if (!('task' in reply)) return assert.fail('expected the task')
+          assert.deepStrictEqual(
+            Object.keys(reply.task.results),
+            restricted ? [] : ['plan'],
+          )
+          yield* submit(build, { pr_url: 'url' })
+          yield* report(build, { state: 'succeeded' })
+          yield* report(yield* claimOf(id), {
+            state: 'succeeded',
+            result: { ok: true, exit_code: 0 },
+          })
+        }
+      }),
+    ),
+)
+
 const reviewSchema = {
   type: 'object',
   required: ['approved'],
