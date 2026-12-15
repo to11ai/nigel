@@ -539,7 +539,7 @@ nigel task show <id> [--verbose]
 nigel task files <id> [--verbose]
 nigel task download <id> (<path> | --cursor <cursor>) [-o <file>] [--force]
 nigel task result show <id> <stage>
-nigel task tail <id> [--from-start] [--follow] [--raw]
+nigel task tail <id> [--lines <number> | --from-start | --after <cursor>] [--follow] [--verbose] [--raw]
 nigel task answer <id> <number> <text>
 nigel task answer <id> <number> --body-file <path>
 nigel task skip <id> <number>
@@ -559,6 +559,8 @@ nigel task remove-payload <id> <cursor> --reason <text>
 ```
 
 `<id>` is the id of a task or its short form, `<project>#<number>`. `nigel task verify` checks the hashes of a thread. `nigel task remove-payload` replaces the payload of one event by the removal mark, and `nigel task tail` prints the cursor of each event (see [What the thread proves](tasks-and-process.md#what-the-thread-proves)). `--head` takes the cursor and the hash of a head that a person kept, and the command then also checks that the thread still holds that event. Every command takes `--json`. `nigel task wait` ends with 0 when the task finished, 2 when it was cancelled, 3 when it needs a decision, 4 when it waits for a person and 5 when the timeout passed. 1 is a fault of the command itself.
+
+From 0.1-alpha `task tail` starts with a task summary and prints the last 20 matching [events](http-api.md#reading-events). `-n` or `--lines` counts events, not wrapped lines. Zero omits history. `--from-start` reads all retained matches. `--after` takes an exclusive cursor. `-v` or `--verbose` includes internal activity and command output. `--raw` requires redirected text output. `--json` prints only complete events of both classes, one per line, without a summary. An empty read writes nothing. A permanent failure writes one structured error to stderr and exits 1, even before the first event.
 
 ### Help and arguments in 0.1-alpha
 

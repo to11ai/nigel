@@ -1,12 +1,21 @@
-import { Effect, Schema } from 'effect'
+import { Effect, Result, Schema } from 'effect'
+import { parseExpression, readsOf } from '../definition/expression.ts'
+import { positionOf } from '../store/cursor.ts'
 import { Database, type Statements } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
 import type { PayloadOf, Usage } from '../store/event-types.ts'
-import { Name, Text } from '../store/input.ts'
+import { Name, storeInput, Text } from '../store/input.ts'
 import { loadDefinition } from '../store/snapshots.ts'
+import { isObject, isRemovalMark } from '../store/structure.ts'
 import { findTask, type TaskState } from '../store/task.ts'
-import { eventColumns, eventOf, threadHead } from '../store/thread.ts'
+import {
+  eventColumns,
+  eventOf,
+  readEvent,
+  threadHead,
+} from '../store/thread.ts'
 import type { KeptCopy } from '../store/with-task.ts'
+import { valuesRead, variablesOf } from './conditions.ts'
 import { TaskRefusedError } from './errors.ts'
 import { foldEvents } from './fold.ts'
 import { graphOf } from './graph.ts'
@@ -45,6 +54,107 @@ const snapshot = <A, E>(
       }),
     ),
   )
+
+/** Reconstruct only the inputs of this evaluation, never its stage's current result. */
+export const conditionReads = storeInput(
+  Schema.Struct({ task: Name.task, cursor: Text }),
+  (_db: Database['Service'], task: string, cursor: string) => ({
+    task,
+    cursor,
+  }),
+  Effect.fnUntraced(function* (
+    { task, cursor }: { task: string; cursor: string },
+    db: Database['Service'],
+  ) {
+    const position = yield* positionOf(task, cursor)
+    return yield* db.transaction((tx) =>
+      Effect.gen(function* () {
+        yield* tx.query(
+          'set transaction isolation level repeatable read, read only',
+        )
+        const condition = yield* readEvent(tx, task, cursor)
+        if (condition?.type !== 'condition.evaluated' || condition.v !== 1)
+          return undefined
+        if (isRemovalMark(condition.payload)) return []
+        const { stage, expression, reads } =
+          condition.payload as PayloadOf<'condition.evaluated'>
+        // Keep removal structure even for removals made after the evaluation.
+        const history = yield* structured(
+          tx,
+          task,
+          `e.position < $2 and e.type in
+        ('task.created','stage.entered','run.queued','run.ended','gate.opened','gate.answered',
+         'stage.passed','stage.not_passed','loop.round_started','task.moved','task.retried',
+         'task.needs_decision','gate.expired','gate.closed','budget.raised','background.armed',
+         'task.blocked','task.unblocked','stage.skipped','question.asked','question.answered','question.skipped')`,
+          [position],
+        )
+        const emptied = new Set<string>()
+        for (const { event } of history) {
+          if (event.type !== 'payload.removed' || event.v !== 1) continue
+          for (const copy of (event.payload as PayloadOf<'payload.removed'>)
+            .emptied)
+            if (copy.what === 'run_result') emptied.add(copy.run)
+        }
+        const events = history
+          .filter((e) => e.position < position && e.event.v === 1)
+          .map(({ event }) => {
+            if (
+              event.type !== 'run.ended' ||
+              !event.run ||
+              !emptied.has(event.run) ||
+              !isObject(event.payload)
+            )
+              return event
+            const { result: _, ...payload } = event.payload
+            return { ...event, payload }
+          })
+        const [row] = yield* tx.query(
+          'select project, definition_version, labels from tasks where id=$1',
+          [task],
+        )
+        if (!row) return yield* Effect.die('Missing task')
+        const graph = graphOf(
+          yield* loadDefinition(
+            tx,
+            String(row.project),
+            Number(row.definition_version),
+          ),
+        )
+        const state = foldEvents(events, graph)
+        const parsed = parseExpression(expression)
+        const variables = variablesOf(
+          graph,
+          row.labels as string[],
+          state,
+          state.results[stage],
+        )
+        const values = new Map<string, unknown>()
+        if (Result.isSuccess(parsed)) {
+          for (const { name, value } of valuesRead(
+            readsOf(parsed.success),
+            variables,
+          ))
+            values.set(name, value)
+        }
+        return reads.map((item) => {
+          const { read } = item
+          if ('value' in item) return { read, value: item.value }
+          if (item.kind === 'missing') return { read, missing: true }
+          const value = values.get(read)
+          if (
+            !Schema.is(Schema.Json)(value) ||
+            (item.kind === 'map' &&
+              isObject(value) &&
+              Object.keys(value).length !== item.size)
+          )
+            return { read }
+          return { read, value }
+        })
+      }),
+    )
+  }),
+)
 
 type Source = {
   stage: string
@@ -156,7 +266,7 @@ export const currentResult = ownerInput(
 const usageOf = Effect.fnUntraced(function* (tx: Statements, id: string) {
   const rows = yield* tx.query(
     `select ${eventColumns} from events
-      where task = $1 and type in (
+      where task = $1 and v = 1 and type in (
         'run.queued', 'run.started', 'run.paused', 'run.released', 'run.retried',
         'run.lease_expired', 'run.ended', 'payload.removed')
       order by position`,

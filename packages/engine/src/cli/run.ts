@@ -19,6 +19,7 @@ import {
   type Terminal,
 } from './render.ts'
 import { showTask } from './show.ts'
+import { tailTask } from './tail.ts'
 import { checkLocal, reportValidation, SecretListingError } from './validate.ts'
 import { waitForTask } from './wait.ts'
 
@@ -75,7 +76,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   })
   function usage(error: string) {
     if (json)
-      io.stdout(
+      (name === 'tail' ? io.stderr : io.stdout)(
         jsonLine({
           error: { code: 'usage', message: error },
           usage: help.usage,
@@ -93,6 +94,8 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     io.stdout(json ? jsonLine(release) : `${release.name} ${release.version}`)
     return 0
   }
+  if (!showHelp && id !== undefined && name === 'tail')
+    return tailTask(id, parsed, io, out, err)
   if (!showHelp && id !== undefined && name === 'download')
     return downloadFile(id, parsed, io, out, err)
   if (!showHelp && id !== undefined && (name === 'show' || name === 'files'))

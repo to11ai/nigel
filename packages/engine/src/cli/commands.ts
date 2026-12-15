@@ -150,6 +150,42 @@ const show = {
   examples: ['nigel task show api#42', 'nigel task show api#42 --verbose'],
   commands: [],
 }
+const recentCount = 20
+const tail = {
+  name: 'tail',
+  description:
+    'Read recent task activity and exit. Choose one of --lines, --after or --from-start.',
+  arguments: [taskId],
+  options: [
+    ...globalOptions.map((o) =>
+      o.name === '--json'
+        ? flag('--json', 'Write one complete event per line without a snapshot')
+        : o,
+    ),
+    {
+      ...flag(
+        '--lines',
+        `Read the last <number> matching events (default ${recentCount}, zero skips history)`,
+        '-n',
+      ),
+      type: 'count',
+      default: recentCount,
+    },
+    {
+      ...flag('--after', 'Start strictly after <cursor>'),
+      type: 'cursor',
+      default: null,
+    },
+    flag('--from-start', 'Read all retained history'),
+    flag('--verbose', 'Include command output and internal events', '-v'),
+    flag(
+      '--raw',
+      'Print stored text directly on redirected stdout only, without --json',
+    ),
+  ],
+  examples: ['nigel task tail api#42', 'nigel task tail api#42 -n 5 --json'],
+  commands: [],
+}
 const files = {
   name: 'files',
   description: 'List every current file, producing stage and size',
@@ -257,13 +293,28 @@ const task = {
   arguments: [],
   options: globalOptions,
   examples: ['nigel task wait --help'],
-  commands: [list, show, result, files, download, wait, answer, skip, cancel],
+  commands: [
+    list,
+    show,
+    result,
+    files,
+    download,
+    tail,
+    wait,
+    answer,
+    skip,
+    cancel,
+  ],
 }
 interface Command {
   name: string
   description: string
   arguments: ((typeof directory)[number] | typeof taskId)[]
-  options: (ReturnType<typeof flag> | typeof timeoutOption)[]
+  options: (
+    | ReturnType<typeof flag>
+    | typeof timeoutOption
+    | (typeof tail.options)[number]
+  )[]
   examples: string[]
   commands: Command[]
 }
@@ -286,6 +337,8 @@ export function parse(argv: string[], tty = false) {
   let bodyFile: string | undefined
   let comment: string | undefined
   let project: string | undefined
+  let lines: number | undefined
+  let after: string | undefined
   let cursor: string | undefined
   let output: string | undefined
   let current: Command = root
@@ -312,7 +365,21 @@ export function parse(argv: string[], tty = false) {
     } else if (arg === '--') literal = true
     else {
       switches.push(arg)
-      if (['--cursor', '--output', '-o'].includes(arg)) {
+      if (
+        current === tail &&
+        (arg === '--lines' || arg === '-n' || arg === '--after')
+      ) {
+        const value = argv[i + 1]
+        if (!value || value.startsWith('-'))
+          error ??= `Expected a value after ${arg}.`
+        else {
+          i++
+          if (arg === '--after') after = value
+          else if (/^\d+$/u.test(value) && Number.isSafeInteger(Number(value)))
+            lines = Number(value)
+          else error ??= 'Expected a non-negative whole number after --lines.'
+        }
+      } else if (['--cursor', '--output', '-o'].includes(arg)) {
         if (current !== download) {
           error ??= `Use ${arg} after task download.`
           continue
@@ -397,6 +464,7 @@ export function parse(argv: string[], tty = false) {
   const numbered = current === answer || current === skip
   const singleTask =
     current === wait ||
+    current === tail ||
     current === show ||
     current === files ||
     current === download ||
@@ -405,6 +473,17 @@ export function parse(argv: string[], tty = false) {
   const execute = !flags.has('--help') && !flags.has('--version')
   if (args.length > current.arguments.length) error ??= 'Too many arguments.'
   else if (singleTask || numbered) {
+    if (current === tail) {
+      if (
+        ['--from-start', '--after', '--lines'].filter((f) => flags.has(f))
+          .length > 1
+      )
+        error ??= 'Choose one of --lines, --after or --from-start.'
+      if (flags.has('--raw') && flags.has('--json'))
+        error ??= 'Cannot use --raw with --json.'
+      if (flags.has('--raw') && tty)
+        error ??= 'Use --raw only with redirected output.'
+    }
     if (
       value === undefined
         ? execute
@@ -476,6 +555,11 @@ export function parse(argv: string[], tty = false) {
     dir:
       current.arguments === directory
         ? (value ?? directory[0]?.default)
+        : undefined,
+    after,
+    lines:
+      current === tail && after === undefined && !flags.has('--from-start')
+        ? (lines ?? recentCount)
         : undefined,
     id: singleTask ? value : undefined,
     path: current === download ? second : undefined,

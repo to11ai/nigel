@@ -12,6 +12,7 @@ import { decideGate, signalGate } from '../engine/answer.ts'
 import { createTask } from '../engine/create.ts'
 import { readGate } from '../engine/gates.ts'
 import {
+  conditionReads,
   currentResult,
   inspectTask,
   recentTasks,
@@ -29,6 +30,7 @@ import { findTask } from '../store/task.ts'
 import { readEvent, readPage, verifyThread } from '../store/thread.ts'
 import { TransactionClock } from '../store/transaction-clock.ts'
 import {
+  ActivityQuery,
   Applied,
   Apply,
   CreateTask,
@@ -276,6 +278,16 @@ export function apiRoutes(
   }
   app.get('/tasks/:id/wait', live.wait)
   app.get('/tasks/:id/events/stream', live.stream)
+  app.get('/tasks/:id/events/:cursor/reads', noQuery, async (c) => {
+    const result = await readTask(c, (task) =>
+      conditionReads(database, task, c.req.param('cursor')),
+    )
+    if (Result.isFailure(result))
+      return readFailure(c, result.failure, 'cursor')
+    return result.success
+      ? c.json(result.success)
+      : c.json(failure('not_found', 'Condition not found.'), 404)
+  })
   app.get('/tasks/:id/events/:cursor', noQuery, async (c) => {
     const result = await readTask(c, (task) =>
       readEvent(database, task, c.req.param('cursor')),
@@ -296,7 +308,9 @@ export function apiRoutes(
   })
   app.get('/tasks/:id/events', async (c) => {
     const query = new URL(c.req.url).searchParams
-    const decoded = Schema.decodeResult(PageQuery)(Object.fromEntries(query), {
+    const decoded = Schema.decodeResult(
+      query.has('view') ? ActivityQuery : PageQuery,
+    )(Object.fromEntries(query), {
       onExcessProperty: 'error',
     })
     if (Result.isFailure(decoded))
@@ -312,11 +326,29 @@ export function apiRoutes(
       if (query.getAll(field).length > 1)
         return c.json(failure('invalid_input', 'Repeated field.', field), 422)
     }
+    if (
+      query.has('recent') &&
+      (query.has('after') || !/^\d+$/u.test(query.get('recent') ?? ''))
+    )
+      return c.json(
+        failure(
+          'invalid_input',
+          'Invalid recent count or conflicting cursor.',
+          'recent',
+        ),
+        422,
+      )
     const result = await readTask(c, (task) =>
       readPage(database, task, decoded.success),
     )
     if (Result.isSuccess(result)) return c.json(result.success)
-    return readFailure(c, result.failure, 'after')
+    return readFailure(
+      c,
+      result.failure,
+      'field' in result.failure || query.get('through')?.includes('\0')
+        ? 'through'
+        : 'after',
+    )
   })
   if (blobs) app.get('/tasks/:id/files/:cursor', downloads(database, blobs))
   const inspect = async (

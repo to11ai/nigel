@@ -162,14 +162,13 @@ function renderResult(r: typeof CurrentResult.Type, out: Style) {
   ].join('\n')
 }
 
-function renderTask(
+export function taskSummary(
   task: Task,
-  next: string[],
-  body: string | null | undefined,
   out: Style,
+  verbose = false,
+  next = actions(task),
 ) {
-  const verbose = body !== undefined
-  const { id, projectName, number, state, stage, questions, run, files } = task
+  const { projectName, number, state, stage, questions } = task
   const lines = [
     `> ${out.heading(summary(`${projectName}#${number}`))}  ${state}  ${summary(stage ?? '(no stage)')}`,
     `  ${summary(task.title) || '(removed)'}`,
@@ -231,6 +230,18 @@ function renderTask(
     )
   }
   if (task.reason) lines.push(`  [${summary(task.reason)}]`)
+  return lines
+}
+
+function renderTask(
+  task: Task,
+  next: string[],
+  body: string | null | undefined,
+  out: Style,
+) {
+  const { id, run, files, state, stage } = task
+  const verbose = body !== undefined
+  const lines = taskSummary(task, out, verbose, next)
   lines.push('', out.heading('Task'), `  Definition: ${task.definitionVersion}`)
   if (task.labels.length)
     lines.push(`  Labels: ${summary(task.labels.join(', '))}`)
