@@ -103,6 +103,11 @@ async function secure(
         'trusted_local.id',
       ])
         allowed.add(name)
+    if (state === 'interrupted' && !finishing && !names.includes('db.json'))
+      allowed.add('.db-new')
+    if (state !== 'prepared' && names.includes('db.json'))
+      for (const name of names)
+        if (/^\.pg-init-[a-f0-9]{16}$/u.test(name)) allowed.add(name)
   }
   if (names.some((name) => !allowed.has(name)))
     throw new Error('Unrecognized data folder. Choose a separate empty folder.')
@@ -144,9 +149,9 @@ async function secure(
   await inspect(dir, 'directory')
   for (const name of names) {
     const path = join(dir, name)
-    if (name === 'pg') {
+    if (name === 'pg' || name.startsWith('.pg-init-')) {
       await inspect(path, 'directory')
-      await database(path, true)
+      await database(path, name === 'pg')
     } else if (name === 'secrets') {
       await inspect(path, 'directory')
       for (const key of await readdir(path))
@@ -171,6 +176,7 @@ async function secure(
 }
 
 export type Folder = {
+  readonly path: string
   readonly state: State
   begin: () => Promise<void>
   finish: () => Promise<void>
@@ -242,6 +248,7 @@ export async function withFolder<A>(
       throw new Error('Data folder changed during startup')
     let state = await secure(dir, root.uid)
     return await use({
+      path: dir,
       get state() {
         return state
       },

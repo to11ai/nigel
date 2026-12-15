@@ -188,6 +188,7 @@ export const defaults = {
     versionBytes: 100,
     startupBytes: 1024 * 1024,
     drainMs: 1_000,
+    cancelWaitMs: 2_000,
   },
   // The bytes that a value of a variable takes in `run.spec` up to which the
   // event holds it in place.

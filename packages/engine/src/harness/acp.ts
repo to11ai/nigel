@@ -489,6 +489,61 @@ export const startAcpSession = Effect.fnUntraced(function* (
       : content
     return yield* prompts.send(text, key, answer)
   })
+  const scope = yield* Effect.scope
+  const cancel = Effect.tryPromise({
+    try: () => {
+      const sent = connection.agent.notify('session/cancel', { sessionId })
+      permissions.close()
+      return sent
+    },
+    catch: (cause) =>
+      new HarnessError({
+        reason: 'harness_gone',
+        message: 'Could not interrupt Claude Code.',
+        cause,
+      }),
+  })
+  const cancelTurn = Effect.fnUntraced(function* (turn: number) {
+    yield* cancel
+    yield* Effect.forkIn(
+      Effect.gen(function* () {
+        yield* Effect.sleep(defaults.harness.cancelWaitMs)
+        if (
+          exited ||
+          connection.signal.aborted ||
+          prompts.currentTurn() !== turn
+        )
+          return
+        yield* Effect.catch(cancel, (error) =>
+          Effect.sync(() =>
+            connection.close(failure('not_started', error.message, error)),
+          ),
+        )
+      }),
+      scope,
+      { startImmediately: true },
+    )
+  })
+  let interrupted:
+    | { turn: number; sent: Fiber.Fiber<void, HarnessError> }
+    | undefined
+  const interrupt = Effect.fnUntraced(function* () {
+    const turn = prompts.currentTurn()
+    if (turn === undefined) return yield* cancel
+    if (interrupted?.turn === turn) {
+      const result = interrupted.sent.pollUnsafe()
+      if (!result || Exit.isSuccess(result)) {
+        permissions.close()
+        return yield* Fiber.join(interrupted.sent)
+      }
+    }
+    // Why: the runner can stop waiting while the first write is still in flight.
+    const sent = yield* Effect.forkIn(cancelTurn(turn), scope, {
+      startImmediately: true,
+    })
+    interrupted = { turn, sent }
+    yield* Fiber.join(sent)
+  })
   return {
     raw,
     ready: Effect.gen(function* () {
@@ -517,20 +572,7 @@ export const startAcpSession = Effect.fnUntraced(function* (
       ),
     ),
     send,
-    interrupt: () =>
-      Effect.tryPromise({
-        try: () => {
-          const sent = connection.agent.notify('session/cancel', { sessionId })
-          permissions.close()
-          return sent
-        },
-        catch: (cause) =>
-          new HarnessError({
-            reason: 'harness_gone',
-            message: 'Could not interrupt Claude Code.',
-            cause,
-          }),
-      }),
+    interrupt,
     decidePermission: (id, decision) =>
       Effect.sync(() => permissions.decide(id, decision)),
   }
