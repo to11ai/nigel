@@ -95,7 +95,11 @@ export async function patch({
   blobs,
 }: Awaited<ReturnType<typeof measure>>) {
   const { mergeBase, head, small } = report
-  if (!small && (await containsZero(blobs))) throw new Error('Binary change')
+  if (
+    report.files.some((file) => file.additions === null) ||
+    (!small && (await containsZero(blobs)))
+  )
+    throw new Error('Binary change')
   const bytes = execFileSync(
     'git',
     [

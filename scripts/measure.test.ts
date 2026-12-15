@@ -468,6 +468,7 @@ test('only the recorded base supplies rules and code, only the common ancestor s
   const report = measure(base, commit())
   assert.equal(report.mergeBase, mergeBase)
   assert.equal(report.small, false)
+  assert.equal(report.patchAvailable, false)
   assert.deepEqual(
     report.files.filter((file: { path: string }) =>
       file.path.startsWith('docs/'),
