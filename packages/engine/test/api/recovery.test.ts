@@ -31,7 +31,12 @@ it('authenticates every recovery action and refuses unexpected fields before exe
   const headers = { host: '127.0.0.1:4321', 'content-type': 'application/json' }
   for (const action of ['raise', 'retry', 'cancel']) {
     const path = `/tasks/example/${action}`
-    const input = action === 'raise' ? { duration_ms: 10 } : {}
+    const input =
+      action === 'raise'
+        ? { duration_ms: 10 }
+        : action === 'retry'
+          ? { failure: '1' }
+          : {}
     const post = (body: object) =>
       app.request(path, {
         method: 'POST',
@@ -46,7 +51,10 @@ it('authenticates every recovery action and refuses unexpected fields before exe
     assert.equal(reply.status, 422)
     assert.equal((await reply.json()).error.field, 'actor')
     assert.equal((await post(input)).status, 503)
-    const bad = await post(action === 'raise' ? {} : { duration_ms: 10 })
+    if (action === 'retry') assert.equal((await post({})).status, 422)
+    const bad = await post(
+      action === 'raise' ? {} : { ...input, duration_ms: 10 },
+    )
     assert.equal(bad.status, 422)
     assert.equal((await bad.json()).error.field, 'duration_ms')
   }
@@ -76,6 +84,51 @@ const client = Effect.gen(function* () {
   return apiClient(port, token)
 })
 
+it.effect(
+  'a comment keeps the inspected failure, a second identical failure replaces it',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { task } = yield* createProjectAndTask
+        const api = yield* client
+        const fail = Effect.gen(function* () {
+          yield* report(yield* claimed, {
+            state: 'failed',
+            reason: 'setup_failed',
+          })
+          yield* TestClock.adjust(1)
+          return yield* api.task(task)
+        })
+        const first = yield* fail
+        const failure = first.failure
+        assert.isDefined(failure)
+        assert.equal(
+          failure,
+          (yield* readThread(yield* Database, task)).find(
+            (e) => e.type === 'task.needs_decision',
+          )?.cursor,
+        )
+        yield* api.comment(task, { text: 'Checking' })
+        assert.equal((yield* api.task(task)).failure, failure)
+        yield* api.retry(task, { failure })
+        assert.notProperty(yield* api.task(task), 'failure')
+        const second = yield* fail
+        assert.equal(second.reason, first.reason)
+        assert.isDefined(second.failure)
+        assert.notEqual(second.failure, failure)
+        const stale = yield* Effect.flip(
+          api.retry(task, { failure, comment: 'Do not save' }),
+        )
+        assert.equal(stale._tag, 'ApiError')
+        if (stale._tag === 'ApiError') {
+          assert.equal(stale.status, 409)
+          assert.equal(stale.error.code, 'stale_retry')
+        }
+        assert.deepEqual(yield* api.task(task), second)
+      }),
+    ),
+)
+
 it.effect('returns the new run and both ends of the retry change', () =>
   withStore(() =>
     Effect.gen(function* () {
@@ -84,8 +137,12 @@ it.effect('returns the new run and both ends of the retry change', () =>
       const attempt = yield* claimed
       yield* report(attempt, { state: 'failed', reason: 'setup_failed' })
       yield* TestClock.adjust(1)
-      const before = (yield* api.task(task)).head
-      const reply = yield* api.retry(task, { comment: `again ${token}` })
+      const { head: before, failure } = yield* api.task(task)
+      assert.isDefined(failure)
+      const reply = yield* api.retry(task, {
+        failure,
+        comment: `again ${token}`,
+      })
       const events = yield* readThread(yield* Database, task, {
         after: before.cursor,
       })
@@ -120,8 +177,10 @@ it.effect('rearms a failed unblock without reporting a queued run', () =>
       }
       yield* owner.query('grant select on definitions to nigel_app')
       const api = yield* client
-      assert.equal((yield* api.task(id)).reason, 'engine_fault')
-      const reply = yield* api.retry(id, { comment: 'resume' })
+      const { reason, failure } = yield* api.task(id)
+      assert.equal(reason, 'engine_fault')
+      assert.isDefined(failure)
+      const reply = yield* api.retry(id, { failure, comment: 'resume' })
       const view = yield* api.task(id)
       assert.equal(view.state, 'blocked')
       const armed = (yield* readThread(yield* Database, id)).at(-2)
@@ -148,11 +207,14 @@ it.effect(
           1000,
         )
         yield* TestClock.adjust(1)
-        assert.notProperty(yield* api.retry(task), 'run')
+        const { failure } = yield* api.task(task)
+        assert.isDefined(failure)
+        assert.notProperty(yield* api.retry(task, { failure }), 'run')
         const before = yield* api.task(task)
         assert.equal(before.reason, 'budget_time')
+        assert.notProperty(before, 'failure')
         assert.include(
-          yield* Effect.flip(api.retry(task, { comment: 'again' })),
+          yield* Effect.flip(api.retry(task, { failure, comment: 'again' })),
           { status: 409 },
         )
         for (const durationMs of [999, 1000, 1000.5, Number.NaN]) {

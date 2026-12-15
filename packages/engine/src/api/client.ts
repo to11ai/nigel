@@ -18,6 +18,7 @@ import {
   Creation,
   CurrentResult,
   Decision,
+  EventEnvelope,
   Evidence,
   Failure,
   FileHeaders,
@@ -32,6 +33,8 @@ import {
   Raise,
   Recovered,
   Recovery,
+  Redirect,
+  Retry,
   Signal,
   Steering,
   SteeringText,
@@ -120,13 +123,13 @@ async function* frames(response: IncomingMessage) {
       if (text === 'event: end\ndata: {}\n\n') return
       const match = /^id: ([^\n]+)\ndata: ([^\n]+)\n\n$/.exec(text)
       if (!match?.[2]) throw invalidReply()
-      let event: typeof Evidence.Type
+      let event: typeof EventEnvelope.Type
       try {
-        event = Schema.decodeUnknownSync(Evidence)(JSON.parse(match[2]))
+        event = Schema.decodeUnknownSync(EventEnvelope)(JSON.parse(match[2]))
       } catch {
         throw invalidReply()
       }
-      if (event.cursor !== match[1]) throw invalidReply()
+      if (!event.type || event.cursor !== match[1]) throw invalidReply()
       yield event
     }
   }
@@ -526,10 +529,11 @@ export function apiClient(port: number, token: string) {
       defaults.thread.replyBytes,
     )
     const next = page.events.at(-1)?.cursor
-    const id = task.includes('#') ? page.events[0]?.task : task
+    if (task.includes('#') ? !isId('tsk', page.task) : page.task !== task)
+      return yield* invalidReply()
     const seen = new Set([options.after])
     for (const event of page.events) {
-      if (!event.type || event.task !== id || seen.has(event.cursor))
+      if (!event.type || event.task !== page.task || seen.has(event.cursor))
         return yield* invalidReply()
       seen.add(event.cursor)
     }
@@ -553,9 +557,15 @@ export function apiClient(port: number, token: string) {
         ] as const
       }),
     )
-  const follow = (task: string, initial?: string) =>
+  const followEvidence = (
+    reference: string,
+    initial?: string,
+    connection?: (connected: boolean) => void,
+  ) =>
     Stream.suspend(() => {
+      let task = reference
       let after = initial
+      let lost = false
       let delay: number = defaults.live.reconnectMs
       const connect = Effect.gen(function* () {
         const query = after === undefined ? '' : `?after=${segment(after)}`
@@ -565,6 +575,8 @@ export function apiClient(port: number, token: string) {
           defaults.health.replyBytes,
         )
         if (!response) return yield* invalidReply()
+        if (lost) connection?.(true)
+        lost = false
         const source = frames(response)
         return Stream.fromEffectRepeat(
           Effect.gen(function* () {
@@ -581,6 +593,7 @@ export function apiClient(port: number, token: string) {
             )
               return yield* invalidReply()
             after = event.cursor
+            task = event.task
             delay = defaults.live.reconnectMs
             return event
           }),
@@ -588,14 +601,14 @@ export function apiClient(port: number, token: string) {
       })
       return Stream.unwrap(connect).pipe(
         Stream.catchTag('ConnectionError', () => {
+          if (!lost) connection?.(false)
+          lost = true
           const sleep = Effect.sleep(delay)
           delay = Math.min(delay * 2, defaults.live.maxReconnectMs)
           return Stream.drain(Stream.fromEffect(sleep))
         }),
         Stream.forever,
         Stream.takeWhile((event) => event !== null),
-        Stream.map(known),
-        Stream.flattenIterable,
       )
     })
   const event = Effect.fnUntraced(function* (task: string, cursor: string) {
@@ -619,10 +632,10 @@ export function apiClient(port: number, token: string) {
     return body
   })
   return {
-    raise: (id: string, input: typeof Raise.Type) =>
-      recover(id, 'raise', Schema.encodeSync(Raise)(input)),
-    retry: (id: string, input: typeof Recovery.Type = {}) =>
-      recover(id, 'retry', Schema.encodeSync(Recovery)(input)),
+    raise: (id: string, input: typeof Raise.Type, onDispatch?: () => void) =>
+      recover(id, 'raise', Schema.encodeSync(Raise)(input), onDispatch),
+    retry: (id: string, input: typeof Retry.Type, onDispatch?: () => void) =>
+      recover(id, 'retry', Schema.encodeSync(Retry)(input), onDispatch),
     cancel: (
       id: string,
       input: typeof Recovery.Type = {},
@@ -643,19 +656,29 @@ export function apiClient(port: number, token: string) {
       ),
     skip: (task: string, number: number, onDispatch?: () => void) =>
       question(task, number, 'skip', undefined, onDispatch),
-    redirect: (task: string, input: typeof SteeringText.Type) =>
+    redirect: (
+      task: string,
+      input: typeof Redirect.Type,
+      onDispatch?: () => void,
+    ) =>
       write(
         `${taskPath(task)}/redirect`,
         Steering,
         defaults.health.replyBytes,
-        Schema.encodeSync(SteeringText)(input),
+        Schema.encodeSync(Redirect)(input),
+        onDispatch,
       ),
-    comment: (task: string, input: typeof SteeringText.Type) =>
+    comment: (
+      task: string,
+      input: typeof SteeringText.Type,
+      onDispatch?: () => void,
+    ) =>
       write(
         `${taskPath(task)}/comments`,
         Comment,
         defaults.health.replyBytes,
         Schema.encodeSync(SteeringText)(input),
+        onDispatch,
       ),
     apply: (input: typeof Apply.Type, onDispatch?: () => void) =>
       write(
@@ -665,16 +688,21 @@ export function apiClient(port: number, token: string) {
         Schema.encodeSync(Apply)(input),
         onDispatch,
       ),
-    createTask: ({
-      creationRef,
-      keepPossibleSecrets,
-      ...fields
-    }: typeof CreateTask.Type) =>
-      write('/tasks', Creation, defaults.creationReplyBytes, {
-        ...fields,
-        creation_ref: creationRef,
-        keep_possible_secrets: keepPossibleSecrets,
-      }),
+    createTask: (
+      { creationRef, keepPossibleSecrets, ...fields }: typeof CreateTask.Type,
+      onDispatch?: () => void,
+    ) =>
+      write(
+        '/tasks',
+        Creation,
+        defaults.creationReplyBytes,
+        {
+          ...fields,
+          creation_ref: creationRef,
+          keep_possible_secrets: keepPossibleSecrets,
+        },
+        onDispatch,
+      ),
     health: read('/health', Health, defaults.health.replyBytes),
     listTasks: () => read('/tasks', TaskList, defaults.inspection.replyBytes),
     task: (id: string) =>
@@ -712,7 +740,12 @@ export function apiClient(port: number, token: string) {
         defaults.inspection.replyBytes,
       ),
     history,
-    follow,
+    followEvidence,
+    follow: (task: string, after?: string) =>
+      followEvidence(task, after).pipe(
+        Stream.map((event) => known(Schema.decodeSync(Evidence)(event))),
+        Stream.flattenIterable,
+      ),
     event,
     content,
   }

@@ -113,7 +113,8 @@ it.effect(
         })
         const failed = yield* observe('needs_decision')
         assert.equal(failed.used.unknown, 1)
-        yield* api.retry(id)
+        assert.isDefined(failed.failure)
+        yield* api.retry(id, { failure: failed.failure })
         const waiting = yield* observe('waiting')
         const [question] = waiting.questions
         assert.isDefined(question)

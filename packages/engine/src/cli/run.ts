@@ -8,8 +8,11 @@ import { submitQuestion } from './answer.ts'
 import { applyDefinition } from './apply.ts'
 import { cancelTask } from './cancel.ts'
 import { parse, release } from './commands.ts'
+import { sendMessage } from './comment.ts'
+import { createTask } from './create.ts'
 import { downloadFile } from './download.ts'
 import { listTasks } from './list.ts'
+import { raiseTask } from './raise.ts'
 import {
   jsonLine,
   renderCase,
@@ -18,10 +21,12 @@ import {
   renderProblem,
   type Terminal,
 } from './render.ts'
+import { retryTask } from './retry.ts'
 import { showTask } from './show.ts'
 import { tailTask } from './tail.ts'
 import { checkLocal, reportValidation, SecretListingError } from './validate.ts'
 import { waitForTask } from './wait.ts'
+import { walkQuestions } from './walk.ts'
 
 export interface CliIo extends Terminal {
   env?: NodeJS.ProcessEnv
@@ -64,6 +69,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     comment,
     project,
     submission,
+    walk,
   } = parsed
   const json = flags.has('--json')
   const noColor = io.noColor || flags.has('--no-color')
@@ -78,6 +84,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     if (json)
       (name === 'tail' ? io.stderr : io.stdout)(
         jsonLine({
+          id: name === 'comment' || name === 'redirect' ? id : undefined,
           error: { code: 'usage', message: error },
           usage: help.usage,
           example: help.examples[0],
@@ -94,6 +101,8 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     io.stdout(json ? jsonLine(release) : `${release.name} ${release.version}`)
     return 0
   }
+  if (!showHelp && parsed.creation)
+    return createTask(parsed.creation, parsed, io, out, err, usage)
   if (!showHelp && id !== undefined && name === 'tail')
     return tailTask(id, parsed, io, out, err)
   if (!showHelp && id !== undefined && name === 'download')
@@ -107,6 +116,16 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       out,
       err,
     )
+  if (
+    !showHelp &&
+    id !== undefined &&
+    (name === 'comment' || name === 'redirect')
+  )
+    return sendMessage(name, id, parsed, io, json, out, err, usage)
+  if (!showHelp && id !== undefined && name === 'retry')
+    return retryTask(id, parsed, io, out, err, usage)
+  if (!showHelp && id !== undefined && parsed.duration !== undefined)
+    return raiseTask(id, parsed.duration, parsed, io, out, err)
   if (!showHelp && id !== undefined && name === 'cancel') {
     const yes = flags.has('--yes')
     if (!yes && (json || io.ci || !io.tty || !io.readLine))
@@ -115,9 +134,17 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   }
   if (!showHelp && id !== undefined)
     return waitForTask(id, timeout, io, json, out, err)
+  if (!showHelp && walk) {
+    const input = io.stdin ?? process.stdin
+    if (json || io.ci || !io.tty || !('isTTY' in input && input.isTTY))
+      return usage(
+        'Provide a question number and answer outside an interactive terminal.',
+      )
+    return walkQuestions(walk, input, io, out, err, usage)
+  }
   if (!showHelp && name === 'list') return listTasks(io, json, out, err)
   if (!showHelp && submission)
-    return submitQuestion(submission, io, json, out, err, usage)
+    return (await submitQuestion(submission, io, json, out, err, usage)).status
   if (showHelp || dir === undefined) {
     io.stdout(json ? jsonLine(help) : renderHelp(help, out))
     return 0
