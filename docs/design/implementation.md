@@ -598,6 +598,8 @@ To replace a file, move it aside and check the identity of the file actually mov
 
 `--all` takes one snapshot of the catalogue. `--approval` takes the [manifest of one opening](http-api.md#gate-inspection-and-answers). When given `--digest`, require that opening. Both forms require a new output directory, even with `--force`. Stage the exact versions at their validated relative paths in a private sibling directory. Refuse symlinks. Only after all files verify and the stable task still shows the selected approval, claim the destination with an exclusive directory creation and rename the set over that briefly empty directory. **Why.** A rename alone can replace another writer's empty directory. Discard staging on failure. Report the file count, size, destination and any selected gate and digest. JSON returns `id`, `files`, `destination`, `verified: true` and the gate summary in `approval` when selected.
 
+If one file's path is a directory needed by another, refuse the set before transferring any bytes. Name both paths (`error.paths` in JSON) and suggest downloading the files separately.
+
 Put `--cursor`, `--approval`, `--digest`, `--output` and `-o` after `task download`. Only explicit `-o -` for a single file streams bytes to redirected stdout. Send diagnostics to stderr. A late failure exits nonzero even if bytes have already arrived. Reject terminal stdout or `--json` with this mode before connecting. An interruption does not wait indefinitely for a blocked pipe to drain.
 
 `task list` shows [recent tasks](http-api.md#task-inspection) in a compact table with the reference, state, stage (`-` when absent) and quoted title. JSON keeps the API reply, including the stable ids. Filtering, sorting and pagination controls start in 0.1.

@@ -428,6 +428,24 @@ async function saveSet(
   options: Options,
 ) {
   if (files.some((file) => pathFault(file.path))) return incompatible
+  const paths = new Set(files.map((file) => file.path))
+  if (paths.size !== files.length) return incompatible
+  for (const path of paths) {
+    for (
+      let slash = path.indexOf('/');
+      slash !== -1;
+      slash = path.indexOf('/', slash + 1)
+    ) {
+      const parent = path.slice(0, slash)
+      if (paths.has(parent))
+        return {
+          code: 'failed',
+          message:
+            'Conflicting file and directory paths. Download these files separately:',
+          paths: [parent, path],
+        }
+    }
+  }
   for (let parent = dirname(destination); ; parent = dirname(parent)) {
     if (!(await lstat(parent)).isDirectory()) return failed
     if (dirname(parent) === parent) break
@@ -507,12 +525,13 @@ export async function downloadFile(
   err: Style,
 ) {
   const json = options.flags.has('--json')
-  function fail(error: typeof failed & { backup?: string }) {
+  function fail(error: typeof failed & { backup?: string; paths?: string[] }) {
     if (io.signal?.aborted && !error.backup)
       error = { code: 'interrupted', message: 'Download interrupted.' }
     if (json) io.stdout(jsonLine({ error }))
     else {
       io.stderr(`${err.error} ${error.message} [${error.code}]`)
+      for (const path of error.paths ?? []) io.stderr(err.quote(path))
       if (error.backup) io.stderr(err.quote(error.backup))
     }
     return io.signal?.aborted ? (io.signal.reason === 'SIGTERM' ? 143 : 130) : 1

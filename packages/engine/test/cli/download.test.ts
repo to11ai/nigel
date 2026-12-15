@@ -616,6 +616,36 @@ test('a symlink substituted for a staged file cannot enter the published set', a
   expect(await readdir(dir.path)).toEqual([])
 })
 
+test.each([false, true])(
+  'conflicting file and directory paths fail before transfer, JSON: %s',
+  async (json) => {
+    await using dir = await mkdtempDisposable(join(tmpdir(), 'download-'))
+    const files = [
+      { ...file, path: 'report' },
+      { ...other, path: 'report/part.bin' },
+    ]
+    const result = await download(
+      ['--all', '-o', join(dir.path, 'saved'), ...(json ? ['--json'] : [])],
+      {},
+      undefined,
+      undefined,
+      () => ({ files: json ? files.toReversed() : files }),
+    )
+    expect(result.code).toBe(1)
+    expect(result.paths).toEqual(['/tasks/api%2342'])
+    expect(await readdir(dir.path)).toEqual([])
+    if (json)
+      expect(JSON.parse(result.text).error.paths).toEqual([
+        'report',
+        'report/part.bin',
+      ])
+    else
+      expect(result.stderr.join('\n')).toContain(
+        '  │ report\n  │ report/part.bin',
+      )
+  },
+)
+
 test('set downloads refuse unsafe paths and existing or linked destinations even with force', async () => {
   await using dir = await mkdtempDisposable(join(tmpdir(), 'download-'))
   const link = join(dir.path, 'link')
