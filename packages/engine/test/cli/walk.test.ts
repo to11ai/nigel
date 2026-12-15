@@ -180,6 +180,7 @@ while :; do sleep 0.1; done
 
 test.each([
   ['exit 1', 'Editor exited with status 1'],
+  ['missing', 'Cannot start the editor'],
   [`printf '\\377' > "$1"`, 'Cannot read the draft as UTF-8'],
   ['rm "$1"', 'Cannot read the draft as UTF-8'],
   ['', 'Set VISUAL or EDITOR'],
@@ -202,7 +203,15 @@ test.each([
     const io = terminal(api.url, '/edit\nblue\n')
     const result = await invoke(['answer', id], {
       ...io,
-      env: { ...io.env, EDITOR: command ? editor : undefined },
+      env: {
+        ...io.env,
+        EDITOR:
+          command === 'missing'
+            ? join(dir.path, 'missing')
+            : command
+              ? editor
+              : undefined,
+      },
     })
     expect(result.stderr.join('')).toContain(message)
     expect(result.code).toBe(0)

@@ -8,6 +8,7 @@ import { submitQuestion } from './answer.ts'
 import { applyDefinition } from './apply.ts'
 import { cancelTask } from './cancel.ts'
 import { parse, release } from './commands.ts'
+import { postComment } from './comment.ts'
 import { downloadFile } from './download.ts'
 import { listTasks } from './list.ts'
 import {
@@ -81,6 +82,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     if (json)
       (name === 'tail' ? io.stderr : io.stdout)(
         jsonLine({
+          id: name === 'comment' ? id : undefined,
           error: { code: 'usage', message: error },
           usage: help.usage,
           example: help.examples[0],
@@ -110,6 +112,8 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       out,
       err,
     )
+  if (!showHelp && id !== undefined && name === 'comment')
+    return postComment(id, comment, parsed.bodyFile, io, json, out, err, usage)
   if (!showHelp && id !== undefined && name === 'retry')
     return retryTask(id, parsed, io, out, err, usage)
   if (!showHelp && id !== undefined && name === 'cancel') {
