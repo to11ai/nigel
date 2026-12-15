@@ -156,12 +156,17 @@ function diagnose(raw: string) {
     return 'duplicate keys or noncanonical JSON'
 }
 
-const reason = diagnose(readFileSync(0, 'utf8'))
-console.log(
-  JSON.stringify({
+export function readAttestation(raw: string) {
+  const reason = diagnose(raw)
+  return {
     structure: reason ? 'invalid' : 'valid',
     origin: 'unverified',
     reason,
-  }),
-)
-if (reason) process.exitCode = 1
+  } as const
+}
+
+if (import.meta.main) {
+  const result = readAttestation(readFileSync(0, 'utf8'))
+  console.log(JSON.stringify(result))
+  if (result.reason) process.exitCode = 1
+}

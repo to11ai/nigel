@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { appendFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { readAttestation } from './attestation.ts'
 import { github, observe, type Page } from './eligibility.ts'
 import { evaluate } from './evaluations.ts'
 import { decide } from './merge-decision.ts'
@@ -193,6 +194,76 @@ function verification(base: string, head: string) {
   return { inventory: inventory(), reviews: reviews() }
 }
 
+function attestationFixtures() {
+  const cases: Record<string, string> = {}
+  try {
+    const raw = readFileSync(
+      new URL('../docs/design/attestation.example.json', import.meta.url),
+      'utf8',
+    )
+    const { record, expected } = JSON.parse(raw)
+    function check(name: string, input: string, reason?: string) {
+      const result = readAttestation(input)
+      cases[name] =
+        result.structure === (reason ? 'invalid' : 'valid') &&
+        result.reason === reason &&
+        result.origin === 'unverified'
+          ? result.structure
+          : 'mismatch'
+    }
+    check('untrusted origin', raw)
+    // Why: moving the expected head leaves the record's own confirmation intact.
+    for (const [name, field, value] of [
+      ['wrong repository', 'repository', 'acme/other'],
+      ['moved base', 'base', 'e'.repeat(40)],
+      ['moved head', 'head', 'e'.repeat(40)],
+      ['wrong tree', 'tree', 'e'.repeat(40)],
+    ] as const) {
+      check(
+        name,
+        JSON.stringify({ record, expected: { ...expected, [field]: value } }),
+        `mismatched ${field}`,
+      )
+    }
+    function claim(fields: object) {
+      return JSON.stringify({ record: { ...record, ...fields }, expected })
+    }
+    check(
+      'stale decision',
+      claim({ decision: { ...record.decision, round: 2 } }),
+      'invalid or stale decision',
+    )
+    check(
+      'missing hash',
+      claim({ rules: [{ id: 'policy' }] }),
+      'invalid rules digest',
+    )
+    check(
+      'failed required check',
+      claim({ checks: [{ id: 'suite', status: 'fail' }, record.checks[1]] }),
+      'invalid checks result or skip reason',
+    )
+    check(
+      'unjustified skip',
+      claim({
+        checks: [
+          { id: 'suite', status: 'skip', reason: 'not_selected' },
+          record.checks[1],
+        ],
+      }),
+      'mismatched checks',
+    )
+    return {
+      status: Object.values(cases).includes('mismatch')
+        ? 'mismatch'
+        : 'matched',
+      cases,
+    }
+  } catch {
+    return { status: 'incomplete', cases }
+  }
+}
+
 function unavailable(observation: string, reason: string) {
   return { observation, status: 'unknown', revision: null, reasons: [reason] }
 }
@@ -333,6 +404,8 @@ const evaluation =
 const report = {
   repository,
   number,
+  attestation: 'unverified',
+  fixtures: attestationFixtures(),
   inventory: inventory ?? { status: 'incomplete' },
   reviews: reviews ?? { status: 'incomplete' },
   observation,
@@ -360,6 +433,7 @@ const summary = [
   `Head  ${shown?.head || 'unknown'}`,
   `Merge ${shown?.merge || 'unknown'}`,
   `Tree  ${shown?.tree || 'unknown'}`,
+  `Live attestation: ${report.attestation} (no authenticated lookup)`,
   '',
   ...report.reasons,
   ...(report.omitted ? [`${report.omitted} more reasons omitted`] : []),
@@ -386,6 +460,11 @@ const summary = [
     ? `${evaluation.tier} | ${evaluation.cases.join(', ') || 'no cases'} | Offline API estimate: ${evaluation.estimateMicros} micro-USD`
     : 'incomplete | Estimate unavailable',
   evaluation.reason,
+  '',
+  `Attestation fixtures only | ${report.fixtures.status} | Structure only, origin unverified`,
+  ...Object.entries(report.fixtures.cases).map(
+    ([name, verdict]) => `${name}: ${verdict}`,
+  ),
   '```',
   '',
 ]

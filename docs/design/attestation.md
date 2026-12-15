@@ -2,6 +2,12 @@
 
 Run `node scripts/attestation.ts < docs/design/attestation.example.json` from the trusted checkout. The [synthetic example](attestation.example.json) needs no publisher, credentials, network or model. Exit 0 and `{"structure":"valid","origin":"unverified"}` mean only that the content matches. Exit 1 gives `structure: invalid` and a `reason` without quoting input. Origin always stays unverified. No example, digest, aggregate result or exit status grants approval or merge authority. See [Verification and merge authority](../roadmap.md#verification-and-merge-authority).
 
+## Advisory Actions report
+
+The observer reads the example from the trusted checkout and runs the same reader as the offline command. The `fixtures` section compares each structure verdict, rejection reason and unverified origin with fixed expectations. It reports `matched`, `mismatch` for an unexpected verdict or `incomplete` if the examples could not run. A valid structure in the untrusted origin case still proves nothing about its source.
+
+The separate live `attestation` stays `unverified` until authenticated lookup exists. The observer ignores records supplied by the PR. Fixture results never change the PR observation or eligibility decision.
+
 ## The caller supplies two independent inputs
 
 `record` is the producer's version 1 claim about a confirmed build. `expected` is the reader's independently specified context, with the same fields except `version` and `result`. Match every value exactly, including array order. Object member order does not matter. Use stable list order on replay. The fixture spells out both sides by hand. Never copy expectations from a candidate record.

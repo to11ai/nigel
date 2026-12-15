@@ -55,7 +55,7 @@ The templates are [Standards](../../scripts/review-prompts/standards_review.md),
 3. Suppose the patch removes the locked check on line 42. Adversarial reports `id: late`, `severity: high`, `route: correct` and `location: {"path":"packages/engine/src/runs/leases.ts","side":"old","line":42}`. Its `failure` says the scan ends B using A's deadline. Its `evidence` traces the ordering in step 2 through the unchanged end path. Its `suggestion` is to recheck the lease under lock. Requirements can separately name its own blocker for the unmet criterion. Without evidence it marks the criterion `unverified`, which stops the round for a decision.
 4. For `adversarial_review` and `late`, the builder [answers](#each-finding-keeps-its-own-answer) `fixed` with the restored check and the test where B survives. Only Adversarial receives that pair. Advance the round, measure the new head and review the whole change again. An empty `findings` array is enough for a clean Adversarial report. Requirements still owes evidence for every item. The first round's clean reports cannot clear the new head.
 
-The local command supplies a patch and caller-provided context today. Independent source exploration, dual-family review for high-risk changes and factory use of these prompts are planned. The [factory](../roadmap.md#01-nigel-builds-nigel) still stops at its review placeholder.
+Claude can also [search both pinned trees](#claude-source-access) for unchanged callers of `withAttempt` beyond the supplied evidence. Astra source exploration, dual-family review for high-risk changes and factory use of these prompts are planned. The [factory](../roadmap.md#01-nigel-builds-nigel) still stops at its review placeholder.
 
 ## One local review
 
@@ -67,7 +67,19 @@ Use a trusted `PATH` and a dedicated login-only `HOME` with paid overages and au
 
 The JSON result gives `durationMs`, the observed `model` and `usage` (`inputTokens` and `outputTokens` as reported by the provider). Unknown model or usage is `null`, not zero. Only `status: complete` includes a validated `report` for `reports[source]`. A completed report can contain blockers. Missing login, exhausted quota, model changes, incomplete output and stale evidence give `status: incomplete` without a report. Keep the result private and use the verdict command to judge the full set.
 
-Claude output is limited to 16 MiB per stream. When Claude lists several models, sum their usage if all counts are known, leave the model unknown and mark the review incomplete. **Why.** The counts alone cannot distinguish an auxiliary call from a different model writing the answer.
+Claude output is limited to 16 MiB per stream. When Claude lists several models, sum their usage if all counts are known. A call with no identifiable model leaves the review incomplete. The receipt keeps the last model observed on an identifiable call, or `null` if there was none. **Why.** The counts alone cannot distinguish an auxiliary call from a different model writing the answer.
+
+### Claude source access
+
+The runner reads regular files at `current.base` and `current.head` into separate maps, once per round. The patch still starts at the measured merge base. A supplied `current.mergeBase` must match. Git reads the object ids without replacements or lazy fetching. Missing objects, submodules, invalid UTF-8 or binary content stop the review. For each tree, the file listing and the Git batch output each have a 64 MiB limit. Links never enter the maps.
+
+Claude can return one `request` instead of a report. It names the `base` or `candidate` tree and either `read` with an exact path or `search` with literal text to find matching paths. The runner answers from the maps only. It never passes reviewer input to Git, a shell or the filesystem. The [import graph](../../scripts/affected-graph.ts) suggests candidate callers and tests. For example, search for the function that finishes a lease, then read an unchanged caller in both trees to check whether a late attempt can still save its result. Suggestions do not limit the search. No minimum number of reads applies.
+
+Each answer goes only to that reviewer in a fresh one-turn print call with the original brief, patch and accumulated observations. Allow 16 requests and 32 MiB per input. Sum known usage across calls, otherwise report unknown. A refused request, missing file or exceeded limit leaves the review incomplete. For a controlled single-review comparison only, use `--patch-only`. The result goes under `comparison` with status `comparison`, which cannot pass report validation.
+
+**Trusted host only.** The operator trusts Git and the installed client, keeps the temporary directory outside projects and checks that both committed trees and briefs are safe to send. Use a host without managed hooks: safe mode does not disable those. The client needs its login. The reviewer gets no client tools, workspace, history or login files. Candidate guidance is source data only, never installed as instructions. Safe mode, disabled tools and strict MCP configuration enforce the client boundary.
+
+Require one initialization record with empty tool, MCP server, skill and slash command lists. Reject tool use, hook events and plugin errors. The plugin list must be empty or match the [four bundled entries](../../scripts/local-review.ts) observed offline in Claude Code 2.1.347, including their exact names, paths and sources. That client reported these entries even without tools. A separate offline `get_hooks_listing` showed no hooks on the test host. Neither observation proves isolation on another host. The [scripted rounds](../../scripts/local-review.test.ts) exercise the protocol, not the installed client's isolation, subscription or judgment. Verify those separately before live use. The Astra adapter still receives the patch and brief only.
 
 ## One local round
 
