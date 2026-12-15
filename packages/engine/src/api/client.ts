@@ -682,16 +682,21 @@ export function apiClient(port: number, token: string) {
         Schema.encodeSync(Apply)(input),
         onDispatch,
       ),
-    createTask: ({
-      creationRef,
-      keepPossibleSecrets,
-      ...fields
-    }: typeof CreateTask.Type) =>
-      write('/tasks', Creation, defaults.creationReplyBytes, {
-        ...fields,
-        creation_ref: creationRef,
-        keep_possible_secrets: keepPossibleSecrets,
-      }),
+    createTask: (
+      { creationRef, keepPossibleSecrets, ...fields }: typeof CreateTask.Type,
+      onDispatch?: () => void,
+    ) =>
+      write(
+        '/tasks',
+        Creation,
+        defaults.creationReplyBytes,
+        {
+          ...fields,
+          creation_ref: creationRef,
+          keep_possible_secrets: keepPossibleSecrets,
+        },
+        onDispatch,
+      ),
     health: read('/health', Health, defaults.health.replyBytes),
     listTasks: () => read('/tasks', TaskList, defaults.inspection.replyBytes),
     task: (id: string) =>

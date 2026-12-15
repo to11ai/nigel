@@ -27,7 +27,10 @@ export async function readBody(
   )
 }
 
-export async function editBody(io: CliIo, kind: 'answer' | 'comment') {
+export async function editBody(
+  io: CliIo,
+  kind: 'answer' | 'comment' | 'description',
+) {
   const { env = {}, signal } = io
   const editor = env.VISUAL || env.EDITOR
   if (!editor) return { message: 'Set VISUAL or EDITOR to an executable.' }
