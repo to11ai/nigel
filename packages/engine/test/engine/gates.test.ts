@@ -12,6 +12,7 @@ import type { PayloadOf } from '../../src/store/event-types.ts'
 import { sha256 } from '../../src/store/hash.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
+import { withTask } from '../../src/store/with-task.ts'
 import {
   applyProcess,
   claimOf,
@@ -94,6 +95,102 @@ const after72h = '1970-01-04T00:00:00.000Z'
 const after7d = '1970-01-08T00:00:00.000Z'
 
 describe('a gate', () => {
+  for (const source of ['file', 'result'] as const) {
+    it.effect(
+      `removing the ${source} empties the whole approval and its salt`,
+      () =>
+        withStore(() =>
+          Effect.gen(function* () {
+            const subject =
+              source === 'file' ? '' : ', subject: task.results.plan.plan'
+            const { project } = yield* applyProcess(
+              gated(`      approval: { who: owner, files: [cut]${subject} }`),
+            )
+            const { id } = yield* createTask(newTask(project))
+            const file = {
+              stage: 'plan',
+              path: 'cut',
+              size: 3,
+              digest: sha256('cut'),
+            }
+            const { cursor } = yield* withTask(id, ({ append }) =>
+              append({ type: 'artifact.added', actor: alice, payload: file }),
+            )
+            yield* succeed(id, plan)
+            const opening = yield* readOpenGate(id, 'gate')
+            assert.deepStrictEqual(opening.subject, {
+              ...(source === 'result' && { result: plan.plan }),
+              files: [{ ...file, cursor, trust: 'external' }],
+            })
+            const canonical = JSON.stringify({
+              files: [
+                {
+                  cursor,
+                  digest: file.digest,
+                  path: 'cut',
+                  size: 3,
+                  stage: 'plan',
+                  trust: 'external',
+                },
+              ],
+              ...(source === 'result' && { result: plan.plan }),
+            })
+            assert.equal(opening.size, Buffer.byteLength(canonical))
+            assert.equal(
+              opening.digest,
+              sha256(
+                `{"entry":1,"gate":"gate","salt":"${opening.salt}","subject":${canonical},"task":"${id}"}`,
+              ),
+            )
+            const ended = (yield* readEvents(id)).find(
+              (e) => e.type === 'run.ended',
+            )
+            assert.isDefined(ended)
+            yield* removePayload(
+              id,
+              source === 'file' ? cursor : ended.cursor,
+              'Remove copy',
+              alice,
+            )
+            assert.deepInclude(yield* gateRow(id, 'gate'), {
+              subject: null,
+              salt: null,
+            })
+            assert.deepStrictEqual(
+              yield* readGate({ task: id, gate: 'gate' }),
+              { refused: 'subject_removed' },
+            )
+          }),
+        ),
+    )
+  }
+
+  for (const [selectors, missing] of [
+    ["{ path: notes, optional: true }, 'clips/**', cut", 'clips/**'],
+    ['{ path: notes, optional: true }', 'notes'],
+  ] as const) {
+    it.effect(`a missing ${missing} stops before the gate opens`, () =>
+      withStore(() =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(
+            gated(`      approval: { who: owner, files: [${selectors}] }`),
+          )
+          const { id } = yield* createTask(newTask(project))
+          yield* succeed(id, plan)
+          assert.isUndefined(yield* gateRow(id, 'gate'))
+          assert.deepStrictEqual((yield* eventsOf(id)).at(-1), {
+            type: 'task.needs_decision',
+            payload: {
+              stage: 'gate',
+              reason: 'file_fault',
+              files: [{ fault: 'missing', paths: [missing] }],
+            },
+          })
+        }),
+      ),
+    )
+  }
+
   it.effect(
     'opens when the walk enters it: the fixture waits at plan_approval after the plan',
     () =>

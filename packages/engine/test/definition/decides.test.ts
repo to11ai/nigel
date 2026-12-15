@@ -85,6 +85,67 @@ describe('the example issue-to-pr', () => {
   })
 })
 
+describe('implicit_reads', () => {
+  async function warnings(replacement: [string, string]) {
+    const { ok, problems } = validateDefinition(await changes(replacement))
+    expect(ok).toBe(true)
+    return problems
+      .filter((p) => p.code === 'implicit_reads')
+      .map((p) => p.path)
+  }
+
+  test('a computed field reads only the named producer', async () => {
+    expect(await warnings(approvalWhen('has(task.results.plan)'))).toEqual([])
+    expect(
+      await warnings(approvalWhen('task.results.plan[task.labels[0]] != ""')),
+    ).toEqual([`${stages}/planning/loop/stages/plan/agent`])
+  })
+
+  test('asks once for an explicit selection even when other facts also decide', async () => {
+    const when = approvalWhen(
+      'task.results.plan.plan != "" && task.results.plan.plan != "skip" && "review" in task.labels',
+    )
+    for (const selection of ['', 'reads: []', 'reads: [implement]']) {
+      const files = await changes(when, [
+        'agent: planner',
+        `agent: planner\n            ${selection}`,
+      ])
+      const { problems, ok } = validateDefinition(files)
+      expect(ok).toBe(true)
+      const warnings = problems.filter((p) => p.code === 'implicit_reads')
+      expect(warnings).toHaveLength(selection ? 0 : 1)
+      if (!selection)
+        expect(warnings[0]).toMatchObject({
+          level: 'warning',
+          path: `${stages}/planning/loop/stages/plan/agent`,
+          column: 13,
+        })
+    }
+  })
+
+  test('an explicit selection does not silence own_report', async () => {
+    const files = await changes(approvalWhen('task.results.plan.plan != ""'), [
+      'agent: planner',
+      'agent: planner\n            reads: []',
+    ])
+    expect(found(files)).toEqual([
+      `warning own_report project.yaml ${planApproval}/when`,
+    ])
+  })
+
+  test('a loop can skip the approval by a dynamic result, but presence alone reads no report', async () => {
+    const loopWhen = (when: string): [string, string] => [
+      '    planning:\n',
+      `    planning:\n      when: '${when}'\n`,
+    ]
+    expect(await warnings(loopWhen('has(task.results.plan)'))).toEqual([])
+    expect(await warnings(loopWhen('task.results.size() > 0'))).toEqual([
+      `${stages}/planning/loop/stages/plan/agent`,
+      `${build}/implement/agent`,
+    ])
+  })
+})
+
 describe('own_report', () => {
   test('a when that reads only a field of the agent stage gets the warning at the when', async () => {
     const files = await changes(approvalWhen('task.results.plan.plan != ""'))

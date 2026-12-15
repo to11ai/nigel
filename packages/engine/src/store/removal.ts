@@ -215,6 +215,8 @@ function remove(
 
       // 4. The copies that the state of the task keeps.
       const emptied = yield* emptyCopies(tx, at, task, type, run, payload)
+      if (file)
+        emptied.push(...(yield* emptySubjects(tx, at, task, { cursor })))
       const messages = yield* emptyMessages(tx, task, position)
       emptied.push(
         ...messages.map(({ run, number }) => ({
@@ -563,7 +565,9 @@ const emptyCopies = Effect.fnUntraced(function* (
         [task, gate, result],
       )
       if (ofTask.length > 0) emptied.push({ what: 'result', stage: gate })
-      emptied.push(...(yield* emptySubjects(tx, at, task, gate, result)))
+      emptied.push(
+        ...(yield* emptySubjects(tx, at, task, { stage: gate, result })),
+      )
     }
     const ofGate = yield* tx.query(
       `update gates set note = null, payload = null
@@ -629,33 +633,30 @@ const emptyCopies = Effect.fnUntraced(function* (
   for (const id of ofRuns.map((row) => String(row.id)).sort()) {
     emptied.push({ what: 'run_result', run: id })
   }
-  emptied.push(...(yield* emptySubjects(tx, at, task, stage, result)))
+  emptied.push(...(yield* emptySubjects(tx, at, task, { stage, result })))
   return emptied
 })
 
-// Empties the subject and the salt of each gate row of the task whose
-// subject is the result of `stage`, given in JSON, or the field of it that
-// the gate names, and makes the timer of each such open gate due at `at`. It
-// gives an entry for each, in the order of the gates and the entries.
+// Empty the entire subject if any bound version or result is removed.
 const emptySubjects = Effect.fnUntraced(function* (
   tx: Statements,
   at: DateTime.Utc,
   task: string,
-  stage: string,
-  result: string,
+  source: { stage: string; result: string } | { cursor: string },
 ) {
   const subjects: Array<EmptiedCopy> = []
-  // The subject of each gate that holds the result, or the field of it that
-  // the gate names, and the salt of that gate. The digest and the reference
-  // stay: they are structure. Why the salt goes: the thread keeps the digest,
+  // Why the salt goes: the thread keeps the digest,
   // and with the salt a reader could hash guesses of the subject against it.
   const ofGates: ReadonlyArray<Row> = yield* tx.query(
     `update gates set subject = null, salt = null
-      where task = $1 and subject_stage = $2 and subject is not null
-        and subject = case when subject_field is null then $3::jsonb
-                           else $3::jsonb -> subject_field end
+      where task = $1 and subject is not null and (
+        $4 = any(file_cursors) or (subject_stage = $2 and
+          case when cardinality(file_cursors) = 0 then subject else subject -> 'result' end
+          = case when subject_field is null then $3::jsonb else $3::jsonb -> subject_field end))
      returning gate, entry, state`,
-    [task, stage, result],
+    'cursor' in source
+      ? [task, null, null, source.cursor]
+      : [task, source.stage, source.result, null],
   )
   const gates = ofGates
     .map((row) => ({

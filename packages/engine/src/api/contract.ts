@@ -154,6 +154,45 @@ const recovery = {
   keepPossibleSecrets: Schema.optionalKey(Schema.Boolean),
 }
 export const Recovery = Schema.Struct(recovery).pipe(Schema.encodeKeys(keep))
+export const AcceptRisk = Schema.Struct({
+  inspection: Text.check(Schema.isNonEmpty()),
+  note: Text,
+  keepPossibleSecrets: Schema.optionalKey(Schema.Boolean),
+}).pipe(Schema.encodeKeys(keep))
+const inspected = eventTypes['execution.inspected'].payload.fields
+export const ExecutionRecovery = Schema.Struct({
+  task: Event.fields.task,
+  executions: Schema.Array(
+    Schema.Struct({
+      run: Schema.NonEmptyString,
+      attempt: Schema.Int,
+      scope: inspected.scope,
+      policy: Schema.NullOr(Schema.Literals(['verified', 'trusted_local'])),
+      terminationPending: Schema.Boolean,
+      cleanupPending: Schema.Boolean,
+      inspection: Schema.NullOr(
+        Schema.Struct({
+          cursor: Event.fields.cursor,
+          evidence: inspected.evidence,
+          risk: inspected.risk,
+          outcome: inspected.outcome,
+        }),
+      ),
+      accepted: Schema.NullOr(
+        Schema.Struct({
+          cursor: Event.fields.cursor,
+          by: text,
+          inspection: Event.fields.cursor,
+        }),
+      ),
+    }).pipe(
+      Schema.encodeKeys({
+        terminationPending: 'termination_pending',
+        cleanupPending: 'cleanup_pending',
+      }),
+    ),
+  ),
+})
 export const Retry = Schema.Struct({
   ...recovery,
   failure: Text.check(Schema.isNonEmpty()),
@@ -234,6 +273,15 @@ export const FileManifest = Schema.Array(
   }),
 )
 
+const receipt =
+  eventTypes['steering.delivered'].payload.fields.messages.value.fields
+const message = {
+  run: text,
+  id: receipt.id,
+  kind: receipt.kind,
+  events: Schema.Array(text),
+}
+
 export const TaskDetail = Schema.Struct({
   used: Schema.Struct({
     activeMs: integer,
@@ -261,6 +309,24 @@ export const TaskDetail = Schema.Struct({
     }).pipe(Schema.encodeKeys({ activeMs: 'active_ms' })),
   ),
   steering: Schema.Struct({
+    messages: Schema.Array(
+      Schema.Union([
+        Schema.Struct({
+          ...message,
+          state: Schema.Literal('delivered'),
+          way: receipt.way,
+        }),
+        Schema.Struct({
+          ...message,
+          state: Schema.Literals([
+            'queued',
+            'pending',
+            'unconfirmed_at_attempt_end',
+            'removed',
+          ]),
+        }),
+      ]),
+    ),
     outstanding: integer,
     unconfirmedAtAttemptEnd: integer,
   }).pipe(

@@ -278,7 +278,7 @@ export const claimRun = runnerInput(
                   JSON.stringify(noUsage),
                   built.spec.timeLimitOf,
                   built.threadLines,
-                  run.kind === 'agent' ? (reads ?? null) : null,
+                  built.producers ? [...built.producers] : null,
                 ],
               )
               yield* append({

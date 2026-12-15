@@ -22,6 +22,11 @@ import { cancelTask, raiseBudget } from '../engine/move.ts'
 import { retryTask } from '../engine/retry.ts'
 import type { BlobStore } from '../runner/blobs.ts'
 import { Admission } from '../runs/admission.ts'
+import {
+  acceptExecutionRisk,
+  executionRecovery,
+  RecoveryOwner,
+} from '../runs/recovery.ts'
 import { withHalvesReplaced } from '../store/canonical.ts'
 import { readContent } from '../store/content.ts'
 import { Database } from '../store/database.ts'
@@ -31,6 +36,7 @@ import { findTask } from '../store/task.ts'
 import { readEvent, readPage, verifyThread } from '../store/thread.ts'
 import { TransactionClock } from '../store/transaction-clock.ts'
 import {
+  AcceptRisk,
   ActivityQuery,
   Applied,
   Apply,
@@ -38,6 +44,7 @@ import {
   Creation,
   CurrentResult,
   Decision,
+  ExecutionRecovery,
   Failure,
   GateReply,
   Health,
@@ -311,6 +318,15 @@ export function apiRoutes(
     await next()
   }
   app.get('/tasks/:id/wait', live.wait)
+  app.get('/tasks/:id/recovery', noQuery, async (c) => {
+    const result = await readTask(c, (task) =>
+      executionRecovery({ task }).pipe(
+        Effect.provideService(Database, database),
+      ),
+    )
+    if (Result.isFailure(result)) return readFailure(c, result.failure)
+    return c.json(Schema.encodeSync(ExecutionRecovery)(result.success))
+  })
   app.get('/tasks/:id/events/stream', live.stream)
   app.get('/tasks/:id/events/:cursor/reads', noQuery, async (c) => {
     const result = await readTask(c, (task) =>
@@ -384,7 +400,8 @@ export function apiRoutes(
         : 'after',
     )
   })
-  if (blobs) app.get('/tasks/:id/files/:cursor', downloads(database, blobs))
+  if (blobs)
+    app.get('/tasks/:id/files/:cursor', noQuery, downloads(database, blobs))
   const inspect = async (
     c: Context<Control>,
     read: Effect.Effect<
@@ -599,6 +616,7 @@ export function apiRoutes(
           ),
           Effect.provideService(Database, commit.database),
           Effect.provideService(TransactionClock, writes.clock),
+          Effect.scoped,
           Effect.result,
         ),
         { signal: c.req.raw.signal },
@@ -663,23 +681,19 @@ export function apiRoutes(
     const commit = trackCommit(database)
     const result = await Effect.runPromise(
       Effect.gen(function* () {
-        const { content, masking } = yield* writes.content.check(
+        const { content, masking, binary } = yield* writes.content.check(
           {
             title,
             body,
             labels,
-            ...(upload && {
-              files: Object.fromEntries(
-                upload.files.map(({ path }) => [path, '']),
-              ),
-            }),
+            paths: upload?.files.map(({ path }) => path),
           },
           keepPossibleSecrets,
         )
         const files =
           source && upload && blobs && actions
             ? yield* source
-                .receive(upload.files, blobs, actions, writes.content)
+                .receive(upload.files, blobs, actions, binary)
                 .pipe(Effect.provideService(Database, database))
             : undefined
         const task = yield* createTask({
@@ -693,9 +707,9 @@ export function apiRoutes(
         })
         return Creation.make({ ...task, ...(masking && { masking }) })
       }).pipe(
-        Effect.scoped,
         Effect.provideService(Database, commit.database),
         Effect.provideService(TransactionClock, writes.clock),
+        Effect.scoped,
         Effect.result,
       ),
       { signal: c.req.raw.signal },
@@ -817,6 +831,7 @@ export function apiRoutes(
             Effect.provideService(Database, commit.database),
             Effect.provideService(TransactionClock, writes.clock),
             Effect.provideService(Admission, writes.admission),
+            Effect.scoped,
             Effect.catchTag('NoAnswerError', () =>
               Effect.succeed(commit.noAnswer()),
             ),
@@ -826,6 +841,7 @@ export function apiRoutes(
     )
   }
   for (const [action, schema] of [
+    ['accept-risk', AcceptRisk],
     ['retry', Retry],
     ['cancel', Recovery],
     ['raise', Raise],
@@ -852,6 +868,43 @@ export function apiRoutes(
         const result = await Effect.runPromise(
           Effect.gen(function* () {
             const task = yield* findTask(commit.database, c.req.param('id'))
+            if ('inspection' in request) {
+              const { content, masking } = yield* writes.content.check(
+                { note: request.note },
+                request.keepPossibleSecrets,
+              )
+              const event = yield* readEvent(
+                commit.database,
+                task,
+                request.inspection,
+              )
+              const receipt =
+                event?.type === 'execution.inspected' &&
+                event.run &&
+                event.attempt &&
+                (yield* acceptExecutionRisk({
+                  run: event.run,
+                  attempt: event.attempt,
+                  cursor: request.inspection,
+                  note: content.note ?? '',
+                }).pipe(
+                  Effect.provideService(RecoveryOwner, {
+                    ...writes.user,
+                    kind: 'user',
+                  }),
+                ))
+              if (!receipt)
+                return c.json(
+                  failure(
+                    'stale_inspection',
+                    'Inspect recovery again. This inspection does not allow acceptance.',
+                  ),
+                  409,
+                )
+              return c.json(
+                Recovered.make({ ...receipt, ...(masking && { masking }) }),
+              )
+            }
             const { content, masking } = yield* writes.content.check(
               request.comment === undefined ? {} : { comment: request.comment },
               request.keepPossibleSecrets,
@@ -881,6 +934,7 @@ export function apiRoutes(
             Effect.provideService(Database, commit.database),
             Effect.provideService(TransactionClock, writes.clock),
             Effect.provideService(Admission, writes.admission),
+            Effect.scoped,
             Effect.result,
           ),
           { signal: c.req.raw.signal },
@@ -888,10 +942,13 @@ export function apiRoutes(
         if (Result.isSuccess(result)) return result.success
         const error = result.failure
         switch (error._tag) {
+          case 'CursorError':
+            return readFailure(c, error, 'inspection')
           case 'NotFoundError':
             return c.json(failure('not_found', 'Task not found.'), 404)
           case 'ContentError':
-            if (error.code === 'invalid_input') return invalid('comment')
+            if (error.code === 'invalid_input')
+              return invalid(action === 'accept-risk' ? 'note' : 'comment')
             return c.json(
               failure(error.code, error.message, error.field),
               error.status,

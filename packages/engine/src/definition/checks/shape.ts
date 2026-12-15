@@ -333,7 +333,7 @@ function order(level: Level): ReadonlyArray<Problem> {
   return problems
 }
 
-// An approval without `subject` asks about the result of the one stage that
+// An approval without `subject` or `files` asks about the result of the one stage that
 // it needs, and a loop has no result of its own.
 function approvalNeeds(
   read: ReadDefinition,
@@ -345,6 +345,8 @@ function approvalNeeds(
   if (stage.kind !== 'approval' || needs === undefined) return undefined
   if (
     writtenSubject(approval) !== undefined ||
+    stage.approval?.files !== undefined ||
+    read.notRead(file, `${path}/approval/files`) ||
     read.notRead(file, `${path}/approval/subject`)
   ) {
     return undefined

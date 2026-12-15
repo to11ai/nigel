@@ -8,6 +8,7 @@ import { Actor } from '../store/event.ts'
 import { eventTypeOf } from '../store/event-types.ts'
 import { isId } from '../store/ids.ts'
 import {
+  AcceptRisk,
   ActivityPage,
   type ActivityQuery,
   Applied,
@@ -21,6 +22,7 @@ import {
   Decision,
   EventEnvelope,
   Evidence,
+  ExecutionRecovery,
   Failure,
   FileHeaders,
   fileTag,
@@ -474,7 +476,7 @@ export function apiClient(port: number, token: string) {
   })
   const recover = (
     id: string,
-    action: 'raise' | 'retry' | 'cancel',
+    action: 'raise' | 'retry' | 'cancel' | 'accept-risk',
     input: unknown,
     onDispatch?: () => void,
   ) =>
@@ -690,6 +692,17 @@ export function apiClient(port: number, token: string) {
     return body
   })
   return {
+    acceptRisk: (
+      id: string,
+      input: typeof AcceptRisk.Type,
+      onDispatch?: () => void,
+    ) =>
+      recover(
+        id,
+        'accept-risk',
+        Schema.encodeSync(AcceptRisk)(input),
+        onDispatch,
+      ),
     raise: (id: string, input: typeof Raise.Type, onDispatch?: () => void) =>
       recover(id, 'raise', Schema.encodeSync(Raise)(input), onDispatch),
     retry: (id: string, input: typeof Retry.Type, onDispatch?: () => void) =>
@@ -769,6 +782,12 @@ export function apiClient(port: number, token: string) {
       ),
     health: read('/health', Health, defaults.health.replyBytes),
     listTasks: () => read('/tasks', TaskList, defaults.inspection.replyBytes),
+    recovery: (id: string) =>
+      read(
+        `${taskPath(id)}/recovery`,
+        ExecutionRecovery,
+        defaults.inspection.replyBytes,
+      ),
     task: (id: string) =>
       read(taskPath(id), TaskDetail, defaults.inspection.replyBytes),
     result: (id: string, stage: string) =>

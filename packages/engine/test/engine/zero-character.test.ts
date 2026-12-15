@@ -27,6 +27,7 @@ import { runnerGone } from '../../src/runs/leases.ts'
 import { pauseAttempt } from '../../src/runs/pause.ts'
 import {
   acceptExecutionRisk,
+  executionRecovery,
   inspectExecution,
   inspectionDelay,
 } from '../../src/runs/recovery.ts'
@@ -549,6 +550,7 @@ describe('a zero character in text that enters the engine', () => {
           const of = { run: zero, attempt: 1 }
           const noTask = [
             ['inspect task', inspectTask({ task: zero })],
+            ['execution recovery', executionRecovery({ task: zero })],
             ['observe task', observeTask({ task: zero })],
             ['current result', currentResult({ task: zero, stage: 'plan' })],
             ['move', moveTask({ task: zero, stage: 'plan', ...who })],

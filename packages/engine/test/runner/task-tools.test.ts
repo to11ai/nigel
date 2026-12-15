@@ -29,7 +29,7 @@ import {
 } from '../helpers/engine.ts'
 import { runWithFakes, untilTask } from '../helpers/execution.ts'
 import { marks, toolCaller } from '../helpers/mcp.ts'
-import { call, claimed, report, runner, submit } from '../helpers/runner.ts'
+import { call, claimed, report, submit } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
 const read = Effect.fnUntraced(function* (
@@ -392,7 +392,10 @@ for (const path of ['call', 'http'] as const) {
       reads: string[] = ['plan'],
     ) {
       const { project } = yield* applyProcess(
-        chain.replace('needs: plan', `needs: plan${selectors}`),
+        chain.replace(
+          'needs: plan',
+          `needs: plan${selectors}\n      reads: ${JSON.stringify(reads)}`,
+        ),
       )
       const { id: task } = yield* createTask(newTask(project))
       const plan = yield* claimed
@@ -414,8 +417,7 @@ for (const path of ['call', 'http'] as const) {
       )
       yield* submit(plan, { plan: 'Build.' })
       yield* report(plan, { state: 'succeeded' })
-      const previous = yield* claimRun(runner, { reads })
-      assert.isDefined(previous)
+      const previous = yield* claimed
       const reply = yield* call(previous, 'get_task', {})
       if (!('task' in reply)) return assert.fail('expected the first page')
       yield* giveBack({
@@ -423,10 +425,7 @@ for (const path of ['call', 'http'] as const) {
         attempt: previous.attempt,
         activeMs: 0,
       })
-      const { invoke, sandbox, sessions } = yield* start(task, {
-        blobs,
-        overrides: yield* claimWith({ reads }),
-      })
+      const { invoke, sandbox, sessions } = yield* start(task, { blobs })
       const prompt = sessions[0]?.messages[0] ?? ''
       assert.notInclude(prompt, 'hidden/')
       const page = Effect.fnUntraced(function* (

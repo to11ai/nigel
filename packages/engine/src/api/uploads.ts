@@ -3,11 +3,12 @@ import { validDestinations } from '../definition/file-path.ts'
 import type { fileActions } from '../engine/background.ts'
 import type { BlobStore } from '../runner/blobs.ts'
 import { scanFile } from '../runner/publication.ts'
+import type { Masker } from '../runner/step.ts'
 import { Database } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
 import { newId } from '../store/ids.ts'
 import { TransactionClock } from '../store/transaction-clock.ts'
-import { type ContentCheck, ContentError } from './content.ts'
+import { ContentError } from './content.ts'
 import type { Upload } from './contract.ts'
 
 const invalid = () =>
@@ -52,10 +53,9 @@ export function uploadReader(reader: ReadableStreamDefaultReader<Uint8Array>) {
       files: typeof Upload.Type.files,
       blobs: BlobStore,
       actions: Effect.Success<typeof fileActions>,
-      content: ContentCheck['Service'],
+      masker: Masker | undefined,
     ) {
-      if (!validDestinations(files)) return yield* invalid()
-      const masker = yield* content.binary
+      if (!masker || !validDestinations(files)) return yield* invalid()
       const clock = yield* TransactionClock
       const db = yield* Database
       const uploadId = yield* db.transaction((tx) =>
