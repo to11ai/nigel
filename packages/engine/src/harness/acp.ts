@@ -1,13 +1,15 @@
 import {
   type AnyMessage,
   client,
+  DEFAULT_MAX_MESSAGE_BYTES,
   ndJsonStream,
   RequestError,
   SessionConfigOption,
   SessionUpdate,
+  type UpdateSessionNotification,
 } from '@agentclientprotocol/sdk/experimental/v2'
 import {
-  Cause,
+  type Cause,
   Deferred,
   Effect,
   Exit,
@@ -18,6 +20,8 @@ import {
   Stream,
 } from 'effect'
 import { catalogue } from '../runner/catalogue.ts'
+import { defaults } from '../store/defaults.ts'
+import { conversation } from './acp-conversation.ts'
 import { acpPermissions } from './acp-permissions.ts'
 import { openAcpStdio } from './acp-stdio.ts'
 import type { ClaudeInstallation } from './claude-code.ts'
@@ -179,13 +183,28 @@ export const startAcpSession = Effect.fnUntraced(function* (
   let fault: HarnessStartError | undefined
   const echo = yield* Deferred.make<string>()
   let firstKey: string | undefined
+  let exited = false
+  let unread = 0
+  const { collect, retainedBytes } = conversation()
+  type Item = UpdateSessionNotification | HarnessEvent
   const events = yield* Queue.unbounded<
-    HarnessEvent,
-    HarnessError | Cause.Done
+    { item: Item; bytes: number },
+    Cause.Done
   >()
-  const permissions = acpPermissions(spec.tools.tools, (event) =>
-    Queue.offerUnsafe(events, event),
-  )
+  function enqueue(item: Item) {
+    if (fault) return
+    // Why bytes: the SDK dispatches the next frame without awaiting this
+    // handler. A pending offer per frame would still grow without bound.
+    const bytes = Buffer.byteLength(JSON.stringify(item))
+    if (unread + retainedBytes() + bytes > DEFAULT_MAX_MESSAGE_BYTES) {
+      fault = failure(
+        'protocol',
+        `Buffered ACP conversation exceeded ${DEFAULT_MAX_MESSAGE_BYTES} bytes.`,
+      )
+      connection.close(fault)
+    } else if (Queue.offerUnsafe(events, { item, bytes })) unread += bytes
+  }
+  const permissions = acpPermissions(spec.tools.tools, enqueue)
   const sessionError = (cause: unknown) =>
     new HarnessError({
       reason:
@@ -195,13 +214,15 @@ export const startAcpSession = Effect.fnUntraced(function* (
     })
   const connection = client()
     .onRequest('session/request_permission', ({ params, signal }) =>
-      wire.prompted() && root && params.sessionId === root && !fault
+      wire.prompted() && root && params.sessionId === root && !fault && !exited
         ? permissions.request(params, signal)
         : { outcome: { outcome: 'cancelled' as const } },
     )
-    .onNotification('session/update', ({ params: { sessionId, update } }) => {
+    .onNotification('session/update', ({ params }) => {
+      const { sessionId, update } = params
       if (root === undefined) {
         if (serverRefused(update)) refused.add(sessionId)
+        enqueue(params)
         return
       }
       if (sessionId !== root) return
@@ -225,6 +246,8 @@ export const startAcpSession = Effect.fnUntraced(function* (
         connection.close(fault)
         return
       }
+      enqueue(params)
+      if (fault) return
       if (SessionUpdate.isToolCallUpdate(update)) permissions.update(update)
       if (
         firstKey !== undefined &&
@@ -237,12 +260,23 @@ export const startAcpSession = Effect.fnUntraced(function* (
   void connection.closed.then(() => {
     root = undefined
     permissions.close()
-    if (fault) Queue.failCauseUnsafe(events, Cause.fail(sessionError(fault)))
-    else Queue.endUnsafe(events)
+    Queue.endUnsafe(events)
   })
   yield* Effect.addFinalizer(() => Effect.sync(() => connection.close(gone)))
   yield* Effect.forkScoped(
-    Effect.map(disconnected, (error) => connection.close(error)),
+    Effect.gen(function* () {
+      const error = yield* disconnected
+      exited = true
+      permissions.close()
+      // Why: exit can precede the final stdout reads. During negotiation
+      // there is no session to drain and a descendant may hold the pipe.
+      if (wire.modeAnswered())
+        yield* Effect.timeoutOption(
+          Effect.promise(() => connection.closed),
+          defaults.harness.drainMs,
+        )
+      connection.close(error)
+    }),
     { startImmediately: true },
   )
   const hello = yield* Effect.tryPromise({
@@ -329,6 +363,7 @@ export const startAcpSession = Effect.fnUntraced(function* (
       const { message, key } = yield* Deferred.await(prompt)
       if (withdrawn) return 'not_delivered' as const
       if (fault) return yield* sessionError(fault)
+      if (exited) return yield* sessionError(gone)
       const reply = yield* Effect.tryPromise({
         try: () =>
           connection.agent.request('session/prompt', {
@@ -381,8 +416,25 @@ export const startAcpSession = Effect.fnUntraced(function* (
         Effect.flatMap(closed, () => Effect.fail(fault ?? gone)),
       )
       if (fault) return yield* fault
+      if (exited) return yield* gone
     }),
-    events: Stream.fromQueue(events),
+    events: Stream.fromQueue(events).pipe(
+      Stream.map(({ item, bytes }) => {
+        unread -= bytes
+        if ('update' in item)
+          return item.sessionId === sessionId ? collect(item.update) : []
+        return [...collect(undefined), item]
+      }),
+      Stream.flattenIterable,
+      Stream.concat(
+        Stream.suspend(() => Stream.fromIterable(collect(undefined))),
+      ),
+      Stream.concat(
+        Stream.suspend(() =>
+          fault ? Stream.fail(sessionError(fault)) : Stream.empty,
+        ),
+      ),
+    ),
     send,
     interrupt: unsupported,
     decidePermission: (id, decision) =>
