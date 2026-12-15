@@ -105,6 +105,8 @@ async function secure(
         allowed.add(name)
     if (state === 'interrupted' && !finishing && !names.includes('db.json'))
       allowed.add('.db-new')
+    if (state === 'interrupted' && !finishing && !names.includes('token'))
+      allowed.add('.token-new')
     if (state !== 'prepared' && names.includes('db.json'))
       for (const name of names)
         if (/^\.pg-init-[a-f0-9]{16}$/u.test(name)) allowed.add(name)
