@@ -62,7 +62,7 @@ const task = {
   },
   provisional: null,
   timeLimitMs: null,
-  steering: { outstanding: 0, unconfirmedAtAttemptEnd: 0 },
+  steering: { messages: [], outstanding: 0, unconfirmedAtAttemptEnd: 0 },
   head: { task: id, cursor: 'end', hash: digest },
   streamCursor: 'end',
   createdCursor: 'first',

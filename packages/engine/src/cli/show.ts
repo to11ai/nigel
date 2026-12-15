@@ -263,10 +263,22 @@ function renderTask(
         `  Run: ${run.agent ?? run.kind}, ${run.state}, entry ${run.entry}${run.attempt === null ? '' : `, attempt ${run.attempt}`}`,
       ),
     )
-  if (verbose)
+  if (verbose) {
     lines.push(
       `  Steering: ${task.steering.outstanding} outstanding, ${task.steering.unconfirmedAtAttemptEnd} unconfirmed at attempt end`,
     )
+    for (const m of task.steering.messages) {
+      const status =
+        m.state === 'delivered'
+          ? m.way === 'during_turn'
+            ? 'delivered during the turn'
+            : 'delivered in the next turn'
+          : m.state.replaceAll('_', ' ')
+      lines.push(
+        `  ${summary(m.run)} #${m.id} ${m.kind}: ${status}  ${out.dim(summary(m.events.join(', ')))}`,
+      )
+    }
+  }
   if (task.results.length || task.removedResults.length)
     lines.push('', out.heading('Results'))
   for (const r of task.results) {

@@ -50,7 +50,7 @@ async function server(
     },
     provisional: null,
     timeLimitMs: null,
-    steering: { outstanding: 0, unconfirmedAtAttemptEnd: 0 },
+    steering: { messages: [], outstanding: 0, unconfirmedAtAttemptEnd: 0 },
     streamCursor: 'latest',
     createdCursor: 'first',
   })

@@ -248,10 +248,38 @@ it.effect(
           )
         })
         yield* check(files.id, files.first, 401, 'unauthorized', 'wrong')
+        for (const selector of [
+          'url=https://example.org',
+          `digest=${files.digest}`,
+        ])
+          yield* check(
+            files.id,
+            `${files.first}?${selector}`,
+            422,
+            'invalid_input',
+          )
+        yield* check(files.id, files.digest, 400, 'invalid_cursor')
         yield* check(files.id, 'bad', 400, 'invalid_cursor')
         yield* check('missing', files.first, 404, 'not_found')
         yield* check(other.id, files.first, 404, 'file_not_found')
         yield* check(files.id, link.cursor, 404, 'file_not_found')
+        // The bytes exist, but the attachment transaction rolled back.
+        const rolledBack = yield* Effect.flip(
+          withTask(files.id, ({ append }) =>
+            append({
+              type: 'artifact.added',
+              actor: alice,
+              payload: {
+                path: 'lost',
+                stage: 'record',
+                digest: files.digest,
+                size: files.bytes.length,
+              },
+            }).pipe(Effect.flatMap(({ cursor }) => Effect.fail(cursor))),
+          ),
+        )
+        if (typeof rolledBack !== 'string') return yield* rolledBack
+        yield* check(files.id, rolledBack, 404, 'file_not_found')
         yield* check(files.id, files.first, 500, 'file_integrity_error')
         stored = undefined
         yield* check(files.id, files.first, 503, 'file_unavailable')
@@ -301,21 +329,56 @@ it.effect(
 )
 
 it.effect(
-  'cancelling a response closes storage even when the next read stalls',
+  'the client receives a length above 32 bits before the body completes',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, database, blobs, digest } = yield* recording
+        const size = 5 * 1024 ** 3 + 1
+        const { cursor } = yield* withTask(id, ({ append }) =>
+          append({
+            type: 'artifact.added',
+            actor: alice,
+            payload: { stage: 'record', path: 'large.bin', size, digest },
+          }),
+        )
+        const port = yield* listenForApi(token, database, {
+          blobs: {
+            ...blobs,
+            read: () =>
+              Effect.succeed(
+                Stream.concat(Stream.succeed(Uint8Array.of(0)), Stream.never),
+              ),
+          },
+        })
+        const file = yield* apiClient(port, token).download(id, cursor)
+        assert.equal(file.size, 5368709121)
+      }),
+    ),
+)
+
+it.effect(
+  'storage waits for demand and closes on cancellation during the next read',
   () =>
     withStore(() =>
       Effect.gen(function* () {
         const files = yield* recording
         const closed = Promise.withResolvers<void>()
+        const next = Promise.withResolvers<void>()
+        let pulls = 0
         const app = apiRoutes(4321, token, files.database, {
           blobs: {
             ...files.blobs,
             read: () =>
               Effect.acquireRelease(
                 Effect.succeed(
-                  Stream.concat(
-                    Stream.succeed(files.bytes.slice(0, 1)),
-                    Stream.never,
+                  Stream.fromEffectRepeat(
+                    Effect.suspend(() => {
+                      if (++pulls === 1)
+                        return Effect.succeed(files.bytes.slice(0, 1))
+                      next.resolve()
+                      return Effect.never
+                    }),
                   ),
                 ),
                 () => Effect.sync(() => closed.resolve()),
@@ -332,7 +395,10 @@ it.effect(
         )
         const reader = response.body?.getReader()
         assert.isDefined(reader)
+        yield* createTask(newTask(files.project))
+        assert.equal(pulls, 1)
         assert.isFalse((yield* Effect.promise(() => reader.read())).done)
+        yield* Effect.promise(() => next.promise)
         yield* Effect.promise(() => reader.cancel())
         yield* Effect.promise(() => closed.promise)
       }),
