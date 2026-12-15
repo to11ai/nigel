@@ -111,21 +111,59 @@ it.effect('only the longest idle wait gives its place to a claimed run', () =>
   withStore(() =>
     Effect.gen(function* () {
       const first = yield* asking()
-      let starts = 0
-      const { sessions, sandboxes } = yield* runWithFakes(
-        () =>
-          ++starts === 1 ? [{ type: 'wait', duration: 3000 }, ask] : [ask],
-        { places: 2 },
-      )
-      yield* untilTask(first.id, () => starts === 1)
+      const form = yield* inProcess
+      const releaseFirst = yield* Deferred.make<void>()
+      let ends = 0
+      let idle = 0
+      const { sessions, sandboxes } = yield* runWithFakes([ask], {
+        places: 2,
+        // The runner chooses before calling claim. An earlier choice must
+        // not pick up the third task while its database query is in flight.
+        overrides: {
+          claim: (input) =>
+            ends === 2 && idle < 2
+              ? Effect.succeed(undefined)
+              : form.claim(input),
+        },
+        adapter: (fake) => ({
+          ...fake,
+          start: (spec) =>
+            Effect.map(fake.start(spec), (session) => ({
+              ...session,
+              events: Stream.flatMap(session.events, (event) => {
+                const emit = Stream.succeed(event)
+                if (event.type !== 'turn_end') return emit
+                const end =
+                  ++ends === 1
+                    ? Stream.concat(
+                        Stream.fromEffectDrain(Deferred.await(releaseFirst)),
+                        emit,
+                      )
+                    : emit
+                // The runner pulls again only after handling the turn end.
+                return Stream.onEnd(
+                  end,
+                  Effect.sync(() => idle++),
+                )
+              }),
+            })),
+        }),
+      })
+      yield* first.waiting
+      yield* untilTask(first.id, () => ends === 1)
       const second = yield* asking()
       yield* second.waiting
-      yield* first.waiting
+      yield* untilTask(second.id, () => idle === 1)
+      yield* TestClock.adjust(1)
+      yield* Deferred.succeed(releaseFirst, undefined)
+      yield* untilTask(first.id, () => idle === 2)
       assert.isFalse(sessions[0]?.ended)
       assert.isFalse(sessions[1]?.ended)
       const third = yield* asking()
       yield* third.waiting
       assert.isTrue(sandboxes[1]?.ended)
+      assert.isTrue(sessions[1]?.ended)
+      assert.isFalse(sandboxes[0]?.ended)
       assert.isFalse(sessions[0]?.ended)
       assert.strictEqual(
         (yield* untilTask(
