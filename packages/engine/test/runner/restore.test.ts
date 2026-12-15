@@ -4,7 +4,7 @@ import { createTask } from '../../src/engine/create.ts'
 import { engine } from '../../src/engine/enter.ts'
 import { cancelTask, moveTask } from '../../src/engine/move.ts'
 import { inProcess } from '../../src/runner/api.ts'
-import { claimRun } from '../../src/runs/claim.ts'
+import { type Claim, claimRun } from '../../src/runs/claim.ts'
 import { SandboxError } from '../../src/sandbox/types.ts'
 import { readContent } from '../../src/store/content.ts'
 import { Database } from '../../src/store/database.ts'
@@ -66,14 +66,14 @@ const retain = (process: string) =>
   })
 const retained = retain(recording)
 
-const gated = (selectors: string) =>
+const gated = (selectors: string, subject = '**') =>
   retain(
     recording
       .replace(
         '    check:\n      needs: record',
         `    sign:
       needs: record
-      approval: { who: owner, files: ['**'] }
+      approval: { who: owner, files: ['${subject}'] }
     check:
       needs: sign
       artifacts: [{ file: ${path} }]`,
@@ -81,8 +81,11 @@ const gated = (selectors: string) =>
       .replace('agent: planner', `agent: planner\n      files: [${selectors}]`),
   )
 
-const replaceApproved = Effect.fnUntraced(function* (selectors: string) {
-  const { id, blobs } = yield* gated(selectors)
+const replaceApproved = Effect.fnUntraced(function* (
+  selectors: string,
+  subject?: string,
+) {
+  const { id, blobs } = yield* gated(selectors, subject)
   yield* approve(id, 'sign')
   const check = yield* claimed
   const digest = yield* blobs.put(id, Stream.succeed(Uint8Array.of(42)))
@@ -133,6 +136,8 @@ it.effect(
     ),
 )
 
+const approvedSelector = '{ approved_by: sign }'
+const visible = { reads: ['record', 'check', 'sign'] }
 for (const selectors of [
   `${path}, { approved_by: sign }`,
   `{ approved_by: sign }, 'clips/**'`,
@@ -141,7 +146,7 @@ for (const selectors of [
     withStore(() =>
       Effect.gen(function* () {
         const { id } = yield* replaceApproved(selectors)
-        assert.isUndefined(yield* claim())
+        assert.isUndefined(yield* claimRun(runner, visible))
         assert.deepInclude((yield* eventsOf(id)).at(-1)?.payload, {
           reason: 'file_fault',
           stage: 'review',
@@ -151,12 +156,91 @@ for (const selectors of [
   )
 }
 
-it.effect('approval cannot expose files of a hidden producer', () =>
+const selectedClaim = Effect.fnUntraced(function* (reads: string[]) {
+  const context =
+    yield* Effect.context<Effect.Services<ReturnType<typeof claimRun>>>()
+  return (input: Claim) =>
+    Effect.provideContext(claimRun(input, { reads }), context)
+})
+
+it.effect(
+  'a visible approval restores only the approved bytes over a newer visible file',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, blobs, check } = yield* replaceApproved(
+          approvedSelector,
+          path,
+        )
+        const first = yield* claimRun(runner, visible)
+        assert.isDefined(first)
+        assert.deepStrictEqual(
+          first.spec.catalogue,
+          check.spec.catalogue.map((file) => ({
+            ...file,
+            available: file.path === path,
+          })),
+        )
+        assert.deepStrictEqual(
+          first.spec.files,
+          check.spec.files.filter((file) => file.path === path),
+        )
+        yield* passing('1 minute')
+        const { sandboxes, sessions } = yield* runWithFakes(
+          [{ type: 'hang' }],
+          {
+            blobs,
+            overrides: { claim: yield* selectedClaim(visible.reads) },
+          },
+        )
+        yield* untilTask(id, () => sessions.length > 0)
+        const folder = sessions[0]?.env.NIGEL_FILES
+        assert.deepStrictEqual(
+          sandboxes[0]?.files.get(`${folder}/${path}`),
+          bytes,
+        )
+        assert.isFalse(sandboxes[0]?.files.has(`${folder}/copy`))
+      }),
+    ),
+)
+
+it.effect('a path cannot bypass a hidden approved producer', () =>
   withStore(() =>
     Effect.gen(function* () {
-      const { id } = yield* replaceApproved('{ approved_by: sign }')
+      const { id } = yield* replaceApproved(
+        `${path}, ${approvedSelector}`,
+        path,
+      )
       assert.isUndefined(yield* claimRun(runner, { reads: ['check', 'sign'] }))
       assert.deepStrictEqual((yield* eventsOf(id)).at(-1)?.payload, {
+        reason: 'file_fault',
+        stage: 'review',
+        files: [{ fault: 'missing', paths: ['approved_by: sign'] }],
+      })
+    }),
+  ),
+)
+
+it.effect('a visible replacement cannot stand in for a hidden approval', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { id, blobs } = yield* replaceApproved(approvedSelector, path)
+      const { sandboxes, sessions } = yield* runWithFakes([{ type: 'hang' }], {
+        blobs,
+        overrides: { claim: yield* selectedClaim(['check', 'sign']) },
+      })
+      yield* untilTask(
+        id,
+        (t) => t.state === 'needs_decision' || sandboxes.length > 0,
+      )
+      assert.lengthOf(sandboxes, 0)
+      assert.lengthOf(sessions, 0)
+      const events = yield* eventsOf(id)
+      assert.lengthOf(
+        events.filter((event) => event.type === 'run.spec'),
+        2,
+      )
+      assert.deepStrictEqual(events.at(-1)?.payload, {
         reason: 'file_fault',
         stage: 'review',
         files: [{ fault: 'missing', paths: ['approved_by: sign'] }],
@@ -237,8 +321,9 @@ it.effect(
   () =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, check } = yield* replaceApproved('{ approved_by: sign }')
-        const first = yield* claimed
+        const { id, check } = yield* replaceApproved(approvedSelector)
+        const first = yield* claimRun(runner, visible)
+        assert.isDefined(first)
         const original = check.spec.catalogue.find((file) => file.path === path)
         assert.isDefined(original)
         const db = yield* Database
@@ -281,10 +366,11 @@ it.effect(
           },
         ])
         yield* passing('1 minute')
-        assert.isUndefined(yield* claim())
-        assert.deepInclude((yield* eventsOf(id)).at(-1)?.payload, {
+        assert.isUndefined(yield* claimRun(runner, visible))
+        assert.deepStrictEqual((yield* eventsOf(id)).at(-1)?.payload, {
           reason: 'file_fault',
           stage: 'review',
+          files: [{ fault: 'missing', paths: ['approved_by: sign'] }],
         })
       }),
     ),
@@ -316,16 +402,8 @@ it.effect('a wildcard copies only files from selected producers', () =>
         `files: ['clips/*.bin', '**/*.bin', { path: ${hidden}, optional: true }]`,
       )
       const reads: string[] = []
-      const context =
-        yield* Effect.context<Effect.Services<ReturnType<typeof claimRun>>>()
       const { sandboxes, sessions } = yield* runWithFakes([{ type: 'hang' }], {
-        overrides: {
-          claim: (input) =>
-            Effect.provideContext(
-              claimRun(input, { reads: ['record'] }),
-              context,
-            ),
-        },
+        overrides: { claim: yield* selectedClaim(['record']) },
         blobs: {
           ...blobs,
           read: (task, key) => {
