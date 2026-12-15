@@ -50,13 +50,17 @@ function repository(t: TestContext) {
 test('the base inventory sees its own rewrite, removed guidance and both names of a moved check', (t) => {
   const { git, write, commit, run } = repository(t)
   const rule = '.nigel/agents/review.md'
+  const measurement = 'docs/design/implementation.md'
   const before = '.github/workflows/check.yml'
   const after = '.github/actions/check/action.yml'
   write(rule, 'private instructions')
+  write(measurement, 'measure from base')
   write(before, 'private check')
   const base = commit()
   git('rm', '-q', rule, before)
   write(after, 'private check')
+  write(measurement, 'measure from candidate')
+  write('docs/design/http-api.md', 'unrelated')
   write(observer, `throw new Error('private candidate')`)
   write('README.md', 'unrelated')
   const head = commit()
@@ -75,6 +79,11 @@ test('the base inventory sees its own rewrite, removed guidance and both names o
       { path: after, old: null, new: file(base, before) },
       { path: before, old: file(base, before), new: null },
       { path: rule, old: file(base, rule), new: null },
+      {
+        path: measurement,
+        old: file(base, measurement),
+        new: file(head, measurement),
+      },
       { path: observer, old: file(base, observer), new: file(head, observer) },
     ],
   })

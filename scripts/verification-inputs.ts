@@ -95,6 +95,7 @@ function inventory(paths: Set<string>) {
     }
   }
   for (const root of roots) include(root)
+  include('docs/design/implementation.md')
   include('docs/design/review-verdict.md')
   for (const path of paths) {
     if (
