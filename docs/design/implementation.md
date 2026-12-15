@@ -613,6 +613,8 @@ At an [interactive terminal](cli-style.md#keep-the-terminal-usable-between-comma
 
 Enter submits immediately. `/skip` closes without an answer. `/later` leaves the question open and moves on. Blank input asks again. `/edit` opens a private temporary file with `VISUAL` or, if unset, `EDITOR`. Set it to an executable, without shell syntax. A successful editor exit submits the file as literal UTF-8 unless blank. Only whole prompt lines are controls. `//edit`, `//skip` and `//later` submit the corresponding single-slash text. Other slash text stays unchanged.
 
+If the editor is missing, fails or leaves an unreadable draft, explain the problem and ask the same question again without submitting. An interruption still stops the walk.
+
 Use the stable task id for each [numbered submission](#numbered-questions-in-01-alpha) and refresh before each subsequent prompt. Omit closed questions. Report late comments and continue unless the task ended. A refused submission still gives exit 1. Read the task again at the end. Count confirmed answers and skips, distinguish remaining questions from new ones and give the next command.
 
 Ctrl+C exits with 130 and end of input with 1. An interruption during `/edit` discards the draft even if the editor exits successfully. Send the editor SIGTERM so it can restore the terminal, then SIGKILL only after the local process grace period. Keep earlier submissions. Give confirmed counts and a continuation command without waiting for a read or guessing how many remain. Identify any uncertain submission separately and suggest inspection before resubmitting.

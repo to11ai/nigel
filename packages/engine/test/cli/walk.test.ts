@@ -178,6 +178,40 @@ while :; do sleep 0.1; done
   expect(await state()).toBe('restored\n')
 })
 
+test.each([
+  ['exit 1', 'Editor exited with status 1'],
+  [`printf '\\377' > "$1"`, 'Cannot read the draft as UTF-8'],
+  ['rm "$1"', 'Cannot read the draft as UTF-8'],
+  ['', 'Set VISUAL or EDITOR'],
+])(
+  'failed /edit asks again on the same question: %s',
+  async (command, message) => {
+    await using dir = await mkdtempDisposable(join(tmpdir(), 'walk-'))
+    const editor = join(dir.path, 'editor')
+    await writeFile(editor, `#!/bin/sh\necho draft > "$1"\n${command}\n`, {
+      mode: 0o700,
+    })
+    const writes: unknown[] = []
+    await using api = await local(async (req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      if (req.method === 'GET')
+        return void res.end(JSON.stringify(snapshot(writes.length ? [] : [4])))
+      writes.push([req.url, JSON.parse(await text(req))])
+      res.end(JSON.stringify({ head, cursor: '9' }))
+    })
+    const io = terminal(api.url, '/edit\nblue\n')
+    const result = await invoke(['answer', id], {
+      ...io,
+      env: { ...io.env, EDITOR: command ? editor : undefined },
+    })
+    expect(result.stderr.join('')).toContain(message)
+    expect(result.code).toBe(0)
+    expect(writes).toEqual([
+      [`/tasks/${id}/questions/4/answer`, { text: 'blue' }],
+    ])
+  },
+)
+
 test.each(['kill -INT $$', 'exit 130'])(
   'editor reports interruption first: %s',
   async (interrupt) => {

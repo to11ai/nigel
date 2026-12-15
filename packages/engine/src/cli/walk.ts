@@ -35,7 +35,7 @@ async function* completeLines(input: Readable, signal?: AbortSignal) {
 
 async function edit({ env = {}, signal }: CliIo) {
   const editor = env.VISUAL || env.EDITOR
-  if (!editor) return
+  if (!editor) return { error: 'Set VISUAL or EDITOR to an executable.' }
   await using dir = await mkdtempDisposable(join(tmpdir(), 'nigel-'))
   const path = join(dir.path, 'answer.txt')
   await writeFile(path, '', { mode: 0o600 })
@@ -72,10 +72,20 @@ async function edit({ env = {}, signal }: CliIo) {
     // The terminal can interrupt the editor before the CLI sees the signal.
     if (killedBy === 'SIGINT' || code === 130) return 130
     if (killedBy === 'SIGTERM' || code === 143) return 143
-    if (code === 0 && !signal?.aborted)
+    if (code !== 0)
+      return {
+        error: killedBy
+          ? `Editor stopped by ${killedBy}.`
+          : `Editor exited with status ${code}.`,
+      }
+    signal?.throwIfAborted()
+    try {
       return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
         await readFile(path, { signal }),
       )
+    } catch {
+      return { error: 'Cannot read the draft as UTF-8.' }
+    }
   } finally {
     clearTimeout(escalation)
     signal?.removeEventListener('abort', stop)
@@ -163,17 +173,17 @@ export async function walkQuestions(
         let text = line.value === '/skip' ? undefined : line.value
         if (text === '/edit') {
           input.pause()
-          const draft = await edit(io).catch(() => undefined)
+          const draft = await edit(io).catch(() => ({
+            error: 'Cannot open the editor or its temporary file.',
+          }))
           if (typeof draft === 'number') return stopped(id, false, draft)
           if (signal?.aborted) return stopped(id)
-          text = draft
           input.resume()
-          if (text === undefined) {
-            io.stderr(
-              `${err.error} Cannot edit answer. Set VISUAL or EDITOR to an executable. [failed]`,
-            )
-            return stopped(id)
+          if (typeof draft !== 'string') {
+            io.stderr(`${err.attention} ${draft.error} No answer sent.`)
+            continue
           }
+          text = draft
           if (!text.trim()) continue
         } else if (text === '//edit' || text === '//skip' || text === '//later')
           text = text.slice(1)
