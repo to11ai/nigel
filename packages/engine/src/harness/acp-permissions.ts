@@ -44,9 +44,10 @@ function operation(
 const cancelled = { outcome: { outcome: 'cancelled' } } as const
 
 function conflicts(call: ToolCallUpdate, patch: ToolCallUpdate) {
+  // A null patch clears a known value. A cleared field binds nothing.
   return (['name', 'kind', 'rawInput'] as const).some(
     (key) =>
-      call[key] !== undefined &&
+      call[key] != null &&
       patch[key] !== undefined &&
       !isDeepStrictEqual(call[key], patch[key]),
   )

@@ -101,6 +101,10 @@ const scriptedSession = Effect.fnUntraced(function* (scenario: string) {
       } else if (id === 'permission') {
         assert.deepStrictEqual(result, { outcome: { outcome: 'cancelled' } })
         yield* send({ id: pending, result: { sessionId: 'root' } })
+        if (scenario === 'immediate') {
+          yield* send(update(bash))
+          yield* send(request('next', { toolCallId: 'call' }))
+        }
       } else if (!method) {
         yield* Queue.offer(replies, { id, result })
       } else {
@@ -169,7 +173,13 @@ const scriptedSession = Effect.fnUntraced(function* (scenario: string) {
       }
     }),
   })
-  return { ...session, sendFrame: send, reply: Queue.take(replies) }
+  return {
+    ...session,
+    sendFrame: send,
+    reply: Queue.take(replies),
+    finish: Queue.end(stdout),
+    pollReply: Queue.poll(replies),
+  }
 })
 
 const options = [
@@ -289,6 +299,64 @@ function update(patch: object, sessionId = 'root') {
     },
   }
 }
+
+it.live(
+  'accepts a tool update and request immediately after session creation',
+  () =>
+    Effect.gen(function* () {
+      const session = yield* scriptedSession('immediate')
+      const event = yield* Stream.runHead(session.events)
+      if (event._tag !== 'Some' || event.value.type !== 'permission')
+        return assert.fail('Missing first permission')
+      assert.strictEqual(event.value.subject, bash.rawInput.command)
+      yield* session.decidePermission(event.value.id, 'deny')
+      assert.deepStrictEqual(yield* session.reply, {
+        id: 'next',
+        result: { outcome: { outcome: 'selected', optionId: 'a' } },
+      })
+    }),
+)
+
+it.live(
+  'closing stdout ends an open permission and ignores a late allowance',
+  () =>
+    Effect.gen(function* () {
+      const session = yield* scriptedSession('minimal')
+      yield* session.sendFrame(request('closing', bash))
+      const event = yield* Stream.runHead(session.events)
+      if (event._tag !== 'Some' || event.value.type !== 'permission')
+        return assert.fail('Missing permission before close')
+      yield* session.finish
+      assert.deepStrictEqual(yield* Stream.runCollect(session.events), [])
+      yield* session.decidePermission(event.value.id, 'allow')
+      assert.strictEqual((yield* session.pollReply)._tag, 'None')
+    }),
+)
+
+it.live(
+  'clearing a bound input withdraws permission but permits a fresh request',
+  () =>
+    Effect.gen(function* () {
+      const session = yield* permissionPeer
+      yield* session.sendFrame(update(bash))
+      yield* session.sendFrame(request('old', { toolCallId: 'call' }))
+      const old = yield* session.permission
+      yield* session.sendFrame(update({ rawInput: null }))
+      assert.deepStrictEqual(yield* session.reply, {
+        id: 'old',
+        result: cancelled,
+      })
+      yield* session.sendFrame(update({ name: null, kind: null }))
+      yield* session.sendFrame(request('fresh', bash))
+      const fresh = yield* session.permission
+      yield* session.decidePermission(old.id, 'allow')
+      yield* session.decidePermission(fresh.id, 'deny')
+      assert.deepStrictEqual(yield* session.reply, {
+        id: 'fresh',
+        result: { outcome: { outcome: 'selected', optionId: 'a' } },
+      })
+    }),
+)
 
 it.live.each(['first', 'changed'])(
   'a server input supplied after the request stays bound when repeated as %s',

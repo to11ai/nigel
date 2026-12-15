@@ -126,6 +126,7 @@ export const startAcpSession = Effect.fnUntraced(function* (
     })
     .connect(handshake(input, output, gone, version))
   void connection.closed.then(() => {
+    root = undefined
     permissions.close()
     Queue.endUnsafe(events)
   })
@@ -148,9 +149,9 @@ export const startAcpSession = Effect.fnUntraced(function* (
       'protocol',
       'The ACP wrapper does not support HTTP MCP.',
     )
-  const session = yield* Effect.tryPromise({
-    try: () =>
-      connection.agent.request('session/new', {
+  yield* Effect.tryPromise({
+    try: async () => {
+      const session = await connection.agent.request('session/new', {
         cwd: spec.sandbox.workspace,
         mcpServers: [
           {
@@ -162,10 +163,11 @@ export const startAcpSession = Effect.fnUntraced(function* (
             ],
           },
         ],
-      }),
+      })
+      if (!connection.signal.aborted) root = session.sessionId
+    },
     catch: rejected,
   })
-  root = session.sessionId
   const unsupported = () =>
     Effect.fail(
       new HarnessError({
