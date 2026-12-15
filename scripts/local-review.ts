@@ -134,7 +134,7 @@ ${JSON.stringify({ ...view.context, observations })}`
     const response = events.at(-1)
     const turn: Receipt = { model: null, usage: null }
     const answer = claudeAnswer(response, result.ok, model, turn)
-    receipt.model = turn.model
+    if (turn.model !== null) receipt.model = turn.model
     const previous = receipt.usage
     receipt.usage = !observations.length
       ? turn.usage

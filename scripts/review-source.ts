@@ -64,7 +64,7 @@ export function reviewSource(
     const { tree, read, search } = request
     if (tree !== 'base' && tree !== 'candidate') return
     if (text(read)) return files[tree].get(read)
-    if (text(search))
+    if (typeof search === 'string' && search.length && !search.includes('\0'))
       return [...files[tree]]
         .filter(([, body]) => body.includes(search))
         .map(([path]) => path)

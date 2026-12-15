@@ -155,6 +155,27 @@ test('Claude follows an unchanged caller outside graph hints in defective and cl
   }
 })
 
+test('Claude can search literal whitespace without treating an empty query as a match', (t) => {
+  const { run, fake, calls } = fixture(t, 'first\n\t \t\nlast\n')
+  fake(
+    'claude',
+    `if(args[0]==='auth') send({loggedIn:true,authMethod:'claude.ai',subscriptionType:'max'})
+    else {
+      const {observations} = JSON.parse(fs.readFileSync(0,'utf8').split('\\n').at(-1))
+      log({observations})
+      const request = {tree:'candidate',search:observations.length?'':'\\t \\t'}
+      send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{'claude-opus-5-5':{}},result:JSON.stringify({request})})
+    }`,
+  )
+  assert.equal(run().status, 'incomplete')
+  assert.deepEqual(calls().at(-1).observations, [
+    {
+      request: { tree: 'candidate', search: '\t \t' },
+      result: ['scripts/change.ts'],
+    },
+  ])
+})
+
 test('a tree listing over one MiB with small files still reaches Claude', (t) => {
   const { git, cwd, current, run, calls } = fixture(t)
   const blob = git('rev-parse', 'HEAD:caller.ts')
@@ -856,6 +877,25 @@ test('a context compaction can precede the final answer', (t) => {
     }),
   )
   assert.deepEqual(run({ builder: 'claude' }).report, report)
+})
+
+test('an unidentified final turn keeps the observed Claude model but cannot complete', (t) => {
+  const { build, fake, run } = fixture(t)
+  fake(
+    'claude',
+    `if(args[0]==='auth') send({loggedIn:true,authMethod:'claude.ai',subscriptionType:'max'})
+    else {
+      const {observations} = JSON.parse(fs.readFileSync(0,'utf8').split('\\n').at(-1))
+      const modelUsage = observations.length ? {} : {'claude-opus-5-5':{inputTokens:6,outputTokens:3}}
+      const result = observations.length ? {...${JSON.stringify(build)},version:1,source:'standards_review',status:'complete',findings:[]} : {request:{tree:'base',read:'caller.ts'}}
+      send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage,result:JSON.stringify(result)})
+    }`,
+  )
+  const result = run()
+  assert.equal(result.status, 'incomplete')
+  assert.equal(result.report, undefined)
+  assert.equal(result.usage, null)
+  assert.equal(result.model, 'claude-opus-5-5')
 })
 
 test('Claude keeps usage for a large response and cannot attribute a mixed-model answer from counts alone', (t) => {

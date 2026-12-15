@@ -65,7 +65,7 @@ Use a trusted `PATH` and a dedicated login-only `HOME` with paid overages and au
 
 The JSON result gives `durationMs`, the observed `model` and `usage` (`inputTokens` and `outputTokens` as reported by the provider). Unknown model or usage is `null`, not zero. Only `status: complete` includes a validated `report` for `reports[source]`. A completed report can contain blockers. Missing login, exhausted quota, model changes, incomplete output and stale evidence give `status: incomplete` without a report. Keep the result private and use the verdict command to judge the full set.
 
-Claude output is limited to 16 MiB per stream. When Claude lists several models, sum their usage if all counts are known, leave the model unknown and mark the review incomplete. **Why.** The counts alone cannot distinguish an auxiliary call from a different model writing the answer.
+Claude output is limited to 16 MiB per stream. When Claude lists several models, sum their usage if all counts are known. A call with no identifiable model leaves the review incomplete. The receipt keeps the last model observed on an identifiable call, or `null` if there was none. **Why.** The counts alone cannot distinguish an auxiliary call from a different model writing the answer.
 
 ### Claude source access
 
