@@ -576,6 +576,8 @@ Show connection loss and recovery on stderr only in text mode. Ctrl+C stops watc
 
 Check flags before prompting. With both `--project` and `--title`, submit without prompting. Otherwise, at an [interactive terminal](cli-style.md#keep-the-terminal-usable-between-commands), keep the supplied arguments and ask for the missing project and title. Suggest the project name from the local `.nigel/project.yaml` only when asking. Offer an optional description with `/edit` if no body was supplied. Review the inputs and [confirm creation](cli-style.md#confirm-the-requested-action). Labels, dependencies and a starting stage need flags. Outside guided mode, missing required arguments are usage errors.
 
+Guided creation keeps complete lines pasted across prompts. An unfinished line at EOF never confirms creation.
+
 For a value starting with a dash, put its option last, as in `nigel task create --project api --title -- "- Plan"`. The [literal argument rule](#help-and-arguments-in-01-alpha) applies to the rest of the command.
 
 Only `--body-file -` reads a description from standard input. Require both `--project` and `--title` with it. **Why.** Reading through EOF leaves no input for prompts. Guided creation accepts a file path or inline text. Preserve UTF-8 text including line breaks.

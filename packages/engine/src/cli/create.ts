@@ -11,7 +11,7 @@ import type { parse } from './commands.ts'
 import { jsonLine, type renderer, summary } from './render.ts'
 import type { CliIo } from './run.ts'
 import { tailTask } from './tail.ts'
-import { edit } from './walk.ts'
+import { completeLines, edit } from './walk.ts'
 
 type Style = ReturnType<typeof renderer>
 type Parsed = ReturnType<typeof parse>
@@ -68,7 +68,8 @@ export async function createTask(
 ) {
   const json = parsed.flags.has('--json')
   const { signal = new AbortController().signal } = io
-  const readLine = !json && !io.ci && io.tty ? io.readLine : undefined
+  const { stdin, readLine } = io
+  const terminal = stdin && 'isTTY' in stdin && stdin.isTTY ? stdin : undefined
   const { bodyFile, start, labels, needs, creationRef = randomUUID() } = input
   let { project, title, body } = input
   const limits = defaults.newTask
@@ -82,7 +83,10 @@ export async function createTask(
   )
     return usage('Too many labels or a label is too long.')
   if (needs.length > limits.needs) return usage('Too many dependencies.')
-  if ((!project || !title) && !readLine)
+  if (
+    (!project || !title) &&
+    (json || io.ci || !io.tty || (!terminal && !readLine))
+  )
     return usage(
       'Provide --project and --title outside an interactive terminal.',
     )
@@ -133,12 +137,14 @@ export async function createTask(
       `${err.attention} Use stable task ids for --needs to recover after a project rename. A name can point to a different task.`,
     )
   if (!project || !title) {
-    if (!readLine) return stopped()
+    await using lines = terminal && completeLines(terminal, signal)
     const prompt = async (label: string) => {
       if (signal.aborted) return stopped()
       io.stdout(`${out.command('?')} ${label}`)
       try {
-        const line = await readLine(signal)
+        const line = lines
+          ? (await lines.next()).value
+          : await readLine?.(signal)
         return signal.aborted || line === undefined ? stopped() : line
       } catch {
         if (signal.aborted) return stopped()
@@ -174,6 +180,7 @@ export async function createTask(
       if (typeof line === 'number') return line
       body = line
       if (body === '/edit') {
+        terminal?.pause()
         const draft = await edit(io).catch(() => ({
           error: 'Cannot open the editor or its temporary file.',
         }))
@@ -188,6 +195,7 @@ export async function createTask(
           )
         if (typeof draft !== 'string')
           return fail({ code: 'failed', message: draft.error })
+        terminal?.resume()
         body = draft
       }
       if (body.includes('\0') || Buffer.byteLength(body) > limits.bodyBytes)

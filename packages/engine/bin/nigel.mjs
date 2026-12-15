@@ -23,6 +23,7 @@ const { CI, NO_COLOR, TERM, LC_ALL, LC_CTYPE, LANG } = process.env
 let writingBytes = false
 process.exitCode = await runCli(process.argv.slice(2), {
   env: process.env,
+  stdin: process.stdin,
   dataDir: () => process.env.NIGEL_DATA || join(homedir(), '.nigel'),
   stdout: console.log,
   stderr: console.error,

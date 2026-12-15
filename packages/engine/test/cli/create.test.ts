@@ -76,6 +76,31 @@ it('submits complete input once without prompting or consuming implicit stdin', 
   assert.deepInclude(writes[1], { body: 'one\ntwo\n' })
 })
 
+it('keeps pasted lines across guided prompts and requires Enter to confirm', async () => {
+  const writes: unknown[] = []
+  await using server = await local(async (req, res) => {
+    writes.push(await json(req))
+    res
+      .writeHead(201, { 'content-type': 'application/json' })
+      .end(JSON.stringify(reply))
+  })
+  for (const confirmation of ['yes', 'maybe\r\nyes\r\n']) {
+    const stdin = Object.assign(
+      Readable.from([`Plan\r\nDetails\r\n${confirmation}`]),
+      { isTTY: true },
+    )
+    const result = await invoke(['create', '--project', 'api'], {
+      tty: true,
+      stdin,
+      env: { NIGEL_URL: server.url, NIGEL_TOKEN: token },
+    })
+    assert.equal(result.code, confirmation.endsWith('\n') ? 0 : 1)
+    assert.equal(stdin.listenerCount('data'), 0)
+  }
+  assert.lengthOf(writes, 1)
+  assert.deepInclude(writes[0], { title: 'Plan', body: 'Details' })
+})
+
 it('takes a final dash-prefixed title literally and never enables flags after --', async () => {
   const writes: unknown[] = []
   await using server = await local(async (req, res) => {

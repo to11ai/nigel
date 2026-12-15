@@ -16,7 +16,7 @@ import { actions, explanation, renderAction, snapshot } from './show.ts'
 type Style = ReturnType<typeof renderer>
 
 // Why not readline: it submits a final fragment on EOF without Enter.
-async function* completeLines(input: Readable, signal?: AbortSignal) {
+export async function* completeLines(input: Readable, signal?: AbortSignal) {
   const decoder = new StringDecoder('utf8')
   let pending = ''
   try {
