@@ -135,22 +135,31 @@ export async function createTask(
   if (!project || !title) {
     if (!readLine) return stopped()
     const prompt = async (label: string) => {
-      if (signal?.aborted) return
+      if (signal.aborted) return stopped()
       io.stdout(`${out.command('?')} ${label}`)
-      const line = await readLine(signal)
-      return signal?.aborted ? undefined : line
+      try {
+        const line = await readLine(signal)
+        return signal.aborted || line === undefined ? stopped() : line
+      } catch {
+        if (signal.aborted) return stopped()
+        return fail({
+          code: 'failed',
+          message: 'Cannot read input. No change sent.',
+        })
+      }
     }
     if (!project) {
       const name = await localName(signal)
       const line = await prompt(name ? `Project (${name}):` : 'Project:')
-      if (line === undefined) return stopped()
+      if (typeof line === 'number') return line
       project = line.trim() || name
       if (!project || !validProject(project))
         return usage('Expected a project id or name.')
     }
     if (!title) {
-      title = await prompt('Title:')
-      if (title === undefined) return stopped()
+      const line = await prompt('Title:')
+      if (typeof line === 'number') return line
+      title = line
       if (
         !title.trim() ||
         title.includes('\0') ||
@@ -159,8 +168,11 @@ export async function createTask(
         return usage('Expected a nonblank title within the size limit.')
     }
     if (body === undefined) {
-      body = await prompt('Description (optional, /edit for longer text):')
-      if (body === undefined) return stopped()
+      const line = await prompt(
+        'Description (optional, /edit for longer text):',
+      )
+      if (typeof line === 'number') return line
+      body = line
       if (body === '/edit') {
         const draft = await edit(io).catch(() => ({
           error: 'Cannot open the editor or its temporary file.',
@@ -187,11 +199,10 @@ export async function createTask(
     for (const label of labels) io.stdout(`Label:\n${out.quoteLines(label)}`)
     for (const need of needs) io.stdout(`  Needs: ${summary(need)}`)
     for (;;) {
-      const answer = (await prompt(`Create task in ${project}? (Y/n)`))
-        ?.trim()
-        .toLowerCase()
-      if (answer === undefined || answer === 'n' || answer === 'no')
-        return stopped()
+      const line = await prompt(`Create task in ${project}? (Y/n)`)
+      if (typeof line === 'number') return line
+      const answer = line.trim().toLowerCase()
+      if (answer === 'n' || answer === 'no') return stopped()
       if (answer === '' || answer === 'y' || answer === 'yes') break
     }
   }

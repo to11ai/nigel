@@ -374,6 +374,7 @@ const create = {
   ],
   examples: [
     'nigel task create --project api --title "Plan"',
+    'nigel task create --project api --title -- "- Plan"',
     'nigel task create',
   ],
   commands: [],
@@ -622,6 +623,8 @@ export function parse(argv: string[], tty = false) {
     current === resultShow
   const execute = !flags.has('--help') && !flags.has('--version')
   if (current === create) {
+    if (literal && args.length)
+      error ??= 'Put all options before -- and only the final value after it.'
     if (flags.has('--follow') && flags.has('--json'))
       error ??= 'Cannot use --follow with --json.'
     if (bodyFile && body !== undefined)

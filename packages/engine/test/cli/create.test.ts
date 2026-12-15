@@ -76,6 +76,64 @@ it('submits complete input once without prompting or consuming implicit stdin', 
   assert.deepInclude(writes[1], { body: 'one\ntwo\n' })
 })
 
+it('takes a final dash-prefixed title literally and never enables flags after --', async () => {
+  const writes: unknown[] = []
+  await using server = await local(async (req, res) => {
+    writes.push(await json(req))
+    res
+      .writeHead(201, { 'content-type': 'application/json' })
+      .end(JSON.stringify(reply))
+  })
+  const env = { NIGEL_URL: server.url, NIGEL_TOKEN: token }
+  const options = ['create', '--project', 'api', '--title', '--']
+  const literal = await invoke([...options, '--follow'], { env })
+  assert.equal(literal.code, 0)
+  assert.deepInclude(writes[0], { title: '--follow' })
+  for (const args of [
+    [...options, '-Plan', '--json'],
+    ['create', '--title', '--', '-Plan', '--project', 'api'],
+  ]) {
+    const extra = await invoke(args, { env })
+    assert.equal(extra.code, 2)
+    assert.deepEqual(extra.stdout, [])
+    assert.include(extra.stderr.join('\n'), 'before --')
+  }
+  assert.lengthOf(writes, 1)
+})
+
+it('handles rejected prompt reads before dispatch, including interruption during confirmation', async () => {
+  let writes = 0
+  await using server = await local((_, res) => {
+    writes++
+    res.destroy()
+  })
+  for (const [reason, status] of [
+    ['SIGINT', 130],
+    ['SIGTERM', 143],
+    [undefined, 1],
+  ] as const) {
+    const stop = new AbortController()
+    let calls = 0
+    const result = await invoke(['create', '--project', 'api', '--body', ''], {
+      tty: true,
+      signal: stop.signal,
+      env: { NIGEL_URL: server.url, NIGEL_TOKEN: token },
+      readLine: async () => {
+        if (++calls === 1 && reason === 'SIGINT') return 'Plan'
+        if (reason) stop.abort(reason)
+        throw new Error('private reader failure')
+      },
+    })
+    assert.equal(result.code, status)
+    assert.include(
+      result.stderr.join('\n'),
+      reason ? '[interrupted]' : '[failed]',
+    )
+    assert.notInclude(result.stderr.join('\n'), 'private reader failure')
+  }
+  assert.equal(writes, 0)
+})
+
 it.effect(
   'recovers a lost reply by original id across a rename without repeating automatically',
   () =>
