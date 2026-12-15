@@ -546,7 +546,7 @@ nigel task answer <id>                       # walk through the open questions a
 nigel task answer <id> <number> <text>
 nigel task answer <id> <number> --body-file <path>
 nigel task skip <id> <number>
-nigel task comment <id> <text>
+nigel task comment <id> [<text> | --body-file <path>]
 nigel task redirect <id> <text>
 nigel task approve <id> <gate> [--digest <digest>] [--note <text>]   # without a digest it prints the subject and asks
 nigel task reject <id> <gate> [--digest <digest>] [--note <text>]
@@ -638,6 +638,14 @@ Ctrl+C exits with 130 and end of input with 1. An interruption during `/edit` di
 JSON adds the requested `id` and `question` to the [write receipt or error](http-api.md). Report masking on the answer or the saved comment. A late answer exits with 1 even when saved as a comment: the question had already closed. Give its state, who closed it when known and the comment's cursor and destination. A late skip or an ended task saves no comment. If the write may have committed, report `outcome_unknown` and ask the person to inspect the task. Never repeat the write.
 
 An interruption uses the [signal exit code](#help-and-arguments-in-01-alpha). Report `interrupted` before submission and `outcome_unknown` while awaiting confirmation. A signal during reporting does not change an established result: a refusal or a lost reply still exits with 1.
+
+### Comments in 0.1-alpha
+
+`task comment` posts without confirmation. Give literal text or a UTF-8 file. Only `--body-file -` reads standard input. Without either source, ask at an [interactive terminal](cli-style.md#keep-the-terminal-usable-between-commands). Only `/edit` alone at that prompt opens a private draft with `VISUAL` or `EDITOR` (an executable, without shell syntax). Read the file literally after a successful exit. Preserve spaces and line breaks. Blank text or a missing source outside a terminal gives exit 2. EOF at the prompt or editor failure gives exit 1 without posting.
+
+Both `task comment` and [interactive answers](#answering-open-questions-in-01-alpha) run the editor in its own process group with the terminal streams inherited. On interruption, stop the group, including any editor a wrapper started, before removing the draft. Do not send the draft.
+
+Report the [committed destination](http-api.md), cursor and any masking. JSON adds the requested `id` to the receipt or error, including usage errors when the id was supplied. A comment queued for a live run can still go undelivered. A comment kept on the thread waits for the next agent run, even while an action runs. `task tail` names the actor and quotes the comment. Only `steering.delivered` says which messages joined the current turn or started the next one. On an uncertain write, inspect the thread before posting again.
 
 ### Offline validation in 0.1-alpha
 

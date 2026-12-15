@@ -129,6 +129,21 @@ const answer = {
   ],
   commands: [],
 }
+const postComment = {
+  name: 'comment',
+  description:
+    'Post without confirmation. At a terminal, omit text to type a comment or use /edit.',
+  arguments: [
+    taskId,
+    { name: 'text', type: 'literal comment', required: false, default: null },
+  ],
+  options: [...globalOptions, bodyFileOption],
+  examples: [
+    'nigel task comment api#42 "Check the logs"',
+    'nigel task comment api#42 --body-file -',
+  ],
+  commands: [],
+}
 const skip = {
   name: 'skip',
   description: 'Close one question without an answer',
@@ -336,6 +351,7 @@ const task = {
     wait,
     answer,
     skip,
+    postComment,
     cancel,
   ],
 }
@@ -432,8 +448,8 @@ export function parse(argv: string[], tty = false) {
           else output = value
         }
       } else if (arg === bodyFileOption.name) {
-        if (current !== answer) {
-          error ??= 'Use --body-file after task answer.'
+        if (current !== answer && current !== postComment) {
+          error ??= 'Use --body-file after task answer or task comment.'
           continue
         }
         const path = argv[i + 1]
@@ -508,6 +524,7 @@ export function parse(argv: string[], tty = false) {
     current === show ||
     current === files ||
     current === download ||
+    current === postComment ||
     current === cancel ||
     current === resultShow
   const execute = !flags.has('--help') && !flags.has('--version')
@@ -556,6 +573,12 @@ export function parse(argv: string[], tty = false) {
     )
       error ??= 'Expected a positive question number.'
     if (
+      current === postComment &&
+      second !== undefined &&
+      (bodyFile || !second.trim())
+    )
+      error ??= 'Provide either nonblank text or --body-file <path>.'
+    if (
       current === answer &&
       !walk &&
       (text === undefined ? execute && !bodyFile : bodyFile || !text.trim())
@@ -570,9 +593,11 @@ export function parse(argv: string[], tty = false) {
       : current.arguments.map((a) =>
           a.required
             ? `<${a.name}>`
-            : current === download
-              ? '(<path> | --cursor <cursor> | --all -o <directory> | --approval <gate> [--digest <digest>] -o <directory>)'
-              : `[<${a.name}>]`,
+            : current === postComment
+              ? '[<text> | --body-file <path>]'
+              : current === download
+                ? '(<path> | --cursor <cursor> | --all -o <directory> | --approval <gate> [--digest <digest>] -o <directory>)'
+                : `[<${a.name}>]`,
         )),
     '[options]',
   ].join(' ')
@@ -585,6 +610,9 @@ export function parse(argv: string[], tty = false) {
     options,
     requiredTogether: [],
     ...(current === download && download.constraints),
+    ...(current === postComment && {
+      incompatible: [['text', bodyFileOption.name]],
+    }),
     ...(current === answer && {
       interactiveOnlyWithout: 'number',
       exactlyOneOfWhen: 'number',
@@ -619,7 +647,8 @@ export function parse(argv: string[], tty = false) {
     digest,
     output,
     stage: current === resultShow ? second : undefined,
-    comment,
+    comment: current === postComment ? second : comment,
+    bodyFile,
     submission:
       numbered && value !== undefined
         ? { id: value, question: Number(second), text, bodyFile }
