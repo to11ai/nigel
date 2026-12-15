@@ -83,7 +83,7 @@ function tree(id: string) {
   return files
 }
 
-function inventory(paths: Set<string>) {
+export function inventory(paths: Set<string>) {
   const inputs = new Set<string>()
   // Why: ls-tree stops at a file or link replacing a directory. A rule on
   // either side identifies the parent that can hide it on the other side.
@@ -149,12 +149,13 @@ function compare(base: string, head: string) {
   return { base, head, status: 'complete', changes }
 }
 
-try {
-  const [base, head] = process.argv.slice(2)
-  if (!base || !head || process.argv.length !== 4)
-    throw new Error('Expected base and head')
-  console.log(JSON.stringify(compare(base, head)))
-} catch {
-  console.log(JSON.stringify({ status: 'unknown' }))
-  process.exitCode = 1
-}
+if (import.meta.main)
+  try {
+    const [base, head] = process.argv.slice(2)
+    if (!base || !head || process.argv.length !== 4)
+      throw new Error('Expected base and head')
+    console.log(JSON.stringify(compare(base, head)))
+  } catch {
+    console.log(JSON.stringify({ status: 'unknown' }))
+    process.exitCode = 1
+  }

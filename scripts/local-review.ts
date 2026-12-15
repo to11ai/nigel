@@ -7,15 +7,18 @@ import { createInterface } from 'node:readline'
 import { baseText, measure, patch, requireBaseScript } from './measure.ts'
 import {
   checkReport,
+  type Family,
   object,
   requiredReviews,
   review,
   reviewBuild,
+  reviewRoute,
   runReview,
   selected,
   text,
 } from './review.ts'
 import { reviewSource } from './review-source.ts'
+import { inventory } from './verification-inputs.ts'
 
 type Settings = {
   effort: 'medium' | 'high'
@@ -557,6 +560,7 @@ async function plan(base: string, head: string) {
   const measurement = await measure(base, head)
   requireBaseScript(base, import.meta.filename, 'scripts/local-review.ts')
   for (const path of [
+    'scripts/verification-inputs.ts',
     'scripts/review.ts',
     'scripts/review-source.ts',
     'scripts/affected-graph.ts',
@@ -564,6 +568,11 @@ async function plan(base: string, head: string) {
   ])
     requireBaseScript(base, join(import.meta.dirname, '..', path), path)
   const { specialists, security, files } = measurement.report
+  const risk = new Set(inventory(new Set(files.map(({ path }) => path))))
+  for (const { path, security } of files) {
+    if (security || path.startsWith('packages/engine/src/')) risk.add(path)
+  }
+  const riskPaths = [...risk].sort()
   const excluded = files.flatMap(({ path, pathHex, additions }) => {
     if (pathHex) return [{ path, pathHex, reason: 'Invalid UTF-8 path' }]
     return additions === null ? [{ path, reason: 'Binary change' }] : []
@@ -582,7 +591,15 @@ async function plan(base: string, head: string) {
     if (!text(template)) throw new Error(`Invalid review template: ${name}`)
     templates.set(name, template)
   }
-  return { measurement, sources, templates, paths, excluded, settings }
+  return {
+    measurement,
+    sources,
+    templates,
+    paths,
+    excluded,
+    settings,
+    riskPaths,
+  }
 }
 
 // Why: Git quotes patch paths. The same ordered, no-renames diff supplies
@@ -630,37 +647,40 @@ async function prepare(input: unknown, roundMode: boolean) {
   const { builder, source, current, evidence } = input
   const sources = selected(current)
   if (!sources) return
-  const briefs = new Map<string, string>()
-  if (roundMode) {
-    if (source !== undefined || !object(evidence)) return
-    for (const name of sources) {
-      const brief = evidence[name]
-      if (!text(brief)) return
-      briefs.set(name, brief)
-    }
-  } else {
-    if (!text(source) || !sources.includes(source) || !text(evidence)) return
-    briefs.set(source, evidence)
-  }
-  const reviewer =
-    builder === 'unknown'
-      ? input.reviewer
-      : builder === 'astra'
-        ? 'claude'
-        : builder === 'claude'
-          ? 'astra'
-          : undefined
-  if (reviewer !== 'claude' && reviewer !== 'astra') return
   const { base, head } = current
   if (!text(base) || !text(head)) return
   const {
     measurement,
     sources: measured,
+    riskPaths,
     templates,
     settings,
     excluded,
   } = await plan(base, head)
   const { mergeBase, files } = measurement.report
+  const route = reviewRoute({ builder, reviewer: input.reviewer, riskPaths })
+  if (!route) return
+  const briefs = []
+  if (roundMode) {
+    if (source !== undefined || !object(evidence)) return
+    const qualified = Object.keys(evidence).some((key) => key.includes(':'))
+    for (const role of sources) {
+      for (const family of route.families) {
+        const key = `${family}:${role}`
+        const brief = evidence[qualified ? key : role]
+        if (!text(brief)) return
+        briefs.push({ key, family, role, brief })
+      }
+    }
+  } else {
+    if (!text(source) || !sources.includes(source) || !text(evidence)) return
+    briefs.push({
+      key: source,
+      family: route.reviewer,
+      role: source,
+      brief: evidence,
+    })
+  }
   if (
     excluded.length ||
     JSON.stringify(measured) !== JSON.stringify(sources) ||
@@ -669,6 +689,7 @@ async function prepare(input: unknown, roundMode: boolean) {
     return
   const change = await patch(measurement)
   const measuredBuild = {
+    route,
     mergeBase,
     promptVersion: base,
     changedLines: changedLines(change, files),
@@ -677,13 +698,12 @@ async function prepare(input: unknown, roundMode: boolean) {
   return {
     current: build,
     measuredBuild,
-    reviewer,
     briefs,
     templates,
     settings,
     change,
     view:
-      reviewer === 'claude' && !comparison
+      briefs.some(({ family }) => family === 'claude') && !comparison
         ? reviewSource(
             base,
             head,
@@ -697,7 +717,8 @@ async function prepare(input: unknown, roundMode: boolean) {
 type Prepared = NonNullable<Awaited<ReturnType<typeof prepare>>>
 
 async function local(
-  { current, reviewer, change, templates, view }: Prepared,
+  { current, change, templates, view }: Prepared,
+  reviewer: Family,
   source: string,
   evidence: string,
   receipt: Receipt,
@@ -727,13 +748,19 @@ async function local(
     if (cancelled || !text(answer)) return
     const report = JSON.parse(answer)
     if (typeof checkReport(current, source, report) === 'string') return
+    delete report.family
     return report
   } finally {
     rmSync(cwd, { recursive: true, force: true })
   }
 }
 
-async function session(request: Prepared, source: string, evidence: string) {
+async function session(
+  request: Prepared,
+  reviewer: Family,
+  source: string,
+  evidence: string,
+) {
   const start = performance.now()
   const settings = request.settings[source]
   if (!settings) throw new Error(`Missing review settings: ${source}`)
@@ -745,9 +772,13 @@ async function session(request: Prepared, source: string, evidence: string) {
     usage: null,
   }
   // Why: process errors can contain the prompt, login details or provider output.
-  const result = await local(request, source, evidence, receipt).catch(
-    () => undefined,
-  )
+  const result = await local(
+    request,
+    reviewer,
+    source,
+    evidence,
+    receipt,
+  ).catch(() => undefined)
   const { deadline, ...observations } = receipt
   const end = performance.now()
   const report = end < deadline && !cancelled ? result : undefined
@@ -764,6 +795,7 @@ async function session(request: Prepared, source: string, evidence: string) {
 async function preview(base: string, head: string) {
   const {
     measurement: { report, matches },
+    riskPaths,
     sources,
     paths,
     settings,
@@ -788,6 +820,7 @@ async function preview(base: string, head: string) {
     settingsVersion: base,
     settings,
     templates: paths,
+    riskPaths,
     files,
     selected: sources,
     mandatory: requiredReviews([], false),
@@ -827,11 +860,11 @@ async function run(input: unknown) {
       : { status: 'incomplete', model: null, usage: null, durationMs: 0 }
   const { current, briefs } = request
   const results = await Promise.all(
-    Array.from(
-      briefs,
-      async ([source, evidence]) =>
-        [source, await session(request, source, evidence)] as const,
-    ),
+    briefs.map(async ({ key, family, role, brief }) => {
+      const result = await session(request, family, role, brief)
+      if (roundMode && result.report) result.report.family = family
+      return [key, result] as const
+    }),
   )
   const sessions = Object.fromEntries(results)
   if (!roundMode) {
