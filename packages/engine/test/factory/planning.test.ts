@@ -2,6 +2,7 @@ import { ok } from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import {
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -193,14 +194,9 @@ it.effect(
           base: revision,
         })
         git('checkout', '-qb', `task/${task}`)
-        const action = Effect.fnUntraced(function* (
-          stage: string,
-          head: string,
-          unavailable = false,
-        ) {
+        const workspace = Effect.fnUntraced(function* (stage: string) {
           const attempt = yield* next(stage)
           const { spec } = attempt
-          ok(spec.kind === 'action')
           assert.isEmpty(spec.secrets)
           const cwd = mkdtempSync(join(repo, 'workspace-'))
           const result = join(cwd, 'result.json')
@@ -226,6 +222,16 @@ it.effect(
             ],
             options,
           )
+          return { attempt, options, result, start }
+        })
+        const action = Effect.fnUntraced(function* (
+          stage: string,
+          head: string,
+          unavailable = false,
+        ) {
+          const { attempt, options, result, start } = yield* workspace(stage)
+          const { spec } = attempt
+          ok(spec.kind === 'action')
           if (unavailable) {
             assert.notStrictEqual(start.status, 0)
             return
@@ -316,11 +322,31 @@ it.effect(
           status: 'skipped',
         })
         const reenter = Effect.gen(function* () {
-          const stop = yield* next('standards_review')
-          yield* report(stop, {
-            state: 'succeeded',
-            result: { ok: true, exit_code: 0 },
+          const { attempt, options, start } =
+            yield* workspace('standards_review')
+          assert.strictEqual(start.status, 0, start.stderr)
+          ok(attempt.spec.kind === 'agent')
+          assert.deepStrictEqual(
+            attempt.spec.skills.map((s) => s.name),
+            ['code-review'],
+          )
+          const read = (path: string) =>
+            readFileSync(join(options.cwd, path), 'utf8')
+          assert.isFalse(existsSync(join(options.cwd, '.git')))
+          assert.isFalse(existsSync(join(options.cwd, 'README.md')))
+          assert.include(read('change.patch'), '+Correct spelling')
+          assert.deepStrictEqual(JSON.parse(read('identity.json')), {
+            version: 2,
+            source: 'standards_review',
+            approval: task,
+            base: revision,
+            mergeBase: revision,
+            head: small,
+            promptVersion: revision,
+            entry: 1,
+            round: 2,
           })
+          yield* report(attempt, { state: 'failed', reason: 'timeout' })
           yield* moveTask({
             task,
             stage: 'implement',
@@ -331,7 +357,10 @@ it.effect(
         yield* reenter
         const large = commit('README.md', 'line\n'.repeat(41))
         yield* handIn('implement', { head: large })
-        yield* action('check', large)
+        assert.deepInclude(yield* action('check', large), {
+          entry: 2,
+          round: 1,
+        })
         const measured = yield* action('measure', large)
         assert.deepInclude(measured, {
           small: false,

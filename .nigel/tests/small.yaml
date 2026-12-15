@@ -1,4 +1,6 @@
-task: { title: Correct the spelling of approval in the README }
+task:
+  title: Correct the spelling of approval in the README
+  body: "spelling: Use approval in the example."
 stages:
   triage:
     - kind: change
@@ -10,6 +12,8 @@ stages:
     - exit_code: 0
       result:
         classification: passed
+        entry: 1
+        round: 1
         base: abcdef0123456789abcdef0123456789abcdef01
         head: bcdef0123456789abcdef0123456789abcdef012
         tree: cdef0123456789abcdef0123456789abcdef0123
@@ -34,9 +38,29 @@ stages:
         head: bcdef0123456789abcdef0123456789abcdef012
         status: skipped
         reason: No guidance or skill evaluation inputs changed
-  standards_review: [{ exit_code: 0 }]
+  standards_review: [{ status: complete, summary: No rule violations. }]
+  requirements_review: [{ status: complete, summary: The example is correct. }]
+  review_verdict: [{ exit_code: 0 }]
+outputs:
+  standards_review:
+    - standards.json: |
+        {"version":2,"source":"standards_review","entry":1,"round":1,"approval":"issue","base":"abcdef0123456789abcdef0123456789abcdef01","promptVersion":"abcdef0123456789abcdef0123456789abcdef01","mergeBase":"abcdef0123456789abcdef0123456789abcdef01","head":"bcdef0123456789abcdef0123456789abcdef012","status":"complete","findings":[]}
+  requirements_review:
+    - requirements.json: |
+        {"version":2,"source":"requirements_review","entry":1,"round":1,"approval":"issue","base":"abcdef0123456789abcdef0123456789abcdef01","promptVersion":"abcdef0123456789abcdef0123456789abcdef01","mergeBase":"abcdef0123456789abcdef0123456789abcdef01","head":"bcdef0123456789abcdef0123456789abcdef012","status":"complete","findings":[],"coverage":[{"id":"spelling","status":"met","evidence":"README example uses approval."}]}
 expect:
-  path: [triage, build, implement, check, measure, evaluate, standards_review]
+  path:
+    [
+      triage,
+      build,
+      implement,
+      check,
+      measure,
+      evaluate,
+      standards_review,
+      requirements_review,
+      review_verdict,
+    ]
   state: needs_decision
-  stage: standards_review
+  stage: review_verdict
   reason: not_passed

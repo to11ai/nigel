@@ -10,6 +10,8 @@ stages:
     - exit_code: 0
       result:
         classification: passed
+        entry: 1
+        round: 1
         base: abcdef0123456789abcdef0123456789abcdef01
         head: bcdef0123456789abcdef0123456789abcdef012
         tree: cdef0123456789abcdef0123456789abcdef0123
@@ -34,7 +36,14 @@ stages:
         status: complete
         cases: [handoffs, redirect-v1]
         id: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-  standards_review: [{ exit_code: 0 }]
+  standards_review: [{ status: complete, summary: No violations. }]
+  requirements_review:
+    [{ status: incomplete, summary: Missing original wording. }]
+outputs:
+  standards_review:
+    - standards.json: '{"version":2,"source":"standards_review","status":"complete","findings":[]}'
+  requirements_review:
+    - requirements.json: '{"version":2,"source":"requirements_review","status":"incomplete","findings":[],"coverage":[{"id":"wording","status":"unverified"}]}'
 gates:
   no_plan: [approve]
 expect:
@@ -48,7 +57,8 @@ expect:
       no_plan,
       evaluate,
       standards_review,
+      requirements_review,
     ]
   state: needs_decision
-  stage: standards_review
-  reason: not_passed
+  stage: requirements_review
+  reason: stopped

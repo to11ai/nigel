@@ -55,7 +55,15 @@ The templates are [Standards](../../scripts/review-prompts/standards_review.md),
 3. Suppose the patch removes the locked check on line 42. Adversarial reports `id: late`, `severity: high`, `route: correct` and `location: {"path":"packages/engine/src/runs/leases.ts","side":"old","line":42}`. Its `failure` says the scan ends B using A's deadline. Its `evidence` traces the ordering in step 2 through the unchanged end path. Its `suggestion` is to recheck the lease under lock. Requirements can separately name its own blocker for the unmet criterion. Without evidence it marks the criterion `unverified`, which stops the round for a decision.
 4. For `claude:adversarial_review` and `late`, the builder [answers](#each-finding-keeps-its-own-answer) `fixed` with the restored check and the test where B survives. Only that Claude reviewer receives the pair. If `astra:adversarial_review` also found `late`, answer it separately. Advance the round, measure the new head and review the whole change again. An empty `findings` array is enough for a clean Adversarial report. Both Requirements reviewers still owe evidence for every item. The first round's clean reports cannot clear the new head.
 
-Claude and Astra can independently [search the pinned trees](#local-source-access) for unchanged callers of `withAttempt` beyond the supplied evidence. The [factory](../roadmap.md#01-nigel-builds-nigel) still stops at its review placeholder.
+Claude and Astra can independently [search the pinned trees](#local-source-access) for unchanged callers of `withAttempt` beyond the supplied evidence.
+
+## Factory review inputs (0.1-alpha)
+
+After `evaluate`, [the factory](../../.nigel/project.yaml) runs Standards, then Spec, each with the `code-review` skill from the task snapshot. Each fresh clone checks out the recorded base and verifies the fetched task tip. The base measurement script checks the merge base and writes the whole patch to `change.patch`. The workspace drops `.git` before the session starts. **Why.** The reviewer needs the change, not the builder's commit messages. The candidate never supplies the checkout's instructions.
+
+`identity.json` gives each [version 2 report](#version-2-reports) its source and build identity. The task id identifies its original issue requirements (`approval`), independent of plan approval. Supply stable requirement ids with the issue. The `check` action records the `build` visit as `entry`. Each round reaches `check` once, so the action increments the previous check's round within that entry and starts at one on a new entry.
+
+Both sessions [read](tasks-and-process.md#the-process) triage, the plan and approval, checks, measurement, permission to proceed without a plan and evaluation. Neither receives task files, builder updates or earlier review results. Each submits a status and short summary and hands in its own file, `standards.json` or `requirements.json`. An incomplete summary stops the build after both reviews. Complete means the reviewer finished, not that the change passed. The [current stop](../roadmap.md#01-nigel-builds-nigel) keeps the reports separate and grants no verdict.
 
 ## One local review
 
