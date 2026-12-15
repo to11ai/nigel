@@ -26,10 +26,12 @@ type Scenario =
   | 'rejection'
   | 'duplicate idle'
 
-export function steeringContract<E>(
-  start: (scenario: Scenario) => Effect.Effect<SteeringFixture, E, Scope.Scope>,
-) {
-  const open = Effect.fnUntraced(function* (scenario: Scenario) {
+type Start<E> = (
+  scenario: Scenario,
+) => Effect.Effect<SteeringFixture, E, Scope.Scope>
+
+function opener<E>(start: Start<E>) {
+  return Effect.fnUntraced(function* (scenario: Scenario) {
     const scope = yield* Scope.fork(yield* Effect.scope)
     const fixture = yield* Scope.provide(scope)(start(scenario))
     const { session, settle, requests } = fixture
@@ -57,6 +59,11 @@ export function steeringContract<E>(
     const tools = () => events.filter((event) => event.type === 'tool_call')
     return { ...fixture, events, ends, reader, tools, scope }
   })
+}
+
+function insertionContract<E>(start: Start<E>) {
+  const open = opener(start)
+  deliveryOutcomes(start)
 
   it.effect(
     'a comment joins once while the original tool runs to completion',
@@ -142,7 +149,11 @@ export function steeringContract<E>(
         assert.strictEqual(yield* Fiber.join(note), 'during_turn')
       }),
   )
+}
 
+export function steeringContract<E>(start: Start<E>) {
+  insertionContract(start)
+  const open = opener(start)
   it.effect(
     'interrupt overtakes a pending reply and its late arrival cannot end the replacement',
     () =>
@@ -214,7 +225,10 @@ export function steeringContract<E>(
         assert.isFalse(tools().some((event) => event.status === 'completed'))
       }),
   )
+}
 
+function deliveryOutcomes<E>(start: Start<E>) {
+  const open = opener(start)
   it.effect(
     'process exit fails the stream and an unacknowledged insertion without claiming rejection',
     () =>
@@ -286,6 +300,8 @@ export function steeringContract<E>(
         assert.deepStrictEqual(ends(), [['end', 1]])
         assert.strictEqual(yield* idleSnapshots, 2)
         assert.isUndefined(pending.pollUnsafe())
+        for (const history of requests)
+          assert.deepStrictEqual(history, ['check the draft'])
         yield* insert
         assert.strictEqual(yield* Fiber.join(pending), 'next_turn')
         yield* settle

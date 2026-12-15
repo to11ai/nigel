@@ -1,0 +1,71 @@
+task: { title: Replace an illustration }
+stages:
+  triage:
+    - kind: change
+      small: true
+      security: false
+      base: abcdef0123456789abcdef0123456789abcdef01
+  implement: [{ head: bcdef0123456789abcdef0123456789abcdef012 }]
+  check:
+    - exit_code: 0
+      result:
+        classification: passed
+        entry: 1
+        round: 1
+        base: abcdef0123456789abcdef0123456789abcdef01
+        head: bcdef0123456789abcdef0123456789abcdef012
+        tree: cdef0123456789abcdef0123456789abcdef0123
+  measure:
+    - exit_code: 0
+      result:
+        base: abcdef0123456789abcdef0123456789abcdef01
+        head: bcdef0123456789abcdef0123456789abcdef012
+        mergeBase: abcdef0123456789abcdef0123456789abcdef01
+        files:
+          [
+            {
+              path: docs/icon.png,
+              additions: null,
+              deletions: null,
+              security: false,
+            },
+          ]
+        additions: 0
+        deletions: 0
+        patchAvailable: false
+        small: false
+        security: false
+        specialists: []
+        evaluateSkills: false
+  evaluate:
+    - exit_code: 0
+      result:
+        base: abcdef0123456789abcdef0123456789abcdef01
+        head: bcdef0123456789abcdef0123456789abcdef012
+        status: skipped
+        reason: No skill changes
+  standards_review: [{ status: complete, summary: No violations. }]
+  requirements_review: [{ status: complete, summary: Illustration replaced. }]
+outputs:
+  standards_review:
+    - standards.json: '{"version":2,"source":"standards_review","status":"complete","findings":[]}'
+  requirements_review:
+    - requirements.json: '{"version":2,"source":"requirements_review","status":"complete","findings":[],"coverage":[{"id":"icon","status":"met","evidence":"Illustration replaced."}]}'
+gates:
+  no_plan: [approve]
+expect:
+  path:
+    [
+      triage,
+      build,
+      implement,
+      check,
+      measure,
+      no_plan,
+      evaluate,
+      standards_review,
+      requirements_review,
+    ]
+  state: needs_decision
+  stage: requirements_review
+  reason: stopped

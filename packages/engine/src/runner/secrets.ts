@@ -3,7 +3,9 @@ import { Context, Effect } from 'effect'
 export class Secrets extends Context.Service<
   Secrets,
   {
-    get(name: string): Effect.Effect<string | undefined>
+    get(
+      name: string,
+    ): Effect.Effect<string | undefined, 'invalid' | 'unreadable'>
   }
 >()('@nigel/engine/runner/Secrets') {
   static fromList(entries: ReadonlyArray<readonly [string, string]>) {

@@ -79,8 +79,6 @@ export interface ReadDefinition {
   // place, or the file under `schemas/` that it names, at `/`. Nothing when
   // the stage has no key `result`. A name that no file has stands at the key.
   readonly resultFrom: (stage: string) => ResultPlace | undefined
-  // Only for diagnostics. The file schema still refuses every `reads`.
-  readonly readsAt: (stage: string) => unknown
   // Whether the parser left the value at `path`, a JSON pointer, of `file`
   // unread, or a value above it, because of a fault. It is false for a
   // place that the file does not hold and for a file that is not there.
@@ -127,7 +125,6 @@ export function parseDefinition(
         skills: {},
         schemas: {},
         resultFrom: () => undefined,
-        readsAt: () => undefined,
         project: undefined,
         notRead: (file) => Object.hasOwn(files, file),
         positionOf: positionsIn(files),
@@ -168,9 +165,6 @@ export function parseDefinition(
   // The value of each YAML text as YAML read it, for where a result came
   // from.
   const values = new Map<string, unknown>()
-  // The schema discards every `reads`, so keep YAML faults separate. A
-  // discarded item leaves the selection unknown, not one producer shorter.
-  const discardedSelections = new Set<string>()
 
   // Reads one YAML text with the schema of its file type, key by key.
   // Every YAML text of a definition is read here. `forms` finds the faults
@@ -199,14 +193,7 @@ export function parseDefinition(
       return undefined
     }
     appendProblems(problems, yaml.problems)
-    for (const path of yaml.unread) {
-      notReadAt(file, path)
-      if (file === 'project.yaml' && path.includes('reads')) {
-        discardedSelections.add(
-          pointer(path.slice(0, path.lastIndexOf('reads') + 1)),
-        )
-      }
-    }
+    for (const path of yaml.unread) notReadAt(file, path)
     if (yaml.value === undefined) {
       fileNotRead(file, yaml.problems[0]?.code ?? 'yaml_syntax')
       return undefined
@@ -361,10 +348,6 @@ export function parseDefinition(
     skills: Object.fromEntries(skills),
     schemas: Object.fromEntries(schemas),
     resultFrom,
-    readsAt: (stage) =>
-      discardedSelections.has(`${stage}/reads`)
-        ? undefined
-        : writtenAt([...segmentsOf(stage), 'reads']),
     notRead,
     positionOf,
     keysAt: keysIn(files, parsed),

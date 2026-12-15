@@ -95,7 +95,11 @@ export async function patch({
   blobs,
 }: Awaited<ReturnType<typeof measure>>) {
   const { mergeBase, head, small } = report
-  if (!small && (await containsZero(blobs))) throw new Error('Binary change')
+  if (
+    report.files.some((file) => file.additions === null) ||
+    (!small && (await containsZero(blobs)))
+  )
+    throw new Error('Binary change')
   const bytes = execFileSync(
     'git',
     [
@@ -110,6 +114,46 @@ export async function patch({
     { env, maxBuffer: 16 * 1024 * 1024 },
   )
   return new TextDecoder('utf8', { fatal: true }).decode(bytes)
+}
+
+// Why: Git quotes patch paths. The same ordered, no-renames diff supplies
+// raw names, with one name for both headers of a file type change.
+export function changedLines(change: string, files: { path: string }[]) {
+  const ranges: { path: string; side: string; line: number; end: number }[] = []
+  let file = -1
+  let header = ''
+  let old = 0
+  let next = 0
+  let inHunk = false
+  for (const [row] of change.matchAll(/[^\n]*\n/g)) {
+    if (row.startsWith('diff --git ')) {
+      if (row !== header) file++
+      header = row
+      inHunk = false
+      continue
+    }
+    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(row)
+    if (hunk) {
+      old = Number(hunk[1])
+      next = Number(hunk[2])
+      inHunk = true
+    } else if (inHunk && (row[0] === ' ' || row === '\n')) {
+      old++
+      next++
+    } else if (inHunk && (row[0] === '-' || row[0] === '+')) {
+      const path = files[file]?.path
+      if (!path) throw new Error('Missing measured path')
+      const side = row[0] === '-' ? 'old' : 'new'
+      const line = side === 'old' ? old++ : next++
+      const last = ranges.at(-1)
+      if (last?.path === path && last.side === side && last.end + 1 === line)
+        last.end = line
+      else ranges.push({ path, side, line, end: line })
+    }
+  }
+  if (file + 1 !== files.length)
+    throw new Error('Patch differs from measurement')
+  return ranges
 }
 
 async function* diffRecords(mergeBase: string, head: string) {
@@ -275,5 +319,10 @@ async function changes(
 if (import.meta.main) {
   const [base, head] = process.argv.slice(2)
   if (!base || !head) throw new Error('Expected base and head')
-  console.log(JSON.stringify((await measure(base, head)).report))
+  const measured = await measure(base, head)
+  const patchAvailable = await patch(measured).then(
+    () => true,
+    () => false,
+  )
+  console.log(JSON.stringify({ ...measured.report, patchAvailable }))
 }

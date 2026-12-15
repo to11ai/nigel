@@ -78,6 +78,26 @@ test('a files-only start needs no result and has the same selector limit', async
 })
 
 describe('a process at the limit of its stages', () => {
+  test('accepts a chain with nearly a full file of producer names', async () => {
+    const names = Array.from({ length: limit }, (_, i) =>
+      i ? `s${i}` : 'planning',
+    )
+    const stages = names
+      .map(
+        (name, i) => `    ${name}:
+      agent: planner
+      prompt: Review.
+      reads: [${names.slice(0, Math.min(i, 230)).join(',')}]
+${i ? `      needs: ${names[i - 1]}\n` : ''}`,
+      )
+      .join('')
+    const { problems, took, bytes } = await validated('planning', stages)
+    expect(bytes).toBeGreaterThan(fileBytes * 0.9)
+    expect(bytes).toBeLessThan(fileBytes)
+    expect(problems.filter((p) => p.level === 'error').slice(0, 3)).toEqual([])
+    expect(took).toBeLessThan(bound)
+  }, 60_000)
+
   test('each whole-map read gives one fault even with many hidden producers', async () => {
     const stages = Array.from(
       { length: limit },

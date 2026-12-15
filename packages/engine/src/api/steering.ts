@@ -113,6 +113,7 @@ export async function steer(
       Effect.provideService(Database, tracked),
       Effect.provideService(Admission, writes.admission),
       Effect.provideService(TransactionClock, writes.clock),
+      Effect.scoped,
       Effect.result,
     ),
   )
