@@ -18,8 +18,8 @@ function git(...args: string[]) {
   return new TextDecoder('utf8', { fatal: true, ignoreBOM: true }).decode(bytes)
 }
 
-function matches(path: string, rules: string[]) {
-  return rules.some((rule) =>
+function matchingRule(path: string, rules: string[]) {
+  return rules.find((rule) =>
     rule.endsWith('/') ? path.startsWith(rule) : path === rule,
   )
 }
@@ -38,8 +38,12 @@ async function containsZero(blobs: Set<string>) {
   return found
 }
 
+export function baseText(base: string, path: string) {
+  return git('cat-file', 'blob', `${base}:${path}`)
+}
+
 export function requireBaseScript(base: string, file: string, path: string) {
-  if (git('cat-file', 'blob', `${base}:${path}`) !== readFileSync(file, 'utf8'))
+  if (baseText(base, path) !== readFileSync(file, 'utf8'))
     throw new Error(`Run ${path} from the recorded base`)
 }
 
@@ -68,8 +72,8 @@ export async function measure(base: string, head: string) {
     throw new Error('Invalid measurement rules')
   const mergeBase = git('merge-base', '--all', base, head).trim()
   if (mergeBase.includes('\n')) throw new Error('Multiple merge bases')
-  const { blobs, ...report } = await changes(mergeBase, head, rules)
-  return { report: { base, head, mergeBase, ...report }, blobs }
+  const { blobs, matches, ...report } = await changes(mergeBase, head, rules)
+  return { report: { base, head, mergeBase, ...report }, blobs, matches }
 }
 
 function diff(mergeBase: string) {
@@ -159,6 +163,7 @@ async function changes(
   let additions = 0
   let deletions = 0
   const files = []
+  const sensitive = []
   const records = diffRecords(mergeBase, head)
   for await (const row of records) {
     // Each raw mode record has one path without rename detection. The numstat records repeat it.
@@ -181,56 +186,67 @@ async function changes(
     const name = row.subarray(second + 1)
     const path = name.toString('utf8')
     const pathHex = isUtf8(name) ? undefined : name.toString('hex')
-    const security =
-      path
-        .split(/[\\/]/)
-        .some(
-          (part) =>
-            !part ||
-            part === '.' ||
-            part === '..' ||
-            part.toLowerCase() === '.git',
-        ) ||
-      rules.sensitiveNames.includes(basename(path)) ||
-      matches(path, rules.sensitivePaths)
+    const unsafe = path
+      .split(/[\\/]/)
+      .some(
+        (part) =>
+          !part ||
+          part === '.' ||
+          part === '..' ||
+          part.toLowerCase() === '.git',
+      )
+    const rule = unsafe
+      ? 'unsafe path component'
+      : rules.sensitiveNames.includes(basename(path))
+        ? basename(path)
+        : matchingRule(path, rules.sensitivePaths)
+    if (rule) sensitive.push({ path, rule })
     const file = {
       path,
       pathHex,
       additions: added === '-' ? null : Number(added),
       deletions: deleted === '-' ? null : Number(deleted),
-      security,
+      security: !!rule,
     }
     additions += file.additions ?? 0
     deletions += file.deletions ?? 0
     files.push(file)
   }
-  const security = files.some((file) => file.security)
+  const security = sensitive.length > 0
   const paths = files.map((file) => file.path)
-  const touches = (pattern: RegExp) => paths.some((path) => pattern.test(path))
-  const guidance = touches(/(^|\/)(AGENTS|CLAUDE|SKILL)\.md$/)
-  const evaluateSkills =
-    guidance ||
-    touches(
-      /^(\.agents\/skills|\.claude\/skills|\.nigel\/(agents|skills)|evaluations)\//,
-    )
-  const ci = touches(/^\.github\/(workflows|actions)\//)
-  const specialists = []
-  if (
-    touches(
+  function hits(...patterns: RegExp[]) {
+    return paths.flatMap((path) => {
+      const rule = patterns.find((pattern) => pattern.test(path))
+      return rule ? [{ path, rule: rule.toString() }] : []
+    })
+  }
+  const guidance = /(^|\/)(AGENTS|CLAUDE|SKILL)\.md$/
+  const evaluation =
+    /^(\.agents\/skills|\.claude\/skills|\.nigel\/(agents|skills)|evaluations|scripts\/review-prompts)\//
+  const evaluateSkills = paths.some(
+    (path) => guidance.test(path) || evaluation.test(path),
+  )
+  const ci = /^\.github\/(workflows|actions)\//
+  const matches = {
+    adversarial_review: hits(
       /^packages\/engine\/src\/(definition|engine|store|runs|runner|harness|sandbox)\//,
-    )
-  )
-    specialists.push('adversarial_review')
-  if (touches(/^packages\/engine\/(src\/(cli|api|local)|bin)\//))
-    specialists.push('ux_review')
-  if (
-    guidance ||
-    touches(/^(packages\/engine\/(src|test|bin)|scripts)\/.*\.(ts|tsx|mjs)$/s)
-  )
-    specialists.push('comment_review')
-  if (ci) specialists.push('ci_security_review')
-  if (ci || evaluateSkills || touches(/^(\.nigel|scripts|docs\/agents)\//))
-    specialists.push('integrity_review')
+    ),
+    ux_review: hits(/^packages\/engine\/(src\/(cli|api|local)|bin)\//),
+    comment_review: hits(
+      guidance,
+      /^(packages\/engine\/(src|test|bin)|scripts)\/.*\.(ts|tsx|mjs)$/s,
+    ),
+    ci_security_review: hits(ci),
+    integrity_review: hits(
+      ci,
+      guidance,
+      evaluation,
+      /^(\.nigel|scripts|docs\/agents)\//,
+    ),
+  }
+  const specialists = Object.entries(matches)
+    .filter(([, paths]) => paths.length)
+    .map(([source]) => source)
   const small =
     files.length > 0 &&
     regular &&
@@ -240,11 +256,12 @@ async function changes(
       (file) =>
         !file.pathHex &&
         file.additions !== null &&
-        matches(file.path, rules.allowed),
+        matchingRule(file.path, rules.allowed),
     ) &&
     !(await containsZero(blobs))
   return {
     blobs,
+    matches: { ...matches, security: sensitive },
     additions,
     deletions,
     small,
