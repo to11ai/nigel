@@ -203,6 +203,27 @@ it.effect(
             assert.deepEqual(writes.splice(0), [expected])
           }
           conflict = 'no_live_run'
+          const fromStdin = ['redirect', ref, '--body-file', '-']
+          const stdin = Readable.from(['Use HTTPS'])
+          let prompts = 0
+          const terminal = {
+            env,
+            tty: true,
+            stdin,
+            readLine: async () => {
+              prompts++
+              return 'yes'
+            },
+          }
+          const missing = await invoke(fromStdin, terminal)
+          assert.equal(missing.code, 2)
+          assert.include(missing.stderr.join(''), '--yes')
+          assert.isFalse(stdin.readableDidRead)
+          const refused = await invoke([...fromStdin, '--yes'], terminal)
+          assert.equal(refused.code, 1)
+          assert.include(refused.stderr.join(''), `nigel task comment ${task}`)
+          assert.equal(prompts, 0)
+          assert.deepEqual(writes.splice(0), [expected])
           for (const answer of ['n', 'yes']) {
             const lines = ['Use HTTPS', answer]
             const result = await invoke(['redirect', ref, '-y'], {

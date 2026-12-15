@@ -651,6 +651,8 @@ Report the [committed destination](http-api.md), cursor and any masking. JSON ad
 
 `task redirect` reads the instruction like a [comment](#comments-in-01-alpha). Resolve the task to its stable id and use `run.id` from `task show --json` unless `--run` names the inspected run. Show which run the redirect interrupts and quote the open questions it would skip. Ask for [confirmation](cli-style.md#confirm-the-requested-action) unless `--yes` was given. Without a prompt require `--yes`.
 
+`--body-file -` consumes standard input through EOF, even at a terminal. Require `--yes` before reading and never prompt for a fallback comment in this mode.
+
 Never substitute a new target after a [conflict](http-api.md). On `stale_run`, inspect the task again. On `no_live_run`, suggest `task comment`. Only a separate interactive confirmation can save the instruction as a comment on the same task. A lost reply gives `outcome_unknown`: inspect the thread before trying again.
 
 Report the request cursor, verification head and any masking. JSON includes the requested `id` and targeted `run`. Reject `--json` with `--follow` before connecting. Otherwise print the receipt before following from the request cursor. **Why.** The head can already include skipped questions. A permanent watch failure (1) or interruption (130) leaves the receipt standing. Offer only `task tail` to resume. Show recorded skips and give-backs in ordinary activity. Neither proves delivery.

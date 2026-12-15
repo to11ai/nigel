@@ -16,10 +16,10 @@ export async function redirectRun(
   io: CliIo,
   out: Style,
   err: Style,
+  prompt: CliIo['readLine'],
 ) {
   const { flags, run: requested } = parsed
   const json = flags.has('--json')
-  const prompt = !json && !io.ci && io.tty && io.readLine
   const confirm = Effect.fnUntraced(function* (action: string) {
     if (!prompt) return false
     for (;;) {

@@ -36,7 +36,8 @@ export async function sendMessage(
 ) {
   const { bodyFile, flags } = parsed
   let text = parsed.comment
-  const interactive = !json && !io.ci && io.tty && io.readLine
+  const interactive =
+    !json && !io.ci && io.tty && bodyFile !== '-' ? io.readLine : undefined
   if (kind === 'redirect' && !flags.has('--yes') && !interactive)
     return usage('Redirect requires --yes without an interactive prompt.')
   let label = kind === 'comment' ? 'Comment on' : 'Redirect'
@@ -96,7 +97,15 @@ export async function sendMessage(
   }
   if (!text?.trim()) return usage(`Expected a nonblank ${kind}.`)
   if (kind === 'redirect') {
-    const result = await redirectRun(id, text, parsed, io, out, err)
+    const result = await redirectRun(
+      id,
+      text,
+      parsed,
+      io,
+      out,
+      err,
+      interactive,
+    )
     if (typeof result === 'number') return result
     id = result.commentOn
     label = 'Comment on'

@@ -165,7 +165,7 @@ const redirect = {
     },
     flag(
       '--yes',
-      'Confirm only the redirect (required without a prompt, in CI or JSON)',
+      'Confirm only the redirect (required with --body-file -, in CI, in JSON or without a terminal)',
       '-y',
     ),
     flag(
@@ -665,6 +665,7 @@ export function parse(argv: string[], tty = false) {
         ['--json', '--follow'],
       ],
       requiredWithoutPrompt: ['--yes'],
+      requiredWithStdin: ['--yes'],
       exactlyOneOfWithoutPrompt: ['text', bodyFileOption.name],
     }),
     ...(current === answer && {
