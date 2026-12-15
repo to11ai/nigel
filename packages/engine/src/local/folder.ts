@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto'
+import type { BigIntStats } from 'node:fs'
 import {
   constants,
   lstat,
@@ -13,7 +14,7 @@ import {
 import { connect, createServer } from 'node:net'
 import { userInfo } from 'node:os'
 import { join, resolve } from 'node:path'
-import { isBlobName } from '../runner/blobs.ts'
+import { blobKind } from '../runner/blobs.ts'
 import { isId } from '../store/ids.ts'
 
 function code(error: unknown) {
@@ -126,8 +127,13 @@ async function secure(
 
   // Inspect the full managed tree before changing even the root mode.
   const changes: { path: string; mode: number; ino: bigint; dev: bigint }[] = []
-  async function inspect(path: string, kind: 'file' | 'directory' | 'either') {
-    const info = await lstat(path, { bigint: true })
+  const pairs: { digest: string; temporary: string; info: BigIntStats }[] = []
+  async function inspect(
+    path: string,
+    kind: 'file' | 'directory' | 'either',
+    known?: BigIntStats,
+  ) {
+    const info = known ?? (await lstat(path, { bigint: true }))
     const directory = info.isDirectory()
     if (
       info.uid !== uid ||
@@ -163,10 +169,36 @@ async function secure(
         if (!isId('tsk', task)) throw new Error('Unexpected task folder')
         const folder = join(path, task)
         await inspect(folder, 'directory')
+        // Publication can stop after linking the digest but before unlinking
+        // the temporary name. Account for both links in this task alone.
+        const pending = new Map<
+          string,
+          { path: string; kind: 'temporary' | 'digest' }
+        >()
         for (const file of await readdir(folder)) {
-          if (!isBlobName(file)) throw new Error('Unexpected task file')
-          await inspect(join(folder, file), 'file')
+          const kind = blobKind(file)
+          if (!kind) throw new Error('Unexpected task file')
+          const path = join(folder, file)
+          const info = await lstat(path, { bigint: true })
+          if (info.nlink !== 2n || !info.isFile() || info.uid !== uid) {
+            await inspect(path, 'file', info)
+            continue
+          }
+          const key = `${info.dev}:${info.ino}`
+          const other = pending.get(key)
+          if (!other) pending.set(key, { path, kind })
+          else {
+            if (other.kind === kind)
+              throw new Error('Unexpected task file links')
+            pending.delete(key)
+            pairs.push({
+              digest: kind === 'digest' ? path : other.path,
+              temporary: kind === 'temporary' ? path : other.path,
+              info,
+            })
+          }
         }
+        if (pending.size) throw new Error('Unexpected task file links')
       }
     } else if (name === 'secrets') {
       await inspect(path, 'directory')
@@ -177,6 +209,19 @@ async function secure(
       if ((await readdir(path)).length)
         throw new Error('Invalid initialization marker')
     } else await inspect(path, 'file')
+  }
+  for (const { digest, temporary, info } of pairs) {
+    for (const path of [digest, temporary]) {
+      const current = await lstat(path, { bigint: true })
+      if (
+        current.dev !== info.dev ||
+        current.ino !== info.ino ||
+        current.nlink !== 2n
+      )
+        throw new Error('Deployment changed during startup')
+    }
+    await unlink(temporary)
+    await inspect(digest, 'file')
   }
   for (const change of changes) {
     await using handle = await open(

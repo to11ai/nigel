@@ -1,5 +1,6 @@
 import {
   chmod,
+  link,
   mkdtempDisposable,
   readdir,
   readFile,
@@ -118,18 +119,27 @@ it('authenticates reads, streams and downloads and queues work as the OS user wi
     return created.id
   })
   const dir = join(data.path, 'blobs', id)
+  const [retained] = await readdir(dir)
+  assert.isDefined(retained)
+  await link(
+    join(dir, retained),
+    join(dir, 'b1234567-1234-4321-8123-123456789abc'),
+  )
   await writeFile(join(dir, 'a1234567-1234-4321-8123-123456789abc'), 'partial')
   await writeFile(join(dir, 'f'.repeat(64)), 'unreferenced')
+  await link(
+    join(dir, 'f'.repeat(64)),
+    join(dir, 'c1234567-1234-4321-8123-123456789abc'),
+  )
   await withLocalApi(up, quiet, async () => {
     const api = apiClient(
       port,
       await readFile(join(data.path, 'token'), 'utf8'),
     )
     expect((await Effect.runPromise(api.task(id))).queuedRun).not.toBeNull()
-    const [digest, ...others] = await readdir(dir)
-    expect(others).toEqual([])
-    assert.isDefined(digest)
-    expect(await readFile(join(dir, digest))).toEqual(Buffer.of(0, 255, 13))
+    expect(await readdir(dir)).toEqual([retained])
+    expect((await stat(join(dir, retained))).nlink).toBe(1)
+    expect(await readFile(join(dir, retained))).toEqual(Buffer.of(0, 255, 13))
   })
 }, 20000)
 
