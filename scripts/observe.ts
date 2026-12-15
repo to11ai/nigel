@@ -1,8 +1,10 @@
 import { execFileSync } from 'node:child_process'
 import { appendFileSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { github, observe, type Page } from './eligibility.ts'
 import { evaluate } from './evaluations.ts'
 import { decide } from './merge-decision.ts'
+import { requiredReviews, specialistSources } from './review.ts'
 
 const start = performance.now()
 const env = process.env
@@ -89,6 +91,106 @@ function preview(base: string, head: string, count: number, recorded: unknown) {
   } catch {
     return incompleteSelection('Comparison or selection failed or timed out')
   }
+}
+
+function verification(base: string, head: string) {
+  const options = {
+    env: { PATH: env.PATH, GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' },
+    encoding: 'utf8',
+    stdio: 'pipe',
+    timeout: 20_000,
+    maxBuffer: 4 * 1024 * 1024,
+  } as const
+  function git(...args: string[]) {
+    return execFileSync('git', args, options).trim()
+  }
+  function read(script: string) {
+    const result = JSON.parse(
+      execFileSync(
+        process.execPath,
+        [join(import.meta.dirname, script), base, head],
+        options,
+      ),
+    )
+    if (result.base !== base || result.head !== head)
+      throw new Error('Wrong revision')
+    return result
+  }
+  try {
+    if (
+      ![base, head].every((id) => /^[a-f0-9]{40}$/.test(id)) ||
+      git('rev-parse', 'HEAD') !== base
+    )
+      return
+    // Why: a shallow boundary can hide another merge base. Fetch objects only,
+    // using the public repository's PR ref, never a contributor's remote.
+    if (!replay) {
+      const depth =
+        git('rev-parse', '--is-shallow-repository') === 'true'
+          ? ['--unshallow']
+          : []
+      git(
+        'fetch',
+        '--no-tags',
+        '--no-recurse-submodules',
+        ...depth,
+        'origin',
+        `refs/pull/${number}/head`,
+        base,
+      )
+      if (git('rev-parse', 'FETCH_HEAD') !== head) return
+    }
+    if (git('rev-parse', '--is-shallow-repository') !== 'false') return
+  } catch {
+    return
+  }
+  function inventory() {
+    try {
+      const changes: { path: string; old: unknown; new: unknown }[] = read(
+        'verification-inputs.ts',
+      ).changes
+      return {
+        status: 'complete',
+        total: changes.length,
+        changes: changes.slice(0, 20).map((change) => ({
+          kind: !change.old ? 'added' : !change.new ? 'deleted' : 'modified',
+          path: safe(change.path),
+        })),
+      }
+    } catch {
+      // An unsupported inventory entry need not prevent measurement.
+    }
+  }
+  function reviews() {
+    try {
+      const {
+        mergeBase,
+        additions,
+        deletions,
+        small,
+        security,
+        specialists,
+        files,
+      } = read('measure.ts')
+      const required = requiredReviews(specialists, security)
+      return {
+        status: 'selected',
+        mergeBase,
+        additions,
+        deletions,
+        small,
+        security,
+        files: files.length,
+        required,
+        skipped: [...specialistSources, 'security'].filter(
+          (name) => !required.includes(name),
+        ),
+      }
+    } catch {
+      // The direct tree comparison can still show changes without a merge base.
+    }
+  }
+  return { inventory: inventory(), reviews: reviews() }
 }
 
 function unavailable(observation: string, reason: string) {
@@ -194,15 +296,17 @@ function snapshot() {
       !revision.updatedAt ||
       !revision.tree ||
       !revision.merge
+    const matchingTips =
+      pr.baseRef?.target?.oid === base && pr.headRef?.target?.oid === head
     return {
       observation: incomplete ? 'incomplete' : 'observed',
       status: result.status,
       revision,
       reasons,
-      evaluation:
-        pr.baseRef?.target?.oid === base && pr.headRef?.target?.oid === head
-          ? preview(base, head, pr.changedFiles, page.comparison)
-          : undefined,
+      verification: matchingTips ? verification(base, head) : undefined,
+      evaluation: matchingTips
+        ? preview(base, head, pr.changedFiles, page.comparison)
+        : undefined,
     }
   } catch {
     if (nonzero) return failed
@@ -221,12 +325,16 @@ function safe(text: string) {
 
 const current = snapshot()
 const { revision, observation, status, reasons } = current
+const { inventory, reviews } =
+  ('verification' in current && current.verification) || {}
 const evaluation =
   ('evaluation' in current && current.evaluation) ||
   incompleteSelection('No confirmed current PR revision')
 const report = {
   repository,
   number,
+  inventory: inventory ?? { status: 'incomplete' },
+  reviews: reviews ?? { status: 'incomplete' },
   observation,
   evaluation,
   status,
@@ -255,6 +363,23 @@ const summary = [
   '',
   ...report.reasons,
   ...(report.omitted ? [`${report.omitted} more reasons omitted`] : []),
+  '',
+  'Verification inputs | Changes for inspection, no judgment',
+  ...(inventory
+    ? [
+        `${inventory.total} changed (${inventory.changes.length} shown)`,
+        ...inventory.changes.map(({ kind, path }) => `${kind} ${path}`),
+      ]
+    : ['Incomplete: current trees or inventory unavailable']),
+  '',
+  'Review selection | No reviewers run',
+  ...(reviews
+    ? [
+        `From ${reviews.mergeBase} | ${reviews.files} paths | +${reviews.additions} -${reviews.deletions} | small: ${reviews.small}`,
+        `Required (mandatory and matching paths): ${reviews.required.join(', ')}`,
+        `Skipped (no matching paths): ${reviews.skipped.join(', ') || 'none'}`,
+      ]
+    : ['Incomplete: current revision or full measurement unavailable']),
   '',
   'Skill evaluation preview | No evaluations run or approved',
   evaluation.status === 'selected'

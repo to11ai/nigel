@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
   mkdirSync,
@@ -162,9 +162,10 @@ function report(
   pr: Partial<typeof eventPR> | null = {},
   trusted = revision.base,
   ghPath = '',
+  cwd = process.cwd(),
 ) {
   mkdirSync('.amp/in/orb-backup', { recursive: true })
-  const dir = mkdtempSync('.amp/in/orb-backup/report-')
+  const dir = mkdtempSync(resolve('.amp/in/orb-backup/report-'))
   try {
     const event = pr
       ? { pull_request: { ...eventPR, ...pr } }
@@ -172,8 +173,12 @@ function report(
     writeFileSync(`${dir}/event`, JSON.stringify(event))
     const run = spawnSync(
       process.execPath,
-      ['scripts/observe.ts', ...(input === undefined ? [] : ['--replay'])],
+      [
+        resolve('scripts/observe.ts'),
+        ...(input === undefined ? [] : ['--replay']),
+      ],
       {
+        cwd,
         input: JSON.stringify(input),
         encoding: 'utf8',
         env: {
@@ -198,6 +203,109 @@ function report(
     rmSync(dir, { recursive: true, force: true })
   }
 }
+
+test('Actions previews the local reviews and separately lists verification changes', (t) => {
+  mkdirSync('.amp/in/orb-backup', { recursive: true })
+  const cwd = mkdtempSync(resolve('.amp/in/orb-backup/reviews-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  function git(...args: string[]) {
+    return execFileSync('git', args, {
+      cwd,
+      encoding: 'utf8',
+      env: {
+        PATH: process.env.PATH,
+        GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_CONFIG_NOSYSTEM: '1',
+      },
+    }).trim()
+  }
+  function commit() {
+    git('add', '.')
+    git('commit', '-qm', 'change')
+    return git('rev-parse', 'HEAD')
+  }
+  git('init', '-q')
+  git('config', 'user.name', 'Alice')
+  git('config', 'user.email', 'alice@example.org')
+  mkdirSync(`${cwd}/scripts`)
+  for (const file of ['measure.ts', 'measure.json', 'verification-inputs.ts'])
+    writeFileSync(`${cwd}/scripts/${file}`, readFileSync(`scripts/${file}`))
+  mkdirSync(`${cwd}/.github/workflows`, { recursive: true })
+  writeFileSync(`${cwd}/.github/workflows/check.yml`, 'private contents')
+  const base = commit()
+  writeFileSync(`${cwd}/README.md`, 'unrelated')
+  const unrelated = commit()
+  git('mv', '.github/workflows/check.yml', 'notes')
+  const moved = commit()
+  writeFileSync(`${cwd}/scripts/measure.json`, '{}')
+  mkdirSync(`${cwd}/packages/engine/src/cli`, { recursive: true })
+  writeFileSync(`${cwd}/packages/engine/src/cli/index.ts`, 'private contents')
+  const combined = commit()
+  git('checkout', '-q', base)
+  function observation(head: string, tip = head) {
+    return page({
+      baseRefOid: base,
+      headRefOid: head,
+      baseRef: { target: { oid: base } },
+      headRef: { target: { oid: tip } },
+      potentialMergeCommit: null,
+    })
+  }
+  function preview(head: string, tip = head) {
+    return report(observation(head, tip), null, base, process.env.PATH, cwd)
+  }
+  for (const head of [unrelated, moved, combined]) {
+    const { result, summary } = preview(head)
+    const local = JSON.parse(
+      execFileSync(process.execPath, ['scripts/measure.ts', base, head], {
+        cwd,
+        encoding: 'utf8',
+      }),
+    )
+    const { reviews, inventory } = result
+    assert.deepEqual(reviews.required, [
+      'standards_review',
+      'requirements_review',
+      ...local.specialists,
+      ...(local.security ? ['security'] : []),
+    ])
+    assert.equal(reviews.small, local.small)
+    assert.equal(
+      inventory.total,
+      head === unrelated ? 0 : head === moved ? 1 : 2,
+    )
+    assert.match(summary, /No reviewers run/)
+    assert.doesNotMatch(summary, /private contents/)
+    if (head === unrelated) assert.match(summary, /Skipped.*ci_security_review/)
+    else assert.match(summary, /deleted .github\/workflows\/check.yml/)
+    if (head === combined)
+      assert.match(summary, /modified scripts\/measure.json/)
+  }
+  for (const { result } of [preview(moved, combined), preview(revision.head)]) {
+    assert.equal(result.reviews.status, 'incomplete')
+    assert.equal(result.reviews.skipped, undefined)
+  }
+  git('update-ref', 'refs/pull/7/head', combined)
+  git('clone', '-q', '--depth=1', `file://${cwd}`, 'trusted')
+  writeFileSync(
+    `${cwd}/gh`,
+    `#!/bin/sh\nprintf '%s' '${JSON.stringify(observation(combined))}'\n`,
+    { mode: 0o755 },
+  )
+  function live() {
+    return report(
+      undefined,
+      null,
+      base,
+      `${cwd}:${process.env.PATH}`,
+      `${cwd}/trusted`,
+    ).result
+  }
+  assert.deepEqual(live().reviews, preview(combined).result.reviews)
+  assert.equal(git('-C', 'trusted', 'rev-parse', 'HEAD'), base)
+  git('update-ref', 'refs/pull/7/head', moved)
+  assert.equal(live().reviews.status, 'incomplete')
+})
 
 const comparison = {
   base_commit: { sha: revision.base },
