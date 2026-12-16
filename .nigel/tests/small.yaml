@@ -71,6 +71,27 @@ stages:
           tree: cdef0123456789abcdef0123456789abcdef0123
           merge: dddddddddddddddddddddddddddddddddddddddd
           updatedAt: "2026-12-13T00:00:00Z"
+  verify_merge:
+    - exit_code: 0
+      result:
+        verified: true
+        repository: acme/api
+        number: 7
+        head: bcdef0123456789abcdef0123456789abcdef012
+        target: main
+        landed: eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+        tree: cdef0123456789abcdef0123456789abcdef0123
+  outcome:
+    - landed: eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+      verdict: met
+      evidence: The README example spells approval correctly.
+gates:
+  merged:
+    payload:
+      number: 7
+      head: bcdef0123456789abcdef0123456789abcdef012
+      target: main
+      landed: eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
 outputs:
   review_verdict: [{ findings.json: "{}" }]
   standards_review:
@@ -95,6 +116,7 @@ expect:
       pull_request,
       eligibility,
       merged,
+      verify_merge,
+      outcome,
     ]
-  state: waiting
-  stage: merged
+  state: finished
