@@ -1,4 +1,4 @@
-task: { title: Document the expiry response }
+task: { title: Document the expiry response, labels: ["requirements:expiry"] }
 stages:
   triage:
     - kind: change
@@ -49,7 +49,9 @@ stages:
   standards_review: [{ status: complete, summary: No violations. }]
   requirements_review: [{ status: complete, summary: Expiry documented. }]
   security: [{ status: complete, summary: No disclosure risk. }]
-  check_security: [{ exit_code: 0, result: { valid: true, pending: false } }]
+  check_security:
+    [{ exit_code: 0, result: { valid: true, pending: false, review: 1 } }]
+  review_verdict: [{ exit_code: 0, result: { verdict: pass, sources: [] } }]
   conformance:
     - base: abcdef0123456789abcdef0123456789abcdef01
       head: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
@@ -67,6 +69,7 @@ stages:
             evidence: README shows an expired link.,
           }
 outputs:
+  review_verdict: [{ findings.json: "{}" }]
   plan_identity:
     - plan-identity.json: '{"plan":1,"approval":1}'
   standards_review:
@@ -92,10 +95,12 @@ expect:
       check,
       measure,
       evaluate,
+      reviews,
       standards_review,
       requirements_review,
       security,
       check_security,
+      review_verdict,
       conformance,
       deviations,
     ]

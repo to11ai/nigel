@@ -81,6 +81,12 @@ export interface ToolEvidence {
   readonly demonstrated: ReadonlyArray<ReadonlyArray<Operation>>
 }
 
+export interface ToolRequest {
+  readonly defaults: AttemptPolicy['defaults']
+  readonly operations: readonly Operation[]
+  readonly missing: readonly Operation[]
+}
+
 export interface WorkingTools {
   readonly operations: ReadonlyArray<Operation>
   readonly delegation: boolean
@@ -127,11 +133,7 @@ function checkEnforcement(
   return { provider, placement, environment, enforced, gaps }
 }
 
-function selectTools(choices: Agent['capabilities'], proof: ToolEvidence) {
-  const { files, shell, web } = proof.baseline
-  const defaults =
-    requestedCapabilities(choices) ??
-    ({ files, shell, web, delegation: 'auto', enforcement: 'report' } as const)
+export function requestedOperations(defaults: AttemptPolicy['defaults']) {
   const operations: Operation[] = []
   if (defaults.files !== 'none')
     operations.push('file read', 'file listing', 'file search')
@@ -141,6 +143,15 @@ function selectTools(choices: Agent['capabilities'], proof: ToolEvidence) {
     operations.push('web search')
   if (defaults.web === 'fetch' || defaults.web === 'both')
     operations.push('web fetch')
+  return operations
+}
+
+function selectTools(choices: Agent['capabilities'], proof: ToolEvidence) {
+  const { files, shell, web } = proof.baseline
+  const defaults =
+    requestedCapabilities(choices) ??
+    ({ files, shell, web, delegation: 'auto', enforcement: 'report' } as const)
+  const operations = requestedOperations(defaults)
   const slots: number[] = []
   const available = new Set<Operation>()
   for (const [slot, group] of proof.demonstrated.entries()) {
@@ -178,14 +189,7 @@ export function policyFor(agent: Agent, proof: QualifiedTools) {
   return { policy, inventory: { qualification: proof.qualification, slots } }
 }
 
-export function resolveWorkingTools(
-  parsed: ParsedDefinition,
-  evidence: ReadonlyMap<string, ToolEvidence> | undefined,
-  subAgents: ReadonlySet<string>,
-) {
-  const workingTools = new Map<string, WorkingTools>()
-  const enforcement = new Map<string, Enforcement>()
-  const problems: Problem[] = []
+export function* readablePolicies(parsed: ParsedDefinition) {
   // A broken policy must not look like an omitted one.
   const invalid = new Set(
     parsed.problems
@@ -205,6 +209,28 @@ export function resolveWorkingTools(
       agent.environment === undefined
     )
       continue
+    yield {
+      name,
+      file,
+      capabilities: agent.capabilities,
+      harness: agent.harness.type,
+      model: agent.harness.model,
+      environment: agent.environment,
+    }
+  }
+}
+
+export function resolveWorkingTools(
+  parsed: ParsedDefinition,
+  evidence: ReadonlyMap<string, ToolEvidence> | undefined,
+  subAgents: ReadonlySet<string>,
+) {
+  const workingTools = new Map<string, WorkingTools>()
+  const enforcement = new Map<string, Enforcement>()
+  const requests = new Map<string, ToolRequest>()
+  const problems: Problem[] = []
+  for (const agent of readablePolicies(parsed)) {
+    const { name, file, harness } = agent
     const required = agent.capabilities?.enforcement === 'required'
     if (!evidence && !required) continue
     const provider = parsed.read.environments[agent.environment]?.sandbox
@@ -212,11 +238,11 @@ export function resolveWorkingTools(
     const policyPath =
       agent.capabilities === undefined ? '/harness' : '/capabilities'
     const proof = evidence?.get(name)
-    const subject = `the agent ${quoted(name)} with harness ${quoted(agent.harness.type)}`
+    const subject = `the agent ${quoted(name)} with harness ${quoted(harness)}`
     if (
       !proof ||
-      proof.harness !== agent.harness.type ||
-      proof.model !== agent.harness.model ||
+      proof.harness !== harness ||
+      proof.model !== agent.model ||
       proof.environment !== agent.environment ||
       proof.provider !== provider
     ) {
@@ -230,10 +256,11 @@ export function resolveWorkingTools(
       })
       continue
     }
-    const { operations, missing, report } = selectTools(
+    const { defaults, operations, missing, report } = selectTools(
       agent.capabilities,
       proof,
     )
+    requests.set(name, { defaults, operations, missing })
     if (missing.length > 0) {
       problems.push({
         level: 'error',
@@ -260,12 +287,9 @@ export function resolveWorkingTools(
       if (required) continue
     }
     // The delegation cross-check reports an unmet requirement at its key.
-    const delegation = delegationFor(
-      agent.capabilities,
-      subAgents.has(agent.harness.type),
-    )
+    const delegation = delegationFor(agent.capabilities, subAgents.has(harness))
     if (missing.length > 0 || delegation === undefined) continue
     workingTools.set(name, { operations, delegation })
   }
-  return { workingTools, enforcement, problems }
+  return { workingTools, enforcement, requests, problems }
 }

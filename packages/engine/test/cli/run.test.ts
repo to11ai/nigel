@@ -21,6 +21,8 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import * as suite from '../../src/cases/suite.ts'
 import { type CliIo, runCli } from '../../src/cli/run.ts'
 import { publishedSchemas } from '../../src/definition/json-schema.ts'
+import type { ToolEvidence } from '../../src/definition/working-tools.ts'
+import * as guard from '../../src/sandbox/process-guard.mjs'
 
 const valid = new Ajv2020().compile(publishedSchemas.case)
 
@@ -169,6 +171,191 @@ test('validate identifies a failed secret listing without blaming the definition
   expect(missing).toMatchObject({ code: 1, text: '' })
   expect(missing.error).toContain('Cannot read definition')
   expect(missing.error).not.toContain('stored secret names')
+})
+
+async function reviewer(policy: string, provider = 'local') {
+  await mkdir(join(dir, 'environments'), { recursive: true })
+  await writeFile(join(dir, 'environments/paper.yaml'), `sandbox: ${provider}`)
+  await mkdir(join(dir, 'agents'), { recursive: true })
+  await writeFile(
+    join(dir, 'agents/editor.md'),
+    `---
+harness: { type: notebook, model: private-model, auth: PRESENT }
+environment: paper
+${policy ? `capabilities: ${policy}` : ''}
+---
+private-instructions
+`,
+  )
+}
+
+test('validate distinguishes the adapter baseline from an empty or files-only request without proof', async () => {
+  for (const [policy, request, files] of [
+    ['', 'baseline', undefined],
+    ['{}', {}, 'none'],
+    ['{ files: read }', { files: 'read' }, 'read'],
+  ] as const) {
+    await reviewer(policy)
+    const result = await both(0, ['validate', dir])
+    expect(result.json.capabilities.editor).toMatchObject({
+      request,
+      defaults: files
+        ? { files, shell: false, web: 'none', delegation: 'off' }
+        : { delegation: 'auto' },
+      delegation: false,
+      effective: null,
+      enforcement: null,
+    })
+    expect(result.text).toContain('Effective: not checked')
+    if (files === 'read')
+      expect(result.text).toContain(
+        'Requested operations: file read, file listing, file search',
+      )
+    expect(result.text).toContain('delegation off')
+    expect(JSON.stringify(result)).not.toContain('private-')
+  }
+})
+
+const proof: ToolEvidence = {
+  harness: 'notebook',
+  model: 'private-model',
+  provider: 'local',
+  placement: 'inside',
+  environment: 'paper',
+  baseline: { files: 'write', shell: true, web: 'none' },
+  demonstrated: [
+    ['file read', 'file listing', 'file search'],
+    ['file write'],
+    ['shell'],
+  ],
+  prevented: ['file write', 'shell', 'web search', 'web fetch'],
+  services: [{ name: 'publisher', operations: ['file write'] }],
+}
+
+test('validate keeps readable policies without treating a malformed policy as the baseline', async () => {
+  await reviewer('{ files: read }')
+  await writeFile(
+    join(dir, 'agents/broken.md'),
+    `---
+harness: { type: notebook, model: private-model, auth: PRESENT }
+environment: paper
+capabilities: { files: invalid }
+---
+Review.
+`,
+  )
+  const workingTools = new Map([
+    ['editor', proof],
+    ['broken', proof],
+  ])
+  for (const options of [{}, { workingTools }]) {
+    const result = await invoke(['validate', dir, '--json'], options)
+    expect(result.code).toBe(1)
+    const { capabilities } = JSON.parse(result.text)
+    expect(Object.keys(capabilities)).toEqual(['editor'])
+    expect(capabilities.editor.effective).toEqual(
+      options.workingTools
+        ? ['file read', 'file listing', 'file search']
+        : null,
+    )
+  }
+})
+
+test('validate explains alternative routes offline and withholds a refused menu', async () => {
+  const start = vi.spyOn(guard, 'startProcess').mockImplementation(() => {
+    throw Error('unexpected launch')
+  })
+  const call = vi
+    .spyOn(globalThis, 'fetch')
+    .mockRejectedValue(Error('unexpected request'))
+  const workingTools = new Map([['editor', proof]])
+  for (const mode of ['report', 'required']) {
+    await reviewer(`{ files: read, shell: true, enforcement: ${mode} }`)
+    const args = ['validate', dir]
+    const result = await invoke(args, { workingTools })
+    const json = await invoke([...args, '--json'], { workingTools })
+    expect(result.code).toBe(mode === 'report' ? 0 : 1)
+    expect(json.code).toBe(result.code)
+    expect(result.text).toContain('file write via shell, service "publisher"')
+    expect(result.text).toContain('Choose an environment')
+    expect(result.text + json.text).not.toContain('private-')
+    const { capabilities, problems } = JSON.parse(json.text)
+    expect(problems).toMatchObject([
+      {
+        code: 'enforcement_gap',
+        level: mode === 'report' ? 'warning' : 'error',
+      },
+    ])
+    expect(capabilities.editor.effective).toEqual(
+      mode === 'report'
+        ? ['file read', 'file listing', 'file search', 'shell']
+        : null,
+    )
+    expect(capabilities.editor.enforcement.enforced).toEqual([])
+  }
+  expect(start).not.toHaveBeenCalled()
+  expect(call).not.toHaveBeenCalled()
+})
+
+test('validate shows the qualified baseline, an empty menu and a proven file restriction', async () => {
+  const workingTools = new Map([
+    ['editor', { ...proof, provider: 'isolated', services: [] }],
+  ])
+  for (const [policy, operations] of [
+    ['', ['file read', 'file listing', 'file search', 'file write', 'shell']],
+    ['{}', []],
+    [
+      '{ files: read, enforcement: required }',
+      ['file read', 'file listing', 'file search'],
+    ],
+  ] as const) {
+    await reviewer(policy, 'isolated')
+    const args = ['validate', dir]
+    const output = await invoke(args, { workingTools })
+    expect(output.code).toBe(0)
+    expect(output.text).toContain(
+      `Effective: ${operations.join(', ') || 'none'}; delegation off`,
+    )
+    if (policy)
+      expect(output.text).toContain(
+        'Blocked by isolated in paper (inside): file write',
+      )
+    const json = await invoke([...args, '--json'], { workingTools })
+    expect(JSON.parse(json.text).capabilities.editor).toMatchObject({
+      requested: operations,
+      effective: operations,
+      unavailable: [],
+    })
+  }
+})
+
+test('validate refuses file search bundled with shell and discards mismatched proof', async () => {
+  await reviewer('{ files: read }')
+  const workingTools = new Map<string, ToolEvidence>([
+    [
+      'editor',
+      {
+        ...proof,
+        demonstrated: [
+          ['file read', 'file listing'],
+          ['file search', 'shell'],
+        ],
+      },
+    ],
+  ])
+  const args = ['validate', dir, '--json']
+  const refused = await invoke(args, { workingTools })
+  expect(refused.code).toBe(1)
+  expect(JSON.parse(refused.text).capabilities.editor).toMatchObject({
+    unavailable: ['file search'],
+    effective: null,
+  })
+  expect(refused.text).toContain('operation_unavailable')
+  workingTools.set('editor', { ...proof, model: 'other' })
+  const mismatch = await invoke(args, { workingTools })
+  expect(mismatch.code).toBe(1)
+  expect(mismatch.text).toContain('tool_evidence_missing')
+  expect(mismatch.text).not.toMatch(/private-|publisher/)
 })
 
 test('validate checks only stored names and strict rejects a warning alone', async () => {

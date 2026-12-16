@@ -1,0 +1,124 @@
+task:
+  title: Correct the spelling of approval in the README
+  body: "spelling: Use approval in the example."
+  labels: ["requirements:spelling"]
+stages:
+  triage:
+    - kind: change
+      small: true
+      security: false
+      base: abcdef0123456789abcdef0123456789abcdef01
+  implement: [{ head: bcdef0123456789abcdef0123456789abcdef012 }]
+  check:
+    - exit_code: 0
+      result:
+        classification: passed
+        entry: 1
+        round: 1
+        base: abcdef0123456789abcdef0123456789abcdef01
+        head: bcdef0123456789abcdef0123456789abcdef012
+        tree: cdef0123456789abcdef0123456789abcdef0123
+  measure:
+    - exit_code: 0
+      result:
+        base: abcdef0123456789abcdef0123456789abcdef01
+        head: bcdef0123456789abcdef0123456789abcdef012
+        mergeBase: abcdef0123456789abcdef0123456789abcdef01
+        files:
+          [{ path: README.md, additions: 1, deletions: 1, security: false }]
+        additions: 1
+        deletions: 1
+        small: true
+        security: false
+        specialists: []
+        evaluateSkills: false
+        patchAvailable: true
+  evaluate:
+    - exit_code: 0
+      result:
+        base: abcdef0123456789abcdef0123456789abcdef01
+        head: bcdef0123456789abcdef0123456789abcdef012
+        status: skipped
+        reason: No guidance or skill evaluation inputs changed
+  standards_review: [{ status: complete, summary: No rule violations. }]
+  requirements_review: [{ status: complete, summary: The example is correct. }]
+  review_verdict: [{ exit_code: 0, result: { verdict: pass, sources: [] } }]
+  pull_request:
+    - exit_code: 0
+      result:
+        repository: acme/api
+        entry: 1
+        round: 1
+        number: 7
+        ticket: 2
+        parent: 1
+        target: main
+        url: https://github.com/acme/api/pull/7
+        head: bcdef0123456789abcdef0123456789abcdef012
+        base: abcdef0123456789abcdef0123456789abcdef01
+        tree: cdef0123456789abcdef0123456789abcdef0123
+  eligibility:
+    - exit_code: 0
+      result:
+        status: eligible
+        authority: denied
+        reasons: []
+        revision:
+          url: https://github.com/acme/api/pull/7
+          branch: main
+          head: bcdef0123456789abcdef0123456789abcdef012
+          base: abcdef0123456789abcdef0123456789abcdef01
+          tree: cdef0123456789abcdef0123456789abcdef0123
+          merge: dddddddddddddddddddddddddddddddddddddddd
+          updatedAt: "2026-12-13T00:00:00Z"
+  verify_merge:
+    - exit_code: 0
+      result:
+        verified: true
+        repository: acme/api
+        number: 7
+        head: bcdef0123456789abcdef0123456789abcdef012
+        target: main
+        landed: eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+        tree: cdef0123456789abcdef0123456789abcdef0123
+  outcome:
+    - landed: eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+      verdict: unverifiable
+      evidence: The example is generated and the output is unavailable.
+gates:
+  merged:
+    payload:
+      number: 7
+      head: bcdef0123456789abcdef0123456789abcdef012
+      target: main
+      landed: eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+outputs:
+  review_verdict: [{ findings.json: "{}" }]
+  standards_review:
+    - standards.json: |
+        {"version":2,"source":"standards_review","entry":1,"round":1,"approval":"issue","base":"abcdef0123456789abcdef0123456789abcdef01","promptVersion":"abcdef0123456789abcdef0123456789abcdef01","mergeBase":"abcdef0123456789abcdef0123456789abcdef01","head":"bcdef0123456789abcdef0123456789abcdef012","status":"complete","findings":[]}
+  requirements_review:
+    - requirements.json: |
+        {"version":2,"source":"requirements_review","entry":1,"round":1,"approval":"issue","base":"abcdef0123456789abcdef0123456789abcdef01","promptVersion":"abcdef0123456789abcdef0123456789abcdef01","mergeBase":"abcdef0123456789abcdef0123456789abcdef01","head":"bcdef0123456789abcdef0123456789abcdef012","status":"complete","findings":[],"coverage":[{"id":"spelling","status":"met","evidence":"README example uses approval."}]}
+expect:
+  path:
+    [
+      triage,
+      build,
+      implement,
+      check,
+      measure,
+      evaluate,
+      reviews,
+      standards_review,
+      requirements_review,
+      review_verdict,
+      pull_request,
+      eligibility,
+      merged,
+      verify_merge,
+      outcome,
+    ]
+  state: needs_decision
+  stage: outcome
+  reason: not_passed

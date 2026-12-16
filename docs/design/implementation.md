@@ -731,6 +731,12 @@ At a terminal, group findings by file. In CI and pipes, print one line per findi
 
 When the definition is valid, show the project and counts of stages (including loops and their contents), agent files, action stages and gates. `-v` or `--verbose` names the stages, harness types and whether each action can repeat. In alpha the local provider cannot close the network, so only `repeatable: true` counts. JSON always gives `ok`, `counts` and all `problems`, with `project`, `stages`, `harnesses` and `actions` for a valid definition. A failed check adds `code: "failed"`.
 
+From 0.1 `validate` also shows each agent's [working tool policy](plug-ins.md#plug-in-interfaces). JSON puts these reports under `capabilities` by agent name. Compare `request` (`baseline` or the explicit map), `defaults` (the request with defaults), `requested` operations and effective `delegation`. With matching offline evidence, show `unavailable` operations and `enforcement` by provider, environment and placement, including gaps and alternative routes. A refusal leaves `effective` null. An empty list means the check selected no working tools.
+
+Keep reports for readable policies when another part of the definition fails to parse. Omit a report when the agent's policy, harness or environment reference cannot be read. **Why.** A malformed policy must never look like a request for the adapter baseline.
+
+The deployment can supply `workingTools` to `runCli`. The standalone command has no qualification data. Without evidence, show unknown operations and restrictions as not checked (`null`), never as proven. Required enforcement still fails. **Why.** Neither an agent file nor a permission rule can qualify its own restrictions. Validation starts no harness and discovers no services.
+
 ### One pull request per task in 0.1-alpha
 
 The software factory's [pull request command](../../scripts/pull-request.ts) takes the repository, task id, reviewed head commit, target branch and the [PR handoff](../skill-handoffs.md) with its parent number. It checks the proposed summary before contacting the destination. It reserves HTML comment openers for the task markers so an unfinished comment cannot hide human text. Diagram arrows are allowed. A structural match grants no approval. The command starts no harness and has no merge operation.
@@ -739,13 +745,23 @@ The fake GitHub destination reads the tip and **all** requests for `task/<task i
 
 One open request must match the task branch, repository, reviewed head and target. The destination keeps the last factory summary separately from the editable body. Its exact block, including both task markers, must still occur once. The command replaces only that block and the destination accepts the update only if the observed request is unchanged. **Why.** A person can edit the body even between the read and the write. Missing or conflicting evidence, edits inside the block and closure all need a decision. The command never opens a replacement. It confirms a write by reading again and returns the repository, number, URL, head and target for the thread.
 
+After `build`, [the request action](../../scripts/factory-request.ts) checks the build and approvals, reads `findings.json` from `review_verdict` and checks the reports for this task, entry, round, base and head. It adds the checked tree and review sources to the summary. The action checks out the recorded base only if it is still the tip of `main` and verifies the task branch again.
+
+The controlled destination is one compact JSON object per task in `/etc/nigel/requests/<task id>.json`, outside the checkout and task files. It holds the `handoff` (repository, ticket, parent, `changesDesign`, body, head, base, tree, build `entry` and `round`), task branch `head`, reserved request `number` and complete `pulls` history. The trusted fixture records the approved gate entries in `handoff.approvals` (`noPlan` and `deviations`, zero if never entered). Both actions compare them with the visits in the thread. **Why.** A move can close a new gate without replacing the previous approval. All writers take the `.lock` directory beside the file and replace the file by rename. A lock left after interruption needs a person. This fake neither contacts GitHub nor proves account restrictions.
+
+`eligibility` attaches the request URL and reads a fresh `page` and independent `evidence` from that destination for this `run` and `attempt`. It applies [the shared eligibility check](../agents/issue-tracker.md#merge-eligibility) and requires the same open request, ticket and parent, checked head, base and tree, no pending invitation, approval by a user on that head and denied merge authority for the observer. A `null` aggregate review decision neither grants nor cancels a user's approval. An incomplete list keeps the observed revision and prevents eligibility. The fixture supplies the independent confirmations, including who approved. Only a person merges. Refresh by moving to `eligibility` before acting. A changed revision needs a decision and the thread keeps each observation.
+
 ### Verifying a merge in 0.1
+
+The owner answers `merged` with a JSON object containing `number`, `head`, `target` and `landed`. The first three must identify the eligible request. The factory takes the repository from that request and the tree from `check`, never from the signal. Only the verification action receives `GH_TOKEN`, a read-only credential.
 
 After `merged`, `verify_merge` runs `node scripts/verify-merge.ts` from the recorded base in a repository that holds the landed commit. Local contributors use the same command. It reads one JSON object on standard input: `repository` (`owner/name`), `number` (the pull request number), `head` (the reviewed commit), `target` (the branch name), `landed` (the reported revision) and `tree` (the checked integration tree). The three object IDs are full lowercase GitHub SHA-1s.
 
 The command reads the pull request with `gh api`. GitHub must report it closed and merged, with the same repository, number, head, target and landed revision. Only the owner and repository names ignore case. The command reads the commit and tree objects from Git without checking them out and compares the tree ID with `tree`. **Why.** Squash and rebase can change the commit ID, and another merge can move the target. A matching tree alone cannot identify the pull request.
 
 Success returns the evidence with `verified: true` as JSON. Missing or contradictory evidence returns `verified: false` with a `reason` and exit code 1. The command writes nothing to Git or GitHub and starts no harness.
+
+After verification, `outcome` checks out that commit in `landed/` in a fresh workspace, checks its tree and removes the Git metadata. A read-only reviewer gets the original issue and the verification result, without the builder's account, earlier reviews or task files. It returns the landed revision, evidence and a verdict. Only `met` on that revision finishes the task. Failed verification, `unmet` and `unverifiable` need a decision and keep dependents blocked. No stage reverts a merge.
 
 ## Upgrades
 
