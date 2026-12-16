@@ -70,7 +70,7 @@ it.effect(
 
 const next = Effect.fnUntraced(function* (stage: string) {
   const attempt = yield* claim({ providers: ['local'] })
-  assert.isDefined(attempt)
+  assert.isDefined(attempt, stage)
   assert.strictEqual(attempt.stage, stage)
   return attempt
 })
@@ -195,6 +195,11 @@ it.effect(
           return git('rev-parse', 'HEAD')
         }
         mkdirSync(join(repo, 'scripts'))
+        commit('package.json', '{}')
+        commit(
+          'pnpm-lock.yaml',
+          "lockfileVersion: '9.0'\nimporters:\n  .: {}\n",
+        )
         commit('unchanged.ts', 'const link = verifyExpiry(value)')
         const unusual = 'a\tb\nc.ts'
         commit(unusual, 'verifyExpiry(input)')
@@ -224,7 +229,7 @@ it.effect(
       const [base, head, flag] = process.argv.slice(2)
       if (flag !== '--json') throw Error('expected JSON')
       const git = require('node:child_process').execFileSync
-      const tree = git('git', ['rev-parse', head + '^{tree}']).toString().trim()
+      const tree = git('git', ['merge-tree', '--write-tree', base, head]).toString().trim()
       const failed = git('git', ['show', head + ':README.md']).toString() === 'broken'
       const reports = failed ? {head: {tail: 'x'.repeat(3000) + 'FAIL spelling'}} : {}
       console.log(JSON.stringify({base, head, tree, reports, classification: failed ? 'regression' : 'passed'}))
@@ -243,7 +248,7 @@ it.effect(
         const workspace = Effect.fnUntraced(function* (stage: string) {
           const attempt = yield* next(stage)
           const { spec } = attempt
-          assert.isEmpty(spec.secrets)
+          if (stage !== 'implement') assert.isEmpty(spec.secrets)
           const cwd = mkdtempSync(join(repo, 'workspace-'))
           const result = join(cwd, 'result.json')
           const files = join(cwd, 'inputs')
@@ -282,20 +287,16 @@ it.effect(
         const action = Effect.fnUntraced(function* (
           stage: string,
           head: string,
-          unavailable = false,
+          expectedBase = revision,
         ) {
           const { attempt, options, result, start } = yield* workspace(stage)
           const { spec } = attempt
           ok(spec.kind === 'action')
-          if (unavailable) {
-            assert.notStrictEqual(start.status, 0)
-            return
-          }
           assert.strictEqual(start.status, 0, start.stderr)
           const run = spawnSync('sh', ['-c', spec.command], options)
           ok(run.status !== null)
           const file = JSON.parse(readFileSync(result, 'utf8'))
-          assert.deepInclude(file, { base: revision, head })
+          assert.deepInclude(file, { base: expectedBase, head })
           if (file.classification === 'regression')
             assert.include(run.stdout, 'FAIL spelling')
           if (run.stdout)
@@ -507,14 +508,117 @@ it.effect(
           type: 'task.needs_decision',
           payload: { stage: 'evaluate', reason: 'stopped' },
         })
+        git('checkout', '-q', 'main')
+        mkdirSync(join(repo, 'lib'))
+        commit('lib/package.json', '{"name":"lib"}')
+        commit('package.json', '{"dependencies":{"lib":"link:./lib"}}')
+        commit(
+          'pnpm-lock.yaml',
+          `lockfileVersion: '9.0'
+importers:
+  .:
+    dependencies:
+      lib:
+        specifier: link:./lib
+        version: link:lib
+`,
+        )
+        const advanced = commit('README.md', 'Other spelling')
         yield* moveTask({
           task,
           stage: 'implement',
           writer: 'person',
           actor: alice,
+          comment: 'Resolve the spelling conflict.',
         })
-        yield* handIn('implement', { head: large })
-        yield* action('check', large, true)
+        const builder = yield* workspace('implement')
+        assert.equal(builder.start.status, 0, builder.start.stderr)
+        const local = (...args: string[]) =>
+          execFileSync('git', args, builder.options).trim()
+        assert.equal(local('rev-parse', 'HEAD'), sensitive)
+        assert.equal(
+          local('diff', '--name-only', '--diff-filter=U'),
+          'README.md',
+        )
+        assert.equal(local('rev-parse', 'MERGE_HEAD'), advanced)
+        assert.isTrue(
+          existsSync(
+            join(builder.options.cwd, 'node_modules/lib/package.json'),
+          ),
+        )
+        writeFileSync(
+          join(builder.options.cwd, 'README.md'),
+          'Resolved spelling',
+        )
+        local('add', 'README.md')
+        local('commit', '-qm', 'Resolve spelling')
+        local('push', '-q', 'origin', `HEAD:refs/heads/task/${task}`)
+        const resolved = local('rev-parse', 'HEAD')
+        assert.isTrue((yield* submit(builder.attempt, { head: resolved })).ok)
+        yield* report(builder.attempt, { state: 'succeeded' })
+        yield* action('check', resolved, advanced)
+        assert.deepInclude(yield* action('measure', resolved, advanced), {
+          mergeBase: advanced,
+        })
+        const drift = commit('other.md', 'Unrelated addition')
+        yield* moveTask({
+          task,
+          stage: 'check',
+          writer: 'person',
+          actor: alice,
+        })
+        const integration = yield* action('check', resolved, drift)
+        git('checkout', resolved, '--', 'README.md', 'AGENTS.md')
+        assert.equal(integration.tree, git('write-tree'))
+        assert.deepInclude(yield* action('measure', resolved, drift), {
+          mergeBase: advanced,
+        })
+        git('restore', '--staged', '--worktree', 'README.md', 'AGENTS.md')
+        commit('later.md', 'After the check')
+        const { setup, start } = builder.attempt.spec.environment
+        const prepare = (base: string) => {
+          const cwd = mkdtempSync(join(repo, 'correction-'))
+          const result = spawnSync(
+            'sh',
+            ['-ec', [...setup, ...start].join('\n')],
+            {
+              cwd,
+              encoding: 'utf8',
+              env: { ...builder.options.env, BASE_COMMIT: base },
+            },
+          )
+          return { cwd, ...result }
+        }
+        const correction = prepare(drift)
+        assert.equal(correction.status, 0, correction.stderr)
+        assert.isTrue(existsSync(join(correction.cwd, 'other.md')))
+        assert.isFalse(existsSync(join(correction.cwd, 'later.md')))
+        commit('package.json', '{"name":"main"}')
+        git('checkout', '-q', `task/${task}`)
+        commit('package.json', '{"name":"task"}')
+        const conflict = prepare('origin/main')
+        assert.equal(conflict.status, 1)
+        assert.include(
+          conflict.stderr,
+          'Resolve dependency conflicts on the task branch',
+        )
+        const unexpected = commit('README.md', 'Unexpected branch update')
+        yield* moveTask({
+          task,
+          stage: 'check',
+          writer: 'person',
+          actor: alice,
+        })
+        const stale = yield* workspace('check')
+        assert.notEqual(stale.start.status, 0)
+        assert.equal(
+          execFileSync(
+            'git',
+            ['rev-parse', 'FETCH_HEAD'],
+            stale.options,
+          ).trim(),
+          unexpected,
+        )
       }).pipe(Effect.scoped),
     ),
   20_000,

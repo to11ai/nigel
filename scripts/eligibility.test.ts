@@ -11,6 +11,7 @@ import {
 } from 'node:fs'
 import { resolve } from 'node:path'
 import { test } from 'node:test'
+import { noHarness } from './fixtures/no-harness.ts'
 import { decide } from './merge-decision.ts'
 
 const url = 'https://github.com/acme/api/pull/7'
@@ -199,6 +200,12 @@ test('factory publication recovers one verified request and only presents fresh 
     ]),
   )
   writeFileSync(resolve(root, 'findings.json'), JSON.stringify(batch))
+  const bin = noHarness(t)
+  writeFileSync(
+    resolve(bin, 'gh'),
+    '#!/bin/sh\nexec /bin/cat "$PATH/response"\n',
+    { mode: 0o755 },
+  )
   function run(stage: string, overrides: NodeJS.ProcessEnv = {}) {
     const result = spawnSync(
       process.execPath,
@@ -206,7 +213,7 @@ test('factory publication recovers one verified request and only presents fresh 
       {
         encoding: 'utf8',
         env: {
-          PATH: '',
+          PATH: bin,
           NIGEL_TASK_ID: task,
           NIGEL_STAGE: stage,
           NIGEL_RUN_ID: 'run1',
@@ -281,7 +288,58 @@ test('factory publication recovers one verified request and only presents fresh 
     assert.deepEqual(read(), data)
     return result
   }
-  assert.equal(check().status, 'eligible')
+  function compare(data: typeof snapshot, expected: string) {
+    const local = structuredClone(data.page)
+    local.data.repository.viewerPermission = 'ADMIN'
+    writeFileSync(resolve(bin, 'response'), JSON.stringify(local))
+    const file = resolve(root, 'evidence.json')
+    const bytes = JSON.stringify(data.evidence)
+    writeFileSync(file, bytes)
+    const result = spawnSync(
+      process.execPath,
+      [
+        'scripts/eligibility.ts',
+        '7',
+        '--json',
+        '--evidence',
+        file,
+        '--trusted-sha256',
+        createHash('sha256').update(bytes).digest('hex'),
+      ],
+      { encoding: 'utf8', env: { PATH: bin } },
+    )
+    const contributor = JSON.parse(result.stdout)
+    const factory = check(data)
+    assert.equal(contributor.status, expected)
+    assert.equal(result.status, expected === 'eligible' ? 0 : 1)
+    assert.equal(factory.status, contributor.status)
+    for (const decision of [factory, contributor])
+      assert.deepEqual(decision.revision, revision)
+    assert.equal(contributor.authority, 'unknown')
+    assert.equal(factory.authority, 'denied')
+  }
+  compare(snapshot, 'eligible')
+  const extra = structuredClone(snapshot)
+  const rollup =
+    extra.page.data.repository.pullRequest.headRef.target.statusCheckRollup
+  const lint = { context: 'lint', state: 'FAILURE', isRequired: true }
+  rollup.contexts = connection(lint, ...rollup.contexts.nodes)
+  compare(extra, 'blocked')
+  lint.isRequired = false
+  compare(extra, 'eligible')
+  const failed = structuredClone(snapshot)
+  const contexts =
+    failed.page.data.repository.pullRequest.headRef.target.statusCheckRollup
+      .contexts
+  contexts.nodes[0].conclusion = 'FAILURE'
+  contexts.nodes[0].checkSuite.checkRuns.nodes[0].conclusion = 'FAILURE'
+  compare(failed, 'blocked')
+  contexts.nodes = []
+  contexts.totalCount = 0
+  compare(failed, 'unknown')
+  const stale = structuredClone(snapshot)
+  stale.evidence.revision.tree = 'e'.repeat(40)
+  compare(stale, 'unknown')
   const noDecision = structuredClone(snapshot)
   const request = noDecision.page.data.repository.pullRequest
   request.reviewDecision = null
@@ -358,12 +416,55 @@ test('factory publication recovers one verified request and only presents fresh 
       author: { __typename: 'Bot', id: 'agent' },
     },
   )
-  assert.equal(check(objection).status, 'blocked')
+  compare(objection, 'blocked')
   const closed = structuredClone(snapshot)
   closed.pulls[0].state = 'closed'
   save(closed)
   assert.equal(run('pull_request').status, 'needs_decision')
   assert.deepEqual(read(), closed)
+
+  const advanced = structuredClone(snapshot)
+  const base = 'e'.repeat(40)
+  const tree = 'f'.repeat(40)
+  const pr = advanced.page.data.repository.pullRequest
+  pr.baseRefOid = pr.baseRef.target.oid = base
+  pr.potentialMergeCommit = {
+    oid: '1'.repeat(40),
+    tree: { oid: tree },
+    parents: connection({ oid: base }, { oid: revision.head }),
+  }
+  assert.equal(check(advanced).status, 'unknown')
+  Object.assign(advanced.handoff, { base, tree, entry: 2 })
+  save(advanced)
+  const pins = { BASE_COMMIT: base, TREE: tree, BUILD_ENTRY: '2' }
+  assert.equal(run('pull_request', pins).status, 'needs_decision')
+  assert.deepEqual(read(), advanced)
+  for (const identity of [batch.current, ...Object.values(batch.reports)]) {
+    Object.assign(identity, { entry: 2, base, promptVersion: base })
+  }
+  writeFileSync(resolve(root, 'findings.json'), JSON.stringify(batch))
+  assert.equal(run('pull_request', pins).url, url)
+  const recovered = read()
+  assert.equal(recovered.pulls.length, 1)
+  assert.equal(recovered.pulls[0].number, 7)
+  assert.ok(
+    recovered.pulls[0].body.includes(
+      `against ${base}. Integration tree: ${tree}`,
+    ),
+  )
+  assert.match(recovered.pulls[0].body, /Human notes$/)
+  assert.equal(run('eligibility', pins).status, 'unknown')
+  recovered.evidence.revision = {
+    ...revision,
+    base,
+    tree,
+    merge: pr.potentialMergeCommit.oid,
+  }
+  recovered.run = 'run2'
+  save(recovered)
+  const renewed = run('eligibility', { ...pins, NIGEL_RUN_ID: 'run2' })
+  assert.equal(renewed.status, 'eligible')
+  assert.equal(renewed.authority, 'denied')
 })
 
 function replay(input: unknown, ...args: string[]) {
