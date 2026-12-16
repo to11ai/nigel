@@ -4,7 +4,7 @@ task:
   files:
     input/brief.txt: |
       Énergie ☀
-    source.txt: /etc/hosts
+    "1": /etc/hosts
 stages:
   write: [{}, {}]
   revise: [{ exit_code: 0 }]

@@ -44,7 +44,7 @@ const edit = Effect.fnUntraced(function* (holdRelease: boolean) {
   assert.isDefined(env?.NIGEL_FILE_CATALOGUE)
   const inputs = [
     ['input/brief.txt', 'Énergie ☀\n'],
-    ['source.txt', '/etc/hosts'],
+    ['1', '/etc/hosts'],
   ] as const
   assert.deepStrictEqual(
     JSON.parse(

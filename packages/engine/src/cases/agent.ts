@@ -122,15 +122,14 @@ export const startCase = Effect.fn('startCase')(function* (
   const input = { ...task, project, ...person }
   const { id } = yield* Effect.scoped(
     Effect.gen(function* () {
-      const sources = Object.entries(files ?? {})
-      if (!sources.length) return yield* createTask(input)
+      if (!files?.length) return yield* createTask(input)
       const blobs = yield* Blobs
       const { uploadId, promoted } = yield* beginUpload(
         blobs,
         yield* fileActions,
       )
       const entries = []
-      for (const [path, text] of sources) {
+      for (const [path, text] of files) {
         const bytes = Buffer.from(text, 'utf8')
         yield* blobs.checkSpace(bytes.length)
         const digest = yield* blobs.put(

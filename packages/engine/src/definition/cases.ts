@@ -97,10 +97,16 @@ const answerForms = {
   }),
 }
 type Answer = (typeof answerForms)[keyof typeof answerForms]['Type']
-type Output = readonly (readonly [path: string, text: string])[]
-export type DefinitionCase = Omit<typeof CaseFile.Type, 'gates' | 'outputs'> & {
+type InlineFiles = readonly (readonly [path: string, text: string])[]
+export type DefinitionCase = Omit<
+  typeof CaseFile.Type,
+  'task' | 'gates' | 'outputs'
+> & {
   readonly name: string
-  readonly outputs?: Readonly<Record<string, readonly Output[]>>
+  readonly task: Omit<typeof CaseFile.Type.task, 'files'> & {
+    readonly files?: InlineFiles
+  }
+  readonly outputs?: Readonly<Record<string, readonly InlineFiles[]>>
   readonly gates: Readonly<Record<string, readonly Answer[]>>
 }
 
@@ -247,6 +253,7 @@ export const checkSuite = Effect.fnUntraced(function* (
       return stage
     }
     const keys = keysIn(source.files, documents)
+    const inputs: [string, string][] = []
     if (value.task?.files) {
       const paths = new Set(keys(file, '/task/files'))
       if (paths.size > defaults.tools.paths)
@@ -259,13 +266,15 @@ export const checkSuite = Effect.fnUntraced(function* (
         const problem = destinationFault(path, paths)
         if (problem)
           fault(pointer(['task', 'files', path]), 'file_path', problem.message)
+        const text = value.task.files[path]
+        if (typeof text === 'string') inputs.push([path, text])
       }
     }
     // A script that is not a list still has a name to check.
     const names = value.stages ? keys(file, '/stages') : []
     const producers = new Set(value.outputs ? keys(file, '/outputs') : [])
     const outputs = new Map(Object.entries(value.outputs ?? {}))
-    const ordered = new Map<string, Output[]>()
+    const ordered = new Map<string, InlineFiles[]>()
     const scripts = new Map(Object.entries(value.stages ?? {}))
     const unread = new Set([...yaml.unread, ...decoded.unread].map(pointer))
     for (const key of new Set([...producers, ...names])) {
@@ -475,9 +484,12 @@ export const checkSuite = Effect.fnUntraced(function* (
         )
       }
     }
+    if (!value.task) continue
+    const { files: _, ...task } = value.task as typeof CaseFile.Type.task
     cases.push({
       name,
       ...(decoded.value as typeof CaseFile.Type),
+      task: inputs.length ? { ...task, files: inputs } : task,
       outputs: Object.fromEntries(ordered),
       gates: Object.fromEntries(gates),
     })
