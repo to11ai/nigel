@@ -13,9 +13,11 @@ import {
   HarnessError,
 } from '../../src/harness/types.ts'
 import { inProcess } from '../../src/runner/api.ts'
+import { ToolServer } from '../../src/runner/tools.ts'
 import { memoryTranscripts } from '../../src/runner/transcripts.ts'
 import { heartbeat } from '../../src/runs/heartbeat.ts'
 import { Database } from '../../src/store/database.ts'
+import { eventTypeOf } from '../../src/store/event-types.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { eventsOf, newTask, queuedRun, withProcess } from '../helpers/engine.ts'
@@ -23,6 +25,7 @@ import { runWithFakes, untilTask } from '../helpers/execution.ts'
 import { claimed, passing, report } from '../helpers/runner.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
+import { currentTiming } from '../helpers/timing.ts'
 
 const asking = Effect.fnUntraced(function* (warm?: string) {
   const files = yield* fixtureFiles
@@ -875,7 +878,7 @@ it.effect.each([true, false])(
             },
           },
         )
-        yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+        yield* untilTask(id, () => sessions[0]?.messages.length === 1, 'hold')
         yield* redirectTask({
           run,
           task: id,
@@ -883,6 +886,9 @@ it.effect.each([true, false])(
           writer: 'person',
           text: 'Change direction.',
         })
+        // The redirect must reach the idle session before the build restarts.
+        yield* TestClock.adjust(1000)
+        yield* untilTask(id, () => sessions[0]?.messages.length === 2, 'hold')
         const done = yield* untilTask(id, (t) => t.state === 'finished')
         assert.isAtLeast(done.runs[run]?.activeMs ?? 0, 5700)
         assert.lengthOf(sessions, 1)
@@ -1193,11 +1199,15 @@ it.effect('a withdrawn redirect leaves a refusal for the next redirect', () =>
       yield* untilTask(id, () => sessions[0]?.messages.length === 1, 'hold')
       yield* comment(id, 'Pending.')
       yield* comment(id, 'Accepted.')
-      yield* untilTask(id, () => sessions[0]?.joined.length === 1)
-      yield* TestClock.adjust(5000)
+      // The comment joins the first turn. Only the redirect goes to idle.
+      yield* TestClock.adjust(1000)
+      yield* untilTask(id, () => sessions[0]?.joined.length === 1, 'hold')
+      yield* TestClock.adjust(4000)
+      yield* beats.at(-1)?.settled ?? Effect.void
       const by = { task: id, actor: alice, writer: 'person' } as const
       yield* redirectTask({ run, ...by, text: 'Old.' })
-      yield* untilTask(id, () => sessions[0]?.attempts.length === 3)
+      yield* TestClock.adjust(1000)
+      yield* untilTask(id, () => sessions[0]?.attempts.length === 3, 'hold')
       const pending = 'Comment from alice:\n\nPending.'
       assert.strictEqual(
         sessions[0]?.attempts[2]?.message,
@@ -2609,7 +2619,8 @@ it.effect(
   () =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, waiting, answer } = yield* asking()
+        const { id, run, answer } = yield* asking()
+        let replied = false
         const { sessions } = yield* runWithFakes(
           [
             ask,
@@ -2617,11 +2628,31 @@ it.effect(
             { type: 'wait', duration: 2500 },
             submit,
           ],
-          { injectMidTurn: true, ackDelay: 4000 },
+          {
+            injectMidTurn: true,
+            ackDelay: 4000,
+            server: {
+              open: (call) =>
+                ToolServer.inProcess.open((name, args) =>
+                  Effect.map(call(name, args), (reply) => {
+                    if (name === 'ask') replied = true
+                    return reply
+                  }),
+                ),
+            },
+          },
         )
-        yield* waiting
+        // The question commits before the harness can schedule its restart.
+        yield* untilTask(
+          id,
+          (t) => replied && t.runs[run]?.state === 'waiting',
+          'hold',
+        )
         yield* TestClock.adjust(500)
         yield* answer
+        // Wait for insertion on the first heartbeat, not the delayed receipt.
+        yield* TestClock.adjust(500)
+        yield* untilTask(id, () => sessions[0]?.messages.length === 2, 'hold')
         yield* untilTask(id, (task) => task.state === 'finished')
         assert.lengthOf(sessions[0]?.joined ?? [], 1)
         const turns = (yield* Metric.snapshot).filter(
@@ -3793,6 +3824,8 @@ it.effect(
         const { id, waiting, answer } = yield* asking('3s')
         const clock = yield* Clock.Clock
         let delay = false
+        let entered: number | null = null
+        let returned: number | null = null
         const { sessions } = yield* runWithFakes(
           (turn) =>
             turn === 1 ? [ask] : [{ type: 'wait', duration: 5000 }, submit],
@@ -3817,16 +3850,43 @@ it.effect(
             currentTimeMillis: Effect.suspend(() => {
               if (!delay) return clock.currentTimeMillis
               delay = false
-              return Effect.delay(clock.currentTimeMillis, 4000)
+              entered = clock.currentTimeMillisUnsafe()
+              return Effect.map(
+                Effect.delay(clock.currentTimeMillis, 4000),
+                (now) => {
+                  returned = now
+                  return now
+                },
+              )
             }),
           }),
         )
-        yield* waiting
+        // Why: reading the thread during polling would change the race.
+        const stalled = (phase: 'initial' | 'completion') =>
+          Effect.tapCause(() =>
+            Effect.gen(function* () {
+              const timing = currentTiming.getStore()
+              if (!timing) return
+              timing.wait = {
+                phase,
+                sessions: sessions.length,
+                entered,
+                returned,
+                events: [],
+              }
+              const events = yield* readThread(yield* Database, id)
+              timing.wait.events = events
+                .slice(-16)
+                .map((e) => e.type)
+                .filter((type) => eventTypeOf(type))
+            }).pipe(Effect.ignoreCause),
+          )
+        yield* waiting.pipe(stalled('initial'))
         yield* answer
         yield* untilTask(
           id,
           (t) => t.state === 'finished' || sessions.length > 1,
-        )
+        ).pipe(stalled('completion'))
         assert.lengthOf(sessions, 1)
         assert.lengthOf(
           (yield* eventsOf(id)).filter((e) => e.type === 'steering.delivered'),
@@ -4156,7 +4216,7 @@ it.effect(
       Effect.gen(function* () {
         const { id, run, waiting } = yield* asking()
         let starts = 0
-        const { sessions, beats } = yield* runWithFakes(
+        const { sessions, batches } = yield* runWithFakes(
           () => {
             if (++starts === 1) return [{ type: 'hang' }]
             if (starts === 2)
@@ -4174,9 +4234,13 @@ it.effect(
         yield* untilTask(id, () => !!sessions[0]?.messages.length)
         yield* redirectTask({ run, ...by, text: 'Ask about the port.' })
         assert.strictEqual((yield* waiting).runs[run]?.giveBacks, 1)
-        yield* untilTask(
-          id,
-          () => beats.filter((b) => b.attempts[0]?.attempt === 2).length >= 3,
+        // Why: heartbeats can arrive while the session is still idle.
+        yield* untilTask(id, () =>
+          batches.some(
+            (b) =>
+              b.attempt === 2 &&
+              b.events.some((e) => e.type === 'agent.message'),
+          ),
         )
         yield* redirectTask({ run, ...by, text: 'Use port 8080.' })
         const done = yield* untilTask(id, (t) => t.state === 'finished')

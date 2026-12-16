@@ -1,5 +1,5 @@
 import { ok } from 'node:assert/strict'
-import { resolve } from 'node:path'
+import { dirname, resolve } from 'node:path'
 import { assert, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import { stageScript, startCase } from '../../src/cases/agent.ts'
@@ -48,20 +48,33 @@ it.effect(
               returning.add(String(session.env.NIGEL_RUN_ID))
               return [{ type: 'call', name: 'get_task', args: {} }, ...steps]
             }
-            if (session.env.HANDOFF === 'false')
+            if (session.env.HANDOFF === 'false') {
+              const subjects = reports.map((name) => `${name}.json`)
+              const role = session.env.NIGEL_STAGE?.replace(/_review$/, '')
+              if (role && specialists.includes(role)) {
+                const workspace = dirname(String(session.env.NIGEL_FILES))
+                subjects.push(
+                  ...reports.map((name) => `${workspace}/${name}.json`),
+                  `${workspace}/identity.json`,
+                  `${workspace}/nested/${role}.json`,
+                  `${workspace}/nested/../${role}.json`,
+                  `/other/workspace/${role}.json`,
+                )
+              }
               return [
                 { type: 'call', name: 'get_task', args: {} },
-                ...reports.map((name) => ({
+                ...subjects.map((subject) => ({
                   type: 'permission' as const,
-                  id: name,
+                  id: subject,
                   kind: 'edit' as const,
-                  subject: `${name}.json`,
-                  title: name,
+                  subject,
+                  title: 'Write',
                   allow: [],
                   deny: [],
                 })),
                 ...steps,
               ]
+            }
             if (session.env.NIGEL_STAGE === 'implement')
               return [
                 {
@@ -116,7 +129,18 @@ it.effect(
         yield* untilTask(run.id, (t) => t.state === 'needs_decision')
         assert.deepStrictEqual((yield* run.observe())?.problems, [])
         const db = yield* Database
-        const events = yield* readThread(db, run.id)
+        const history = Effect.gen(function* () {
+          const events = yield* readThread(db, run.id)
+          while (events.length) {
+            const page = yield* readThread(db, run.id, {
+              after: events.at(-1)?.cursor,
+            })
+            if (!page.length) break
+            events.push(...page)
+          }
+          return events
+        })
+        const events = yield* history
         assert.lengthOf(
           events.filter((e) => e.type === 'follow_up.added'),
           1,
@@ -140,11 +164,16 @@ it.effect(
             ),
             '[]',
           )
-          if (name && specialists.includes(name))
+          const expected = reports.map((role) =>
+            role === name ? 'allow' : 'deny',
+          )
+          if (name && specialists.includes(name)) {
             assert.include(
               messages.join(''),
               `base/scripts/review-prompts/${stage}.md`,
             )
+            expected.push(...expected, 'deny', 'deny', 'deny', 'deny')
+          }
           assert.deepStrictEqual(
             events
               .filter(
@@ -152,7 +181,8 @@ it.effect(
                   e.run === env.NIGEL_RUN_ID && e.type === 'permission.decided',
               )
               .map((e) => (e.payload as { decision: string }).decision),
-            reports.map((role) => (role === name ? 'allow' : 'deny')),
+            expected,
+            stage,
           )
         }
         const reviewers = sessions.filter((s) => s.env.HANDOFF === 'true')
@@ -241,7 +271,7 @@ it.effect(
               'Private handoff',
               alice,
             )
-            const after = yield* readThread(db, run.id)
+            const after = yield* history
             const removal = after.findLast((e) => e.type === 'payload.removed')
             assert.isDefined(removal)
             const { prompts } = removal.payload as {

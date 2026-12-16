@@ -4,10 +4,29 @@ import type { fileActions } from '../engine/background.ts'
 import { artifactArguments } from '../engine/tools.ts'
 import type { ToolCall } from '../runs/tool-call.ts'
 import type { Sandbox } from '../sandbox/types.ts'
+import { Database } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
+import { newId } from '../store/ids.ts'
+import { TransactionClock } from '../store/transaction-clock.ts'
 import { RunnerApi } from './api.ts'
-import { Blobs } from './blobs.ts'
-import { maskerOf } from './step.ts'
+import { type BlobStore, Blobs } from './blobs.ts'
+import { type Masker, maskerOf } from './step.ts'
+
+export function scanFile({ pattern, longest }: Masker) {
+  let tail = ''
+  return (chunk: Uint8Array) => {
+    if (!pattern) return false
+    const text =
+      tail +
+      Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength).toString(
+        'latin1',
+      )
+    pattern.lastIndex = 0
+    if (pattern.test(text)) return true
+    tail = text.slice(Math.max(0, text.length - longest + 1))
+    return false
+  }
+}
 
 const readArguments = Schema.decodeUnknownResult(artifactArguments, {
   onExcessProperty: 'error',
@@ -17,6 +36,21 @@ export const FileActions = Context.Service<Effect.Success<typeof fileActions>>(
   '@nigel/engine/runner/FileActions',
 )
 
+// Keep the publication permit until creation commits or refuses the task.
+export const beginUpload = Effect.fnUntraced(function* (
+  blobs: BlobStore,
+  actions: Effect.Success<typeof fileActions>,
+) {
+  const clock = yield* TransactionClock
+  const db = yield* Database
+  const uploadId = yield* db.transaction((tx) =>
+    Effect.flatMap(clock.time(tx), (time) => newId('tsk', time)),
+  )
+  yield* Effect.addFinalizer(() => blobs.pruneEmpty(uploadId))
+  const promoted = yield* actions.publish(uploadId, blobs.delete)
+  return { uploadId, promoted }
+})
+
 export const publication = Effect.fnUntraced(function* (
   task: string,
   sandbox: Sandbox,
@@ -25,31 +59,20 @@ export const publication = Effect.fnUntraced(function* (
   const blobs = yield* Blobs
   const api = yield* RunnerApi
   const actions = yield* FileActions
-  const { pattern, longest } = maskerOf(values, true)
+  const masker = maskerOf(values, true)
   const { fileBytes } = defaults.tools
   const publish = Effect.gen(function* () {
     const promoted = yield* actions.publish(task, blobs.delete)
     return Effect.fnUntraced(function* (path: string) {
       let size = 0
-      let tail = ''
+      const secret = scanFile(masker)
       const bytes = sandbox
         .readTaskFile(path, fileBytes, blobs.checkSpace)
         .pipe(
           Stream.tap((chunk) => {
             size += chunk.byteLength
             if (size > fileBytes) return Effect.fail('too_large' as const)
-            if (pattern) {
-              const text =
-                tail +
-                Buffer.from(
-                  chunk.buffer,
-                  chunk.byteOffset,
-                  chunk.byteLength,
-                ).toString('latin1')
-              pattern.lastIndex = 0
-              if (pattern.test(text)) return Effect.fail('secret' as const)
-              tail = text.slice(Math.max(0, text.length - longest + 1))
-            }
+            if (secret(chunk)) return Effect.fail('secret' as const)
             return Effect.void
           }),
         )

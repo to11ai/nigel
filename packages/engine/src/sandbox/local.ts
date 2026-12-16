@@ -118,6 +118,7 @@ async function removeFolder(dir: string) {
 
 export const localSandboxProvider = Effect.fnUntraced(function* (options: {
   root: string
+  preserve?: ReadonlySet<string>
   platform?: NodeJS.Platform
   killDelayMs?: number
 }): Effect.fn.Return<SandboxProvider, SandboxError> {
@@ -145,7 +146,7 @@ export const localSandboxProvider = Effect.fnUntraced(function* (options: {
           'The sandbox root must be a directory owned by the runner and not writable by group or others.',
         )
       for (const entry of await readdir(root, { withFileTypes: true })) {
-        if (!entry.isDirectory()) continue
+        if (!entry.isDirectory() || options.preserve?.has(entry.name)) continue
         const dir = join(root, entry.name)
         try {
           if (!(await markedFolder(dir))) continue

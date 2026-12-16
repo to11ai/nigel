@@ -422,6 +422,49 @@ test('factory publication recovers one verified request and only presents fresh 
   save(closed)
   assert.equal(run('pull_request').status, 'needs_decision')
   assert.deepEqual(read(), closed)
+
+  const advanced = structuredClone(snapshot)
+  const base = 'e'.repeat(40)
+  const tree = 'f'.repeat(40)
+  const pr = advanced.page.data.repository.pullRequest
+  pr.baseRefOid = pr.baseRef.target.oid = base
+  pr.potentialMergeCommit = {
+    oid: '1'.repeat(40),
+    tree: { oid: tree },
+    parents: connection({ oid: base }, { oid: revision.head }),
+  }
+  assert.equal(check(advanced).status, 'unknown')
+  Object.assign(advanced.handoff, { base, tree, entry: 2 })
+  save(advanced)
+  const pins = { BASE_COMMIT: base, TREE: tree, BUILD_ENTRY: '2' }
+  assert.equal(run('pull_request', pins).status, 'needs_decision')
+  assert.deepEqual(read(), advanced)
+  for (const identity of [batch.current, ...Object.values(batch.reports)]) {
+    Object.assign(identity, { entry: 2, base, promptVersion: base })
+  }
+  writeFileSync(resolve(root, 'findings.json'), JSON.stringify(batch))
+  assert.equal(run('pull_request', pins).url, url)
+  const recovered = read()
+  assert.equal(recovered.pulls.length, 1)
+  assert.equal(recovered.pulls[0].number, 7)
+  assert.ok(
+    recovered.pulls[0].body.includes(
+      `against ${base}. Integration tree: ${tree}`,
+    ),
+  )
+  assert.match(recovered.pulls[0].body, /Human notes$/)
+  assert.equal(run('eligibility', pins).status, 'unknown')
+  recovered.evidence.revision = {
+    ...revision,
+    base,
+    tree,
+    merge: pr.potentialMergeCommit.oid,
+  }
+  recovered.run = 'run2'
+  save(recovered)
+  const renewed = run('eligibility', { ...pins, NIGEL_RUN_ID: 'run2' })
+  assert.equal(renewed.status, 'eligible')
+  assert.equal(renewed.authority, 'denied')
 })
 
 function replay(input: unknown, ...args: string[]) {
@@ -436,13 +479,11 @@ const eventPR = {
   number: 7,
   base: { ref: 'main', sha: revision.base },
   head: { sha: revision.head, repo: { full_name: 'fork/api' } },
-  draft: false,
-  labels: [] as { name: string }[],
 }
 
 function report(
   input: unknown,
-  pr: Partial<typeof eventPR> | null = {},
+  signal: Record<string, unknown> | null = {},
   trusted = revision.base,
   ghPath = '',
   cwd = process.cwd(),
@@ -451,8 +492,17 @@ function report(
   mkdirSync('.amp/in/orb-backup', { recursive: true })
   const dir = mkdtempSync(resolve('.amp/in/orb-backup/report-'))
   try {
-    const event = pr
-      ? { pull_request: { ...eventPR, ...pr } }
+    const event = signal
+      ? {
+          workflow_run: {
+            event: 'pull_request',
+            path: '.github/workflows/signal.yml',
+            repository: { full_name: 'acme/api' },
+            head_sha: revision.head,
+            pull_requests: [eventPR],
+            ...signal,
+          },
+        }
       : { inputs: { pr: '7' } }
     writeFileSync(`${dir}/event`, JSON.stringify(event))
     const run = spawnSync(
@@ -466,7 +516,7 @@ function report(
           PATH: ghPath,
           GITHUB_REPOSITORY: 'acme/api',
           TRUSTED_SHA: trusted,
-          GITHUB_EVENT_NAME: pr ? 'pull_request_target' : 'workflow_dispatch',
+          GITHUB_EVENT_NAME: signal ? 'workflow_run' : 'workflow_dispatch',
           GITHUB_EVENT_PATH: `${dir}/event`,
           GITHUB_OUTPUT: `${dir}/output`,
           GITHUB_STEP_SUMMARY: `${dir}/summary`,
@@ -764,9 +814,36 @@ test('partial, inconsistent or oversized selections leave the estimate unknown',
   }
 })
 
+test('a signal needs one PR association, never a title or a guessed number', () => {
+  for (const signal of [
+    { pull_requests: [] },
+    { pull_requests: null },
+    { pull_requests: [{ ...eventPR, number: 0 }] },
+    { pull_requests: [{ ...eventPR, head: {} }] },
+    { head_sha: null },
+    { event: 'push' },
+    { path: '.github/workflows/check.yml' },
+    { repository: { full_name: 'other/api' } },
+  ]) {
+    const { result, summary } = report(page(), {
+      ...signal,
+      display_title: 'PR 7 private',
+    })
+    assert.equal(result.observation, 'missing')
+    assert.equal(result.revision, null)
+    assert.doesNotMatch(summary, /private|NaN/)
+  }
+  const ambiguous = report(page(), {
+    pull_requests: [eventPR, { ...eventPR, number: 8 }],
+  })
+  assert.equal(ambiguous.result.observation, 'ambiguous')
+  assert.equal(ambiguous.result.number, null)
+  assert.match(ambiguous.summary, /manual refresh/i)
+})
+
 test('a fork gets the same advisory reasons as eligibility, even after a hold is removed', () => {
   const labels = [{ name: 'Hold' }]
-  const held = report(page({ labels: connection(...labels) }), { labels })
+  const held = report(page({ labels: connection(...labels) }))
   assert.equal(held.result.status, 'blocked')
   assert.match(held.summary, /PR on hold/)
   const { result, summary } = report(page())
@@ -806,12 +883,18 @@ test('refresh reads draft and objections, stale events never report a current de
   assert.equal(refresh.result.status, 'blocked')
   assert.match(refresh.summary, /Draft PR/)
   assert.match(refresh.summary, /Reviewer objection needs withdrawal/)
+  const notified = report(draft, { draft: false, conclusion: 'failure' })
+  assert.deepEqual(notified.result.reasons, refresh.result.reasons)
+  assert.match(notified.summary, /current.*not.*event/i)
   for (const stale of [
-    report(draft),
-    report(page(), { labels: [{ name: 'hold' }] }),
-    report(page(), { head: { ...eventPR.head, sha: revision.base } }),
-    report(page(), { base: { ...eventPR.base, sha: revision.head } }),
-    report(page(), { base: { ...eventPR.base, ref: 'other' } }),
+    report(page(), { head_sha: revision.base }),
+    ...[
+      { head: { ...eventPR.head, sha: revision.base } },
+      { base: { ...eventPR.base, sha: revision.head } },
+      { base: { ...eventPR.base, ref: 'other' } },
+    ].map((fields) =>
+      report(page(), { pull_requests: [{ ...eventPR, ...fields }] }),
+    ),
     report(page(), null, revision.head),
   ]) {
     assert.equal(stale.result.observation, 'stale')
@@ -828,7 +911,7 @@ test('a refresh cannot update a lagging PR base or clear a hold', () => {
     mergeStateStatus: 'BEHIND',
     labels: connection(...labels),
   })
-  for (const event of [null, { labels, base: { ref: 'main', sha: tip } }]) {
+  for (const event of [null, {}]) {
     const { result, summary } = report(lagging, event, tip)
     assert.equal(result.observation, 'stale')
     assert.equal(result.status, 'blocked')
@@ -870,18 +953,17 @@ test('a partial parent page hides the tree but preserves independent blockers', 
         parents: { totalCount: 2, nodes: [{ oid: revision.base }] },
       },
     }),
-    { labels },
   )
   assert.equal(held.result.observation, 'incomplete')
   assert.equal(held.result.status, 'blocked')
   assert.equal(held.result.revision.tree, '')
   assert.match(held.summary, /PR on hold/)
-  const complete = report(page({ labels: connection(...labels) }), { labels })
+  const complete = report(page({ labels: connection(...labels) }))
   assert.equal(complete.result.observation, 'observed')
   assert.equal(complete.result.revision.tree, revision.tree)
-  const stale = report(page(), { labels })
-  assert.equal(stale.result.observation, 'stale')
-  assert.equal(stale.result.revision.tree, revision.tree)
+  const released = report(page(), { labels })
+  assert.equal(released.result.observation, 'observed')
+  assert.doesNotMatch(released.summary, /PR on hold/)
 })
 
 for (const [fault, node] of [
@@ -890,12 +972,7 @@ for (const [fault, node] of [
 ] as const) {
   test(`incomplete labels (${fault}) keep the hold and revision`, () => {
     const hold = { name: 'hold' }
-    const { result, summary } = report(
-      page({ labels: connection(hold, node) }),
-      {
-        labels: [hold, { name: 'other' }],
-      },
-    )
+    const { result, summary } = report(page({ labels: connection(hold, node) }))
     assert.equal(result.observation, 'incomplete')
     assert.equal(result.status, 'blocked')
     assert.deepEqual(result.revision, revision)
@@ -927,7 +1004,7 @@ test('partial pages, missing revisions, unsupported targets and query failures s
     'missing',
   )
   assert.equal(report(undefined).result.observation, 'failed')
-  assert.equal(report(page(), { number: 0 }).result.observation, 'missing')
+  assert.equal(report(page({ number: 8 })).result.observation, 'missing')
 })
 
 test('a nonzero gh exit preserves a hold only with an explicit partial response', () => {
@@ -942,7 +1019,7 @@ test('a nonzero gh exit preserves a hold only with an explicit partial response'
         `#!/bin/sh\nprintf '%s' '${JSON.stringify(input)}'\nexit 1\n`,
         { mode: 0o755 },
       )
-      return report(undefined, { labels }, revision.base, dir)
+      return report(undefined, {}, revision.base, dir)
     }
     const partial = failed({ ...data, errors: [{ message: 'private' }] })
     assert.equal(partial.result.observation, 'incomplete')

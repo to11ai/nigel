@@ -6,10 +6,12 @@ import { Deferred, Effect, Fiber, Stream } from 'effect'
 import { apiClient } from '../../src/api/client.ts'
 import { ContentCheck } from '../../src/api/content.ts'
 import { listenForApi } from '../../src/api/server.ts'
+import { fileActions } from '../../src/engine/background.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { localContent, localSecrets } from '../../src/local/secrets.ts'
 import { Admission } from '../../src/runs/admission.ts'
 import { TransactionClock } from '../../src/store/transaction-clock.ts'
+import { memoryBlobs } from '../helpers/blobs.ts'
 import { eventsOf, newTask, queuedRun, withProcess } from '../helpers/engine.ts'
 import { runWithFakes, untilTask } from '../helpers/execution.ts'
 import { applyFiles, fixtureFiles, named } from '../helpers/snapshots.ts'
@@ -21,7 +23,7 @@ const folder = Effect.acquireRelease(
 )
 
 it.effect(
-  'a creation overlapping apply masks the newly declared fallback',
+  'streamed creation overlapping apply masks the new fallback in text and refuses it in bytes',
   () =>
     withStore(({ app }) =>
       Effect.gen(function* () {
@@ -30,7 +32,7 @@ it.effect(
         const token = 'local-control'
         const content = yield* localContent(
           yield* folder,
-          { NEW_KEY: 'fresh-value' },
+          { NEW_KEY: 'frésh-value' },
           token,
           app,
         )
@@ -39,6 +41,8 @@ it.effect(
         const applied = yield* Deferred.make<void>()
         const api = apiClient(
           yield* listenForApi(token, app, {
+            actions: yield* fileActions,
+            blobs: memoryBlobs(),
             writes: {
               user: alice,
               clock: yield* TransactionClock,
@@ -75,17 +79,46 @@ it.effect(
           }),
         )
         yield* Deferred.await(checked)
-        const task = yield* Effect.forkChild(
-          api.createTask({ project, title: 'fresh-value' }),
-        )
+        const upload = (path: string, bytes: Buffer, start?: string) =>
+          api.createTask({
+            project,
+            title: 'frésh-value',
+            start,
+            files: [{ path, size: bytes.length, bytes: [bytes] }],
+          })
+        const task = yield* Effect.forkChild(upload('clip', Buffer.of(255)))
         yield* Fiber.join(applying)
         yield* Deferred.succeed(applied, undefined)
         const created = yield* Fiber.join(task)
         assert.notInclude(
           JSON.stringify(yield* eventsOf(created.id)),
-          'fresh-value',
+          'frésh-value',
         )
         assert.deepEqual(created.masking, { replacements: 1 })
+        for (const attempt of [
+          upload('frésh-value', Buffer.of(255)),
+          upload(
+            'clip',
+            Buffer.concat([Buffer.of(255), Buffer.from('frésh-value')]),
+          ),
+        ]) {
+          const refusal = yield* Effect.flip(attempt)
+          assert.isTrue(
+            refusal._tag === 'ApiError' &&
+              refusal.error.code === 'secret_in_input' &&
+              refusal.error.field === 'files',
+          )
+        }
+        const rollback = yield* Effect.flip(
+          upload('clip', Buffer.of(255), 'missing'),
+        )
+        assert.isTrue(
+          rollback._tag === 'ApiError' && rollback.error.field === 'start',
+        )
+        yield* api.apply({ files })
+        const next = yield* api.createTask({ project, title: 'frésh-value' })
+        assert.equal(next.number, 2)
+        assert.deepEqual(next.masking, { replacements: 1 })
       }),
     ),
 )

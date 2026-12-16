@@ -1,20 +1,33 @@
 import { randomBytes } from 'node:crypto'
-import { open, readdir, rename } from 'node:fs/promises'
+import { mkdir, open, readdir, rename } from 'node:fs/promises'
 import { userInfo } from 'node:os'
 import { join } from 'node:path'
-import { Cause, Effect, Exit, Logger } from 'effect'
+import { Cause, Context, Deferred, Effect, Exit, Logger } from 'effect'
 import { ApiListenerError, listenForApi } from '../api/server.ts'
 import type { parseUp } from '../cli/commands.ts'
 import type { CliIo } from '../cli/run.ts'
+import { fileActions } from '../engine/background.ts'
 import { AskablePeople } from '../engine/people.ts'
-import { localBlobs } from '../runner/blobs.ts'
+import { startAcpSession } from '../harness/acp.ts'
+import { claudeCodeAdapter } from '../harness/claude-code.ts'
+import { inProcess, RunnerApi } from '../runner/api.ts'
+import { Blobs, localBlobs } from '../runner/blobs.ts'
+import { HarnessAdapters, SandboxProviders } from '../runner/plugins.ts'
+import { FileActions } from '../runner/publication.ts'
+import { startRunner } from '../runner/runner.ts'
+import { Secrets } from '../runner/secrets.ts'
+import { ToolServer } from '../runner/tools.ts'
+import { localTranscripts, Transcripts } from '../runner/transcripts.ts'
 import { Admission } from '../runs/admission.ts'
+import { outstandingExecutions } from '../runs/executions.ts'
+import { localSandboxProvider } from '../sandbox/local.ts'
 import { Database } from '../store/database.ts'
 import { TransactionClock } from '../store/transaction-clock.ts'
 import { withLocalStart } from './consent.ts'
+import { startControl } from './control.ts'
 import type { Folder } from './folder.ts'
 import { startDatabase } from './postgres.ts'
-import { localContent } from './secrets.ts'
+import { localContent, localSecrets } from './secrets.ts'
 
 async function localToken(folder: Folder) {
   const file = join(folder.path, 'token')
@@ -38,12 +51,25 @@ async function localToken(folder: Folder) {
   throw new Error('Malformed local API token.')
 }
 
+type LocalStart = {
+  readonly executions: Effect.Success<typeof outstandingExecutions>
+} & (
+  | { readonly status: 'recovery_required' }
+  | {
+      readonly status: 'ready'
+      readonly services: Context.Context<
+        Database | AskablePeople | TransactionClock | Admission
+      >
+    }
+)
+
 export function withLocalApi<A>(
   parsed: ReturnType<typeof parseUp>,
   io: CliIo,
-  use: (people: AskablePeople['Service']) => Promise<A>,
+  use: (start: LocalStart) => Promise<A>,
 ) {
-  return withLocalStart(parsed, io, async ({ data, port }, folder) => {
+  return withLocalStart(parsed, io, async (options, folder) => {
+    const { data, port, capacity } = options
     const { username } = userInfo()
     const environment = io.env ?? {}
     const token = await localToken(folder)
@@ -53,26 +79,106 @@ export function withLocalApi<A>(
         (db) => Effect.promise(db.stop),
       )
       let ready = false
+      let ownershipLost = false
       const serve = Effect.gen(function* () {
         if (folder.state === 'interrupted')
           yield* Effect.uninterruptible(Effect.promise(() => folder.finish()))
         const app = yield* Database.connect(db.appUrl)
-        const people = yield* AskablePeople
+        const executions = yield* Effect.provideService(
+          outstandingExecutions,
+          Database,
+          app,
+        )
+        const clock = yield* TransactionClock
+        const admission = yield* Admission
+        const start: LocalStart = executions.some((e) => e.terminationPending)
+          ? { status: 'recovery_required', executions }
+          : {
+              status: 'ready',
+              executions,
+              services: Context.make(Database, app).pipe(
+                Context.add(AskablePeople, yield* AskablePeople),
+                Context.add(TransactionClock, clock),
+                Context.add(Admission, admission),
+              ),
+            }
         const content = yield* localContent(data, environment, token, app)
+        const root = join(data, 'blobs')
+        const blobs = localBlobs(root, new Set(executions.map((e) => e.task)))
+        const actions = yield* Effect.provideService(fileActions, Database, app)
+        const initialized = yield* Deferred.make<void>()
+        let full: (() => boolean) | undefined
         yield* listenForApi(token, app, {
           port,
           ready: () => ready,
-          blobs: localBlobs(join(data, 'blobs')),
+          full: start.status === 'ready' ? () => full?.() ?? false : undefined,
+          blobs,
+          ...(start.status === 'ready' && { actions }),
           writes: {
             user: { id: username, name: username },
             content,
-            clock: yield* TransactionClock,
-            admission: yield* Admission,
+            clock,
+            admission,
           },
         })
+        if (start.status === 'ready') {
+          const transcripts = localTranscripts(join(data, 'transcripts'))
+          yield* startControl(initialized, io.stderr).pipe(
+            Effect.provideService(Transcripts, transcripts),
+            Effect.provide(start.services),
+          )
+          yield* Effect.promise(() =>
+            mkdir(root, { recursive: true, mode: 0o700 }),
+          )
+          const tools = yield* ToolServer.httpWithLimit()
+          const adapter = yield* claudeCodeAdapter(startAcpSession)
+          const provider = yield* localSandboxProvider({
+            root: join(data, 'workspaces'),
+            preserve: new Set(executions.map((e) => `${e.run}-${e.attempt}`)),
+          })
+          const runner = yield* startRunner(
+            'local',
+            {
+              PATH: environment.PATH ?? '/usr/bin:/bin',
+              LANG: environment.LANG ?? 'C',
+              TERM: environment.TERM ?? 'dumb',
+            },
+            capacity,
+            Deferred.await(initialized),
+          ).pipe(
+            Effect.provideService(Secrets, localSecrets(data, environment)),
+            Effect.provideService(Blobs, blobs),
+            Effect.provideService(FileActions, actions),
+            Effect.provideService(Transcripts, transcripts),
+            Effect.provideService(
+              RunnerApi,
+              RunnerApi.make(yield* Effect.provide(inProcess, start.services)),
+            ),
+            Effect.provideService(
+              HarnessAdapters,
+              yield* HarnessAdapters.fromList([adapter]),
+            ),
+            Effect.provideService(
+              SandboxProviders,
+              yield* SandboxProviders.fromList([provider]),
+            ),
+            Effect.provideService(ToolServer, tools),
+          )
+          full = runner.full
+          // The serving race has ended. Keep watching ownership while reports drain.
+          yield* Effect.addFinalizer(() =>
+            ownershipLost
+              ? Effect.void
+              : Effect.raceFirst(
+                  Effect.interruptible(runner.stop),
+                  Effect.interruptible(Effect.orDie(lost)),
+                ),
+          )
+        }
         folder.running()
         ready = true
-        return yield* Effect.promise(() => use(people))
+        yield* Deferred.succeed(initialized, undefined)
+        return yield* Effect.promise(() => use(start))
       }).pipe(
         Effect.provide([
           AskablePeople.layer([username]),
@@ -82,6 +188,11 @@ export function withLocalApi<A>(
         Effect.provideService(Logger.LogToStderr, true),
       )
       const lost = Effect.promise(() => db.ownership).pipe(
+        Effect.tap(() =>
+          Effect.sync(() => {
+            ownershipLost = true
+          }),
+        ),
         Effect.andThen(
           Effect.fail(
             new ApiListenerError({

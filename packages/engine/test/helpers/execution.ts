@@ -69,6 +69,7 @@ export const runWithFakes = Effect.fnUntraced(function* (
     harness?: Partial<Parameters<typeof fakeHarnessAdapter>[0]>
     adapter?: ((fake: HarnessAdapter) => HarnessAdapter) | null
     provider?: (fake: SandboxProvider) => SandboxProvider
+    path?: string | undefined
     sandboxCleanup?: Effect.Effect<void>
     connected?: Effect.Effect<void>
     server?: ToolServer['Service']
@@ -105,7 +106,7 @@ export const runWithFakes = Effect.fnUntraced(function* (
   })[] = []
   const { stop, full } = yield* startRunner(
     'runner-1',
-    { PATH: '/bin', LANG: 'C', TERM: 'dumb' },
+    { PATH: options.path ?? '/bin', LANG: 'C', TERM: 'dumb' },
     places,
   ).pipe(
     Effect.provideService(

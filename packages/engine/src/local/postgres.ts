@@ -93,11 +93,17 @@ async function readCredentials(file: string) {
   throw new Error('Missing or invalid PostgreSQL credentials in db.json')
 }
 
-function ps(pid: number, field: string) {
+function ps(pid: number, field: 'command' | 'ppid') {
+  // Linux ps replaces characters it cannot print. Keep the original argument
+  // boundaries too, so a space in the directory is never an argument break.
+  if (field === 'command' && process.platform === 'linux')
+    return readFile(`/proc/${pid}/cmdline`)
+      .then((bytes) => new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+      .catch(() => '')
   return new Promise<string>((resolve, reject) => {
     const child = startProcess(
       ['/bin/ps', '-ww', '-p', String(pid), '-o', `${field}=`],
-      {},
+      field === 'command' ? { LC_ALL: 'en_US.UTF-8' } : {},
       { stdio: ['ignore', 'pipe', 'ignore'] },
     )
     let output = ''
@@ -107,6 +113,80 @@ function ps(pid: number, field: string) {
     child.once('error', reject)
     child.once('close', (code) => resolve(code === 0 ? output.trim() : ''))
   })
+}
+
+const launchFile = 'nigel-launch.json'
+
+function postgresFlags(launch: string | null) {
+  return [
+    '-c',
+    `listen_addresses=${host}`,
+    '-c',
+    'unix_socket_directories=',
+    ...(launch === null ? [] : ['-c', `nigel.launch_id=${launch}`]),
+  ]
+}
+
+function serverCommand(directory: string, port: number, launch: string | null) {
+  const args = [
+    '/postgres',
+    '-D',
+    directory,
+    '-p',
+    String(port),
+    ...postgresFlags(launch),
+  ]
+  return process.platform === 'linux' ? `${args.join('\0')}\0` : args.join(' ')
+}
+
+// Only the first four lines identify the launch. PostgreSQL updates the
+// remaining lines as the server changes state.
+function launchRecord(launch: string, record: string, sqlStart: string) {
+  const [pid, directory, pidStart, port] = record.split('\n')
+  return JSON.stringify({ launch, pid, directory, port, pidStart, sqlStart })
+}
+
+async function publishLaunch(
+  directory: string,
+  port: number,
+  launch: string,
+  pg: LocalPostgres,
+  ownerUrl: string,
+) {
+  const child = Reflect.get(pg, 'process')
+  const file = join(directory, 'postmaster.pid')
+  const record = await readFile(file, 'utf8')
+  const [id, path, started, service] = record.split('\n')
+  const lock = await Database.claim(ownerUrl)
+  if (!lock) throw new Error('Another control plane owns this database')
+  try {
+    if (
+      !child?.pid ||
+      id !== String(child.pid) ||
+      path !== directory ||
+      !started ||
+      !/^[1-9]\d*$/u.test(started) ||
+      service !== String(port) ||
+      lock.directory !== path ||
+      lock.launch !== launch ||
+      !(await ps(child.pid, 'command')).endsWith(
+        serverCommand(path, port, launch),
+      ) ||
+      (await ps(lock.backend, 'ppid')) !== id ||
+      (await readFile(file, 'utf8')) !== record ||
+      lock.lost
+    )
+      throw new Error('Cannot verify PostgreSQL launch')
+    await using dir = await open(directory, 'r')
+    const pending = join(directory, '.nigel-launch-new')
+    await using handle = await open(pending, 'w', 0o600)
+    await handle.writeFile(launchRecord(launch, record, lock.started))
+    await handle.sync()
+    await rename(pending, join(directory, launchFile))
+    await dir.sync()
+  } finally {
+    await lock.release()
+  }
 }
 
 async function recover(
@@ -148,21 +228,30 @@ async function recover(
     return
   }
   const command = await ps(pid, 'command')
-  if (
-    !command.endsWith(
-      `/postgres -D ${path} -p ${port} -c listen_addresses=${host} -c unix_socket_directories=`,
-    )
-  )
-    throw ambiguous
+  const launch =
+    /nigel\.launch_id=([a-f0-9]{32})\0?$/u.exec(command)?.[1] ?? null
+  if (!command.endsWith(serverCommand(path, port, launch))) throw ambiguous
   const lock = await Database.claim(
     `postgres://${owner.user}:${owner.password}@${host}:${port}/${name}`,
   )
   if (!lock) throw new Error('Another control plane owns this database')
   try {
+    if (lock.launch !== launch || lock.directory !== path) throw ambiguous
+    if (launch === null) {
+      if (lock.started.split('.')[0] !== started) throw ambiguous
+    } else {
+      // Why compare the exact bytes: nothing from the saved file supplies
+      // the expected values, even when the two start samples disagree.
+      const saved = await readFile(join(directory, launchFile), 'utf8').catch(
+        () => undefined,
+      )
+      if (saved !== launchRecord(launch, record, lock.started))
+        throw new Error(
+          'Cannot prove PostgreSQL ownership. Check nigel-launch.json and postmaster.pid before stopping the server manually.',
+        )
+    }
     // A matching port and start time alone do not identify the signal target.
     if (
-      lock.directory !== path ||
-      lock.started !== started ||
       (await readFile(file, 'utf8')) !== record ||
       (await ps(lock.backend, 'ppid')) !== id ||
       lock.lost
@@ -230,6 +319,7 @@ export async function startPostgres(folder: Folder | string) {
   const { owner, app } = await readCredentials(file)
   if (!fresh && state !== 'temporary') await recover(databaseDir, owner)
   const port = await freePort()
+  const launch = state === 'temporary' ? null : randomBytes(16).toString('hex')
   const pg = new LocalPostgres({
     databaseDir,
     port,
@@ -237,12 +327,7 @@ export async function startPostgres(folder: Folder | string) {
     authMethod: 'scram-sha-256',
     persistent: true,
     autoRehydrateSymlinks: true,
-    postgresFlags: [
-      '-c',
-      `listen_addresses=${host}`,
-      '-c',
-      'unix_socket_directories=',
-    ],
+    postgresFlags: postgresFlags(launch),
     onLog: () => {},
   })
   if (fresh)
@@ -284,6 +369,14 @@ export async function startPostgres(folder: Folder | string) {
   } catch {
     await stop()
     throw new Error('Cannot verify PostgreSQL roles and logins. Check db.json.')
+  }
+  if (launch !== null) {
+    try {
+      await publishLaunch(databaseDir, port, launch, pg, ownerUrl)
+    } catch (error) {
+      await stop()
+      throw error
+    }
   }
   const notes =
     process.platform === 'darwin'

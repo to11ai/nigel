@@ -60,11 +60,52 @@ process:
           spec_approval:
             needs: spec_review
             approval: { who: approver, subject: task.results.spec.document }
-    tickets:
+    ticketing:
       needs: specification
-      description: Ticketing is unavailable. Leave the approved spec for a person.
+      loop:
+        max: 3
+        stages:
+          tickets:
+            agent: ticketer
+            with: { BASE_COMMIT: task.results.grill.base }
+            files: [{ path: breakdown.json, optional: true }]
+            prompt: Split the approved spec into tickets. Address rejection notes without changing the spec.
+            artifacts: [{ file: breakdown.json, title: Ticket breakdown }]
+          check_tickets:
+            needs: tickets
+            environment: local
+            with: { BASE_COMMIT: task.results.grill.base }
+            files: [breakdown.json]
+            run: node scripts/handoffs.ts --proposal < "$NIGEL_FILES/breakdown.json" > "$NIGEL_RESULT_FILE"
+            repeatable: true
+            result:
+              type: object
+              required: [structural, semanticReview, findings]
+              properties:
+                structural: { type: string, enum: [pass, fail] }
+                semanticReview: { type: string, const: required }
+                findings: { type: array, items: { type: string } }
+                summary:
+                  type: object
+                  required: [parentBlockers, tickets]
+                  properties:
+                    parentBlockers: { type: array, items: { type: string } }
+                    tickets:
+                      { type: array, minItems: 1, items: { type: object } }
+            stops: '!result.ok || result.structural != "pass" || result.findings.size() != 0 || !has(result.summary)'
+          tickets_approval:
+            needs: check_tickets
+            description: Check the summary against the full ticket text and dependencies, including blockers of existing issues.
+            approval:
+              who: approver
+              subject: task.results.check_tickets
+              files: [breakdown.json]
+    publish:
+      needs: ticketing
+      description: Publication is unavailable. Leave the approved breakdown for a person.
       environment: stop
-      run: 'echo "Ticketing unavailable"'
+      files: [{ approved_by: tickets_approval }]
+      run: 'echo "Publication unavailable"'
       repeatable: true
       passes: "false"
     triage:
@@ -141,9 +182,15 @@ process:
         stages:
           implement:
             agent: builder
-            with: { BASE_COMMIT: task.results.triage.base }
+            with:
+              BASE_COMMIT: >-
+                task.visits.build == 1 ? task.results.triage.base :
+                  has(task.results.check) && task.results.check.?entry.orValue(0) == task.visits.build
+                    ? task.results.check.base : "origin/main"
             prompt: >-
               Implement the issue and any approved plan. Fix regressions using the latest check report and failed output.
+              If setup prepared changes from main on the task branch, resolve conflicts within the approved approach
+              and commit the correction as usual. Return reason if the approach must change. Only a person merges the pull request.
               On a correct verdict, read findings.json in NIGEL_FILES and correct the blockers within the approved approach.
               If disputing all blockers, return the unchanged head with the evidence in post_update. Record unrelated
               discoveries with add_follow_up. Never open issues or change scope.
@@ -159,7 +206,10 @@ process:
             needs: implement
             environment: local
             with:
-              BASE_COMMIT: task.results.triage.base
+              BASE_COMMIT: >-
+                task.visits.build == 1 ? task.results.triage.base :
+                  has(task.results.check) && task.results.check.?entry.orValue(0) == task.visits.build
+                    ? task.results.check.base : "origin/main"
               HEAD_COMMIT: task.results.implement.?head.orValue("")
               BUILD_ENTRY: string(task.visits.build)
               BUILD_ROUND: >-
@@ -167,14 +217,16 @@ process:
                   ? task.results.check.round + 1 : 1)
             run: |
               status=0
-              node scripts/check-integration.ts "$BASE_COMMIT" "$HEAD_COMMIT" --json > "$NIGEL_RESULT_FILE" || status=$?
+              base=$(git rev-parse HEAD) || exit 2
+              node scripts/check-integration.ts "$base" "$HEAD_COMMIT" --json > "$NIGEL_RESULT_FILE" || status=$?
               node -e 'const fs = require("node:fs");
                 const { NIGEL_RESULT_FILE, BUILD_ENTRY, BUILD_ROUND } = process.env;
                 const report = JSON.parse(fs.readFileSync(NIGEL_RESULT_FILE, "utf8"));
+                if (report.base !== process.argv[1]) process.exit(2);
                 report.entry = Number(BUILD_ENTRY);
                 report.round = Number(BUILD_ROUND);
                 fs.writeFileSync(NIGEL_RESULT_FILE, JSON.stringify(report));
-                if (report.classification === "regression") console.log(report.reports.head.tail)' || exit 2
+                if (report.classification === "regression") console.log(report.reports.head.tail)' "$base" || exit 2
               exit "$status"
             repeatable: true
             result:
@@ -190,7 +242,9 @@ process:
                 reports: { type: object }
             stops: >-
               !has(result.classification) || !has(result.base) || !has(result.head) ||
-              result.base != task.results.triage.base || result.head != task.results.implement.?head.orValue("") ||
+              result.head != task.results.implement.?head.orValue("") ||
+              (result.ok && result.entry != task.visits.build) ||
+              (task.visits.build == 1 && result.base != task.results.triage.base) ||
               !(result.ok && result.classification == "passed" ||
                 result.exit_code == 1 && result.classification == "regression" &&
                 result.?reports.head.tail.orValue("") != "")
@@ -958,7 +1012,7 @@ process:
       files: []
       secrets: [GH_TOKEN]
       with:
-        BASE_COMMIT: task.results.triage.base
+        BASE_COMMIT: task.results.check.base
         REPOSITORY: task.results.pull_request.repository
         NUMBER: string(task.results.pull_request.number)
         HEAD_COMMIT: task.results.pull_request.head
