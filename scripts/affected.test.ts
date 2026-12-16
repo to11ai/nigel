@@ -73,6 +73,24 @@ test('an edit reaches an unchanged test through a shared re-export', (t) => {
   ])
 })
 
+test('early feedback catches a selected failure without repeating full runs', (t) => {
+  const { put, run } = checkout(t)
+  put('src/value.ts', 'export const value = 2')
+  assert.deepEqual(run('--early'), {
+    status: 1,
+    selected: 1,
+    total: 2,
+    result: 'failed',
+  })
+  put('vitest.config.ts', '')
+  assert.deepEqual(run('--early'), {
+    status: 0,
+    selected: 2,
+    total: 2,
+    result: 'covered by full projects',
+  })
+})
+
 test('shared inputs widen the selection and no edit gives no green verdict', (t) => {
   const { put, run } = checkout(t)
   const empty = run()
