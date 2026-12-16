@@ -180,7 +180,8 @@ test('an unchanged binary remains available as bytes beside a text patch', (t) =
   const repo = fixture(t)
   const { build, cwd, git } = repo
   writeFileSync(join(cwd, 'asset'), Buffer.from([0, 255, 65]))
-  git('add', 'asset')
+  writeFileSync(join(cwd, 'empty'), '')
+  git('add', 'asset', 'empty')
   git('commit', '-qm', 'binary asset')
   build.base = git('rev-parse', 'HEAD')
   git('add', 'scripts/change.ts')
@@ -196,6 +197,8 @@ test('an unchanged binary remains available as bytes beside a text patch', (t) =
     const asset = paths.find((row) => row.tree === tree && row.path === 'asset')
     assert.equal(asset.encoding, 'hex')
     assert.equal(read(asset.file), '00ff41')
+    const empty = paths.find((row) => row.tree === tree && row.path === 'empty')
+    assert.equal(read(empty.file), '')
   }
 })
 
@@ -1438,7 +1441,27 @@ test('the sequential verdict replays the parallel sessions without trusting thei
         'ask',
       )
     }
-    if (sensitive) continue
+    if (sensitive) {
+      const security = local.sessions['astra:security']
+      const flagged = replay({
+        ...sessions,
+        'astra:security': {
+          ...security,
+          report: {
+            ...security.report,
+            findings: [{ ...blocker, route: 'ask' }],
+          },
+        },
+      })
+      assert.equal(flagged.verdict, 'ask')
+      assert.ok(flagged.sources.includes('security'))
+      const incomplete = replay({ ...sessions, 'astra:security': undefined })
+      assert.equal(incomplete.verdict, 'ask')
+      assert.deepEqual(incomplete.sources, [])
+      assert.equal(incomplete.securityPending, true)
+      assert.ok(!result.securityPending)
+      continue
+    }
     const inverted = run(
       {
         builder: 'claude',

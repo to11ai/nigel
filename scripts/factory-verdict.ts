@@ -238,6 +238,17 @@ const verdictForBuild = async () => {
 
 if (stage === 'review_verdict') {
   const result = await verdictForBuild()
-  if (!result?.counts) writeFileSync('findings.json', '{}')
-  console.log(JSON.stringify(result ?? { verdict: 'ask', sources: [] }))
+  if (result?.counts) console.log(JSON.stringify(result))
+  else {
+    writeFileSync('findings.json', '{}')
+    // Why: an incomplete round has no handoffs, but Claude alone cannot clear Security.
+    console.log(
+      JSON.stringify({
+        verdict: 'ask',
+        sources: [],
+        reason: result?.reason,
+        securityPending: SECURITY_REQUIRED === 'true',
+      }),
+    )
+  }
 } else console.log(JSON.stringify(prepare(stage.slice('prepare_'.length))))

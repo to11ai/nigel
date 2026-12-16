@@ -761,6 +761,7 @@ process:
                   when: >-
                     task.results.triage.security || task.results.measure.security ||
                     "security" in task.results.?review_verdict.sources.orValue([]) ||
+                    task.results.?review_verdict.?securityPending.orValue(false) ||
                     task.results.?check_security.pending.orValue(false)
                   agent: security-reviewer
                   reads:
@@ -795,6 +796,7 @@ process:
                   when: >-
                     task.results.triage.security || task.results.measure.security ||
                     "security" in task.results.?review_verdict.sources.orValue([]) ||
+                    task.results.?review_verdict.?securityPending.orValue(false) ||
                     task.results.?check_security.pending.orValue(false)
                   environment: local
                   files: [security.json]
@@ -859,6 +861,7 @@ process:
                       verdict:
                         { type: string, enum: [pass, correct, replan, ask] }
                       sources: { type: array, items: { type: string } }
+                      securityPending: { type: boolean }
                   stops: >-
                     !result.ok || result.verdict in ["ask", "replan"] ||
                     (result.verdict == "pass" && result.sources.size() > 0 &&
