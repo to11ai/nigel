@@ -71,7 +71,20 @@ function collectTiming(text: string) {
     spans: Array.isArray(spans)
       ? spans.slice(0, 16).flatMap((span) => {
           if (
-            !['setup', 'drop', 'fold', 'scan', 'remove'].includes(span?.phase)
+            ![
+              'setup',
+              'drop',
+              'fold',
+              'scan',
+              'remove',
+              'e2e.review',
+              'e2e.restart',
+              'e2e.plan',
+              'e2e.correction',
+              'e2e.deviations',
+              'e2e.merge',
+              'e2e.outcome',
+            ].includes(span?.phase)
           )
             return []
           return [

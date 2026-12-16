@@ -606,6 +606,8 @@ test('only the attempt report uploads and a failed upload cannot change the chec
   expect(job.steps[0].with['persist-credentials']).toBe(false)
   const [verify, upload] = job.steps.slice(-2)
   expect(verify.id).toBe('verify')
+  // Why: the CI baseline uses this step's completion time for successful feedback.
+  expect(verify.name).toBe('Run pnpm check')
   expect(verify['continue-on-error']).toBeUndefined()
   expect(verify.run).toContain('node scripts/check-report.ts --actions')
   expect(upload.uses).toMatch(/^actions\/upload-artifact@/)

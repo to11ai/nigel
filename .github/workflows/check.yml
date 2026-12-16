@@ -21,7 +21,7 @@ jobs:
         with:
           node-version: 24
       - run: pnpm install --frozen-lockfile
-      - name: pnpm check
+      - name: Run pnpm check
         id: verify
         env:
           CHECK_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}

@@ -150,7 +150,9 @@ test('Actions masks timing records and preserves the exit without a Turbo report
       console.log('@nigel/engine:test: nigel-timing {malformed')
       for(let i=0;i<100;i++) console.log('@nigel/engine:test: nigel-timing', JSON.stringify({
         file:'fake-secret', id:'-1_2', worker:2, state:'failed', start:101, ms:12,
-        spans:[{phase:'drop', start:110, outcome:'interrupted', ms:3, extra:'fake-secret'}, {phase:'fake-secret'}]
+        spans:[{phase:'e2e.review', start:101, ms:5, outcome:'completed'},
+          {phase:'e2e.restart', start:106, ms:4, outcome:'failed', transcript:'fake-secret'},
+          {phase:'drop', start:110, outcome:'interrupted', ms:3, extra:'fake-secret'}, {phase:'fake-secret'}]
       }))
       process.exitCode = ${exit}`,
     )
@@ -165,6 +167,8 @@ test('Actions masks timing records and preserves the exit without a Turbo report
     assert.equal(row.seed, 731)
     assert.equal(row.timings.length, 16)
     assert.deepEqual(row.timings[0].spans, [
+      { phase: 'e2e.review', start: 101, ms: 5, outcome: 'completed' },
+      { phase: 'e2e.restart', start: 106, ms: 4, outcome: 'failed' },
       { phase: 'drop', start: 110, outcome: 'interrupted', ms: 3 },
     ])
   }
