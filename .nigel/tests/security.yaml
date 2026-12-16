@@ -58,6 +58,7 @@ expect:
       check,
       measure,
       evaluate,
+      reviews,
       standards_review,
       requirements_review,
       security,

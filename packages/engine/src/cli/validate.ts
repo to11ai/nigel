@@ -1,10 +1,15 @@
 import { lstat, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Effect } from 'effect'
+import { delegationFor, requestedCapabilities } from '../definition/agent.ts'
 import { processGraph } from '../definition/checks/graph.ts'
 import { parseDefinition } from '../definition/parse.ts'
 import { readDefinitionDir } from '../definition/read.ts'
 import { validateParsedDefinition } from '../definition/validate.ts'
+import {
+  readablePolicies,
+  requestedOperations,
+} from '../definition/working-tools.ts'
 import { jsonLine, type renderer, renderProblem, summary } from './render.ts'
 import type { CliIo } from './run.ts'
 
@@ -37,20 +42,51 @@ async function storedNames(dataDir: () => string) {
 export async function checkLocal(
   top: string,
   root: string,
-  dataDir?: () => string,
+  command: 'apply' | 'validate',
+  { dataDir, workingTools }: CliIo,
 ) {
-  const deployment = dataDir
-    ? { storedSecrets: await storedNames(dataDir) }
-    : {}
+  const deployment = {
+    ...(dataDir && { storedSecrets: await storedNames(dataDir) }),
+    ...(command === 'validate' && workingTools && { workingTools }),
+  }
   return readDefinitionDir(top, { root }).pipe(
     Effect.map((files) => {
       const parsed = parseDefinition(files)
-      const { definition, problems } = validateParsedDefinition(
-        parsed,
-        deployment,
-      )
+      const checked = validateParsedDefinition(parsed, deployment)
+      const { definition, problems } = checked
       const stages = definition ? processGraph(parsed.read).stages : []
-      return { definition, problems, stages, files }
+      const capabilities =
+        command === 'apply'
+          ? undefined
+          : Object.fromEntries(
+              Array.from(readablePolicies(parsed), (agent) => {
+                const { name } = agent
+                const requested = checked.requests?.get(name)
+                const defaults =
+                  requested?.defaults ??
+                  requestedCapabilities(agent.capabilities)
+                return [
+                  name,
+                  {
+                    request: agent.capabilities ?? 'baseline',
+                    defaults: defaults ?? {
+                      delegation: 'auto',
+                      enforcement: 'report',
+                    },
+                    requested:
+                      requested?.operations ??
+                      (defaults ? requestedOperations(defaults) : null),
+                    unavailable: requested?.missing ?? null,
+                    delegation:
+                      delegationFor(agent.capabilities, false) ?? null,
+                    effective:
+                      checked.workingTools?.get(name)?.operations ?? null,
+                    enforcement: checked.enforcement?.get(name) ?? null,
+                  },
+                ] as const
+              }),
+            )
+      return { definition, problems, stages, files, capabilities }
     }),
     Effect.catchTag('DefinitionReadError', ({ problems }) =>
       Effect.succeed({
@@ -58,6 +94,7 @@ export async function checkLocal(
         problems,
         stages: [],
         files: undefined,
+        capabilities: undefined,
       }),
     ),
     Effect.runPromise,
@@ -69,7 +106,12 @@ function count(n: number, noun: string) {
 }
 
 export function reportValidation(
-  { definition, problems, stages }: Awaited<ReturnType<typeof checkLocal>>,
+  {
+    definition,
+    problems,
+    stages,
+    capabilities,
+  }: Awaited<ReturnType<typeof checkLocal>>,
   flags: ReadonlySet<string>,
   io: CliIo,
   out: ReturnType<typeof renderer>,
@@ -105,6 +147,7 @@ export function reportValidation(
         code: ok ? undefined : 'failed',
         counts,
         problems,
+        capabilities,
         ...(definition && { project, stages: names, harnesses, actions }),
       }),
     )
@@ -128,6 +171,54 @@ export function reportValidation(
     io.stdout(
       `  ${count(counts.errors, 'error')}, ${count(counts.warnings, 'warning')}, ${counts.unchecked} unchecked`,
     )
+    const policies = Object.entries(capabilities ?? {})
+    for (const [name, policy] of policies) {
+      const request =
+        policy.request === 'baseline'
+          ? 'adapter baseline'
+          : JSON.stringify(policy.request)
+      io.stdout(`  ${name} requested: ${request}`)
+      io.stdout(
+        `  With defaults: ${Object.entries(policy.defaults)
+          .map(([key, value]) => `${key}: ${value}`)
+          .join(', ')}`,
+      )
+      if (policy.requested)
+        io.stdout(
+          `  Requested operations: ${policy.requested.join(', ') || 'none'}`,
+        )
+      const delegation =
+        policy.delegation === null
+          ? 'unavailable'
+          : policy.delegation
+            ? 'on'
+            : 'off'
+      const { enforcement, effective } = policy
+      const menu = effective
+        ? effective.join(', ') || 'none'
+        : enforcement
+          ? 'refused'
+          : 'not checked'
+      io.stdout(`  Effective: ${menu}; delegation ${delegation}`)
+      if (enforcement) {
+        const { provider, environment, placement, enforced } = enforcement
+        io.stdout(
+          summary(
+            `  Blocked by ${provider} in ${environment} (${placement}): ${enforced.join(', ') || 'none proven'}`,
+          ),
+        )
+      } else {
+        io.stdout('  Enforcement: not checked (no matching evidence)')
+      }
+    }
+    if (
+      policies.some(
+        ([, policy]) => !policy.enforcement || policy.enforcement.gaps.length,
+      )
+    )
+      io.stdout(
+        '  A tool menu does not prove containment. Shell or service access may bypass it.',
+      )
     if (io.tty && !io.ci) {
       for (const [file, group] of Map.groupBy(problems, (p) => p.file)) {
         io.stdout(out.heading(summary(file ?? 'Definition')))

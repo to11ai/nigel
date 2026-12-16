@@ -44,4 +44,10 @@ try {
 }
 const findings = checkReport(current, 'security', report)
 const valid = Array.isArray(findings)
-console.log(JSON.stringify({ valid, pending: !valid || findings.length > 0 }))
+console.log(
+  JSON.stringify({
+    valid,
+    pending: !valid || findings.length > 0,
+    review: Number(process.env.REVIEW),
+  }),
+)
