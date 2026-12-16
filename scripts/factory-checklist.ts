@@ -5,6 +5,7 @@ export function checklistFor(
   reviews: string[],
   outstanding: number,
   evaluateSkills: boolean,
+  inputs: NodeJS.ProcessEnv = process.env,
 ) {
   const {
     TREE: tree,
@@ -13,7 +14,7 @@ export function checklistFor(
     EVALUATION: status,
     EVALUATION_REASON: reason,
     EVALUATION_ID: id,
-  } = process.env
+  } = inputs
   const plan = Number(PLAN)
   if (
     !tree ||

@@ -72,10 +72,8 @@ function reviewer(row: Row): string | undefined {
   )
 }
 
-function problem(input: unknown) {
-  if (!object(input) || !object(input.expected) || !object(input.record))
-    return 'missing input'
-  const { version, result, ...evidence } = input.record
+export function recordProblem(record: Row) {
+  const { version, result, ...evidence } = record
   if (version !== 1) return 'unsupported version'
   if (result !== 'pass') return 'invalid result'
   const {
@@ -95,8 +93,7 @@ function problem(input: unknown) {
     pr,
     ...extra
   } = evidence
-  if (Object.keys(input).length !== 2 || Object.keys(extra).length)
-    return 'unexpected fields'
+  if (Object.keys(extra).length) return 'unexpected fields'
   if (typeof repository !== 'string' || !/^[\w.-]+\/[\w.-]+$/.test(repository))
     return 'invalid repository'
   if (typeof target !== 'string' || !/^[\w.-]+(?:\/[\w.-]+)*$/.test(target))
@@ -129,11 +126,20 @@ function problem(input: unknown) {
       decision.plan !== 'confirmed_with_plan')
   )
     return 'invalid or stale decision'
-  const error =
+  return (
     rows('rules', rules, rule) ??
     rows('checks', checks, check) ??
     rows('reviewers', reviewers, reviewer)
+  )
+}
+
+function problem(input: unknown) {
+  if (!object(input) || !object(input.expected) || !object(input.record))
+    return 'missing input'
+  if (Object.keys(input).length !== 2) return 'unexpected fields'
+  const error = recordProblem(input.record)
   if (error) return error
+  const { version, result, ...evidence } = input.record
   for (const [field, value] of Object.entries(evidence)) {
     if (!isDeepStrictEqual(input.expected[field], value))
       return `mismatched ${field}`

@@ -2,6 +2,21 @@
 
 Run `node scripts/attestation.ts < docs/design/attestation.example.json` from the trusted checkout. The [synthetic example](attestation.example.json) needs no publisher, credentials, network or model. Exit 0 and `{"structure":"valid","origin":"unverified"}` mean only that the content matches. Exit 1 gives `structure: invalid` and a `reason` without quoting input. Origin always stays unverified. No example, digest, aggregate result or exit status grants approval or merge authority. See [Verification and merge authority](../roadmap.md#verification-and-merge-authority).
 
+## Derive a record from execution
+
+Run `node scripts/derive-attestation.ts < private.json` in the trusted checkout. Exit 0 writes the version 1 record alone. Exit 1 writes `{"status":"incomplete"}`. The command stores nothing. It verifies agreement, not origin. Never accept the input bundle from a candidate. See the [scripted example](../../scripts/derive-attestation.test.ts).
+
+Supply one compact `JSON.stringify` object with four inputs. Read them afresh from the control plane. Set `available` to true only while **all** the underlying payloads remain available. After removal, invalidate earlier results. Never substitute a saved copy or a digest for a missing payload.
+
+- `trusted` gives the independently measured [current build](review-verdict.md#the-caller-selects-the-reviews), as `current`, the `evaluateSkills` selection, expected `evaluation` (status and id or skip reason) and `models` keyed by selected stage. Use only public ids for requirements, approval, models, rules, decision and actor. Obtain the complete ordered `rules` list and its SHA-256 digests from the trusted base.
+- `execution` gives `available`, the request stage's `ready` boolean (including plan conformance or permission to proceed without a plan), `check` classification, `evaluation` and `runs`. Each selected stage supplies one available run with `available: true`, `status: complete`, the actual `model` and its original `report`. Run order does not matter.
+- `confirmation` gives `available`, `approved` and `confirmed`, the request handoff's SHA-256 of the exact [confirmed file](review-verdict.md#one-confirmation-before-publication).
+- `file` gives `available`, `stage: review_verdict` and `findings`, the original compact `findings.json` as a string. Keep the reports, skip text and confirmation digest private.
+
+The first three inputs each identify the same `identity` (repository, target, pr, tree and the seven review build fields), `rules`, `plan` visit and `decision` (id, actor, gate and positive visit). Read the current gate independently of the stored approval. Require `deviations` for a plan and `confirm_without_plan` for visit zero.
+
+Emit the integration check as `suite`, then `skills`, then skipped stages in checklist order. Use `not_selected` only after checking the original reasons. Emit reviewers in verdict order. Their final findings must be empty. **Why.** The factory requires a clean final pass even though the reader can represent settled findings. A low finding can still yield a passing verdict. Never copy earlier answers into this round. This command covers stage reports only. It cannot collapse family-qualified runs into one reviewer.
+
 ## Advisory Actions report
 
 The observer reads the example from the trusted checkout and runs the same reader as the offline command. The `fixtures` section compares each structure verdict, rejection reason and unverified origin with fixed expectations. It reports `matched`, `mismatch` for an unexpected verdict or `incomplete` if the examples could not run. A valid structure in the untrusted origin case still proves nothing about its source.
