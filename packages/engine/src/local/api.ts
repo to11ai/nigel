@@ -122,9 +122,10 @@ export function withLocalApi<A>(
           },
         })
         if (start.status === 'ready') {
-          yield* Effect.provide(
-            startControl(initialized, io.stderr),
-            start.services,
+          const transcripts = localTranscripts(join(data, 'transcripts'))
+          yield* startControl(initialized, io.stderr).pipe(
+            Effect.provideService(Transcripts, transcripts),
+            Effect.provide(start.services),
           )
           yield* Effect.promise(() =>
             mkdir(root, { recursive: true, mode: 0o700 }),
@@ -148,10 +149,7 @@ export function withLocalApi<A>(
             Effect.provideService(Secrets, localSecrets(data, environment)),
             Effect.provideService(Blobs, blobs),
             Effect.provideService(FileActions, actions),
-            Effect.provideService(
-              Transcripts,
-              localTranscripts(join(data, 'transcripts')),
-            ),
+            Effect.provideService(Transcripts, transcripts),
             Effect.provideService(
               RunnerApi,
               RunnerApi.make(yield* Effect.provide(inProcess, start.services)),

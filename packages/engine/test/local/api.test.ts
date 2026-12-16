@@ -25,8 +25,14 @@ import { AskablePeople } from '../../src/engine/people.ts'
 import { withLocalApi } from '../../src/local/api.ts'
 import { freePort } from '../../src/local/postgres.ts'
 import { giveBack } from '../../src/runs/give-back.ts'
+import { Database } from '../../src/store/database.ts'
+import { removePayload } from '../../src/store/removal.ts'
+import { readThread } from '../../src/store/thread.ts'
+import { deletedTranscripts } from '../../src/store/transcripts.ts'
+import { queuedRun, succeed } from '../helpers/engine.ts'
 import { call, claimed } from '../helpers/runner.ts'
 import { fixtureFiles, named } from '../helpers/snapshots.ts'
+import { alice } from '../helpers/store.ts'
 
 const quiet = { stdout: () => {}, stderr: () => {} }
 
@@ -228,6 +234,61 @@ it('authenticates reads, streams and downloads and queues work as the OS user wi
   })
 }, 20000)
 
+it('finishes a missing object on restart and removes its late copy only', async () => {
+  await using data = await mkdtempDisposable(join(tmpdir(), 'nigel-api-'))
+  const port = await freePort()
+  const up = start(data.path, port)
+  const root = join(data.path, 'transcripts')
+  const { address, wanted } = await withLocalApi(up, quiet, async (boot) => {
+    if (boot.status !== 'ready') throw new Error('Unexpected hold')
+    const api = apiClient(
+      port,
+      await readFile(join(data.path, 'token'), 'utf8'),
+    )
+    return Effect.runPromise(
+      Effect.gen(function* () {
+        yield* api.apply({ files: yield* fixtureFiles })
+        const project = 'issue-to-pr'
+        const task = yield* api.createTask({ project, title: 'Plan' })
+        const address = { run: yield* queuedRun(task.id), attempt: 1 }
+        yield* succeed(task.id, { plan: 'Check the port.' })
+        const keep = yield* api.createTask({ project, title: 'Build' })
+        const wanted = join(root, `${yield* queuedRun(keep.id)}.1.gz`)
+        yield* succeed(keep.id, { plan: 'Add a test.' })
+        const spec = (yield* readThread(yield* Database, task.id)).find(
+          (e) => e.type === 'run.spec',
+        )
+        yield* removePayload(task.id, spec?.cursor ?? '', 'Private.', alice)
+        return { address, wanted }
+      }).pipe(Effect.provide(boot.services)),
+    )
+  })
+  await mkdir(root, { recursive: true })
+  await writeFile(wanted, 'keep')
+  await withLocalApi(up, quiet, async (boot) => {
+    if (boot.status !== 'ready') throw new Error('Unexpected hold')
+    await vi.waitFor(async () => {
+      const deleted = await Effect.runPromise(
+        Effect.provide(deletedTranscripts([address]), boot.services),
+      )
+      expect(deleted).toEqual([address])
+    })
+  })
+  const late = join(root, `${address.run}.1.gz`)
+  const unknown = join(root, `${address.run}.2147483648.gz`)
+  await writeFile(late, 'late')
+  await writeFile(unknown, 'outside the database attempt range')
+  await withLocalApi(up, quiet, async () => {
+    await vi.waitFor(async () => {
+      await expect(stat(late)).rejects.toMatchObject({ code: 'ENOENT' })
+    })
+    expect(await readFile(unknown, 'utf8')).toBe(
+      'outside the database attempt range',
+    )
+    expect(await readFile(wanted, 'utf8')).toBe('keep')
+  })
+}, 20000)
+
 it.each(['held', 'cancelled', 'termination', 'cleanup'] as const)(
   'preserves a %s attempt across two local restarts',
   async (state) => {
@@ -287,7 +348,7 @@ it.each(['held', 'cancelled', 'termination', 'cleanup'] as const)(
     const original = await stat(temporary, { bigint: true })
     await mkdir(workspace, { recursive: true })
     await mkdir(unrelated)
-    await mkdir(join(data.path, 'transcripts'))
+    await mkdir(join(data.path, 'transcripts'), { recursive: true })
     await writeFile(join(workspace, '.nigel-sandbox'), '')
     const executable = join(workspace, 'build')
     const alias = join(workspace, 'current')
