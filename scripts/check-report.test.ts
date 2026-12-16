@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os'
 import { delimiter, join, resolve } from 'node:path'
 import { type TestContext, test } from 'node:test'
 import { stripVTControlCharacters } from 'node:util'
+import { noHarness } from './fixtures/no-harness.ts'
 
 function checkout(t: TestContext) {
   const cwd = mkdtempSync(join(tmpdir(), 'check-'))
@@ -53,7 +54,11 @@ function checkout(t: TestContext) {
   git('config', 'commit.gpgSign', 'false')
   git('add', '.')
   git('commit', '-qm', 'fixture')
-  env.PATH = `${resolve('node_modules/.bin')}${delimiter}${process.env.PATH}`
+  env.PATH = [
+    noHarness(t),
+    resolve('node_modules/.bin'),
+    process.env.PATH,
+  ].join(delimiter)
   const run = (...args: string[]) =>
     spawnSync(process.execPath, [resolve('scripts/check-report.ts'), ...args], {
       cwd,
