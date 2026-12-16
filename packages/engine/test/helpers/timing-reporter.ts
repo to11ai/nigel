@@ -18,6 +18,7 @@ function record(test: TestCase) {
         ? Math.round(diagnostic.duration)
         : null,
     omitted: timing?.omitted ?? null,
+    wait: state === 'failed' ? timing?.wait : undefined,
     spans:
       timing?.spans.map(({ phase, start, ms, outcome }) => ({
         phase,
