@@ -1,5 +1,6 @@
 import {
   chmod,
+  link,
   mkdir,
   mkdtempDisposable,
   readFile,
@@ -172,7 +173,14 @@ it.each(['held', 'cancelled', 'termination', 'cleanup'] as const)(
     const transcript = join(data.path, 'transcripts', `${run}.${attempt}.gz`)
     const files = join(data.path, 'blobs', task)
     await mkdir(files, { recursive: true })
-    await writeFile(join(files, 'pending'), 'partial')
+    const temporary = join(files, 'a1234567-1234-4321-8123-123456789abc')
+    const published = join(
+      files,
+      'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+    )
+    await writeFile(temporary, 'abc', { mode: 0o600 })
+    await link(temporary, published)
+    const original = await stat(temporary, { bigint: true })
     await mkdir(workspace, { recursive: true })
     await mkdir(unrelated)
     await mkdir(join(data.path, 'transcripts'))
@@ -198,7 +206,14 @@ it.each(['held', 'cancelled', 'termination', 'cleanup'] as const)(
           'unrelated',
         )
         expect(await readFile(transcript, 'utf8')).toBe('evidence')
-        expect(await readFile(join(files, 'pending'), 'utf8')).toBe('partial')
+        for (const file of [temporary, published]) {
+          expect(await readFile(file, 'utf8')).toBe('abc')
+          expect(await stat(file, { bigint: true })).toMatchObject({
+            dev: original.dev,
+            ino: original.ino,
+            nlink: 2n,
+          })
+        }
         expect(boot.status).toBe(
           state === 'cleanup' ? 'ready' : 'recovery_required',
         )

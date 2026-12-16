@@ -13,6 +13,8 @@ import {
 import { connect, createServer } from 'node:net'
 import { userInfo } from 'node:os'
 import { join, resolve } from 'node:path'
+import { blobDigest, temporaryBlob } from '../runner/blobs.ts'
+import { isId } from '../store/ids.ts'
 
 function code(error: unknown) {
   return (error as NodeJS.ErrnoException).code
@@ -128,29 +130,62 @@ async function secure(
 
   // Inspect the full managed tree before changing even the root mode.
   const changes: { path: string; mode: number; ino: bigint; dev: bigint }[] = []
-  async function inspect(path: string, kind: 'file' | 'directory' | 'either') {
+  async function inspect(
+    path: string,
+    kind: 'file' | 'directory' | 'either' | 'blob',
+  ) {
     const info = await lstat(path, { bigint: true })
     const directory = info.isDirectory()
     if (
       info.uid !== uid ||
       (directory
-        ? kind === 'file'
-        : kind === 'directory' || !info.isFile() || info.nlink !== 1n)
+        ? kind === 'file' || kind === 'blob'
+        : kind === 'directory' ||
+          !info.isFile() ||
+          (info.nlink !== 1n && !(kind === 'blob' && info.nlink === 2n)))
     )
       throw new Error('Unsafe file or directory in deployment')
     const mode = directory ? 0o700 : 0o600
     if (Number(info.mode & 0o7777n) !== mode)
       changes.push({ path, mode, ino: info.ino, dev: info.dev })
-    return directory
+    return info
   }
-  async function inspectTree(path: string, databaseRoot: boolean) {
+  async function database(path: string, root: boolean) {
     const entries = await readdir(path)
-    if (databaseRoot && !entries.includes('PG_VERSION'))
+    if (root && !entries.includes('PG_VERSION'))
       throw new Error('Incomplete database: missing PG_VERSION')
     for (const name of entries) {
       const child = join(path, name)
-      if (await inspect(child, name === 'PG_VERSION' ? 'file' : 'either'))
-        await inspectTree(child, false)
+      const info = await inspect(
+        child,
+        name === 'PG_VERSION' ? 'file' : 'either',
+      )
+      if (info.isDirectory()) await database(child, false)
+    }
+  }
+  async function blobs(path: string) {
+    for (const task of await readdir(path)) {
+      const folder = join(path, task)
+      await inspect(folder, 'directory')
+      // A crash between publication and unlink can leave both names. Account
+      // for every link within this task before changing any permissions.
+      const unmatched = new Map<string, 'digest' | 'temporary'>()
+      for (const name of await readdir(folder)) {
+        const info = await inspect(join(folder, name), 'blob')
+        if (info.nlink === 1n) continue
+        const key = `${info.dev}:${info.ino}`
+        const first = unmatched.get(key)
+        const kind = blobDigest.test(name)
+          ? 'digest'
+          : temporaryBlob.test(name)
+            ? 'temporary'
+            : undefined
+        if (!isId('tsk', task) || !kind || first === kind)
+          throw new Error('Unsafe blob links in deployment')
+        if (first === undefined) unmatched.set(key, kind)
+        else unmatched.delete(key)
+      }
+      if (unmatched.size) throw new Error('Unsafe blob links in deployment')
     }
   }
   await inspect(dir, 'directory')
@@ -159,13 +194,12 @@ async function secure(
     if (name === 'workspaces') {
       // A previous attempt may still own the contents, including links.
       await inspect(path, 'directory')
-    } else if (
-      name === 'pg' ||
-      name.startsWith('.pg-init-') ||
-      name === 'blobs'
-    ) {
+    } else if (name === 'blobs') {
       await inspect(path, 'directory')
-      await inspectTree(path, name === 'pg')
+      await blobs(path)
+    } else if (name === 'pg' || name.startsWith('.pg-init-')) {
+      await inspect(path, 'directory')
+      await database(path, name === 'pg')
     } else if (name === 'secrets' || name === 'transcripts') {
       await inspect(path, 'directory')
       for (const key of await readdir(path))
