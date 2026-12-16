@@ -79,6 +79,7 @@ outputs:
         {"version":2,"source":"requirements_review","entry":1,"round":1,"approval":"issue","base":"abcdef0123456789abcdef0123456789abcdef01","promptVersion":"abcdef0123456789abcdef0123456789abcdef01","mergeBase":"abcdef0123456789abcdef0123456789abcdef01","head":"bcdef0123456789abcdef0123456789abcdef012","status":"complete","findings":[],"coverage":[{"id":"spelling","status":"met","evidence":"README example uses approval."}]}
 gates:
   confirm_follow_ups: [approve]
+  confirm_without_plan: [approve]
 expect:
   path:
     [
@@ -99,6 +100,7 @@ expect:
       standards_review,
       requirements_review,
       review_verdict,
+      confirm_without_plan,
       pull_request,
     ]
   state: needs_decision
