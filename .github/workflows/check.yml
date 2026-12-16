@@ -27,4 +27,27 @@ jobs:
             sudo apt-get install -y --no-install-recommends ffmpeg
           fi
       - run: pnpm install --frozen-lockfile
-      - run: pnpm check
+      - name: Run pnpm check
+        id: verify
+        env:
+          CHECK_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          CHECK_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          result=0
+          report=$(node scripts/check-report.ts --actions) || result=$?
+          printf '%s\n' "$report"
+          if [ -n "$report" ] && dir=$(mktemp -d "$RUNNER_TEMP/check.XXXXXXXX") &&
+             printf '%s\n' "$report" > "$dir/check.json" &&
+             echo "report=$dir/check.json" >> "$GITHUB_OUTPUT"; then
+            exit "$result"
+          fi
+          echo '::warning::Check report unavailable'
+          exit "$result"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: "!cancelled() && steps.verify.outputs.report != ''"
+        continue-on-error: true
+        with:
+          name: check-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.verify.outputs.report }}
+          if-no-files-found: error
+          retention-days: ${{ steps.verify.outcome == 'success' && 7 || 30 }}
