@@ -1,28 +1,46 @@
 import { assert, it } from '@effect/vitest'
-import { Clock, Deferred, Duration, Effect, Queue } from 'effect'
+import { Clock, Deferred, Duration, Effect, Queue, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
 import { cancelTask } from '../../src/engine/move.ts'
 import { startControl } from '../../src/local/control.ts'
+import {
+  memoryTranscripts,
+  TranscriptError,
+  Transcripts,
+} from '../../src/runner/transcripts.ts'
+import { giveBack } from '../../src/runs/give-back.ts'
 import { Database, DatabaseError } from '../../src/store/database.ts'
+import { removePayload } from '../../src/store/removal.ts'
+import { applyRetention } from '../../src/store/retention.ts'
+import { readThread } from '../../src/store/thread.ts'
 import { TransactionClock } from '../../src/store/transaction-clock.ts'
 import {
+  deletedTranscripts,
+  type TranscriptAttempt,
+} from '../../src/store/transcripts.ts'
+import {
   applyProcess,
+  chain,
   claimOf,
   newTask,
+  queuedRun,
   succeed,
   typesOf,
 } from '../helpers/engine.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
-// Wait for the three checks to finish their database work before advancing time.
-const control = Effect.gen(function* () {
+// Wait for each check to finish its database work before advancing time.
+const control = Effect.fnUntraced(function* (
+  objects: Transcripts['Service'] = memoryTranscripts(),
+) {
   const scheduler = yield* Clock.Clock
   const sleeping = yield* Queue.unbounded<void>()
   const initialized = yield* Deferred.make<void>()
   const lines: string[] = []
   yield* startControl(initialized, (line) => lines.push(line)).pipe(
+    Effect.provideService(Transcripts, objects),
     Effect.provideService(Clock.Clock, {
       ...scheduler,
       sleep: (duration) =>
@@ -33,8 +51,114 @@ const control = Effect.gen(function* () {
             ),
     }),
   )
-  return { initialized, lines, round: Queue.takeN(sleeping, 3) }
+  return { initialized, lines, round: Queue.takeN(sleeping, 4) }
 })
+
+it.effect(
+  'removal waits for release and survives a crash before the mark',
+  () =>
+    withStore(({ app }) =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(chain)
+        const { id } = yield* createTask(newTask(project))
+        const { run, attempt } = yield* claimOf(id)
+        const first = { run, attempt }
+        const objects = memoryTranscripts()
+        yield* objects.put(first, Stream.empty)
+        yield* giveBack({ ...first, activeMs: 0, pending: 'cleanup' })
+        const next = yield* claimOf(id)
+        const second = { run: next.run, attempt: next.attempt }
+        yield* objects.put(second, Stream.empty)
+        const spec = (yield* readThread(app, id)).find(
+          (e) => e.type === 'run.spec',
+        )
+        yield* removePayload(id, spec?.cursor ?? '', 'Private.', alice)
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const removed = yield* Deferred.make<void>()
+            const { initialized, round } = yield* control({
+              ...objects,
+              delete: (address) =>
+                objects
+                  .delete(address)
+                  .pipe(
+                    Effect.andThen(Deferred.succeed(removed, undefined)),
+                    Effect.andThen(Effect.never),
+                  ),
+            })
+            yield* Deferred.succeed(initialized, undefined)
+            yield* round
+            assert.deepStrictEqual(yield* objects.list(), [first, second])
+            assert.deepStrictEqual(
+              yield* deletedTranscripts([first, second]),
+              [],
+            )
+            yield* giveBack({ ...second, activeMs: 0 })
+            yield* TestClock.adjust(5000)
+            yield* Deferred.await(removed)
+          }),
+        )
+        assert.deepStrictEqual(yield* objects.list(), [first])
+        assert.deepStrictEqual(yield* deletedTranscripts([first, second]), [])
+        const { initialized, round } = yield* control(objects)
+        yield* Deferred.succeed(initialized, undefined)
+        yield* round
+        assert.deepStrictEqual(yield* objects.list(), [first])
+        assert.deepStrictEqual(yield* deletedTranscripts([first, second]), [
+          second,
+        ])
+      }),
+    ),
+)
+
+it.effect(
+  'retries a failed deletion without delaying other expired transcripts',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyFiles(yield* fixtureFiles)
+        const objects = memoryTranscripts()
+        const attempts: TranscriptAttempt[] = []
+        for (const title of ['Plan', 'Build', 'Review']) {
+          const { id } = yield* createTask(newTask(project, { title }))
+          const address = { run: yield* queuedRun(id), attempt: 1 }
+          yield* objects.put(address, Stream.empty)
+          attempts.push(address)
+          yield* succeed(id, { plan: 'Check the port.' })
+          yield* cancelTask({ task: id, writer: 'person', actor: alice })
+        }
+        yield* TestClock.adjust('91 days')
+        yield* applyRetention()
+        attempts.sort((a, b) => a.run.localeCompare(b.run))
+        let failures = 0
+        const { initialized, round, lines } = yield* control({
+          ...objects,
+          delete: (address) => {
+            if (address.run === attempts[0]?.run && failures++ < 2)
+              return Effect.fail(new TranscriptError({ cause: 'private' }))
+            return objects.delete(address)
+          },
+        })
+        yield* Deferred.succeed(initialized, undefined)
+        yield* round
+        assert.deepStrictEqual(yield* objects.list(), [attempts[0]])
+        assert.deepStrictEqual(
+          yield* deletedTranscripts(attempts),
+          attempts.slice(1),
+        )
+        yield* TestClock.adjust(5000)
+        yield* round
+        assert.strictEqual(failures, 2)
+        assert.deepStrictEqual(lines, ['Transcript cleanup failed. Retrying.'])
+        yield* TestClock.adjust(5000)
+        yield* round
+        assert.deepStrictEqual(yield* deletedTranscripts(attempts), attempts)
+        assert.deepStrictEqual(lines.slice(1), [
+          'Transcript cleanup recovered.',
+        ])
+      }),
+    ),
+)
 
 it.effect(
   'after sleep, expires gates and retains ended tasks but gives a live run its grace',
@@ -52,7 +176,7 @@ it.effect(
         // The database clock advances during sleep, without running missed ticks.
         const time = yield* TestClock.make()
         const clock = yield* TransactionClock
-        const { initialized, round, lines } = yield* control.pipe(
+        const { initialized, round, lines } = yield* control().pipe(
           Effect.provideService(TransactionClock, {
             time: (tx) =>
               Effect.provideService(clock.time(tx), Clock.Clock, time),
@@ -108,28 +232,33 @@ it.effect(
         let stopped = false
         const database = Database.of({
           ...app,
-          query: () =>
-            Effect.suspend(() => {
-              attempts++
-              if (attempts < 3)
-                return Effect.fail(
-                  new DatabaseError({ message: 'private', cause: 'private' }),
-                )
-              if (attempts === 3) return Effect.succeed([])
-              return Effect.never.pipe(
-                Effect.ensuring(
-                  Effect.sync(() => {
-                    stopped = true
-                  }),
-                ),
-              )
-            }),
+          query: (sql, values) =>
+            !sql.includes('from projects')
+              ? app.query(sql, values)
+              : Effect.suspend(() => {
+                  attempts++
+                  if (attempts < 3)
+                    return Effect.fail(
+                      new DatabaseError({
+                        message: 'private',
+                        cause: 'private',
+                      }),
+                    )
+                  if (attempts === 3) return Effect.succeed([])
+                  return Effect.never.pipe(
+                    Effect.ensuring(
+                      Effect.sync(() => {
+                        stopped = true
+                      }),
+                    ),
+                  )
+                }),
         })
         yield* owner.query('revoke select on lease_check from nigel_app')
         const output = yield* Effect.scoped(
           Effect.gen(function* () {
             const { initialized, round, lines } = yield* Effect.provideService(
-              control,
+              control(),
               Database,
               database,
             )

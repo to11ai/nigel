@@ -1,8 +1,18 @@
 import { Cause, Deferred, Effect, Exit, Schedule } from 'effect'
 import { workStep } from '../engine/background.ts'
+import { Transcripts } from '../runner/transcripts.ts'
+import { outstandingExecutions } from '../runs/executions.ts'
 import { checkLeases } from '../runs/leases.ts'
 import { defaults } from '../store/defaults.ts'
 import { applyRetention } from '../store/retention.ts'
+import {
+  deletedTranscripts,
+  type TranscriptAttempt,
+  transcriptDeleted,
+  unwantedTranscripts,
+} from '../store/transcripts.ts'
+
+const key = ({ run, attempt }: TranscriptAttempt) => `${run}.${attempt}`
 
 export const startControl = Effect.fnUntraced(function* (
   initialized: Deferred.Deferred<void>,
@@ -45,4 +55,32 @@ export const startControl = Effect.fnUntraced(function* (
     Effect.repeat(workStep, { while: Boolean }),
   )
   yield* supervise('Retention', applyRetention())
+  const objects = yield* Transcripts
+  let reconcile = true
+  yield* supervise(
+    'Transcript cleanup',
+    Effect.gen(function* () {
+      const unwanted = yield* unwantedTranscripts()
+      if (!reconcile && !unwanted.length) return
+      // Read after the rows: releasing a holder can leave an unresolved execution.
+      const protectedAttempts = new Set((yield* outstandingExecutions).map(key))
+      const [, failures] = yield* Effect.partition(unwanted, (row) => {
+        if (row.runner !== null || protectedAttempts.has(key(row)))
+          return Effect.void
+        return Effect.andThen(
+          objects.delete(row),
+          transcriptDeleted(row.run, row.attempt),
+        )
+      })
+      if (reconcile) {
+        const late = yield* deletedTranscripts(yield* objects.list())
+        const [, missed] = yield* Effect.partition(late, (row) =>
+          protectedAttempts.has(key(row)) ? Effect.void : objects.delete(row),
+        )
+        if (missed.length) return yield* Effect.fail(missed)
+        reconcile = false
+      }
+      if (failures.length) return yield* Effect.fail(failures)
+    }),
+  )
 })
