@@ -64,10 +64,6 @@ write(
     round: Number(BUILD_ROUND),
   }),
 )
-if (process.env.PATCH_AVAILABLE === 'false')
-  write('patch-unavailable.txt', 'No complete text patch. Report incomplete.')
-else write('change.patch', await patch(measured))
-
 if (source && process.env.HANDOFF !== undefined) {
   const { templates, settings } = reviewRules(base, [source])
   write(
@@ -85,6 +81,12 @@ if (source && process.env.HANDOFF !== undefined) {
   )
 }
 
+if (process.env.PATCH_AVAILABLE === 'false') {
+  write('patch-unavailable.txt', 'No complete text patch. Report incomplete.')
+  process.exit(0)
+}
+write('change.patch', await patch(measured))
+
 // Why: the pinned harness offers Read but no file listing or text search.
 const view = reviewSource(
   base,
@@ -97,13 +99,18 @@ write('context.json', JSON.stringify(view.context))
 mkdirSync(join(workspace, 'source'))
 const paths: string[] = []
 const references = new Map<string, string[]>()
-for (const [tree, files] of Object.entries(view.files)) {
-  for (const [path, body] of files) {
+for (const tree of ['base', 'candidate'] as const) {
+  for (const [path, body] of [
+    ...view.files[tree],
+    ...(view.binary?.[tree] ?? []),
+  ]) {
     // Why: checking out candidate paths could install project instructions or hooks.
     const file = `source/${paths.length}.txt`
     write(file, body)
     const name = path.startsWith('\0') ? { pathHex: path.slice(1) } : { path }
-    paths.push(JSON.stringify({ tree, ...name, file }))
+    const encoding = view.binary?.[tree].has(path) ? 'hex' : undefined
+    paths.push(JSON.stringify({ tree, ...name, file, encoding }))
+    if (encoding) continue
     const words = body.match(/[A-Za-z_$][\w$]*/g)
     for (const word of new Set(words)) {
       const prefix = word.slice(0, 2).toLowerCase()

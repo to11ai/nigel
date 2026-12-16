@@ -71,7 +71,7 @@ export function reviewRules(base: string, sources: string[]) {
 }
 
 // Why: neither checkout paths nor reviewer strings may reach Git as revision expressions.
-function snapshot(commit: string, allowByteNames: boolean) {
+function snapshot(commit: string, binary?: Map<string, string>) {
   const decode = new TextDecoder('utf8', { fatal: true, ignoreBOM: true })
   const options = ['--no-replace-objects', '--no-lazy-fetch']
   const maxBuffer = 64 * 1024 * 1024
@@ -90,7 +90,7 @@ function snapshot(commit: string, allowByteNames: boolean) {
     start = end + 1
     // Why: Git forbids a zero byte in a path, so a byte name cannot shadow a text name.
     const path =
-      allowByteNames && !isUtf8(name)
+      binary && !isUtf8(name)
         ? `\0${name.toString('hex')}`
         : decode.decode(name)
     if (header.startsWith('120000 blob ')) continue
@@ -110,8 +110,10 @@ function snapshot(commit: string, allowByteNames: boolean) {
     if (hash !== id || type !== 'blob') throw Error('Missing source')
     offset = end + 1
     const bytes = blobs.subarray(offset, offset + Number(size))
-    if (bytes.includes(0)) throw Error('Binary source')
-    files.set(path, decode.decode(bytes))
+    if (bytes.includes(0) || !isUtf8(bytes)) {
+      if (!binary) throw Error('Binary source')
+      binary.set(path, bytes.toString('hex'))
+    } else files.set(path, decode.decode(bytes))
     offset += bytes.length + 1
   }
   return files
@@ -122,12 +124,15 @@ export function reviewSource(
   head: string,
   mergeBase: string,
   changed: string[],
-  allowByteNames = false,
+  preserveBytes = false,
 ) {
   const trees = { base, candidate: head }
+  const binary = preserveBytes
+    ? { base: new Map<string, string>(), candidate: new Map<string, string>() }
+    : undefined
   const files = {
-    base: snapshot(base, allowByteNames),
-    candidate: snapshot(head, allowByteNames),
+    base: snapshot(base, binary?.base),
+    candidate: snapshot(head, binary?.candidate),
   }
   const names = [...files.candidate.keys()]
     .filter((path) => path.startsWith(`${engine}/`))
@@ -151,5 +156,5 @@ export function reviewSource(
         .filter(([, body]) => body.includes(search))
         .map(([path]) => path)
   }
-  return { context: { trees, mergeBase, suggestions }, lookup, files }
+  return { context: { trees, mergeBase, suggestions }, lookup, files, binary }
 }

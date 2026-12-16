@@ -440,6 +440,30 @@ test('the factory checks the whole revision and returns each answer only to its 
     round: 3,
   })
   assert.equal(run().verdict, 'ask')
+  // Triage requires Security for the README even though no path selects it.
+  env.SECURITY_REQUIRED = 'true'
+  for (const role of ['standards_review', 'security'])
+    supply(role, `${role.replace('_review', '')}.json`, {
+      ...report(role),
+      head: answerHead,
+      round: 3,
+    })
+  assert.equal(run().verdict, 'pass')
+  const triaged = JSON.parse(readFileSync(join(cwd, 'findings.json'), 'utf8'))
+  assert.deepEqual(triaged.current.route.riskPaths, [])
+  assert.deepEqual(triaged.current.route.families, ['claude', 'astra'])
+  assert.equal(local('review-verdict', triaged).verdict, 'pass')
+  for (const key of ['astra:security', 'astra:standards_review']) {
+    write(
+      'issue.json',
+      JSON.stringify({
+        builder: 'astra',
+        sessions: { ...sessions, [key]: undefined },
+      }),
+    )
+    assert.equal(run().verdict, 'ask', key)
+  }
+  env.SECURITY_REQUIRED = 'false'
   for (const route of ['replan', 'ask', 'correct']) {
     supply('standards_review', 'standards.json', {
       ...report('standards_review'),

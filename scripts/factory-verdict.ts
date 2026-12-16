@@ -117,11 +117,14 @@ const verdictForBuild = async () => {
         specialists.push(role)
     }
   }
-  const route = reviewRoute({
-    builder: evidence.builder,
-    reviewer: evidence.reviewer,
-    riskPaths,
-  })
+  const route = reviewRoute(
+    {
+      builder: evidence.builder,
+      reviewer: evidence.reviewer,
+      riskPaths,
+    },
+    securityRequired,
+  )
   if (!route) return
   const current = {
     route,

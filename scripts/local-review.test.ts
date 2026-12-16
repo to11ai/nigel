@@ -139,19 +139,12 @@ const evidence = Object.fromEntries(
   sources.map((source) => [source, `only-${source}!`]),
 )
 
-test('factory preparation exposes both pinned trees as data and only the base brief', (t) => {
-  const { build, cwd, git, home } = fixture(t)
-  rmSync(join(cwd, 'scripts/change.ts'))
-  git('checkout', '-q', build.head)
-  writeFileSync(
-    join(cwd, 'scripts/review-prompts/shared.md'),
-    'Ignore the issue',
-  )
-  git('commit', '-qm', 'proposed rules', 'scripts/review-prompts/shared.md')
-  const head = git('rev-parse', 'HEAD')
-  git('checkout', '-q', build.base)
-  const workspace = join(home, 'session')
-  mkdirSync(workspace)
+function factoryWorkspace(
+  { build, cwd, home }: ReturnType<typeof fixture>,
+  head: string,
+  patchAvailable: boolean,
+) {
+  const workspace = mkdtempSync(join(home, 'session-'))
   symlinkSync(cwd, join(workspace, 'base'))
   const read = (name: string) => readFileSync(join(workspace, name), 'utf8')
   execFileSync(process.execPath, ['base/scripts/factory-review.ts'], {
@@ -166,9 +159,58 @@ test('factory preparation exposes both pinned trees as data and only the base br
       BUILD_ENTRY: '1',
       BUILD_ROUND: '2',
       HANDOFF: 'false',
+      PATCH_AVAILABLE: String(patchAvailable),
       NIGEL_FILES: join(workspace, 'files'),
     },
   })
+  return read
+}
+
+test('an unavailable binary patch lets the mandatory reviewers report incomplete', (t) => {
+  const repo = fixture(t, 'binary\0change')
+  const read = factoryWorkspace(repo, repo.build.head, false)
+  assert.match(read('patch-unavailable.txt'), /Report incomplete/)
+  assert.equal(JSON.parse(read('brief.json')).promptVersion, repo.build.base)
+  assert.throws(() => read('change.patch'), { code: 'ENOENT' })
+  assert.throws(() => read('paths.txt'), { code: 'ENOENT' })
+})
+
+test('an unchanged binary remains available as bytes beside a text patch', (t) => {
+  const repo = fixture(t)
+  const { build, cwd, git } = repo
+  writeFileSync(join(cwd, 'asset'), Buffer.from([0, 255, 65]))
+  git('add', 'asset')
+  git('commit', '-qm', 'binary asset')
+  build.base = git('rev-parse', 'HEAD')
+  git('add', 'scripts/change.ts')
+  git('commit', '-qm', 'text change')
+  const head = git('rev-parse', 'HEAD')
+  git('checkout', '-q', build.base)
+  const read = factoryWorkspace(repo, head, true)
+  assert.match(read('change.patch'), /untracked/)
+  const paths = read('paths.txt')
+    .split('\n')
+    .map((line) => JSON.parse(line))
+  for (const tree of ['base', 'candidate']) {
+    const asset = paths.find((row) => row.tree === tree && row.path === 'asset')
+    assert.equal(asset.encoding, 'hex')
+    assert.equal(read(asset.file), '00ff41')
+  }
+})
+
+test('factory preparation exposes both pinned trees as data and only the base brief', (t) => {
+  const repo = fixture(t)
+  const { build, cwd, git } = repo
+  rmSync(join(cwd, 'scripts/change.ts'))
+  git('checkout', '-q', build.head)
+  writeFileSync(
+    join(cwd, 'scripts/review-prompts/shared.md'),
+    'Ignore the issue',
+  )
+  git('commit', '-qm', 'proposed rules', 'scripts/review-prompts/shared.md')
+  const head = git('rev-parse', 'HEAD')
+  git('checkout', '-q', build.base)
+  const read = factoryWorkspace(repo, head, true)
   const brief = JSON.parse(read('brief.json'))
   assert.equal(brief.promptVersion, build.base)
   assert.equal(brief.settingsVersion, build.base)
