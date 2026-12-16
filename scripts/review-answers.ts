@@ -16,7 +16,7 @@ function index(items: unknown) {
   return byFinding
 }
 
-function check(input: unknown, reviewer?: string) {
+export function checkAnswers(input: unknown, reviewer?: string) {
   const { build, sources, findings } = review(input)
   if (
     !object(input) ||
@@ -30,7 +30,7 @@ function check(input: unknown, reviewer?: string) {
     binding.every(([field, value]) => record[field] === value)
   if (
     !object(answers) ||
-    answers.version !== 1 ||
+    answers.version !== 2 ||
     !revision(answerHead) ||
     !matches(answers)
   )
@@ -74,7 +74,7 @@ function check(input: unknown, reviewer?: string) {
   if (decisions.size) return
   if (reviewer)
     return {
-      version: 1,
+      version: 2,
       ...build,
       answerHead,
       source: reviewer,
@@ -84,9 +84,10 @@ function check(input: unknown, reviewer?: string) {
   return { status: 'complete' }
 }
 
-runReview(
-  (input) =>
-    (process.argv.length <= 3 && check(input, process.argv[2])) || {
-      status: 'ask',
-    },
-)
+if (import.meta.main)
+  runReview(
+    (input) =>
+      (process.argv.length <= 3 && checkAnswers(input, process.argv[2])) || {
+        status: 'ask',
+      },
+  )

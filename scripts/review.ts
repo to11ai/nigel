@@ -1,4 +1,5 @@
 import { readFileSync, writeFileSync } from 'node:fs'
+import { isDeepStrictEqual } from 'node:util'
 
 export function object(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -70,10 +71,21 @@ function covered(
   return missing.size === 0
 }
 
-export function review(input: unknown) {
-  if (!object(input) || !object(input.current) || !object(input.reports))
-    return { verdict: 'ask', reason: 'Missing review input' }
-  const { current, reports } = input
+export const specialistSources = [
+  'adversarial_review',
+  'ux_review',
+  'comment_review',
+  'ci_security_review',
+  'integrity_review',
+]
+
+export function requiredReviews(specialists: string[], security: boolean) {
+  const sources = ['standards_review', 'requirements_review', ...specialists]
+  if (security) sources.push('security')
+  return sources
+}
+
+export function selected(current: Record<string, unknown>) {
   const { entry, round, head, base, approval, securityRequired, specialists } =
     current
   if (
@@ -86,79 +98,97 @@ export function review(input: unknown) {
     typeof securityRequired !== 'boolean' ||
     !Array.isArray(specialists) ||
     new Set(specialists).size !== specialists.length ||
-    !specialists.every((source) =>
-      [
-        'adversarial_review',
-        'ux_review',
-        'comment_review',
-        'ci_security_review',
-        'integrity_review',
-      ].includes(source),
-    )
+    !specialists.every((source) => specialistSources.includes(source))
   )
-    return { verdict: 'ask', reason: 'Invalid current build' }
+    return
+  return requiredReviews(specialists, securityRequired)
+}
+
+function location(value: unknown) {
+  if (!object(value)) return
+  const { path, side, line } = value
+  if (
+    !text(path) ||
+    (side !== 'old' && side !== 'new') ||
+    typeof line !== 'number' ||
+    !Number.isSafeInteger(line) ||
+    line < 1
+  )
+    return
+  return { path, side, line } as const
+}
+
+export function reviewBuild(current: Record<string, unknown>) {
+  const { entry, round, head, base, approval, mergeBase, promptVersion } =
+    current
+  return { entry, round, head, base, approval, mergeBase, promptVersion }
+}
+
+export type Family = 'claude' | 'astra'
+
+export function reviewRoute(input: unknown) {
+  if (!object(input)) return
+  const { builder, riskPaths } = input
+  if (!Array.isArray(riskPaths) || !riskPaths.every(text)) return
+  const reviewer =
+    builder === 'unknown'
+      ? input.reviewer
+      : builder === 'astra'
+        ? 'claude'
+        : builder === 'claude'
+          ? 'astra'
+          : undefined
+  if (reviewer !== 'claude' && reviewer !== 'astra') return
+  const families: Family[] = riskPaths.length ? ['claude', 'astra'] : [reviewer]
+  return {
+    builder,
+    reviewer,
+    riskPaths,
+    reason: riskPaths.length
+      ? 'high risk'
+      : builder === 'unknown'
+        ? 'explicit choice'
+        : 'model inversion',
+    families,
+  } as const
+}
+
+export function review(input: unknown) {
+  if (!object(input) || !object(input.current) || !object(input.reports))
+    return { verdict: 'ask', reason: 'Missing review input' }
+  const { current, reports } = input
+  const roles = selected(current)
+  if (!roles) return { verdict: 'ask', reason: 'Invalid current build' }
+  const route = reviewRoute(current.route)
+  if (
+    !isDeepStrictEqual(current.route, route) ||
+    (route && current.securityRequired && !route.riskPaths.length)
+  )
+    return { verdict: 'ask', reason: 'Invalid review route' }
+  const sources = []
   const counts = { critical: 0, high: 0, medium: 0, low: 0 }
   const routes = new Set<string>()
-  const findings: {
-    source: string
-    id: string
-    severity: string
-    route: string
-    evidence: string
-  }[] = []
-  const sources = ['standards_review', 'requirements_review', ...specialists]
-  if (securityRequired) sources.push('security')
-  for (const source of sources) {
-    const report = reports[source]
-    if (
-      !object(report) ||
-      report.version !== 1 ||
-      report.source !== source ||
-      report.status !== 'complete' ||
-      !Array.isArray(report.findings)
-    )
-      return { verdict: 'ask', reason: `Missing or incomplete ${source}` }
-    if (
-      report.entry !== entry ||
-      report.round !== round ||
-      report.head !== head ||
-      report.base !== base ||
-      report.approval !== approval
-    )
-      return { verdict: 'ask', reason: `Stale ${source}` }
-    const seen = new Set<string>()
-    const blockers = new Set<string>()
-    for (const finding of report.findings) {
-      if (!object(finding))
-        return { verdict: 'ask', reason: `Invalid ${source} finding` }
-      const { id, severity, route, evidence } = finding
-      if (
-        !text(id) ||
-        seen.has(id) ||
-        !text(evidence) ||
-        (severity !== 'critical' &&
-          severity !== 'high' &&
-          severity !== 'medium' &&
-          severity !== 'low') ||
-        (route !== 'ask' && route !== 'replan' && route !== 'correct')
-      )
-        return { verdict: 'ask', reason: `Invalid ${source} finding` }
-      seen.add(id)
-      findings.push({ source, id, severity, route, evidence })
-      counts[severity]++
-      if (severity === 'critical' || severity === 'high') {
-        blockers.add(id)
-        routes.add(route)
+  const findings = []
+  for (const role of roles) {
+    for (const family of route?.families ?? [undefined]) {
+      const source = family ? `${family}:${role}` : role
+      sources.push(source)
+      const report = reports[source]
+      if (!object(report) || report.family !== family)
+        return { verdict: 'ask', reason: `Missing or incomplete ${source}` }
+      const checked = checkReport(current, role, report)
+      if (typeof checked === 'string')
+        return {
+          verdict: 'ask',
+          reason: family ? `${source}: ${checked}` : checked,
+        }
+      for (const finding of checked) {
+        const { severity, route } = finding
+        findings.push({ source, ...finding })
+        counts[severity]++
+        if (severity === 'critical' || severity === 'high') routes.add(route)
       }
     }
-    if (
-      source === 'requirements_review' &&
-      !covered(current, report.coverage, blockers)
-    )
-      return {
-        verdict: 'ask',
-        reason: 'Invalid or incomplete requirement evidence',
-      }
   }
   const verdict =
     ['ask', 'replan', 'correct'].find((route) => routes.has(route)) ?? 'pass'
@@ -167,11 +197,93 @@ export function review(input: unknown) {
     counts,
     sources,
     findings,
-    build: { entry, round, head, base, approval },
+    build: reviewBuild(current),
   }
 }
 
-export function runReview(command: (input: unknown) => unknown) {
+export function checkReport(
+  current: Record<string, unknown>,
+  source: string,
+  report: unknown,
+) {
+  const { mergeBase, promptVersion, base, changedLines } = current
+  if (
+    !object(report) ||
+    report.version !== 2 ||
+    report.source !== source ||
+    report.status !== 'complete' ||
+    !Array.isArray(report.findings)
+  )
+    return `Missing or incomplete ${source}`
+  if (
+    !revision(mergeBase) ||
+    promptVersion !== base ||
+    Object.entries(reviewBuild(current)).some(
+      ([field, value]) => report[field] !== value,
+    )
+  )
+    return `Stale ${source}`
+  if (!Array.isArray(changedLines)) return 'Missing measured changes'
+  const ranges = []
+  for (const item of changedLines) {
+    const start = location(item)
+    if (!start) return 'Invalid measured location'
+    const end = item.end === undefined ? start.line : item.end
+    if (!Number.isSafeInteger(end) || end < start.line)
+      return 'Invalid measured range'
+    ranges.push({ ...start, end })
+  }
+  const seen = new Set<string>()
+  const blockers = new Set<string>()
+  const findings = []
+  for (const finding of report.findings) {
+    if (!object(finding)) return `Invalid ${source} finding`
+    const { id, severity, route, evidence, failure, suggestion } = finding
+    const at = location(finding.location)
+    if (
+      !at ||
+      !ranges.some(
+        ({ path, side, line, end }) =>
+          path === at.path &&
+          side === at.side &&
+          line <= at.line &&
+          at.line <= end,
+      ) ||
+      !text(failure) ||
+      !text(suggestion) ||
+      !text(id) ||
+      seen.has(id) ||
+      !text(evidence) ||
+      (severity !== 'critical' &&
+        severity !== 'high' &&
+        severity !== 'medium' &&
+        severity !== 'low') ||
+      (route !== 'ask' && route !== 'replan' && route !== 'correct')
+    )
+      return `Invalid ${source} finding`
+    seen.add(id)
+    findings.push({
+      id,
+      severity,
+      route,
+      evidence,
+      location: at,
+      failure,
+      suggestion,
+    } as const)
+    if (severity === 'critical' || severity === 'high') {
+      blockers.add(id)
+    }
+  }
+  if (
+    source === 'requirements_review' &&
+    !covered(current, report.coverage, blockers)
+  )
+    return 'Invalid or incomplete requirement evidence'
+  return findings
+}
+
+export async function runReview(command: (input: unknown) => unknown) {
   const raw = readFileSync(0, 'utf8')
   let input: unknown
   try {
@@ -179,7 +291,7 @@ export function runReview(command: (input: unknown) => unknown) {
   } catch (error) {
     if (!(error instanceof SyntaxError)) throw error
   }
-  const result = JSON.stringify(command(input))
+  const result = JSON.stringify(await command(input))
   const file = process.env.NIGEL_RESULT_FILE
   if (file) writeFileSync(file, result)
   console.log(result)

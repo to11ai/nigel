@@ -18,6 +18,8 @@ stages:
   plan_review:
     - findings: [{ severity: medium, detail: Add an equality test. }]
     - findings: [{ severity: low, detail: Name the fixture by expiry time. }]
+  plan_identity: [{ exit_code: 0 }, { exit_code: 0 }]
+  approved_plan: [{ exit_code: 0, result: { plan: 2, approval: 2 } }]
   implement:
     - head: bcdef0123456789abcdef0123456789abcdef012
     - timeout
@@ -29,6 +31,10 @@ stages:
         head: bcdef0123456789abcdef0123456789abcdef012
         tree: cdef0123456789abcdef0123456789abcdef0123
         reports: { head: { tail: Expected 410 at expiry } }
+outputs:
+  plan_identity:
+    - plan-identity.json: '{"plan":1,"approval":1}'
+    - plan-identity.json: '{"plan":2,"approval":2}'
 gates:
   plan_approval: [reject, approve]
 expect:
@@ -38,10 +44,13 @@ expect:
       planning,
       plan,
       plan_review,
+      plan_identity,
       plan_approval,
       plan,
       plan_review,
+      plan_identity,
       plan_approval,
+      approved_plan,
       build,
       implement,
       check,

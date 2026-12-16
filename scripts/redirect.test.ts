@@ -8,6 +8,67 @@ import { test } from 'node:test'
 const run = JSON.parse(readFileSync('evaluations/redirect/pair.json', 'utf8'))
 const pair = run.rows
 
+function compare(input: unknown, status = 0) {
+  const result = spawnSync(
+    process.execPath,
+    ['evaluations/redirect/compare.ts'],
+    {
+      input: JSON.stringify(input),
+      encoding: 'utf8',
+    },
+  )
+  assert.equal(result.status, status, result.stderr)
+  return JSON.parse(result.stdout)
+}
+
+test('dropping Spec loses the only detection on the measured pair', () => {
+  const result = compare(
+    JSON.parse(readFileSync('evaluations/redirect/checks.json', 'utf8')),
+  )
+  assert.equal(result.source, 'checks')
+  assert.equal(result.standards.precision, null)
+  assert.equal(result.standards.recall, 0)
+  assert.deepEqual(result.standards.missed, ['stale_result'])
+  assert.equal(result.standards.criticalMisses, null)
+  assert.equal(result.both.precision, 1)
+  assert.equal(result.both.recall, 1)
+  assert.deepEqual(result.both.specOnly, ['stale_result'])
+  assert.equal(result.both.investigationMs, null)
+  assert.equal(result.both.repairMicros, null)
+})
+
+test('fixture: count shared findings once and keep unexpected defects out of recall', () => {
+  const rows = [
+    {
+      revision: pair[0].revision,
+      standards: ['stale_result'],
+      spec: ['stale_result', 'valid:another'],
+    },
+    { revision: pair[1].revision, standards: ['stale_result'], spec: [] },
+  ]
+  const input = { case: run.case, source: 'fixture', complete: true, rows }
+  const { source, both, standards } = compare(input)
+  assert.equal(source, 'fixture')
+  assert.equal(standards.precision, 1 / 2)
+  assert.equal(both.precision, 2 / 3)
+  assert.equal(both.recall, 1)
+  assert.deepEqual(both.duplicates, ['stale_result'])
+  assert.deepEqual(both.standardsOnly, ['control/stale_result'])
+  assert.deepEqual(both.falseAlarms, ['control/stale_result'])
+  assert.deepEqual(both.unexpected, ['valid:another'])
+  for (const change of [
+    { complete: false },
+    { rows: rows.slice(1) },
+    { rows: [rows[0], rows[0]] },
+    { rows: [rows[0], { ...rows[1], spec: null }] },
+    { rows: [rows[0], { ...rows[1], spec: ['pending'] }] },
+    { rows: [{ ...rows[0], standards: ['false:another'] }, rows[1]] },
+  ])
+    assert.deepEqual(compare({ ...input, ...change }, 2), {
+      status: 'incomplete',
+    })
+})
+
 test('score the historical pair only after both probes finished', () => {
   function score(rows: unknown[], status: number, changes = {}) {
     const result = spawnSync(

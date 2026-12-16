@@ -179,6 +179,7 @@ it.effect(
         )
         yield* untilTask(id, (t) => !!t.runs[run]?.result)
         yield* redirectTask({
+          run,
           task: id,
           actor: alice,
           writer: 'person',

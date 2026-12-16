@@ -77,6 +77,7 @@ it.effect(
         const error = yield* Effect.flip(check(input))
         assert.equal(error.status, 422)
         assert.equal(error.code, 'secret_in_input')
+        assert.notInclude(error.message, 'nigel secret set')
         assert.equal(error.field, Object.keys(input)[0])
         assert.notInclude(JSON.stringify(error), local.token)
         assert.notInclude(JSON.stringify(error), 'private')
@@ -149,6 +150,7 @@ it.effect('flags common token shapes without echoing the pasted text', () =>
       const error = yield* Effect.flip(check({ comment: `sample: ${suspect}` }))
       assert.equal(error.code, 'possible_secret')
       assert.equal(error.field, 'comment')
+      assert.notInclude(error.message, 'nigel secret set')
       assert.notInclude(JSON.stringify(error), suspect)
     }
     const text = `sk_test_${'a'.repeat(19)} eyJ${suffix}.example`

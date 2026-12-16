@@ -1711,7 +1711,17 @@ describe('a removal of artifact.added with a file', () => {
         Effect.gen(function* () {
           const path = 'out/[REDACTED:sk-secret].txt'
           const title = 'The key [REDACTED:sk-secret]'
-          const { task } = yield* createProjectAndTask
+          const { project } = yield* applyProcess(`process:
+  start: plan
+  stages:
+    plan:
+      agent: planner
+      prompt: Prepare the files.
+    review:
+      needs: plan
+      approval: { who: owner, files: ['out/**'] }
+`)
+          const { id: task } = yield* createTask(newTask(project))
           const blobs = memoryBlobs()
           const { deleteFileStep } = yield* fileActions
           const digest = yield* blobs.put(
@@ -1736,6 +1746,11 @@ describe('a removal of artifact.added with a file', () => {
           })
           const reader = yield* claimed
           assert.deepStrictEqual(reader.spec.files, [{ path, digest, size: 7 }])
+          yield* submit(reader, {})
+          yield* report(reader, { state: 'succeeded' })
+          for (const text of [path, digest]) {
+            assert.include(yield* tablesHolding(owner, text), 'gates', text)
+          }
           assert.include(yield* tablesHolding(owner, digest), 'contents')
           const thread = yield* readThread(yield* Database, task)
           const [first, second] = thread.filter(

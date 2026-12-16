@@ -17,11 +17,16 @@ export function renderer({ tty, columns = 80, ascii, ci, noColor }: Terminal) {
   const success = paint(32, ascii ? 'OK' : '✓')
   const command = (text: string) => paint(36, text)
   const heading = (text: string) => paint(1, text)
+  const dim = (text: string) => paint(2, text)
+  const attention = paint(33, '!')
+  const masked = (count: number) =>
+    `  ${attention} Masked possible secrets: ${count.toLocaleString('en-US')}`
 
-  function quote(text: string) {
+  function quoteAt(text: string, offset: number) {
     const gutter = ascii ? '  | ' : '  │ '
-    let result = gutter
-    let used = 0
+    const below = tty && offset > 0 && offset + gutter.length + 2 > columns
+    let result = below ? `\n${gutter}` : gutter
+    let used = below ? 0 : offset
     for (const char of summary(text)) {
       // Allow two cells for non-ASCII even when the terminal counts one.
       const width = char > '~' ? 2 : 1
@@ -35,7 +40,19 @@ export function renderer({ tty, columns = 80, ascii, ci, noColor }: Terminal) {
     return result
   }
 
-  return { error, success, command, heading, quote }
+  const quote = (text: string) => quoteAt(text, 0)
+  return {
+    error,
+    success,
+    attention,
+    command,
+    heading,
+    quote,
+    quoteLines: (text: string) => text.split('\n').map(quote).join('\n'),
+    quoteAt,
+    dim,
+    masked,
+  }
 }
 
 export function renderHelp(
@@ -50,10 +67,14 @@ export function renderHelp(
     ...help.commands.map((c) => `  ${style.command(c.name)}  ${c.description}`),
     ...help.arguments.map(
       (a) =>
-        `  ${a.name}  ${a.type} (default: ${a.default} in the current directory)`,
+        `  ${a.name}  ${a.type} ${a.required ? '(required)' : a.default === null ? '(optional)' : `(default: ${a.default} in the current directory)`}`,
     ),
     '',
-    style.heading('Options (each at most once, before --; all off by default)'),
+    style.heading(
+      help.options.some((o) => o.repeatable)
+        ? 'Options (once unless marked repeatable, before --)'
+        : 'Options (each at most once, before --; all off by default)',
+    ),
     ...help.options.map(
       (o) => `  ${[...o.aliases, o.name].join(', ')}  ${o.description}`,
     ),
@@ -65,7 +86,7 @@ export function renderHelp(
 }
 
 const unsafe =
-  /(?![\n\t])[\p{Cc}\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/gu
+  /(?![\n\t])[\p{Cc}\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/gu
 
 export function plain(text: string): string {
   return text.replace(unsafe, '�')
@@ -82,12 +103,13 @@ export function summary(text: string): string {
   return plain(text).replace(/[\n\t\u2028\u2029]/gu, ' ')
 }
 
-export function renderProblem(p: Problem): string {
+export function renderProblem(p: Problem, grouped = false): string {
+  const file = grouped ? '' : `${p.file ?? ''}:`
   const where =
     p.line === undefined ? '' : `, line ${p.line}, column ${p.column}`
   const hint = p.hint ? ` ${p.hint}` : ''
   return summary(
-    `${p.level}: ${p.file ?? ''}:${p.path}: ${p.message}${hint} [${p.code}${where}]`,
+    `${p.level}: ${file}${p.path}: ${p.message}${hint} [${p.code}${where}]`,
   )
 }
 

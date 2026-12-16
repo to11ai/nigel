@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
+  cpSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -10,6 +11,7 @@ import {
 } from 'node:fs'
 import { resolve } from 'node:path'
 import { test } from 'node:test'
+import { noHarness } from './fixtures/no-harness.ts'
 import { decide } from './merge-decision.ts'
 
 const url = 'https://github.com/acme/api/pull/7'
@@ -141,6 +143,330 @@ function page(
     },
   }
 }
+test('factory publication recovers one verified request and only presents fresh evidence to a person', (t) => {
+  mkdirSync('.amp/in/orb-backup', { recursive: true })
+  const root = mkdtempSync(resolve('.amp/in/orb-backup/request-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const task = 'tsk_01m904g9m0fparxt416r4hcvvb'
+  const path = resolve(root, `${task}.json`)
+  const handoff = {
+    repository: 'acme/api',
+    ticket: 2,
+    parent: 1,
+    changesDesign: false,
+    entry: 1,
+    round: 1,
+    approvals: { noPlan: 0, deviations: 0 },
+    body: '## Summary\nCloses #2. Part of #1.\n## Evidence\nBefore: Error.\nAfter: Success.\n## Merge Danger\nDoor: two-way\nBlast Radius: README',
+    head: revision.head,
+    base: revision.base,
+    tree: revision.tree,
+  }
+  const save = (data: unknown) => writeFileSync(path, JSON.stringify(data))
+  const read = () => JSON.parse(readFileSync(path, 'utf8'))
+  save({ handoff, head: revision.head, pulls: [], number: 7 })
+  const build = {
+    entry: 1,
+    round: 1,
+    approval: task,
+    base: revision.base,
+    head: revision.head,
+    mergeBase: revision.base,
+    promptVersion: revision.base,
+  }
+  const report = { ...build, version: 2, status: 'complete', findings: [] }
+  const batch = {
+    current: {
+      ...build,
+      securityRequired: false,
+      specialists: [],
+      requirements: ['fix'],
+      changedLines: [],
+    },
+    reports: {
+      standards_review: { ...report, source: 'standards_review' },
+      requirements_review: {
+        ...report,
+        source: 'requirements_review',
+        coverage: [{ id: 'fix', status: 'met', evidence: 'Fixed' }],
+      },
+    },
+  }
+  const catalogue = resolve(root, 'catalogue.json')
+  writeFileSync(
+    catalogue,
+    JSON.stringify([
+      { stage: 'review_verdict', path: 'findings.json', available: true },
+    ]),
+  )
+  writeFileSync(resolve(root, 'findings.json'), JSON.stringify(batch))
+  const bin = noHarness(t)
+  writeFileSync(
+    resolve(bin, 'gh'),
+    '#!/bin/sh\nexec /bin/cat "$PATH/response"\n',
+    { mode: 0o755 },
+  )
+  function run(stage: string, overrides: NodeJS.ProcessEnv = {}) {
+    const result = spawnSync(
+      process.execPath,
+      ['scripts/factory-request.ts', root],
+      {
+        encoding: 'utf8',
+        env: {
+          PATH: bin,
+          NIGEL_TASK_ID: task,
+          NIGEL_STAGE: stage,
+          NIGEL_RUN_ID: 'run1',
+          NIGEL_ATTEMPT: 'attempt1',
+          NIGEL_FILES: root,
+          NIGEL_FILE_CATALOGUE: catalogue,
+          READY: 'true',
+          BASE_COMMIT: revision.base,
+          HEAD_COMMIT: revision.head,
+          TREE: revision.tree,
+          BUILD_ENTRY: '1',
+          BUILD_ROUND: '1',
+          NO_PLAN: '0',
+          DEVIATIONS: '0',
+          REQUEST: url,
+          NUMBER: '7',
+          TICKET: '2',
+          PARENT: '1',
+          ...overrides,
+        },
+      },
+    )
+    assert.ok(result.stdout, result.stderr)
+    return JSON.parse(result.stdout)
+  }
+  for (const overrides of [
+    { READY: 'false' },
+    { DEVIATIONS: '1' },
+    { NO_PLAN: '1' },
+    { BUILD_ROUND: '2' },
+    { TREE: revision.base },
+  ]) {
+    assert.equal(run('pull_request', overrides).status, 'needs_decision')
+    assert.deepEqual(read().pulls, [])
+  }
+  assert.equal(run('pull_request').url, url)
+  const state = read()
+  assert.match(state.pulls[0].body, /standards_review/)
+  assert.ok(state.pulls[0].body.includes(revision.tree))
+  state.pulls[0].body += '\nHuman notes'
+  state.handoff.body += '\nMore context'
+  save(state)
+  assert.equal(run('pull_request').url, url)
+  assert.equal(read().pulls.length, 1)
+  assert.match(read().pulls[0].body, /More context[\s\S]*Human notes$/)
+  const approval = {
+    author: { __typename: 'User', id: 'alice' },
+    commit: { oid: revision.head },
+    state: 'APPROVED',
+    url: `${url}#review`,
+    submittedAt: revision.updatedAt,
+  }
+  const current = page({
+    reviewDecision: 'APPROVED',
+    reviews: connection(approval),
+    closingIssuesReferences: connection({
+      ...issue,
+      parent: { ...issue, url: 'https://github.com/acme/api/issues/1' },
+    }),
+  })
+  current.data.repository.viewerPermission = 'READ'
+  const snapshot = {
+    ...read(),
+    page: current,
+    evidence,
+    run: 'run1',
+    attempt: 'attempt1',
+  }
+  function check(data = snapshot) {
+    save(data)
+    const result = run('eligibility')
+    assert.deepEqual(read(), data)
+    return result
+  }
+  function compare(data: typeof snapshot, expected: string) {
+    const local = structuredClone(data.page)
+    local.data.repository.viewerPermission = 'ADMIN'
+    writeFileSync(resolve(bin, 'response'), JSON.stringify(local))
+    const file = resolve(root, 'evidence.json')
+    const bytes = JSON.stringify(data.evidence)
+    writeFileSync(file, bytes)
+    const result = spawnSync(
+      process.execPath,
+      [
+        'scripts/eligibility.ts',
+        '7',
+        '--json',
+        '--evidence',
+        file,
+        '--trusted-sha256',
+        createHash('sha256').update(bytes).digest('hex'),
+      ],
+      { encoding: 'utf8', env: { PATH: bin } },
+    )
+    const contributor = JSON.parse(result.stdout)
+    const factory = check(data)
+    assert.equal(contributor.status, expected)
+    assert.equal(result.status, expected === 'eligible' ? 0 : 1)
+    assert.equal(factory.status, contributor.status)
+    for (const decision of [factory, contributor])
+      assert.deepEqual(decision.revision, revision)
+    assert.equal(contributor.authority, 'unknown')
+    assert.equal(factory.authority, 'denied')
+  }
+  compare(snapshot, 'eligible')
+  const extra = structuredClone(snapshot)
+  const rollup =
+    extra.page.data.repository.pullRequest.headRef.target.statusCheckRollup
+  const lint = { context: 'lint', state: 'FAILURE', isRequired: true }
+  rollup.contexts = connection(lint, ...rollup.contexts.nodes)
+  compare(extra, 'blocked')
+  lint.isRequired = false
+  compare(extra, 'eligible')
+  const failed = structuredClone(snapshot)
+  const contexts =
+    failed.page.data.repository.pullRequest.headRef.target.statusCheckRollup
+      .contexts
+  contexts.nodes[0].conclusion = 'FAILURE'
+  contexts.nodes[0].checkSuite.checkRuns.nodes[0].conclusion = 'FAILURE'
+  compare(failed, 'blocked')
+  contexts.nodes = []
+  contexts.totalCount = 0
+  compare(failed, 'unknown')
+  const stale = structuredClone(snapshot)
+  stale.evidence.revision.tree = 'e'.repeat(40)
+  compare(stale, 'unknown')
+  const noDecision = structuredClone(snapshot)
+  const request = noDecision.page.data.repository.pullRequest
+  request.reviewDecision = null
+  assert.equal(check(noDecision).status, 'eligible')
+  request.reviews = connection()
+  assert.equal(check(noDecision).status, 'unknown')
+  request.reviews = connection(approval)
+  request.reviewDecision = 'CHANGES_REQUESTED'
+  assert.equal(check(noDecision).status, 'blocked')
+  for (const field of ['closingIssuesReferences', 'reviews']) {
+    for (const value of [null, connection(null)]) {
+      const partial = structuredClone(snapshot)
+      partial.page.data.repository.pullRequest[field] = value
+      const result = check(partial)
+      assert.equal(result.status, 'unknown')
+      assert.deepEqual(result.revision, revision)
+      assert.match(
+        JSON.stringify(result.reasons),
+        /Incomplete (closing issues|reviews)/,
+      )
+    }
+  }
+  const edited = structuredClone(snapshot)
+  edited.pulls[0].body = 'Replaced the summary'
+  assert.equal(check(edited).status, 'unknown')
+  save(snapshot)
+  assert.equal(run('eligibility', { BUILD_ROUND: '2' }).status, 'unknown')
+  assert.equal(run('eligibility', { NIGEL_RUN_ID: 'run2' }).status, 'unknown')
+  assert.equal(
+    run('eligibility', { NIGEL_ATTEMPT: 'attempt2' }).status,
+    'unknown',
+  )
+  for (const missing of [
+    'checks',
+    'dependencies',
+    'reviews',
+    'confirmations',
+  ]) {
+    const incomplete = structuredClone(snapshot)
+    delete incomplete.evidence[missing]
+    assert.equal(check(incomplete).status, 'unknown')
+  }
+  const privileged = structuredClone(snapshot)
+  privileged.page.data.repository.viewerPermission = 'ADMIN'
+  assert.equal(check(privileged).status, 'unknown')
+  const noApproval = structuredClone(snapshot)
+  noApproval.page.data.repository.pullRequest.reviews = connection()
+  assert.equal(check(noApproval).status, 'unknown')
+  for (const field of ['base', 'head', 'tree']) {
+    const moved = structuredClone(snapshot)
+    const oid = 'e'.repeat(40)
+    const pr = moved.page.data.repository.pullRequest
+    if (field === 'tree') pr.potentialMergeCommit.tree.oid = oid
+    else if (field === 'head') pr.headRefOid = pr.headRef.target.oid = oid
+    else pr.baseRefOid = pr.baseRef.target.oid = oid
+    pr.potentialMergeCommit.parents = connection(
+      { oid: pr.baseRefOid },
+      { oid: pr.headRefOid },
+    )
+    moved.evidence.revision[field] = oid
+    assert.notEqual(check(moved).status, 'eligible')
+  }
+  const objection = structuredClone(snapshot)
+  objection.page.data.repository.pullRequest.reviews = connection(
+    approval,
+    {
+      ...approval,
+      state: 'CHANGES_REQUESTED',
+      author: { __typename: 'User', id: 'bob' },
+    },
+    {
+      ...approval,
+      state: 'COMMENTED',
+      author: { __typename: 'Bot', id: 'agent' },
+    },
+  )
+  compare(objection, 'blocked')
+  const closed = structuredClone(snapshot)
+  closed.pulls[0].state = 'closed'
+  save(closed)
+  assert.equal(run('pull_request').status, 'needs_decision')
+  assert.deepEqual(read(), closed)
+
+  const advanced = structuredClone(snapshot)
+  const base = 'e'.repeat(40)
+  const tree = 'f'.repeat(40)
+  const pr = advanced.page.data.repository.pullRequest
+  pr.baseRefOid = pr.baseRef.target.oid = base
+  pr.potentialMergeCommit = {
+    oid: '1'.repeat(40),
+    tree: { oid: tree },
+    parents: connection({ oid: base }, { oid: revision.head }),
+  }
+  assert.equal(check(advanced).status, 'unknown')
+  Object.assign(advanced.handoff, { base, tree, entry: 2 })
+  save(advanced)
+  const pins = { BASE_COMMIT: base, TREE: tree, BUILD_ENTRY: '2' }
+  assert.equal(run('pull_request', pins).status, 'needs_decision')
+  assert.deepEqual(read(), advanced)
+  for (const identity of [batch.current, ...Object.values(batch.reports)]) {
+    Object.assign(identity, { entry: 2, base, promptVersion: base })
+  }
+  writeFileSync(resolve(root, 'findings.json'), JSON.stringify(batch))
+  assert.equal(run('pull_request', pins).url, url)
+  const recovered = read()
+  assert.equal(recovered.pulls.length, 1)
+  assert.equal(recovered.pulls[0].number, 7)
+  assert.ok(
+    recovered.pulls[0].body.includes(
+      `against ${base}. Integration tree: ${tree}`,
+    ),
+  )
+  assert.match(recovered.pulls[0].body, /Human notes$/)
+  assert.equal(run('eligibility', pins).status, 'unknown')
+  recovered.evidence.revision = {
+    ...revision,
+    base,
+    tree,
+    merge: pr.potentialMergeCommit.oid,
+  }
+  recovered.run = 'run2'
+  save(recovered)
+  const renewed = run('eligibility', { ...pins, NIGEL_RUN_ID: 'run2' })
+  assert.equal(renewed.status, 'eligible')
+  assert.equal(renewed.authority, 'denied')
+})
+
 function replay(input: unknown, ...args: string[]) {
   return spawnSync(
     process.execPath,
@@ -148,6 +474,557 @@ function replay(input: unknown, ...args: string[]) {
     { input: JSON.stringify(input), encoding: 'utf8', env: { PATH: '' } },
   )
 }
+
+const eventPR = {
+  number: 7,
+  base: { ref: 'main', sha: revision.base },
+  head: { sha: revision.head, repo: { full_name: 'fork/api' } },
+  draft: false,
+  labels: [] as { name: string }[],
+}
+
+function report(
+  input: unknown,
+  pr: Partial<typeof eventPR> | null = {},
+  trusted = revision.base,
+  ghPath = '',
+  cwd = process.cwd(),
+  observer = resolve('scripts/observe.ts'),
+) {
+  mkdirSync('.amp/in/orb-backup', { recursive: true })
+  const dir = mkdtempSync(resolve('.amp/in/orb-backup/report-'))
+  try {
+    const event = pr
+      ? { pull_request: { ...eventPR, ...pr } }
+      : { inputs: { pr: '7' } }
+    writeFileSync(`${dir}/event`, JSON.stringify(event))
+    const run = spawnSync(
+      process.execPath,
+      [observer, ...(input === undefined ? [] : ['--replay'])],
+      {
+        cwd,
+        input: JSON.stringify(input),
+        encoding: 'utf8',
+        env: {
+          PATH: ghPath,
+          GITHUB_REPOSITORY: 'acme/api',
+          TRUSTED_SHA: trusted,
+          GITHUB_EVENT_NAME: pr ? 'pull_request_target' : 'workflow_dispatch',
+          GITHUB_EVENT_PATH: `${dir}/event`,
+          GITHUB_OUTPUT: `${dir}/output`,
+          GITHUB_STEP_SUMMARY: `${dir}/summary`,
+        },
+      },
+    )
+    assert.equal(run.status, 0, run.stderr)
+    const output = readFileSync(`${dir}/output`, 'utf8')
+    assert.match(output, /^report=.+\n$/)
+    return {
+      result: JSON.parse(output.slice(7)),
+      summary: readFileSync(`${dir}/summary`, 'utf8'),
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+test('Actions checks synthetic attestations without trusting a PR record', () => {
+  const claim = readFileSync('docs/design/attestation.example.json', 'utf8')
+  const { result, summary } = report(page({ body: claim }))
+  assert.equal(result.attestation, 'unverified')
+  assert.equal(result.status, report(page()).result.status)
+  const forged = report(page({ body: claim.replace('acme/api', 'acme/other') }))
+  assert.deepEqual(forged.result.fixtures, result.fixtures)
+  assert.deepEqual(result.fixtures, {
+    status: 'matched',
+    cases: {
+      'untrusted origin': 'valid',
+      'wrong repository': 'invalid',
+      'moved base': 'invalid',
+      'moved head': 'invalid',
+      'wrong tree': 'invalid',
+      'stale decision': 'invalid',
+      'missing hash': 'invalid',
+      'failed required check': 'invalid',
+      'unjustified skip': 'invalid',
+    },
+  })
+  assert.match(summary, /Live attestation: unverified/)
+  assert.match(summary, /Attestation fixtures only.*matched/)
+  assert.doesNotMatch(summary + JSON.stringify(result), /confirmation-8/)
+})
+
+test('fixture failures do not change live trust or eligibility', (t) => {
+  const input = page()
+  const baseline = report(input).result
+  const root = mkdtempSync(resolve('.amp/in/orb-backup/fixtures-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  cpSync('scripts', `${root}/scripts`, { recursive: true })
+  mkdirSync(`${root}/docs/design`, { recursive: true })
+  const file = 'docs/design/attestation.example.json'
+  const example = JSON.parse(readFileSync(file, 'utf8'))
+  example.record.repository = 'acme/other'
+  for (const status of ['incomplete', 'mismatch']) {
+    if (status === 'mismatch')
+      writeFileSync(`${root}/${file}`, JSON.stringify(example))
+    const { result, summary } = report(
+      input,
+      {},
+      revision.base,
+      '',
+      root,
+      `${root}/scripts/observe.ts`,
+    )
+    assert.equal(result.fixtures.status, status)
+    if (status === 'mismatch')
+      assert.equal(result.fixtures.cases['untrusted origin'], 'mismatch')
+    assert.ok(summary.includes(`Attestation fixtures only | ${status}`))
+    assert.equal(result.attestation, 'unverified')
+    assert.equal(result.observation, baseline.observation)
+    assert.equal(result.status, baseline.status)
+    assert.deepEqual(result.reasons, baseline.reasons)
+  }
+})
+
+test('Actions previews the local reviews and separately lists verification changes', (t) => {
+  mkdirSync('.amp/in/orb-backup', { recursive: true })
+  const cwd = mkdtempSync(resolve('.amp/in/orb-backup/reviews-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  function git(...args: string[]) {
+    return execFileSync('git', args, {
+      cwd,
+      encoding: 'utf8',
+      env: {
+        PATH: process.env.PATH,
+        GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_CONFIG_NOSYSTEM: '1',
+      },
+    }).trim()
+  }
+  function commit() {
+    git('add', '.')
+    git('commit', '-qm', 'change')
+    return git('rev-parse', 'HEAD')
+  }
+  git('init', '-q')
+  git('config', 'user.name', 'Alice')
+  git('config', 'user.email', 'alice@example.org')
+  mkdirSync(`${cwd}/scripts`)
+  for (const file of ['measure.ts', 'measure.json', 'verification-inputs.ts'])
+    writeFileSync(`${cwd}/scripts/${file}`, readFileSync(`scripts/${file}`))
+  mkdirSync(`${cwd}/.github/workflows`, { recursive: true })
+  writeFileSync(`${cwd}/.github/workflows/check.yml`, 'private contents')
+  const base = commit()
+  writeFileSync(`${cwd}/README.md`, 'unrelated')
+  const unrelated = commit()
+  git('mv', '.github/workflows/check.yml', 'notes')
+  const moved = commit()
+  writeFileSync(`${cwd}/scripts/measure.json`, '{}')
+  mkdirSync(`${cwd}/packages/engine/src/cli`, { recursive: true })
+  writeFileSync(`${cwd}/packages/engine/src/cli/index.ts`, 'private contents')
+  const combined = commit()
+  git('checkout', '-q', base)
+  function observation(head: string, tip = head) {
+    return page({
+      baseRefOid: base,
+      headRefOid: head,
+      baseRef: { target: { oid: base } },
+      headRef: { target: { oid: tip } },
+      potentialMergeCommit: null,
+    })
+  }
+  function preview(head: string, tip = head) {
+    return report(observation(head, tip), null, base, process.env.PATH, cwd)
+  }
+  for (const head of [unrelated, moved, combined]) {
+    const { result, summary } = preview(head)
+    const local = JSON.parse(
+      execFileSync(process.execPath, ['scripts/measure.ts', base, head], {
+        cwd,
+        encoding: 'utf8',
+      }),
+    )
+    const { reviews, inventory } = result
+    assert.deepEqual(reviews.required, [
+      'standards_review',
+      'requirements_review',
+      ...local.specialists,
+      ...(local.security ? ['security'] : []),
+    ])
+    assert.equal(reviews.small, local.small)
+    assert.equal(
+      inventory.total,
+      head === unrelated ? 0 : head === moved ? 1 : 2,
+    )
+    assert.match(summary, /No reviewers run/)
+    assert.doesNotMatch(summary, /private contents/)
+    if (head === unrelated) assert.match(summary, /Skipped.*ci_security_review/)
+    else assert.match(summary, /deleted .github\/workflows\/check.yml/)
+    if (head === combined)
+      assert.match(summary, /modified scripts\/measure.json/)
+  }
+  for (const { result } of [preview(moved, combined), preview(revision.head)]) {
+    assert.equal(result.reviews.status, 'incomplete')
+    assert.equal(result.reviews.skipped, undefined)
+  }
+  git('update-ref', 'refs/pull/7/head', combined)
+  git('clone', '-q', '--depth=1', `file://${cwd}`, 'trusted')
+  writeFileSync(
+    `${cwd}/gh`,
+    `#!/bin/sh\nprintf '%s' '${JSON.stringify(observation(combined))}'\n`,
+    { mode: 0o755 },
+  )
+  function live() {
+    return report(
+      undefined,
+      null,
+      base,
+      `${cwd}:${process.env.PATH}`,
+      `${cwd}/trusted`,
+    ).result
+  }
+  assert.deepEqual(live().reviews, preview(combined).result.reviews)
+  assert.equal(git('-C', 'trusted', 'rev-parse', 'HEAD'), base)
+  git('update-ref', 'refs/pull/7/head', moved)
+  assert.equal(live().reviews.status, 'incomplete')
+})
+
+const comparison = {
+  base_commit: { sha: revision.base },
+  commits: [{ sha: revision.head }],
+}
+
+test('Actions previews both sides of a move even without a closing issue', () => {
+  const paths = ['scripts/ready.test.ts', '.agents/skills/implement/SKILL.md']
+  const { result, summary } = report({
+    ...page({ changedFiles: 1, closingIssuesReferences: connection() }),
+    comparison: {
+      ...comparison,
+      files: [
+        { status: 'renamed', previous_filename: paths[0], filename: paths[1] },
+      ],
+    },
+  })
+  assert.equal(result.observation, 'incomplete')
+  assert.equal(result.evaluation.status, 'selected')
+  assert.equal(result.evaluation.tier, 'focused')
+  assert.deepEqual(result.evaluation.cases, ['build', 'test:ready'])
+  assert.equal(result.evaluation.estimateMicros, 0)
+  assert.match(summary, /focused.*build.*test:ready/)
+  assert.match(summary, /No evaluations run/)
+})
+
+test('a swap or a recreated rename source keeps both evaluation cases', () => {
+  const source = 'scripts/ready.ts'
+  const target = 'scripts/measure.ts'
+  for (const replacement of [
+    { status: 'added', filename: source },
+    { status: 'renamed', previous_filename: target, filename: source },
+  ]) {
+    const { result } = report({
+      ...page({ changedFiles: 2 }),
+      comparison: {
+        ...comparison,
+        files: [
+          { status: 'renamed', previous_filename: source, filename: target },
+          replacement,
+        ],
+      },
+    })
+    assert.equal(result.evaluation.tier, 'focused')
+    assert.deepEqual(result.evaluation.cases, ['measure', 'ready'])
+    assert.equal(result.evaluation.estimateMicros, 0)
+  }
+})
+
+test('the preview agrees with the offline selector and never publishes patches or campaign data', () => {
+  for (const filename of [
+    'scripts/ready.test.ts',
+    'scripts/ready.ts',
+    'AGENTS.md',
+    'README.md',
+  ]) {
+    const local = spawnSync(process.execPath, ['scripts/evaluations.ts'], {
+      input: JSON.stringify({ revision: revision.head, paths: [filename] }),
+      encoding: 'utf8',
+      env: { PATH: '' },
+    })
+    assert.equal(local.status, 0)
+    const { tier, cases, estimateMicros } = JSON.parse(local.stdout)
+    const { result, summary } = report(
+      {
+        ...page({ changedFiles: 1 }),
+        comparison: {
+          ...comparison,
+          files: [
+            {
+              status: 'removed',
+              filename,
+              patch: 'private',
+              campaign: { model: 'private' },
+            },
+          ],
+        },
+      },
+      null,
+    )
+    assert.equal(result.evaluation.tier, tier)
+    assert.deepEqual(result.evaluation.cases, cases)
+    assert.equal(result.evaluation.estimateMicros, estimateMicros)
+    assert.ok(
+      result.evaluation.reason && summary.includes(result.evaluation.reason),
+    )
+    assert.doesNotMatch(summary + JSON.stringify(result), /private/)
+  }
+})
+
+test('partial, inconsistent or oversized selections leave the estimate unknown', () => {
+  const file = { status: 'added', filename: 'README.md' }
+  for (const change of [
+    { files: [] },
+    { commits: [{ sha: revision.base }] },
+    { base_commit: { sha: revision.head } },
+    { files: [{ ...file, status: 'renamed' }] },
+    { files: [{ ...file, previous_filename: 'AGENTS.md' }] },
+    {
+      files: Array.from({ length: 21 }, (_, i) => ({
+        ...file,
+        filename: `scripts/${i}.test.ts`,
+      })),
+    },
+    { files: [{ ...file, filename: '../AGENTS.md' }] },
+    { files: [file, file] },
+    { files: [{ ...file, filename: `scripts/${'x'.repeat(500)}.test.ts` }] },
+  ]) {
+    const { result, summary } = report({
+      ...page({ changedFiles: change.files?.length || 1 }),
+      comparison: { ...comparison, files: [file], ...change },
+    })
+    assert.equal(result.evaluation.status, 'incomplete')
+    assert.equal(result.evaluation.estimateMicros, null)
+    assert.match(summary, /Estimate unavailable/)
+    assert.doesNotMatch(summary, /unrelated|xxxx/)
+  }
+})
+
+test('a fork gets the same advisory reasons as eligibility, even after a hold is removed', () => {
+  const labels = [{ name: 'Hold' }]
+  const held = report(page({ labels: connection(...labels) }), { labels })
+  assert.equal(held.result.status, 'blocked')
+  assert.match(held.summary, /PR on hold/)
+  const { result, summary } = report(page())
+  assert.equal(result.status, 'unknown')
+  assert.equal(result.observation, 'observed')
+  assert.deepEqual(result.revision, revision)
+  assert.equal(result.repository, 'acme/api')
+  assert.equal(result.number, 7)
+  assert.ok(result.elapsedMs >= 0)
+  assert.doesNotMatch(summary, /PR on hold|eligible/)
+  for (const reason of JSON.parse(replay(page(), '--json').stdout).reasons) {
+    assert.ok(summary.includes(reason.reason))
+    assert.ok(result.reasons.includes(reason.reason))
+  }
+  for (const value of [
+    'acme/api',
+    '#7',
+    'main',
+    revision.base,
+    revision.head,
+    revision.tree,
+    'unknown',
+    `${result.elapsedMs} ms`,
+  ])
+    assert.ok(summary.includes(value), value)
+})
+
+test('refresh reads draft and objections, stale events never report a current decision', () => {
+  const draft = page({
+    isDraft: true,
+    reviews: connection({
+      state: 'CHANGES_REQUESTED',
+      url: `${url}/reviews/1`,
+    }),
+  })
+  const refresh = report(draft, null)
+  assert.equal(refresh.result.status, 'blocked')
+  assert.match(refresh.summary, /Draft PR/)
+  assert.match(refresh.summary, /Reviewer objection needs withdrawal/)
+  for (const stale of [
+    report(draft),
+    report(page(), { labels: [{ name: 'hold' }] }),
+    report(page(), { head: { ...eventPR.head, sha: revision.base } }),
+    report(page(), { base: { ...eventPR.base, sha: revision.head } }),
+    report(page(), { base: { ...eventPR.base, ref: 'other' } }),
+    report(page(), null, revision.head),
+  ]) {
+    assert.equal(stale.result.observation, 'stale')
+    assert.equal(stale.result.status, 'unknown')
+    assert.match(stale.summary, /stale/)
+  }
+})
+
+test('a refresh cannot update a lagging PR base or clear a hold', () => {
+  const tip = 'e'.repeat(40)
+  const labels = [{ name: 'hold' }]
+  const lagging = page({
+    baseRef: { target: { oid: tip } },
+    mergeStateStatus: 'BEHIND',
+    labels: connection(...labels),
+  })
+  for (const event of [null, { labels, base: { ref: 'main', sha: tip } }]) {
+    const { result, summary } = report(lagging, event, tip)
+    assert.equal(result.observation, 'stale')
+    assert.equal(result.status, 'blocked')
+    assert.equal(result.revision.base, revision.base)
+    assert.equal(result.revision.tree, '')
+    assert.ok(result.reasons.includes('PR on hold'))
+    assert.match(summary, /GitHub merge state: BEHIND/)
+    assert.match(summary, /Update the PR branch/)
+    assert.doesNotMatch(summary, /Refresh on main/)
+  }
+})
+
+test('a moved tip or mismatched merge parents cannot attach a tree to the wrong revision', () => {
+  const moved = { target: { oid: 'e'.repeat(40) } }
+  for (const fields of [
+    { baseRef: moved },
+    { headRef: moved },
+    {
+      potentialMergeCommit: {
+        ...merge,
+        parents: connection(moved.target, { oid: revision.head }),
+      },
+    },
+  ]) {
+    const { result, summary } = report(page(fields))
+    assert.equal(result.observation, 'stale')
+    assert.equal(result.revision.tree, '')
+    assert.ok(!summary.includes(revision.tree))
+  }
+})
+
+test('a partial parent page hides the tree but preserves independent blockers', () => {
+  const labels = [{ name: 'hold' }]
+  const held = report(
+    page({
+      labels: connection(...labels),
+      potentialMergeCommit: {
+        ...merge,
+        parents: { totalCount: 2, nodes: [{ oid: revision.base }] },
+      },
+    }),
+    { labels },
+  )
+  assert.equal(held.result.observation, 'incomplete')
+  assert.equal(held.result.status, 'blocked')
+  assert.equal(held.result.revision.tree, '')
+  assert.match(held.summary, /PR on hold/)
+  const complete = report(page({ labels: connection(...labels) }), { labels })
+  assert.equal(complete.result.observation, 'observed')
+  assert.equal(complete.result.revision.tree, revision.tree)
+  const stale = report(page(), { labels })
+  assert.equal(stale.result.observation, 'stale')
+  assert.equal(stale.result.revision.tree, revision.tree)
+})
+
+for (const [fault, node] of [
+  ['null node', null],
+  ['missing name', {}],
+] as const) {
+  test(`incomplete labels (${fault}) keep the hold and revision`, () => {
+    const hold = { name: 'hold' }
+    const { result, summary } = report(
+      page({ labels: connection(hold, node) }),
+      {
+        labels: [hold, { name: 'other' }],
+      },
+    )
+    assert.equal(result.observation, 'incomplete')
+    assert.equal(result.status, 'blocked')
+    assert.deepEqual(result.revision, revision)
+    assert.ok(result.reasons.includes('PR on hold'))
+    assert.match(summary, /PR on hold/)
+    assert.match(summary, /Incomplete labels|Missing label name/)
+  })
+}
+
+test('partial pages, missing revisions, unsupported targets and query failures stay distinct', () => {
+  const partial = report(page({ labels: { nodes: [], totalCount: 2 } }))
+  assert.match(partial.summary, /Incomplete labels/)
+  assert.equal(partial.result.observation, 'incomplete')
+  assert.equal(
+    report(page({ updatedAt: null })).result.observation,
+    'incomplete',
+  )
+  assert.equal(report(page({ labels: null })).result.observation, 'incomplete')
+  assert.equal(
+    report(page({ potentialMergeCommit: null })).result.observation,
+    'incomplete',
+  )
+  assert.equal(
+    report(page({ baseRefName: 'other' }), null).result.observation,
+    'unsupported',
+  )
+  assert.equal(
+    report({ data: { repository: null } }).result.observation,
+    'missing',
+  )
+  assert.equal(report(undefined).result.observation, 'failed')
+  assert.equal(report(page(), { number: 0 }).result.observation, 'missing')
+})
+
+test('a nonzero gh exit preserves a hold only with an explicit partial response', () => {
+  mkdirSync('.amp/in/orb-backup', { recursive: true })
+  const dir = resolve(mkdtempSync('.amp/in/orb-backup/partial-'))
+  try {
+    const labels = [{ name: 'hold' }]
+    const data = page({ labels: connection(...labels) })
+    function failed(input: unknown) {
+      writeFileSync(
+        `${dir}/gh`,
+        `#!/bin/sh\nprintf '%s' '${JSON.stringify(input)}'\nexit 1\n`,
+        { mode: 0o755 },
+      )
+      return report(undefined, { labels }, revision.base, dir)
+    }
+    const partial = failed({ ...data, errors: [{ message: 'private' }] })
+    assert.equal(partial.result.observation, 'incomplete')
+    assert.equal(partial.result.status, 'blocked')
+    assert.match(partial.summary, /PR on hold/)
+    assert.doesNotMatch(partial.summary, /private/)
+    assert.equal(failed(data).result.observation, 'failed')
+    assert.equal(failed({ errors: [{}] }).result.observation, 'failed')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a retargeted PR cannot be refreshed into a supported target', () => {
+  const { result, summary } = report(page({ baseRefName: 'release' }))
+  assert.equal(result.observation, 'unsupported')
+  assert.doesNotMatch(summary, /refresh/i)
+})
+
+test('the summary and single output bound hostile check names and exclude private text', () => {
+  const contexts = connection(
+    ...Array.from({ length: 100 }, (_, i) => ({
+      context: `${i}\n\x60\x60\x60\n<img>\u202e${'x'.repeat(500)}private`,
+      isRequired: true,
+      state: 'FAILURE',
+    })),
+  )
+  const { result, summary } = report(page({ body: 'private' }, contexts))
+  assert.equal(result.status, 'blocked')
+  assert.equal(result.reasons.length, 20)
+  for (const reason of result.reasons) assert.ok(reason.length <= 180)
+  assert.ok(result.omitted > 0)
+  for (const text of [summary, JSON.stringify(result)]) {
+    assert.ok(text.length < 6000)
+    assert.match(text, /Required check 0.*: FAILURE/)
+    assert.doesNotMatch(text, /<img>|\u202e|private/)
+  }
+  assert.equal(summary.match(/```/g)?.length, 2)
+})
 
 test('attention keeps verification, invitations and objections visible together and never completes a missing PR', (t) => {
   const pages = [

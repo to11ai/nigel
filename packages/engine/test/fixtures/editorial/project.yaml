@@ -1,0 +1,30 @@
+schema: v1
+name: editorial
+process:
+  start: editing
+  stages:
+    editing:
+      loop:
+        max: 2
+        stages:
+          write:
+            agent: author
+            prompt: Write an article from the brief.
+            artifacts: [{ file: article.md }, { file: notes.txt }]
+          review:
+            needs: write
+            approval: { who: approver, files: [article.md] }
+    revise:
+      needs: editing
+      run: revise
+      environment: paper
+      files: [article.md]
+      artifacts: [{ file: article.md }]
+    release:
+      needs: revise
+      signal: {}
+    publish:
+      needs: release
+      run: publish
+      environment: paper
+      files: [{ approved_by: review }]

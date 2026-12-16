@@ -1,0 +1,1 @@
+Check what can now pass without the evidence the base required. Compare selectors, prompts, tests and approval checks with the base, including moved or deleted checks. Show whether a replacement still catches the original fault.
