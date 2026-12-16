@@ -682,4 +682,85 @@ process:
     merged:
       needs: eligibility
       signal: { who: owner }
-      passes: "false"
+      passes: >-
+        result.payload.?number.orValue(0) == task.results.pull_request.number &&
+        result.payload.?head.orValue("") == task.results.pull_request.head &&
+        result.payload.?target.orValue("") == task.results.pull_request.target &&
+        matches(result.payload.?landed.orValue(""), "^[0-9a-f]{40}$")
+    verify_merge:
+      needs: merged
+      environment: local
+      files: []
+      secrets: [GH_TOKEN]
+      with:
+        BASE_COMMIT: task.results.triage.base
+        REPOSITORY: task.results.pull_request.repository
+        NUMBER: string(task.results.pull_request.number)
+        HEAD_COMMIT: task.results.pull_request.head
+        TARGET: task.results.pull_request.target
+        LANDED: task.results.merged.payload.landed
+        TREE: task.results.check.tree
+      run: |
+        node -e 'const {REPOSITORY, NUMBER, HEAD_COMMIT, TARGET, LANDED, TREE} = process.env;
+          console.log(JSON.stringify({repository: REPOSITORY, number: Number(NUMBER),
+            head: HEAD_COMMIT, target: TARGET, landed: LANDED, tree: TREE}))' |
+          node scripts/verify-merge.ts > "$NIGEL_RESULT_FILE"
+      repeatable: true
+      result:
+        type: object
+        required: [verified, repository, number, head, target, landed, tree]
+        properties:
+          verified: { type: boolean }
+          reason: { type: string }
+          repository: { type: string }
+          number: { type: integer }
+          head: { type: string }
+          target: { type: string }
+          landed: { type: string }
+          tree: { type: string }
+      stops: >-
+        !result.ok || !result.verified || result.repository != task.results.pull_request.repository ||
+        result.number != task.results.pull_request.number || result.number != task.results.merged.payload.number ||
+        result.head != task.results.check.head || result.head != task.results.merged.payload.head ||
+        result.target != task.results.pull_request.target || result.target != task.results.merged.payload.target ||
+        result.landed != task.results.merged.payload.landed || result.tree != task.results.check.tree ||
+        !task.results.eligibility.ok || task.results.eligibility.status != "eligible" ||
+        task.results.eligibility.revision.url != task.results.pull_request.url ||
+        task.results.eligibility.revision.tree != task.results.check.tree || task.results.eligibility.revision.head != task.results.check.head
+    outcome:
+      needs: verify_merge
+      agent: outcome-reviewer
+      reads: [verify_merge]
+      files: []
+      with:
+        LANDED: task.results.verify_merge.landed
+        TREE: task.results.verify_merge.tree
+      prompt: Judge the verified revision against the original issue. Give evidence for every requirement.
+      result:
+        type: object
+        additionalProperties: false
+        required: [landed, verdict, evidence]
+        properties:
+          landed: { type: string, maxLength: 40, pattern: "^[0-9a-f]{40}$" }
+          verdict: { type: string, enum: [met, unmet, unverifiable] }
+          evidence: { type: string, minLength: 1, maxLength: 8192 }
+      passes: >-
+        task.results.eligibility.ok && task.results.eligibility.status == "eligible" &&
+        task.results.eligibility.authority == "denied" && task.results.eligibility.reasons.size() == 0 &&
+        task.results.eligibility.revision.url == task.results.pull_request.url &&
+        task.results.eligibility.revision.branch == task.results.pull_request.target &&
+        task.results.eligibility.revision.head == task.results.check.head &&
+        task.results.eligibility.revision.base == task.results.check.base &&
+        task.results.eligibility.revision.tree == task.results.check.tree &&
+        task.results.pull_request.entry == task.visits.build && task.results.pull_request.round == task.results.check.round &&
+        task.results.verify_merge.ok && task.results.verify_merge.verified &&
+        task.results.verify_merge.number == task.results.merged.payload.number &&
+        task.results.verify_merge.head == task.results.merged.payload.head &&
+        task.results.verify_merge.target == task.results.merged.payload.target &&
+        task.results.verify_merge.tree == task.results.check.tree &&
+        task.results.verify_merge.head == task.results.check.head &&
+        task.results.verify_merge.number == task.results.pull_request.number &&
+        task.results.verify_merge.repository == task.results.pull_request.repository &&
+        task.results.verify_merge.target == task.results.pull_request.target &&
+        result.landed == task.results.merged.payload.landed &&
+        result.landed == task.results.verify_merge.landed && result.verdict == "met" && matches(result.evidence, "[^[:space:]]")

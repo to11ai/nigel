@@ -31,7 +31,7 @@ start:
         git checkout --detach "$BASE_COMMIT"
         git fetch origin "refs/heads/task/$NIGEL_TASK_ID"
         test "$(git rev-parse FETCH_HEAD)" = "${HEAD_COMMIT:?}" ;;
-      plan|plan_review|spec|check_spec|spec_review)
+      plan|plan_review|spec|check_spec|spec_review|verify_merge)
         git merge-base --is-ancestor "${BASE_COMMIT:?}" origin/main &&
           git checkout --detach "$BASE_COMMIT" ;;
       *) exit 1 ;;
