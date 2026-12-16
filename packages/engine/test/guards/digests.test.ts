@@ -19,6 +19,9 @@ const listed: Readonly<Record<string, ReadonlyArray<string>>> = {
   'src/api/files.ts': [
     'streamed bytes: compared with the attachment digest in memory and never kept',
   ],
+  'src/cli/download.ts': [
+    'staged bytes: compared with the selected attachment before publication and never kept as a digest',
+  ],
   'src/definition/run-spec.ts': [
     'each file of a skill, which run.spec records: a file of the definition snapshot, which no removal takes',
     'the instructions of an agent, which run.spec records: a file of the definition snapshot, which no removal takes',
@@ -36,6 +39,9 @@ const listed: Readonly<Record<string, ReadonlyArray<string>>> = {
     'the prompt of a run, stored with a salt: run.spec holds the digest outside its content, so it stays, and the salt is deleted with the prompt',
     'the catalogue and selected files share one salt per attempt: run.spec keeps the salted digest, and removal of any catalogue entry deletes both lists and the salt, even for metadata alone',
     'a long value of a variable, stored with a salt: its reference is content of run.spec, and the salt is deleted with the value',
+  ],
+  'src/local/consent.ts': [
+    'local consent for this folder, account and machine: no task content, unaffected by removal',
   ],
   'src/runner/blobs.ts': [
     'the bytes of a task file: removal takes the digest from the event and queues deletion of the last copy under that digest',

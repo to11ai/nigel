@@ -14,6 +14,8 @@ nigel is built with nigel. The alpha starts with an existing issue. The full loc
 | **0.5 Measure** | Teams that tune their agents | Numbers from the thread (cycle time, rework, active time, tokens) per stage, per model and per version of a definition, scorers and judge steps, reports that turn the thread of a finished task into a document, benchmarks that replay recorded tasks against a changed definition, tests of the text that agents read against real models, harness tests against a second model, an export to OpenTelemetry without content |
 | **0.6 Console** | Everyone who watches the work | A web UI on nigel's own board: what waits on you, live view and replay, where each task is in its process, and why each stage ran or was skipped |
 | [**0.7 Multiplayer**](#07-multiplayer) | Several people operating several factories in one organisation | Move between factories, see who is there, inspect work together, steer it and hand decisions to one another |
+| [**0.8 Factory assistant**](#08-factory-assistant) | People directing work through conversation | Investigate a question, explain the evidence and act on a person's request under their current rights |
+| [**0.9 Autonomous management**](#09-autonomous-management) | Teams delegating ongoing responsibilities | Let an assistant initiate work under a revocable mandate with a budget and rules for when to ask a person |
 
 **Why the boundary comes before teams.** Teams bring text from outside: issues and messages that anyone can write. An agent that reads such text must not be able to approve where a person was asked, to reach a long-lived credential or to send data where it likes. The boundary therefore exists before the connectors do. Outside text reaches an agent in 0.1 already, in an issue that the person pastes, a web page or a dependency. 0.1 has no boundary, so it runs on a machine and under an account that the person would trust with such text (see the "Fence" check).
 
@@ -66,13 +68,13 @@ Each published ticket is then started as its own task. A task for an issue that 
 
 **An issue** is the spec for one pull request. Its task starts at `triage`, the default.
 
-The [runnable definition](../.nigel/project.yaml) covers steps 1 to 6. A bug requires reproduction evidence. The review condition reads the severity of each finding, and the approval binds the whole `plan` result, not the review. A placeholder at `standards_review` always needs a decision. **Why.** Finishing after measurement would release dependent tasks before review or merge.
+The [runnable definition](../.nigel/project.yaml) covers steps 1 to 12 with a [controlled GitHub destination](design/implementation.md#one-pull-request-per-task-in-01-alpha). A bug requires reproduction evidence. The plan review condition reads the severity of each finding, and the approval binds the whole `plan` result, not the review. After [all applicable reviews and corrections](design/review-verdict.md#factory-review-inputs-01-alpha) and the [plan comparison](design/review-verdict.md#plan-comparison-01-alpha) for planned work, only an eligible request reaches `merged`. The owner's signal starts [verification and independent outcome review](design/implementation.md#verifying-a-merge-in-01).
 
-Each run except the placeholder gets a fresh clone of public `main`. Triage installs the locked dependencies without install scripts and reports the base commit. Later runs refuse a base outside the history of `main`. Planning and plan review check out that base. The builder starts its branch there or resumes the pushed task branch. The definition links the repository's `implement` and `tdd` skills so that applying it snapshots both.
+Each run except `plan_identity`, `approved_plan`, `approved_follow_ups` and `correct` gets a fresh clone of public `main`. Triage installs the locked dependencies without install scripts and reports the base commit. Later runs refuse a base outside the history of `main`. Planning and plan review check out that base. The builder starts its branch there or resumes the pushed task branch. The definition links the repository's `implement` and `tdd` skills so that applying it snapshots both.
 
 Only the builder's harness gets `FACTORY_PUSH_TOKEN`. The [builder](../.nigel/agents/builder.md) allows exact commands and edits under listed paths. It denies unmatched requests of every kind. A task that needs a wider edit stops for a decision. Each command drops the model key and only the push keeps the push token. Git uses the credential helper only for this repository. These rules limit ordinary tool calls. The local sandbox cannot isolate hostile code from the harness or its secrets. Use a dedicated factory account with writes restricted to task branches and no merge or bypass rights.
 
-Both actions check out the recorded base, fetch the task branch and require its tip to equal the submitted head. Neither gets the push credential. The [integration check](design/implementation.md#testing) keeps its JSON report, including the proposed tree, and prints the regression tail for the next prompt. Only a regression with that evidence starts another round. There is no allowance for existing failures. The [measurement](design/implementation.md#measuring-a-pushed-change-01) must name the same base and head and at least one changed file. Its whole result is the subject of `no_plan`.
+The build actions check out the recorded base, fetch the task branch and require its tip to equal the submitted head. None gets the push credential. The [integration check](design/implementation.md#testing) keeps its JSON report, including the proposed tree, and prints the regression tail for the next prompt. Only a regression with that evidence starts another round. There is no allowance for existing failures. The [measurement](design/implementation.md#measuring-a-pushed-change-01) must name the same base and head and at least one changed file. Its whole result is the subject of `no_plan`. The [skill evaluation](design/review-verdict.md#specialist-selection) checks the evidence before review.
 
 1. At `triage`, the agent classifies the task, reproduces a bug, and says whether the change is security-relevant. It also says whether the task is small: the request shows its whole effect, as with a changed wording or a changed default. A small task goes on to `implement` without a plan.
 2. At `plan`, the agent hands in a plan: the steps with their files, the tests and the risks.
@@ -239,6 +241,18 @@ The harness drives the agent loop. The runner carries out the work under the run
 - **Concurrent decisions.** Have two owners redirect the same run and two approvers answer the same single-answer gate. Everyone sees the same order of accepted changes after replay. A refused action tells its sender why. The gate closes once. An answer for an earlier version cannot approve [changed content](design/tasks-and-process.md#what-an-approval-binds).
 - **Handoff.** Disconnect everyone during a run. Work continues until the process requires a decision. Reconnect from another client after the harness and workspace are gone. Recover the missed events, inspect the result and decide without starting a new agent. A change to a shared playbook leaves the version used by this task identifiable.
 - **Independent load.** Add watchers to a running task and measure event delivery separately from active runs, model calls, connector calls and sandbox use. Watching starts no run, session or sandbox and spends no model tokens. The same check applies whether the harness runs inside the work sandbox or separately.
+
+## 0.8: Factory assistant
+
+A person asks why a release is blocked. The assistant points to the failed checks and the decision that is still open. The person asks it to start an investigation. The assistant uses nigel's public API, and the control plane checks the rights of the person making that request. A shared conversation gives nobody the rights of an earlier speaker.
+
+People can return to the conversation without keeping a harness running. The assistant shows only evidence its audience may see. It needs a person's request to act. The engine still decides how the task progresses.
+
+## 0.9: Autonomous management
+
+A team can give an assistant a **mandate**: an ongoing responsibility with explicit limits on when it may act, what it may do, how much it may spend on the work it starts and when it must ask a person. The team can withdraw it. Each intervention records what triggered it and which mandate authorised it.
+
+For example, a rule detects repeated failures and triggers an investigation without a new request. The assistant can work out whether the failures have a common cause and open a task if authorised. It cannot widen its mandate or give an approval reserved for a person. Waiting for the trigger costs no model tokens.
 
 ## Not decided yet
 

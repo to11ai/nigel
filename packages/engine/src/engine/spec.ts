@@ -5,6 +5,8 @@
 import { Effect, Result } from 'effect'
 import { delegationFor } from '../definition/agent.ts'
 import type { GraphStage, ProcessGraph } from '../definition/checks/graph.ts'
+import { hiddenResults } from '../definition/checks/producers.ts'
+import { parseExpression, readsOf } from '../definition/expression.ts'
 import { pathFault } from '../definition/file-path.ts'
 import { compilePattern } from '../definition/pattern.ts'
 import type { Project } from '../definition/project.ts'
@@ -58,6 +60,7 @@ export interface SpecRun {
 /** A spec and the cursors of the events of its files and prompt. */
 export interface BuiltSpec {
   readonly spec: RunSpec
+  readonly producers: ReadonlySet<string> | undefined
   readonly omittedFiles?: ReadonlyArray<string>
   /** In the order of the thread. */
   readonly events: ReadonlyArray<string>
@@ -82,23 +85,69 @@ export function matchesPath(selector: string) {
   return Result.getOrThrow(compilePattern(`^${source}$`)).test
 }
 
-const selectInputs = Effect.fnUntraced(function* (
+// Why check the verdict too: a skip keeps the visit count. The cursors
+// survive removal so an active attempt can still describe surviving files.
+export const approvedInputs = Effect.fnUntraced(function* (
+  { tx, task }: TaskContext,
+  selectors: AgentStage['files'],
+) {
+  const gates = selectors?.flatMap((item) =>
+    typeof item === 'object' && 'approved_by' in item ? [item.approved_by] : [],
+  )
+  const approvals = new Map<string, readonly string[]>()
+  if (gates?.length) {
+    const rows = yield* tx.query(
+      `select gate, file_cursors from gates g join tasks t on t.id = g.task
+      where g.task = $1 and gate = any($2) and g.state = 'approved'
+        and t.verdicts ->> g.gate = 'passed'
+        and g.entry = (t.visits ->> g.gate)::integer`,
+      [task.id, gates],
+    )
+    for (const row of rows)
+      approvals.set(String(row.gate), row.file_cursors as string[])
+  }
+  return { approvals, approved: new Set([...approvals.values()].flat()) }
+})
+
+export const selectInputs = Effect.fnUntraced(function* (
   stage: string,
   selectors: AgentStage['files'],
-  paths: ReadonlyArray<string>,
+  files: ReadonlyArray<{ path: string; cursor: string; current?: boolean }>,
+  approvals?: ReadonlyMap<string, readonly string[]>,
 ) {
-  if (selectors === undefined) return new Set(paths)
-  const selected = new Set<string>()
+  const current = files.filter((file) => file.current !== false)
+  if (selectors === undefined) return new Set(current.map((file) => file.path))
+  const cursors = new Set<string>()
+  const visible = new Set(files.map((file) => file.cursor))
   for (const item of selectors) {
+    if (typeof item === 'object' && 'approved_by' in item) {
+      const bound = approvals?.get(item.approved_by)
+      if (!bound?.length || bound.some((cursor) => !visible.has(cursor)))
+        return yield* new SpecRefusedError({
+          reason: 'file_fault',
+          stage,
+          missing: `approved_by: ${item.approved_by}`,
+        })
+      for (const cursor of bound) cursors.add(cursor)
+      continue
+    }
     const selector = typeof item === 'string' ? item : item.path
-    const matches = paths.filter(matchesPath(selector))
+    const test = matchesPath(selector)
+    const matches = current.filter((file) => test(file.path))
     if (matches.length === 0 && (typeof item === 'string' || !item.optional))
       return yield* new SpecRefusedError({
         reason: 'file_fault',
         stage,
         missing: selector,
       })
-    for (const path of matches) selected.add(path)
+    for (const file of matches) cursors.add(file.cursor)
+  }
+  const selected = new Set<string>()
+  for (const { path, cursor } of files) {
+    if (!cursors.has(cursor)) continue
+    if (approvals?.size && selected.has(path))
+      return yield* new SpecRefusedError({ reason: 'file_fault', stage })
+    selected.add(path)
   }
   return selected
 })
@@ -157,7 +206,8 @@ export const buildSpec = Effect.fnUntraced(function* (
   const { definition } = snapshot
   const state = yield* readState(tx, task.id)
   const texts = yield* textTrust(tx, task.id)
-  const current = yield* filesOf(tx, task.id, pinned)
+  const { approvals, approved } = yield* approvedInputs(context, stage.files)
+  const current = yield* filesOf(tx, task.id, pinned, approved)
   // Why check at claim: an event already in the thread may have bypassed
   // the tool that checks paths. Neither the prompt nor the runner can use it.
   for (const { file, event } of current) {
@@ -169,19 +219,60 @@ export const buildSpec = Effect.fnUntraced(function* (
       )
     }
   }
-  const producers =
-    stage.kind === 'agent' && reads !== undefined ? new Set(reads) : undefined
-  const entries =
+  // Recovery can narrow the task's snapshot, never widen it.
+  let producers: Set<string> | undefined
+  if (stage.kind === 'agent') {
+    const declared = stage.reads && new Set(stage.reads)
+    producers = declared
+    if (reads) {
+      const allowed = new Set(
+        declared ? reads.filter((name) => declared.has(name)) : reads,
+      )
+      producers = allowed
+      // Validation checked the snapshot. A recovery policy can now deny
+      // a producer that a variable required, even for a presence test.
+      const all = graph.stages.every(
+        ({ stage, name }) => stage.kind === 'loop' || allowed.has(name),
+      )
+      if (
+        !all &&
+        Object.values(stage.with).some((value) =>
+          hiddenResults(
+            readsOf(Result.getOrThrow(parseExpression(value))),
+            allowed,
+          ),
+        )
+      ) {
+        return yield* new SpecRefusedError({
+          reason: 'recovery_blocked',
+          stage: run.stage,
+        })
+      }
+    }
+  }
+  const visible =
     producers === undefined
       ? current
       : current.filter((entry) => producers.has(entry.stage))
-  const files = entries.flatMap(({ file, event, stage, trust }) =>
-    file === undefined ? [] : [{ file, event, stage, trust }],
-  )
   const inputs = selectInputs(
     run.stage,
     stage.files,
-    files.map(({ file }) => file.path),
+    visible.flatMap(({ file, event, current }) =>
+      file ? [{ path: file.path, cursor: event.cursor, current }] : [],
+    ),
+    approvals,
+  )
+  const approvedPaths = new Set(
+    visible.flatMap(({ file, event }) =>
+      file && approved.has(event.cursor) ? [file.path] : [],
+    ),
+  )
+  const entries = visible.filter(
+    ({ file, event }) =>
+      !file || !approvedPaths.has(file.path) || approved.has(event.cursor),
+  )
+  const files = entries.flatMap(({ file, event, stage, trust }) =>
+    file === undefined ? [] : [{ file, event, stage, trust }],
   )
   let selected: ReadonlySet<string>
   let keys: RunStageKeys
@@ -355,7 +446,13 @@ export const buildSpec = Effect.fnUntraced(function* (
       })),
     },
   )
-  return { spec, events, threadLines, omittedFiles } satisfies BuiltSpec
+  return {
+    spec,
+    events,
+    threadLines,
+    omittedFiles,
+    producers,
+  } satisfies BuiltSpec
 })
 
 /**

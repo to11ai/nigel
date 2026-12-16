@@ -7,12 +7,18 @@ import { Admission } from '../runs/admission.ts'
 import { Database } from '../store/database.ts'
 import { findTask } from '../store/task.ts'
 import { TransactionClock } from '../store/transaction-clock.ts'
-import { Comment, Steering, type SteeringText } from './contract.ts'
+import {
+  Comment,
+  type Redirect,
+  Steering,
+  type SteeringText,
+} from './contract.ts'
 import { trackCommit, type WriteOptions } from './writes.ts'
 
 type Input =
   | { action: 'skip' }
-  | ({ action: 'comment' | 'redirect' | 'answer' } & typeof SteeringText.Type)
+  | ({ action: 'comment' | 'answer' } & typeof SteeringText.Type)
+  | ({ action: 'redirect' } & typeof Redirect.Type)
 
 export async function steer(
   c: Context,
@@ -78,7 +84,10 @@ export async function steer(
         )
       if (input.action === 'redirect')
         return c.json(
-          Steering.make({ ...(yield* redirectTask(message)), ...warning }),
+          Steering.make({
+            ...(yield* redirectTask({ ...message, run: input.run })),
+            ...warning,
+          }),
         )
       const reply = yield* answerQuestion({ ...message, question })
       if ('refused' in reply)
@@ -104,6 +113,7 @@ export async function steer(
       Effect.provideService(Database, tracked),
       Effect.provideService(Admission, writes.admission),
       Effect.provideService(TransactionClock, writes.clock),
+      Effect.scoped,
       Effect.result,
     ),
   )
@@ -114,7 +124,13 @@ export async function steer(
       return noAnswer()
     case 'RedirectRefusedError':
       return c.json(
-        { error: { code: error.why, message: 'No live agent run.' } },
+        {
+          error: {
+            code: error.why,
+            message:
+              error.why === 'stale_run' ? error.message : 'No live agent run.',
+          },
+        },
         409,
       )
     case 'NotFoundError':

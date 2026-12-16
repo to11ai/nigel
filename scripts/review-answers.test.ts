@@ -8,10 +8,14 @@ const build = {
   head: 'a'.repeat(40),
   base: 'b'.repeat(40),
   approval: 'plan-1',
+  mergeBase: 'd'.repeat(40),
+  promptVersion: 'b'.repeat(40),
 }
 const answerHead = 'c'.repeat(40)
+const location = { path: 'worker.ts', side: 'old', line: 7 }
 const current = {
   ...build,
+  changedLines: [location],
   requirements: ['retry'],
   securityRequired: true,
   specialists: [],
@@ -20,9 +24,12 @@ const finding = {
   id: 'retry',
   severity: 'high',
   route: 'correct',
-  evidence: 'worker.ts:7 retries a completed job',
+  location,
+  failure: 'A late retry runs a completed job twice',
+  evidence: 'The unchanged caller in queue.ts:14 retries on timeout',
+  suggestion: 'Check completion under lock',
 }
-const report = { version: 1, ...build, status: 'complete' }
+const report = { version: 2, ...build, status: 'complete' }
 const reports = {
   standards_review: {
     ...report,
@@ -46,7 +53,7 @@ const fix = {
 const standards = { ...fix, source: 'standards_review' }
 const requirements = { ...fix, source: 'requirements_review' }
 const answers = {
-  version: 1,
+  version: 2,
   ...build,
   answerHead,
   items: [requirements, { ...standards, extra: 'private' }],
@@ -79,7 +86,7 @@ test('one correction answers two sources without mixing their evidence or metada
         ? reports.requirements_review.findings[0]
         : finding
     assert.deepEqual(run(input, source), {
-      version: 1,
+      version: 2,
       ...build,
       answerHead,
       source,
@@ -95,7 +102,11 @@ test('a selected specialist receives only its own answered findings', () => {
     current: { ...current, specialists: [source] },
     reports: {
       ...reports,
-      [source]: { ...report, source, findings: [finding] },
+      [source]: {
+        ...report,
+        source,
+        findings: [{ ...finding, location: { ...location, notes: 'private' } }],
+      },
     },
   }
   assert.deepEqual(run(selected), { status: 'ask' })
@@ -104,7 +115,7 @@ test('a selected specialist receives only its own answered findings', () => {
     answers: { ...answers, items: [...answers.items, { ...fix, source }] },
   }
   assert.deepEqual(run(answered, source), {
-    version: 1,
+    version: 2,
     ...build,
     answerHead,
     source,
@@ -115,7 +126,9 @@ test('a selected specialist receives only its own answered findings', () => {
 
 test('invalid answers never produce even a partial handoff', () => {
   for (const change of [
-    { version: 2 },
+    { version: 1 },
+    { promptVersion: build.head },
+    { mergeBase: build.base },
     { round: 1 },
     { head: answerHead },
     { answerHead: build.head },
@@ -177,6 +190,7 @@ test('a dispute returns to its author and only that reviewer can settle it', () 
   for (const change of [
     { source: 'standards_review' },
     { decision: 'unresolved' },
+    { promptVersion: undefined },
     { round: 1 },
     { answerHead: build.head },
     { evidence: 'other' },

@@ -74,6 +74,24 @@ describe('the example issue-to-pr', () => {
 
 describe('producer selections', () => {
   test.each([
+    ['plan', '', 13],
+    ['[plan, 42]', '/1', 27],
+  ] as const)(
+    'locates a malformed selection: %s',
+    async (value, suffix, column) => {
+      const files = await changes(implementKey(`reads: ${value}`))
+      const { problems } = validateDefinition(files)
+      expect(problems.filter((p) => p.level === 'error')).toMatchObject([
+        {
+          file: 'project.yaml',
+          path: `${stages}/build/loop/stages/implement/reads${suffix}`,
+          column,
+        },
+      ])
+    },
+  )
+
+  test.each([
     'reads: [plan]\n            reads: []',
     'reads: *missing',
     'reads: [*missing]',
@@ -101,11 +119,7 @@ describe('producer selections', () => {
         'reads: [plan, plan_approval, implement, check, merged]\n            with: { COUNT: string(task.results.size()) }',
       ),
     )
-    const { problems, ok } = validateDefinition(files)
-    expect(ok).toBe(false)
-    expect(
-      problems.filter(({ level }) => level === 'error').map(({ code }) => code),
-    ).toEqual(['later_milestone'])
+    expect(validateDefinition(files).ok).toBe(true)
   })
 
   test.each([
@@ -169,10 +183,10 @@ describe('producer selections', () => {
     expect(faults.map(({ path }) => path)).toEqual([
       `${stages}/planning/reads`,
       `${planApproval}/reads`,
-      `${stages}/build/loop/stages/implement/reads/4`,
-      `${stages}/build/loop/stages/implement/reads/5`,
       `${check}/reads`,
       `${merged}/reads`,
+      `${stages}/build/loop/stages/implement/reads/4`,
+      `${stages}/build/loop/stages/implement/reads/5`,
     ])
     const lines = files['project.yaml']?.split('\n') ?? []
     expect(
@@ -182,10 +196,10 @@ describe('producer selections', () => {
     ).toEqual([
       'reads: []',
       'reads: []',
+      'reads: []',
+      'reads: []',
       'absent, planning]',
       'planning]',
-      'reads: []',
-      'reads: []',
     ])
   })
 })

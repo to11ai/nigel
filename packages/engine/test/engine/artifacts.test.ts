@@ -152,6 +152,7 @@ describe('an artifact', () => {
           const first = yield* claimed
           yield* submit(first, plan)
           yield* redirectTask({
+            run: first.run,
             task,
             writer: 'person',
             actor: alice,

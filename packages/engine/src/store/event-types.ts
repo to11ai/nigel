@@ -756,6 +756,12 @@ export const eventTypes = {
         description:
           'The digest of the task, the gate, the entry, the subject and the salt of the gate, which an answer carries.',
       }),
+      files: Schema.optionalKey(
+        eventCursors.annotate({
+          description:
+            'The attachment cursors the decision covers in thread order. This does not say a person viewed the files.',
+        }),
+      ),
       subject: Schema.optionalKey(
         Schema.Struct(subjectReference).annotate({
           description:
@@ -1598,13 +1604,13 @@ export const eventTypes = {
               'task_size',
             ]).annotate({
               description:
-                'A missing input at claim, or the fault of a declared output at the end of the run.',
+                'A missing input at claim or gate opening, or the fault of a declared output at the end of the run.',
             }),
             paths: Schema.Array(Schema.String)
               .check(Schema.isMinLength(1))
               .annotate({
                 description:
-                  'The first unmatched required selector at claim, or the output paths with this fault in declaration order.',
+                  'The first unmatched required selector, the first selector of an empty approval selection, or the output paths with this fault in declaration order.',
               }),
           }),
         )

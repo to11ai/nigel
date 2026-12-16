@@ -59,7 +59,45 @@ test('one stage accepts 200 file selectors and refuses the next, including optio
   ])
 })
 
+test('a files-only start needs no result and has the same selector limit', async () => {
+  const check = async (count: number) =>
+    (
+      await validated(
+        'planning',
+        `    planning:
+      approval:
+        who: owner
+        files: [${"'clips/**', ".repeat(count)}]
+`,
+      )
+    ).problems.filter(({ level }) => level === 'error')
+  expect(await check(200)).toEqual([])
+  expect(await check(201)).toMatchObject([
+    { code: 'limit', path: '/process/stages/planning/approval/files' },
+  ])
+})
+
 describe('a process at the limit of its stages', () => {
+  test('accepts a chain with nearly a full file of producer names', async () => {
+    const names = Array.from({ length: limit }, (_, i) =>
+      i ? `s${i}` : 'planning',
+    )
+    const stages = names
+      .map(
+        (name, i) => `    ${name}:
+      agent: planner
+      prompt: Review.
+      reads: [${names.slice(0, Math.min(i, 230)).join(',')}]
+${i ? `      needs: ${names[i - 1]}\n` : ''}`,
+      )
+      .join('')
+    const { problems, took, bytes } = await validated('planning', stages)
+    expect(bytes).toBeGreaterThan(fileBytes * 0.9)
+    expect(bytes).toBeLessThan(fileBytes)
+    expect(problems.filter((p) => p.level === 'error').slice(0, 3)).toEqual([])
+    expect(took).toBeLessThan(bound)
+  }, 60_000)
+
   test('each whole-map read gives one fault even with many hidden producers', async () => {
     const stages = Array.from(
       { length: limit },
@@ -90,6 +128,29 @@ ${i ? `      needs: s${i - 1}\n` : ''}`,
     expect(
       problems.filter(({ code }) => code === 'file_selector'),
     ).toHaveLength(limit)
+    expect(took).toBeLessThan(bound)
+  }, 60_000)
+
+  test('each handoff can name the first approval but not the last', async () => {
+    const stages = `    planning:
+      approval: { who: owner, files: [cut] }
+${Array.from({ length: limit - 2 }, (_, i) =>
+  stage(
+    `s${i}`,
+    `      needs: ${i ? `s${i - 1}` : 'planning'}
+      files: [{ approved_by: planning }, { approved_by: last }]
+`,
+  ),
+).join('')}    last:
+      needs: s${limit - 3}
+      approval: { who: owner, files: [cut] }
+`
+    const { problems, took } = await validated('planning', stages)
+    const faults = problems.filter(({ code }) => code === 'file_selector')
+    expect(faults).toHaveLength(limit - 2)
+    expect(
+      faults.every(({ path }) => path.endsWith('/files/1/approved_by')),
+    ).toBe(true)
     expect(took).toBeLessThan(bound)
   }, 60_000)
 

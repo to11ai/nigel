@@ -6,6 +6,7 @@ import type { RunSpec } from '../../src/definition/run-spec.ts'
 import { commentTask } from '../../src/engine/comment.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { engine } from '../../src/engine/enter.ts'
+import { inspectTask } from '../../src/engine/inspection.ts'
 import { moveTask, raiseBudget } from '../../src/engine/move.ts'
 import { type PromptLimits, promptLimits } from '../../src/engine/prompt.ts'
 import { answerQuestion, skipQuestion } from '../../src/engine/questions.ts'
@@ -74,6 +75,50 @@ const process = `process:
         properties:
           approved: { type: boolean }
 `
+
+it.effect(
+  'a task keeps its selection across reapplications of an older definition',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        for (const restricted of [false, true]) {
+          const selection = chain.replace(
+            'agent: builder',
+            'agent: builder\n      reads: []',
+          )
+          const { project } = yield* applyProcess(
+            restricted ? selection : chain,
+          )
+          const { id } = yield* createTask(newTask(project))
+          yield* applyProcess(restricted ? chain : selection)
+          const plan = yield* claimOf(id)
+          yield* submit(plan, { plan: 'Original plan' })
+          yield* report(plan, { state: 'succeeded' })
+          const build = yield* claimRun(
+            runner,
+            restricted ? { reads: ['plan'] } : {},
+          )
+          assert.isDefined(build)
+          assert.strictEqual(
+            textOf(build).includes('Original plan'),
+            !restricted,
+          )
+          const reply = yield* call(build, 'get_task', {})
+          if (!('task' in reply)) return assert.fail('expected the task')
+          assert.deepStrictEqual(
+            Object.keys(reply.task.results),
+            restricted ? [] : ['plan'],
+          )
+          yield* submit(build, { pr_url: 'url' })
+          yield* report(build, { state: 'succeeded' })
+          yield* report(yield* claimOf(id), {
+            state: 'succeeded',
+            result: { ok: true, exit_code: 0 },
+          })
+        }
+      }),
+    ),
+)
 
 const reviewSchema = {
   type: 'object',
@@ -177,6 +222,12 @@ const atReview = (
 
 const threadOf = (task: string) =>
   Effect.flatMap(Database, (db) => readThread(db, task))
+
+const retry = Effect.fnUntraced(function* (task: string) {
+  const { failure } = yield* inspectTask({ task })
+  assert.isDefined(failure)
+  yield* retryTask({ task, failure, writer: 'person', actor: alice })
+})
 
 const textOf = (attempt: { readonly spec: RunSpec }) =>
   attempt.spec.kind === 'agent' ? attempt.spec.prompt : ''
@@ -1044,7 +1095,7 @@ describe('the part for earlier attempts', () => {
             yield* append(first, calls)
             yield* report(first, { state: 'failed', reason: 'setup_failed' })
             yield* TestClock.adjust(Duration.seconds(1))
-            yield* retryTask({ task, writer: 'person', actor: alice })
+            yield* retry(task)
             const retried = yield* claimOf(task)
             assert.notStrictEqual(retried.run, first.run)
             assert.strictEqual(retried.attempt, 1)
@@ -1108,7 +1159,7 @@ describe('the part for earlier attempts', () => {
           ])
           yield* report(second, { state: 'failed', reason: 'setup_failed' })
           yield* TestClock.adjust(Duration.seconds(1))
-          yield* retryTask({ task, writer: 'person', actor: alice })
+          yield* retry(task)
           const third = yield* claimOf(task)
           assertEarlier(promptOf(third), [
             'execute: npm publish',
@@ -1999,19 +2050,19 @@ describe('a prompt above its limit', () => {
             [{ run: next.run, attempt: 2 }],
           )
           yield* report(next, { state: 'failed', reason: 'setup_failed' })
-          yield* retryTask({ task, writer: 'person', actor: alice })
-          const retry = yield* claimRun(runner, { reads: [] })
-          assert.isDefined(retry)
+          yield* retry(task)
+          const retried = yield* claimRun(runner, { reads: [] })
+          assert.isDefined(retried)
           const removed = {
             level: 'person',
             text: '(a memory from plan was removed)',
           }
           assert.deepStrictEqual(
-            paragraphsOf(read(textOf(retry)), '# Memory'),
+            paragraphsOf(read(textOf(retried)), '# Memory'),
             [fromPlan, host, removed],
           )
           assert.deepStrictEqual(listed(yield* threadOf(task)), [cursors[1]])
-          yield* call(retry, 'remember', { key: 'port', text: '9000' })
+          yield* call(retried, 'remember', { key: 'port', text: '9000' })
           yield* passing('1 minute')
           const again = yield* claimOf(task)
           const current = [
@@ -2027,7 +2078,7 @@ describe('a prompt above its limit', () => {
           )
           yield* removePayload(task, String(cursors[0]), 'Old port.', alice)
           yield* report(again, { state: 'failed', reason: 'setup_failed' })
-          yield* retryTask({ task, writer: 'person', actor: alice })
+          yield* retry(task)
           const last = yield* claimOf(task)
           assert.deepStrictEqual(
             paragraphsOf(read(textOf(last)), '# Memory'),
@@ -2055,7 +2106,7 @@ describe('a prompt above its limit', () => {
       yield* call(first, 'post_update', { text: posted[2] })
       yield* report(first, { state: 'failed', reason: 'setup_failed' })
       yield* TestClock.adjust(Duration.seconds(1))
-      yield* retryTask({ task, writer: 'person', actor: alice })
+      yield* retry(task)
       return task
     })
 
@@ -2172,7 +2223,7 @@ describe('a prompt above its limit', () => {
             alice,
           )
           yield* TestClock.adjust(Duration.seconds(1))
-          yield* retryTask({ task, writer: 'person', actor: alice })
+          yield* retry(task)
           // The line of the removed update is shorter than the line that
           // counts one update that was left out.
           const second = yield* claimWith(task, { chars: 1 })
@@ -2212,7 +2263,7 @@ describe('a prompt above its limit', () => {
         actor: alice,
       })
       yield* TestClock.adjust(Duration.seconds(1))
-      yield* retryTask({ task, writer: 'person', actor: alice })
+      yield* retry(task)
       return task
     })
 

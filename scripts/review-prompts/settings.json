@@ -1,0 +1,42 @@
+{
+  "standards_review": {
+    "effort": "high",
+    "maxPromptBytes": 524288,
+    "timeoutMs": 600000
+  },
+  "requirements_review": {
+    "effort": "high",
+    "maxPromptBytes": 524288,
+    "timeoutMs": 600000
+  },
+  "security": {
+    "effort": "high",
+    "maxPromptBytes": 524288,
+    "timeoutMs": 600000
+  },
+  "adversarial_review": {
+    "effort": "high",
+    "maxPromptBytes": 524288,
+    "timeoutMs": 600000
+  },
+  "ux_review": {
+    "effort": "high",
+    "maxPromptBytes": 524288,
+    "timeoutMs": 600000
+  },
+  "comment_review": {
+    "effort": "medium",
+    "maxPromptBytes": 262144,
+    "timeoutMs": 300000
+  },
+  "ci_security_review": {
+    "effort": "high",
+    "maxPromptBytes": 524288,
+    "timeoutMs": 600000
+  },
+  "integrity_review": {
+    "effort": "high",
+    "maxPromptBytes": 524288,
+    "timeoutMs": 600000
+  }
+}

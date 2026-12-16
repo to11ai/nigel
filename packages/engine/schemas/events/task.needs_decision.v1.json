@@ -33,7 +33,7 @@
               "paths",
               "task_size"
             ],
-            "description": "A missing input at claim, or the fault of a declared output at the end of the run."
+            "description": "A missing input at claim or gate opening, or the fault of a declared output at the end of the run."
           },
           "paths": {
             "type": "array",
@@ -41,7 +41,7 @@
               "type": "string"
             },
             "minItems": 1,
-            "description": "The first unmatched required selector at claim, or the output paths with this fault in declaration order."
+            "description": "The first unmatched required selector, the first selector of an empty approval selection, or the output paths with this fault in declaration order."
           }
         },
         "required": [

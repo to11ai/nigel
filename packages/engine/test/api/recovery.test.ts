@@ -8,9 +8,12 @@ import { workStep } from '../../src/engine/background.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { Admission } from '../../src/runs/admission.ts'
 import { confirmOver } from '../../src/runs/confirm.ts'
+import { giveBack } from '../../src/runs/give-back.ts'
+import { inspectExecution } from '../../src/runs/recovery.ts'
 import { Database, NoAnswerError } from '../../src/store/database.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { TransactionClock } from '../../src/store/transaction-clock.ts'
+import { invoke } from '../cli/task.ts'
 import {
   applyProcess,
   chain,
@@ -29,9 +32,16 @@ it('authenticates every recovery action and refuses unexpected fields before exe
     transaction: () => Effect.die('Unexpected transaction'),
   })
   const headers = { host: '127.0.0.1:4321', 'content-type': 'application/json' }
-  for (const action of ['raise', 'retry', 'cancel']) {
+  for (const action of ['raise', 'retry', 'cancel', 'accept-risk']) {
     const path = `/tasks/example/${action}`
-    const input = action === 'raise' ? { duration_ms: 10 } : {}
+    const input =
+      action === 'raise'
+        ? { duration_ms: 10 }
+        : action === 'retry'
+          ? { failure: '1' }
+          : action === 'accept-risk'
+            ? { inspection: 'e7.12345678', note: 'Checked.' }
+            : {}
     const post = (body: object) =>
       app.request(path, {
         method: 'POST',
@@ -46,13 +56,16 @@ it('authenticates every recovery action and refuses unexpected fields before exe
     assert.equal(reply.status, 422)
     assert.equal((await reply.json()).error.field, 'actor')
     assert.equal((await post(input)).status, 503)
-    const bad = await post(action === 'raise' ? {} : { duration_ms: 10 })
+    if (action === 'retry') assert.equal((await post({})).status, 422)
+    const bad = await post(
+      action === 'raise' ? {} : { ...input, duration_ms: 10 },
+    )
     assert.equal(bad.status, 422)
     assert.equal((await bad.json()).error.field, 'duration_ms')
   }
 })
 
-const client = Effect.gen(function* () {
+const listener = Effect.gen(function* () {
   const clock = yield* TransactionClock
   const time = yield* Clock.Clock
   const port = yield* listenForApi(token, yield* Database, {
@@ -73,8 +86,221 @@ const client = Effect.gen(function* () {
       ),
     },
   })
-  return apiClient(port, token)
+  return port
 })
+const client = Effect.map(listener, (port) => apiClient(port, token))
+
+const escalated = Effect.gen(function* () {
+  const { task } = yield* createProjectAndTask
+  const attempt = yield* claimed
+  yield* giveBack({ ...attempt, activeMs: 0, pending: 'both' })
+  const inspect = inspectExecution({ ...attempt, evidence: 'groups_absent' })
+  yield* inspect
+  yield* TestClock.adjust(5000)
+  const { cursor } = yield* inspect
+  if (!cursor) return assert.fail('Expected escalation')
+  return { task, run: attempt.run, cursor }
+})
+
+it.effect(
+  'a verified stop remains visible without a pending row or a human decision',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { task } = yield* createProjectAndTask
+        const attempt = yield* claimed
+        yield* giveBack({ ...attempt, activeMs: 0, pending: 'termination' })
+        const port = yield* listener
+        const api = apiClient(port, token)
+        assert.deepInclude((yield* api.recovery(task)).executions[0], {
+          inspection: null,
+          terminationPending: true,
+          cleanupPending: false,
+        })
+        yield* inspectExecution({ ...attempt, evidence: 'verified_stop' })
+        const [resolved] = (yield* api.recovery(task)).executions
+        assert.deepInclude(resolved, {
+          terminationPending: false,
+          accepted: null,
+        })
+        assert.deepInclude(resolved?.inspection, {
+          evidence: 'verified_stop',
+          risk: 'none',
+          outcome: 'verified',
+        })
+        const view = yield* Effect.promise(() =>
+          invoke(['recovery', task], {
+            env: { NIGEL_URL: `http://127.0.0.1:${port}`, NIGEL_TOKEN: token },
+          }),
+        )
+        assert.include(view.stdout.join(''), 'Verified stop')
+        assert.notInclude(view.stdout.join(''), '--accept-risk')
+      }),
+    ),
+)
+
+it.effect(
+  'the CLI distinguishes accepted risk from a verified stop after restart',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { task, cursor } = yield* escalated
+        const cli = (port: number, args: string[], credential = token) =>
+          Effect.promise(() =>
+            invoke(['recovery', task, ...args], {
+              env: {
+                NIGEL_URL: `http://127.0.0.1:${port}`,
+                NIGEL_TOKEN: credential,
+              },
+            }),
+          )
+        const decision = [
+          '--accept-risk',
+          cursor,
+          '--note',
+          'Checked the machine',
+          '--json',
+        ]
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const port = yield* listener
+            yield* apiClient(port, token).cancel(task)
+            const view = (yield* cli(port, [])).stdout.join('\n')
+            for (const fact of [
+              'machine',
+              'verified',
+              'groups_absent',
+              'Detached work',
+              'Cleanup pending',
+              cursor,
+            ])
+              assert.include(view, fact)
+            assert.equal((yield* cli(port, ['--accept-risk', cursor])).code, 2)
+            const denied = yield* cli(port, decision, 'wrong')
+            assert.equal(denied.code, 1)
+            assert.include(denied.stdout.join(''), 'unauthorized')
+            const accepted = yield* cli(port, decision)
+            assert.equal(accepted.code, 0)
+            assert.equal(
+              JSON.parse(accepted.stdout.join('')).inspection,
+              cursor,
+            )
+          }),
+        )
+        const port = yield* listener
+        const stale = yield* cli(port, decision)
+        assert.equal(stale.code, 1)
+        assert.include(stale.stdout.join(''), 'stale_inspection')
+        const view = (yield* cli(port, [])).stdout.join('\n')
+        assert.include(view, 'Risk accepted by alice')
+        assert.include(view, 'Cleanup pending')
+        assert.notInclude(view, 'Verified stop')
+      }),
+    ),
+)
+
+it.effect(
+  'only the owner can accept a cancelled task’s execution risk once',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { task, run, cursor } = yield* escalated
+        const port = yield* listener
+        const api = apiClient(port, token)
+        yield* api.cancel(task)
+        const stranger = apiClient(port, 'wrong')
+        const input = { inspection: cursor, note: `Checked ${token}` }
+        assert.deepInclude(yield* Effect.flip(stranger.recovery(task)), {
+          status: 401,
+        })
+        assert.deepInclude(
+          yield* Effect.flip(stranger.acceptRisk(task, input)),
+          { status: 401 },
+        )
+        assert.deepStrictEqual(yield* api.recovery(task), {
+          task,
+          executions: [
+            {
+              run,
+              attempt: 1,
+              scope: 'machine',
+              policy: 'verified',
+              terminationPending: true,
+              cleanupPending: true,
+              inspection: {
+                cursor,
+                evidence: 'groups_absent',
+                risk: 'detached_work',
+                outcome: 'needs_person',
+              },
+              accepted: null,
+            },
+          ],
+        })
+        const receipt = yield* api.acceptRisk(task, input)
+        assert.deepStrictEqual(receipt.masking, { replacements: 1 })
+        const restarted = yield* client
+        assert.deepInclude(
+          yield* Effect.flip(restarted.acceptRisk(task, input)),
+          { status: 409 },
+        )
+        const [execution] = (yield* restarted.recovery(task)).executions
+        assert.deepInclude(execution, {
+          terminationPending: false,
+          cleanupPending: true,
+          accepted: { by: 'alice', cursor: receipt.cursor, inspection: cursor },
+        })
+        const decision = yield* restarted.event(task, receipt.cursor)
+        assert.equal(decision.type, 'execution.risk_accepted')
+        assert.notInclude(JSON.stringify(decision.payload), token)
+      }),
+    ),
+)
+
+it.effect(
+  'a comment keeps the inspected failure, a second identical failure replaces it',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { task } = yield* createProjectAndTask
+        const api = yield* client
+        const fail = Effect.gen(function* () {
+          yield* report(yield* claimed, {
+            state: 'failed',
+            reason: 'setup_failed',
+          })
+          yield* TestClock.adjust(1)
+          return yield* api.task(task)
+        })
+        const first = yield* fail
+        const failure = first.failure
+        assert.isDefined(failure)
+        assert.equal(
+          failure,
+          (yield* readThread(yield* Database, task)).find(
+            (e) => e.type === 'task.needs_decision',
+          )?.cursor,
+        )
+        yield* api.comment(task, { text: 'Checking' })
+        assert.equal((yield* api.task(task)).failure, failure)
+        yield* api.retry(task, { failure })
+        assert.notProperty(yield* api.task(task), 'failure')
+        const second = yield* fail
+        assert.equal(second.reason, first.reason)
+        assert.isDefined(second.failure)
+        assert.notEqual(second.failure, failure)
+        const stale = yield* Effect.flip(
+          api.retry(task, { failure, comment: 'Do not save' }),
+        )
+        assert.equal(stale._tag, 'ApiError')
+        if (stale._tag === 'ApiError') {
+          assert.equal(stale.status, 409)
+          assert.equal(stale.error.code, 'stale_retry')
+        }
+        assert.deepEqual(yield* api.task(task), second)
+      }),
+    ),
+)
 
 it.effect('returns the new run and both ends of the retry change', () =>
   withStore(() =>
@@ -84,8 +310,12 @@ it.effect('returns the new run and both ends of the retry change', () =>
       const attempt = yield* claimed
       yield* report(attempt, { state: 'failed', reason: 'setup_failed' })
       yield* TestClock.adjust(1)
-      const before = (yield* api.task(task)).head
-      const reply = yield* api.retry(task, { comment: `again ${token}` })
+      const { head: before, failure } = yield* api.task(task)
+      assert.isDefined(failure)
+      const reply = yield* api.retry(task, {
+        failure,
+        comment: `again ${token}`,
+      })
       const events = yield* readThread(yield* Database, task, {
         after: before.cursor,
       })
@@ -120,8 +350,10 @@ it.effect('rearms a failed unblock without reporting a queued run', () =>
       }
       yield* owner.query('grant select on definitions to nigel_app')
       const api = yield* client
-      assert.equal((yield* api.task(id)).reason, 'engine_fault')
-      const reply = yield* api.retry(id, { comment: 'resume' })
+      const { reason, failure } = yield* api.task(id)
+      assert.equal(reason, 'engine_fault')
+      assert.isDefined(failure)
+      const reply = yield* api.retry(id, { failure, comment: 'resume' })
       const view = yield* api.task(id)
       assert.equal(view.state, 'blocked')
       const armed = (yield* readThread(yield* Database, id)).at(-2)
@@ -148,11 +380,14 @@ it.effect(
           1000,
         )
         yield* TestClock.adjust(1)
-        assert.notProperty(yield* api.retry(task), 'run')
+        const { failure } = yield* api.task(task)
+        assert.isDefined(failure)
+        assert.notProperty(yield* api.retry(task, { failure }), 'run')
         const before = yield* api.task(task)
         assert.equal(before.reason, 'budget_time')
+        assert.notProperty(before, 'failure')
         assert.include(
-          yield* Effect.flip(api.retry(task, { comment: 'again' })),
+          yield* Effect.flip(api.retry(task, { failure, comment: 'again' })),
           { status: 409 },
         )
         for (const durationMs of [999, 1000, 1000.5, Number.NaN]) {
@@ -245,7 +480,9 @@ it.effect(
       Effect.gen(function* () {
         const { task } = yield* createProjectAndTask
         const { run, attempt } = yield* claimed
-        const api = yield* client
+        const port = yield* listener
+        const api = apiClient(port, token)
+        assert.isEmpty((yield* api.recovery(task)).executions)
         const invalid = yield* Effect.flip(
           api.cancel(task, { comment: 'stop\u0000' }),
         )
@@ -273,7 +510,28 @@ it.effect(
           trust: 'person',
           payload: { text: 'stop ***' },
         })
+        const outstanding = (yield* api.recovery(task)).executions
+        assert.lengthOf(outstanding, 1)
+        assert.deepInclude(outstanding[0], {
+          run,
+          attempt,
+          terminationPending: true,
+          cleanupPending: true,
+          inspection: null,
+          accepted: null,
+        })
+        const recovery = yield* Effect.promise(() =>
+          invoke(['recovery', task], {
+            env: { NIGEL_URL: `http://127.0.0.1:${port}`, NIGEL_TOKEN: token },
+          }),
+        )
+        assert.include(
+          recovery.stdout.join('\n'),
+          'Execution may still be active.',
+        )
+        assert.notInclude(recovery.stdout.join('\n'), '--accept-risk')
         assert.isTrue((yield* confirmOver({ run, attempt, activeMs: 42 })).held)
+        assert.isEmpty((yield* api.recovery(task)).executions)
         assert.notEqual((yield* api.task(task)).head.cursor, reply.cursor)
         assert.deepInclude(yield* api.verify(task, reply.head), { fits: true })
         const refused = yield* Effect.flip(api.cancel(task))

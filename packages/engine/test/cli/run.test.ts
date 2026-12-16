@@ -9,8 +9,10 @@ import {
   symlink,
   writeFile,
 } from 'node:fs/promises'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { text } from 'node:stream/consumers'
 import { setTimeout } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { Ajv2020 } from 'ajv/dist/2020.js'
@@ -19,6 +21,8 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import * as suite from '../../src/cases/suite.ts'
 import { type CliIo, runCli } from '../../src/cli/run.ts'
 import { publishedSchemas } from '../../src/definition/json-schema.ts'
+import type { ToolEvidence } from '../../src/definition/working-tools.ts'
+import * as guard from '../../src/sandbox/process-guard.mjs'
 
 const valid = new Ajv2020().compile(publishedSchemas.case)
 
@@ -167,6 +171,191 @@ test('validate identifies a failed secret listing without blaming the definition
   expect(missing).toMatchObject({ code: 1, text: '' })
   expect(missing.error).toContain('Cannot read definition')
   expect(missing.error).not.toContain('stored secret names')
+})
+
+async function reviewer(policy: string, provider = 'local') {
+  await mkdir(join(dir, 'environments'), { recursive: true })
+  await writeFile(join(dir, 'environments/paper.yaml'), `sandbox: ${provider}`)
+  await mkdir(join(dir, 'agents'), { recursive: true })
+  await writeFile(
+    join(dir, 'agents/editor.md'),
+    `---
+harness: { type: notebook, model: private-model, auth: PRESENT }
+environment: paper
+${policy ? `capabilities: ${policy}` : ''}
+---
+private-instructions
+`,
+  )
+}
+
+test('validate distinguishes the adapter baseline from an empty or files-only request without proof', async () => {
+  for (const [policy, request, files] of [
+    ['', 'baseline', undefined],
+    ['{}', {}, 'none'],
+    ['{ files: read }', { files: 'read' }, 'read'],
+  ] as const) {
+    await reviewer(policy)
+    const result = await both(0, ['validate', dir])
+    expect(result.json.capabilities.editor).toMatchObject({
+      request,
+      defaults: files
+        ? { files, shell: false, web: 'none', delegation: 'off' }
+        : { delegation: 'auto' },
+      delegation: false,
+      effective: null,
+      enforcement: null,
+    })
+    expect(result.text).toContain('Effective: not checked')
+    if (files === 'read')
+      expect(result.text).toContain(
+        'Requested operations: file read, file listing, file search',
+      )
+    expect(result.text).toContain('delegation off')
+    expect(JSON.stringify(result)).not.toContain('private-')
+  }
+})
+
+const proof: ToolEvidence = {
+  harness: 'notebook',
+  model: 'private-model',
+  provider: 'local',
+  placement: 'inside',
+  environment: 'paper',
+  baseline: { files: 'write', shell: true, web: 'none' },
+  demonstrated: [
+    ['file read', 'file listing', 'file search'],
+    ['file write'],
+    ['shell'],
+  ],
+  prevented: ['file write', 'shell', 'web search', 'web fetch'],
+  services: [{ name: 'publisher', operations: ['file write'] }],
+}
+
+test('validate keeps readable policies without treating a malformed policy as the baseline', async () => {
+  await reviewer('{ files: read }')
+  await writeFile(
+    join(dir, 'agents/broken.md'),
+    `---
+harness: { type: notebook, model: private-model, auth: PRESENT }
+environment: paper
+capabilities: { files: invalid }
+---
+Review.
+`,
+  )
+  const workingTools = new Map([
+    ['editor', proof],
+    ['broken', proof],
+  ])
+  for (const options of [{}, { workingTools }]) {
+    const result = await invoke(['validate', dir, '--json'], options)
+    expect(result.code).toBe(1)
+    const { capabilities } = JSON.parse(result.text)
+    expect(Object.keys(capabilities)).toEqual(['editor'])
+    expect(capabilities.editor.effective).toEqual(
+      options.workingTools
+        ? ['file read', 'file listing', 'file search']
+        : null,
+    )
+  }
+})
+
+test('validate explains alternative routes offline and withholds a refused menu', async () => {
+  const start = vi.spyOn(guard, 'startProcess').mockImplementation(() => {
+    throw Error('unexpected launch')
+  })
+  const call = vi
+    .spyOn(globalThis, 'fetch')
+    .mockRejectedValue(Error('unexpected request'))
+  const workingTools = new Map([['editor', proof]])
+  for (const mode of ['report', 'required']) {
+    await reviewer(`{ files: read, shell: true, enforcement: ${mode} }`)
+    const args = ['validate', dir]
+    const result = await invoke(args, { workingTools })
+    const json = await invoke([...args, '--json'], { workingTools })
+    expect(result.code).toBe(mode === 'report' ? 0 : 1)
+    expect(json.code).toBe(result.code)
+    expect(result.text).toContain('file write via shell, service "publisher"')
+    expect(result.text).toContain('Choose an environment')
+    expect(result.text + json.text).not.toContain('private-')
+    const { capabilities, problems } = JSON.parse(json.text)
+    expect(problems).toMatchObject([
+      {
+        code: 'enforcement_gap',
+        level: mode === 'report' ? 'warning' : 'error',
+      },
+    ])
+    expect(capabilities.editor.effective).toEqual(
+      mode === 'report'
+        ? ['file read', 'file listing', 'file search', 'shell']
+        : null,
+    )
+    expect(capabilities.editor.enforcement.enforced).toEqual([])
+  }
+  expect(start).not.toHaveBeenCalled()
+  expect(call).not.toHaveBeenCalled()
+})
+
+test('validate shows the qualified baseline, an empty menu and a proven file restriction', async () => {
+  const workingTools = new Map([
+    ['editor', { ...proof, provider: 'isolated', services: [] }],
+  ])
+  for (const [policy, operations] of [
+    ['', ['file read', 'file listing', 'file search', 'file write', 'shell']],
+    ['{}', []],
+    [
+      '{ files: read, enforcement: required }',
+      ['file read', 'file listing', 'file search'],
+    ],
+  ] as const) {
+    await reviewer(policy, 'isolated')
+    const args = ['validate', dir]
+    const output = await invoke(args, { workingTools })
+    expect(output.code).toBe(0)
+    expect(output.text).toContain(
+      `Effective: ${operations.join(', ') || 'none'}; delegation off`,
+    )
+    if (policy)
+      expect(output.text).toContain(
+        'Blocked by isolated in paper (inside): file write',
+      )
+    const json = await invoke([...args, '--json'], { workingTools })
+    expect(JSON.parse(json.text).capabilities.editor).toMatchObject({
+      requested: operations,
+      effective: operations,
+      unavailable: [],
+    })
+  }
+})
+
+test('validate refuses file search bundled with shell and discards mismatched proof', async () => {
+  await reviewer('{ files: read }')
+  const workingTools = new Map<string, ToolEvidence>([
+    [
+      'editor',
+      {
+        ...proof,
+        demonstrated: [
+          ['file read', 'file listing'],
+          ['file search', 'shell'],
+        ],
+      },
+    ],
+  ])
+  const args = ['validate', dir, '--json']
+  const refused = await invoke(args, { workingTools })
+  expect(refused.code).toBe(1)
+  expect(JSON.parse(refused.text).capabilities.editor).toMatchObject({
+    unavailable: ['file search'],
+    effective: null,
+  })
+  expect(refused.text).toContain('operation_unavailable')
+  workingTools.set('editor', { ...proof, model: 'other' })
+  const mismatch = await invoke(args, { workingTools })
+  expect(mismatch.code).toBe(1)
+  expect(mismatch.text).toContain('tool_evidence_missing')
+  expect(mismatch.text).not.toMatch(/private-|publisher/)
 })
 
 test('validate checks only stored names and strict rejects a warning alone', async () => {
@@ -428,6 +617,330 @@ async function invoke(args: string[], options: Partial<CliIo> = {}) {
   return { code, text: out.join('\n'), error: err.join('\n') }
 }
 
+async function applyServer(reply: unknown, status = 200) {
+  const requests: unknown[] = []
+  const server = createServer(async (req, res) => {
+    requests.push([
+      req.method,
+      req.url,
+      req.headers.authorization,
+      JSON.parse(await text(req)),
+    ])
+    if (!reply) return res.destroy()
+    res.writeHead(status, { 'content-type': 'application/json' })
+    res.end(JSON.stringify(reply))
+  }).listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const address = server.address()
+  if (!address || typeof address === 'string') throw Error('No port')
+  return {
+    env: {
+      NIGEL_URL: `http://127.0.0.1:${address.port}`,
+      NIGEL_TOKEN: 'local-control',
+    },
+    requests,
+    [Symbol.asyncDispose]: () => server[Symbol.asyncDispose](),
+  }
+}
+
+test.each([false, true])(
+  'interrupting apply during local validation sends nothing (json: %s)',
+  async (json) => {
+    const stop = new AbortController()
+    await using api = await applyServer(null)
+    const result = await invoke(['apply', dir, ...(json ? ['--json'] : [])], {
+      env: api.env,
+      signal: stop.signal,
+      dataDir: () => {
+        stop.abort('SIGINT')
+        return dir
+      },
+    })
+    expect(result.code).toBe(130)
+    if (json) expect(JSON.parse(result.text).error.code).toBe('interrupted')
+    else expect(result.error).toContain('[interrupted]')
+    expect(api.requests).toEqual([])
+  },
+)
+
+test.each([false, true])(
+  'interrupting apply reports uncertainty only after dispatch (sent: %s)',
+  async (sent) => {
+    const stop = new AbortController()
+    await using server = createServer()
+    let bodies = 0
+    server.on('checkContinue', (req, res) => {
+      req.on('end', () => {
+        bodies++
+        stop.abort('SIGINT')
+      })
+      req.resume()
+      if (sent) res.writeContinue()
+      else stop.abort('SIGINT')
+    })
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    const address = server.address()
+    if (!address || typeof address === 'string') throw Error('No port')
+    const result = await invoke(['apply', dir, '--json'], {
+      env: {
+        NIGEL_URL: `http://127.0.0.1:${address.port}`,
+        NIGEL_TOKEN: 'local-control',
+      },
+      signal: stop.signal,
+    })
+    expect(bodies).toBe(sent ? 1 : 0)
+    expect(result.code).toBe(130)
+    expect(JSON.parse(result.text).error.code).toBe(
+      sent ? 'outcome_unknown' : 'interrupted',
+    )
+  },
+)
+
+const project = 'prj_01m904g9m0fparxt416r4hcvvb'
+test.each([
+  [undefined, true, undefined, 'Created editorial'],
+  ['editorial', false, undefined, 'Updated editorial'],
+  [project, false, 'acme', 'Renamed acme to editorial'],
+] as const)(
+  'apply reports %s from the committed snapshot without reading cases',
+  async (target, created, renamedFrom, outcome) => {
+    await writeFile(join(dir, 'tests/a.yaml'), 'broken: [')
+    const changed = renamedFrom
+      ? ['project.yaml', 'skills/docs/old.md']
+      : created
+        ? ['project.yaml']
+        : []
+    const problems = [
+      {
+        level: 'warning',
+        path: '/',
+        code: 'tokens_not_enforced',
+        message: 'Limit unchecked',
+      },
+    ]
+    const reply = {
+      project,
+      name: 'editorial',
+      created,
+      version: created ? 1 : 12,
+      changed,
+      problems,
+    }
+    await using api = await applyServer({ ...reply, renamed_from: renamedFrom })
+    const args = ['apply', dir, ...(target ? ['--project', target] : [])]
+    const result = await invoke(args, {
+      env: api.env,
+      tty: true,
+      ascii: true,
+      noColor: true,
+    })
+    expect(result).toMatchObject({ code: 0, error: '' })
+    expect(result.text.split('\n')[0]).toContain(`OK ${outcome}`)
+    expect(result.text).toContain(`version ${reply.version}`)
+    if (created || renamedFrom) expect(result.text).toContain(project)
+    for (const path of changed) expect(result.text).toContain(path)
+    if (!changed.length) expect(result.text).toContain('No files changed')
+    expect(result.text).toContain('tokens_not_enforced')
+    const json = await invoke([...args, '--json'], { env: api.env })
+    expect(json).toMatchObject({ code: 0, error: '' })
+    expect(JSON.parse(json.text)).toEqual({ ...reply, renamedFrom })
+    const request = [
+      'POST',
+      '/definitions',
+      'Bearer local-control',
+      {
+        project: target,
+        files: { 'project.yaml': expect.stringContaining('name: editorial') },
+      },
+    ]
+    expect(api.requests).toEqual([request, request])
+  },
+)
+
+test('apply checks usage and the local definition before sending anything', async () => {
+  await using api = await applyServer(null)
+  const env = api.env
+  expect((await invoke(['--project', 'apply', dir], { env })).code).toBe(2)
+  for (const flags of [
+    ['--project'],
+    ['--project', ''],
+    ['--project', 'one', '--project', 'two'],
+    ['--yes'],
+  ]) {
+    const result = await invoke(['apply', dir, ...flags, '--json'], { env })
+    expect(result.code).toBe(2)
+    expect(JSON.parse(result.text).error.code).toBe('usage')
+  }
+  await writeFile(join(dir, 'project.yaml'), 'broken: [')
+  const invalid = await invoke(['apply', dir, '--json'], { env })
+  expect(invalid.code).toBe(1)
+  expect(JSON.parse(invalid.text).problems[0].level).toBe('error')
+  expect(api.requests).toEqual([])
+})
+
+test('apply retains local warnings and server diagnostics on refusal', async () => {
+  await mkdir(join(dir, 'environments'))
+  await writeFile(join(dir, 'environments/paper.yaml'), 'sandbox: notebook')
+  await mkdir(join(dir, 'agents'))
+  await writeFile(
+    join(dir, 'agents/editor.md'),
+    '---\nharness: { type: notebook, auth: ABSENT }\nenvironment: paper\n---\nEdit.',
+  )
+  const problem = {
+    level: 'error',
+    code: 'name_taken',
+    message: 'Name in use',
+    path: '/name',
+  }
+  await using api = await applyServer(
+    {
+      error: {
+        code: 'invalid_definition',
+        message: 'Invalid definition.',
+        problems: [problem],
+      },
+    },
+    422,
+  )
+  const io = { env: api.env, dataDir: () => dir }
+  const result = await invoke(['apply', dir, '--json'], io)
+  expect(JSON.parse(result.text).error.problems).toEqual([
+    problem,
+    expect.objectContaining({ code: 'secret_not_stored' }),
+  ])
+  const human = await invoke(['apply', dir], io)
+  expect(human.error).toContain('name_taken')
+  expect(human.error).toContain('secret_not_stored')
+})
+
+test.each([200, 422])(
+  'apply redacts the configured token throughout a %s reply',
+  async (status) => {
+    const token = 'local_control'
+    const problems = [
+      {
+        level: status === 200 ? 'warning' : 'error',
+        code: 'example',
+        file: `${token}.yaml`,
+        path: `/${token}`,
+        message: `Bearer ${token}`,
+        hint: `Check ${token}`,
+      },
+    ]
+    await using api = await applyServer(
+      status === 200
+        ? {
+            project,
+            name: token,
+            created: false,
+            renamed_from: token,
+            version: 2,
+            changed: [`skills/${token}`],
+            problems,
+          }
+        : {
+            error: {
+              code: 'invalid_definition',
+              message: 'Invalid definition.',
+              field: token,
+              problems,
+            },
+          },
+      status,
+    )
+    await writeFile(join(dir, 'token'), `${token}\n`)
+    const env = { NIGEL_URL: api.env.NIGEL_URL, NIGEL_DATA: dir }
+    const human = await invoke(['apply', dir], { env })
+    const json = await invoke(['apply', dir, '--json'], { env })
+    expect(human.code).toBe(status === 200 ? 0 : 1)
+    expect(json.code).toBe(human.code)
+    expect(human.text + human.error + json.text + json.error).not.toContain(
+      token,
+    )
+    const value = JSON.parse(json.text)
+    expect((value.error ?? value).problems[0].hint).toBe('Check [redacted]')
+    expect(human.text + human.error).toContain('Bearer [redacted]')
+  },
+)
+
+test('apply identifies unavailable writes without echoing server credentials', async () => {
+  await using api = await applyServer(
+    { error: { code: 'unavailable', message: 'Bearer local-control' } },
+    503,
+  )
+  const result = await invoke(['apply', dir, '--json'], { env: api.env })
+  expect(result.code).toBe(1)
+  expect(JSON.parse(result.text).error.code).toBe('unavailable')
+  expect(result.text).not.toContain('local-control')
+})
+
+test.each([false, true])(
+  'apply distinguishes a refusal from a lost reply without resending (json: %s)',
+  async (json) => {
+    const args = [
+      'apply',
+      dir,
+      '--project',
+      project,
+      ...(json ? ['--json'] : []),
+    ]
+    const error = {
+      code: 'not_found',
+      field: 'project',
+      message: 'Project not found.',
+    }
+    await using refused = await applyServer({ error }, 404)
+    const failure = await invoke(args, { env: refused.env })
+    expect(failure.code).toBe(1)
+    if (json) expect(JSON.parse(failure.text).error).toEqual(error)
+    else expect(failure.error).toContain('Project not found.')
+    expect(refused.requests).toHaveLength(1)
+    await using lost = await applyServer(null)
+    const unknown = await invoke(args, { env: lost.env })
+    expect(unknown.code).toBe(1)
+    expect(json ? unknown.error : unknown.text).toBe('')
+    if (json)
+      expect(JSON.parse(unknown.text).error.code).toBe('outcome_unknown')
+    expect(unknown.text + unknown.error).toMatch(/check.*version.*before/i)
+    expect(lost.requests).toHaveLength(1)
+  },
+)
+
+test('verify explains saved heads offline and rejects malformed evidence before connecting', async () => {
+  const args = ['task', 'verify']
+  const env = { NIGEL_URL: 'invalid' }
+  const help = await invoke([...args, '--help', '--json'], { env })
+  expect(help.code).toBe(0)
+  expect(JSON.parse(help.text).options).toContainEqual(
+    expect.objectContaining({
+      name: '--head',
+      repeatable: false,
+      default: null,
+    }),
+  )
+  const hash = 'a'.repeat(64)
+  for (const value of [
+    '',
+    hash,
+    `:${hash}`,
+    'a:b:',
+    `a:b:${hash.slice(1)}`,
+    `a:b:${hash}a`,
+    `a:b:z${hash.slice(1)}`,
+  ]) {
+    const command = [...args, 'api#42', '--head', value]
+    const text = await invoke(command, { env })
+    expect(text.code).toBe(2)
+    expect(text.error).toContain('Usage: nigel task verify')
+    expect(text.text).toBe('')
+    const json = await invoke([...command, '--json'], { env })
+    expect(json.code).toBe(2)
+    expect(JSON.parse(json.text).error.code).toBe('usage')
+    expect(json.error).toBe('')
+  }
+})
+
 test('an incomplete suite quotes the reason without printing a stack trace', async () => {
   const error =
     'Case review cleanup timed out\u001b\n    at cleanup (suite.ts:1:2)'
@@ -465,8 +978,8 @@ test('bare root, help and version discover only installed commands offline', asy
   const root = await invoke([])
   expect(root.code).toBe(0)
   expect(root.text).toContain('nigel test')
+  expect(root.text).toContain('task')
   expect(root.text).toContain('validate')
-  expect(root.text).not.toContain('task')
   expect(await invoke(['--help'])).toEqual(root)
   const version = await invoke(['test', '-V'])
   expect(version.code).toBe(0)
@@ -589,7 +1102,7 @@ test('the executable ignores broken configuration and never inherits a parent de
   expect(root.status).toBe(0)
   expect(
     JSON.parse(root.stdout).commands.map((c: { name: string }) => c.name),
-  ).toEqual(['validate', 'test'])
+  ).toEqual(['validate', 'test', 'apply', 'task'])
   expect(run('test').status).toBe(1)
   expect(run('validate').status).toBe(1)
   await symlink(dir, join(cwd, '.nigel'))

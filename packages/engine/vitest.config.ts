@@ -8,6 +8,7 @@ const pure = [
   'test/{definition,guards,harness,sandbox}/**/*.test.ts',
   'test/effect.test.ts',
   'test/engine/{digest,input}.test.ts',
+  'test/local/{consent,folder}.test.ts',
   'test/runner/{blobs,plugins,tools}.test.ts',
   'test/runs/input.test.ts',
   'test/store/{canonical,cursor,defaults,event,event-types,hash,ids,input,recent,vectors}.test.ts',

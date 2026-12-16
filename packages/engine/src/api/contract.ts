@@ -1,5 +1,6 @@
 import { Schema } from 'effect'
 import { Problem } from '../definition/problem.ts'
+import { defaults } from '../store/defaults.ts'
 import { Actor, Event } from '../store/event.ts'
 import { eventTypes, Usage } from '../store/event-types.ts'
 import { Text } from '../store/input.ts'
@@ -7,10 +8,20 @@ import { TaskState } from '../store/task.ts'
 
 export const Health = Schema.Struct({ ok: Schema.Literal(true) })
 
-export const SteeringText = Schema.Struct({
+const steeringFields = {
   text: Schema.String,
   keepPossibleSecrets: Schema.optionalKey(Schema.Boolean),
-}).pipe(Schema.encodeKeys({ keepPossibleSecrets: 'keep_possible_secrets' }))
+}
+const steeringKeys = {
+  keepPossibleSecrets: 'keep_possible_secrets',
+} as const
+export const SteeringText = Schema.Struct(steeringFields).pipe(
+  Schema.encodeKeys(steeringKeys),
+)
+export const Redirect = Schema.Struct({
+  ...steeringFields,
+  run: Schema.NonEmptyString,
+}).pipe(Schema.encodeKeys(steeringKeys))
 
 const masking = Schema.optionalKey(
   Schema.Struct({ replacements: Schema.Int.check(Schema.isGreaterThan(0)) }),
@@ -54,10 +65,13 @@ export const Apply = Schema.Struct({
 
 export const Applied = Schema.Struct({
   project: Schema.NonEmptyString,
+  name: Schema.NonEmptyString,
+  created: Schema.Boolean,
+  renamedFrom: Schema.optionalKey(Schema.NonEmptyString),
   version: Schema.Int.check(Schema.isGreaterThan(0)),
   problems: Schema.Array(Problem),
   changed: Schema.Array(Schema.String),
-})
+}).pipe(Schema.encodeKeys({ renamedFrom: 'renamed_from' }))
 
 export const CreateTask = Schema.Struct({
   project: Text,
@@ -127,6 +141,49 @@ const recovery = {
   keepPossibleSecrets: Schema.optionalKey(Schema.Boolean),
 }
 export const Recovery = Schema.Struct(recovery).pipe(Schema.encodeKeys(keep))
+export const AcceptRisk = Schema.Struct({
+  inspection: Text.check(Schema.isNonEmpty()),
+  note: Text,
+  keepPossibleSecrets: Schema.optionalKey(Schema.Boolean),
+}).pipe(Schema.encodeKeys(keep))
+const inspected = eventTypes['execution.inspected'].payload.fields
+export const ExecutionRecovery = Schema.Struct({
+  task: Event.fields.task,
+  executions: Schema.Array(
+    Schema.Struct({
+      run: Schema.NonEmptyString,
+      attempt: Schema.Int,
+      scope: inspected.scope,
+      policy: Schema.NullOr(Schema.Literals(['verified', 'trusted_local'])),
+      terminationPending: Schema.Boolean,
+      cleanupPending: Schema.Boolean,
+      inspection: Schema.NullOr(
+        Schema.Struct({
+          cursor: Event.fields.cursor,
+          evidence: inspected.evidence,
+          risk: inspected.risk,
+          outcome: inspected.outcome,
+        }),
+      ),
+      accepted: Schema.NullOr(
+        Schema.Struct({
+          cursor: Event.fields.cursor,
+          by: text,
+          inspection: Event.fields.cursor,
+        }),
+      ),
+    }).pipe(
+      Schema.encodeKeys({
+        terminationPending: 'termination_pending',
+        cleanupPending: 'cleanup_pending',
+      }),
+    ),
+  ),
+})
+export const Retry = Schema.Struct({
+  ...recovery,
+  failure: Text.check(Schema.isNonEmpty()),
+}).pipe(Schema.encodeKeys(keep))
 export const Raise = Schema.Struct({
   ...recovery,
   // Why accept all numbers here: a nonfinite client value travels as JSON null
@@ -136,6 +193,19 @@ export const Raise = Schema.Struct({
 export const Recovered = Schema.Struct({
   ...Steering.fields,
   run: Schema.optionalKey(Schema.NonEmptyString),
+  budget: Schema.optionalKey(
+    Schema.Struct({
+      oldMs: Schema.NullOr(Schema.Int),
+      newMs: Schema.Int,
+      activeMs: Schema.Int,
+    }).pipe(
+      Schema.encodeKeys({
+        oldMs: 'old_ms',
+        newMs: 'new_ms',
+        activeMs: 'active_ms',
+      }),
+    ),
+  ),
 })
 export const Decision = Schema.Struct({
   ...answer,
@@ -147,6 +217,11 @@ export const Signal = Schema.Struct({ ...answer, payload: Schema.Json }).pipe(
 )
 export const GateReply = Steering
 const source = { stage: text, visit: integer, cursor: text }
+const verdict = Schema.optionalKey(
+  Schema.Struct({ ok: Schema.Boolean, exitCode: integer }).pipe(
+    Schema.encodeKeys({ exitCode: 'exit_code' }),
+  ),
+)
 const run = {
   ...source,
   type: Schema.Literal('run.ended'),
@@ -156,10 +231,44 @@ const run = {
 const gate = { ...source, type: Schema.Literal('gate.answered'), gate: text }
 const byHand = { byHand: 'by_hand' } as const
 export const CurrentResult = Schema.Union([
-  Schema.Struct({ ...run, value: Schema.Json }).pipe(Schema.encodeKeys(byHand)),
+  Schema.Struct({ ...run, verdict, value: Schema.Json }).pipe(
+    Schema.encodeKeys(byHand),
+  ),
   Schema.Struct({ ...gate, value: Schema.Json }),
 ])
 const head = Schema.Struct({ task: text, cursor: text, hash: text })
+export const TaskList = Schema.Struct({
+  tasks: Schema.Array(
+    Schema.Struct({
+      id: text,
+      reference: text,
+      state: TaskState,
+      stage: Schema.NullOr(text),
+      title: text,
+    }),
+  ).check(Schema.isMaxLength(defaults.inspection.recentTasks)),
+})
+
+export const FileManifest = Schema.Array(
+  Schema.Struct({
+    path: text,
+    digest: text,
+    size: integer,
+    stage: text,
+    cursor: text,
+    trust: text,
+  }),
+)
+
+const receipt =
+  eventTypes['steering.delivered'].payload.fields.messages.value.fields
+const message = {
+  run: text,
+  id: receipt.id,
+  kind: receipt.kind,
+  events: Schema.Array(text),
+}
+
 export const TaskDetail = Schema.Struct({
   used: Schema.Struct({
     activeMs: integer,
@@ -187,6 +296,24 @@ export const TaskDetail = Schema.Struct({
     }).pipe(Schema.encodeKeys({ activeMs: 'active_ms' })),
   ),
   steering: Schema.Struct({
+    messages: Schema.Array(
+      Schema.Union([
+        Schema.Struct({
+          ...message,
+          state: Schema.Literal('delivered'),
+          way: receipt.way,
+        }),
+        Schema.Struct({
+          ...message,
+          state: Schema.Literals([
+            'queued',
+            'pending',
+            'unconfirmed_at_attempt_end',
+            'removed',
+          ]),
+        }),
+      ]),
+    ),
     outstanding: integer,
     unconfirmedAtAttemptEnd: integer,
   }).pipe(
@@ -196,22 +323,31 @@ export const TaskDetail = Schema.Struct({
   ),
   results: Schema.Array(
     Schema.Union([
-      Schema.Struct(run).pipe(Schema.encodeKeys(byHand)),
+      Schema.Struct({ ...run, verdict }).pipe(Schema.encodeKeys(byHand)),
       Schema.Struct(gate),
     ]),
   ),
   removedResults: Schema.Array(text),
   id: text,
   project: text,
+  projectName: text,
+  createdCursor: text,
   number: integer,
   definitionVersion: integer,
   title: text,
   labels: Schema.Array(text),
   state: TaskState,
   reason: Schema.NullOr(text),
+  failure: Schema.optionalKey(Schema.NonEmptyString),
   stage: Schema.NullOr(text),
   visits: Schema.Record(text, integer),
-  needs: Schema.Array(Schema.Struct({ id: text, state: TaskState })),
+  needs: Schema.Array(
+    Schema.Struct({
+      id: text,
+      state: TaskState,
+      reference: Schema.optionalKey(text),
+    }),
+  ),
   questions: Schema.Array(
     Schema.Struct({
       number: integer,
@@ -221,7 +357,18 @@ export const TaskDetail = Schema.Struct({
     }),
   ),
   gates: Schema.Array(
-    Schema.Struct({ gate: text, entry: integer, kind: text, digest: text }),
+    Schema.Struct({
+      gate: text,
+      entry: integer,
+      kind: text,
+      digest: text,
+      role: text,
+      subject: Schema.NullOr(
+        Schema.Struct({ stage: text, field: Schema.optionalKey(text) }),
+      ),
+      removed: Schema.Boolean,
+      fileCount: integer,
+    }).pipe(Schema.encodeKeys({ fileCount: 'file_count' })),
   ),
   run: Schema.NullOr(
     Schema.Struct({
@@ -229,6 +376,7 @@ export const TaskDetail = Schema.Struct({
       stage: text,
       entry: integer,
       kind: text,
+      agent: Schema.NullOr(text),
       state: text,
       attempt: Schema.NullOr(integer),
     }),
@@ -239,22 +387,15 @@ export const TaskDetail = Schema.Struct({
       waitsForPlace: Schema.NullOr(Schema.Boolean),
     }).pipe(Schema.encodeKeys({ waitsForPlace: 'waits_for_place' })),
   ),
-  files: Schema.Array(
-    Schema.Struct({
-      path: text,
-      digest: text,
-      size: integer,
-      stage: text,
-      cursor: text,
-      trust: text,
-    }),
-  ),
+  files: FileManifest,
   timeLimitMs: Schema.NullOr(integer),
   head,
   streamCursor: text,
 }).pipe(
   Schema.encodeKeys({
     removedResults: 'removed_results',
+    projectName: 'project_name',
+    createdCursor: 'created_cursor',
     definitionVersion: 'definition_version',
     queuedRun: 'queued_run',
     timeLimitMs: 'time_limit_ms',
@@ -272,6 +413,17 @@ const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 export const PageQuery = Schema.Struct({
   after: Schema.optional(Schema.String),
   class: Schema.optional(Event.fields.class),
+})
+export const ActivityQuery = Schema.Struct({
+  view: Schema.Literals(['activity', 'all']),
+  after: Schema.optional(Schema.NonEmptyString),
+  through: Schema.optional(Schema.NonEmptyString),
+  recent: Schema.optional(
+    Schema.NumberFromString.check(
+      Schema.isInt(),
+      Schema.isGreaterThanOrEqualTo(0),
+    ),
+  ),
 })
 export const Observation = Schema.Struct({
   state: TaskState,
@@ -318,6 +470,28 @@ export const Page = Schema.Struct({
     ),
   ),
 }).pipe(Schema.encodeKeys({ nextCursor: 'next_cursor', hasMore: 'has_more' }))
+
+// Validate the envelope without projecting away fields added by a newer writer.
+const envelope = Schema.toEncoded(Evidence)
+export const EventEnvelope = Schema.declare<typeof envelope.Type>(
+  Schema.is(envelope),
+)
+export const ActivityPage = Schema.Struct({
+  task: Schema.NonEmptyString,
+  events: Schema.Array(EventEnvelope),
+  actions: Schema.Array(Schema.String),
+  through: Schema.NonEmptyString,
+  nextCursor: Schema.NullOr(Schema.String),
+  hasMore: Schema.Boolean,
+}).pipe(Schema.encodeKeys({ nextCursor: 'next_cursor', hasMore: 'has_more' }))
+
+export const ConditionReads = Schema.Array(
+  Schema.Struct({
+    read: Schema.String,
+    value: Schema.optionalKey(Schema.Json),
+    missing: Schema.optionalKey(Schema.Boolean),
+  }),
+)
 
 const DeletedOutput = Schema.Struct({
   run: Schema.NonEmptyString,

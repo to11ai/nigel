@@ -1,0 +1,1 @@
+Trace a failure through callers and cleanup. Try cancellation, a repeated action or a late write from a replaced attempt. Check which state and events survive each transaction and whether a retry can repeat an effect.

@@ -2,6 +2,7 @@ import { ok } from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import {
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -11,12 +12,13 @@ import {
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { assert, it } from '@effect/vitest'
-import { Effect } from 'effect'
+import { Effect, Stream } from 'effect'
 import { readDefinitionDir } from '../../src/definition/read.ts'
 import { decideGate } from '../../src/engine/answer.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { moveTask } from '../../src/engine/move.ts'
 import { appendEvents } from '../../src/runs/append.ts'
+import { memoryBlobs } from '../helpers/blobs.ts'
 import {
   approve,
   eventsOf,
@@ -68,7 +70,7 @@ it.effect(
 
 const next = Effect.fnUntraced(function* (stage: string) {
   const attempt = yield* claim({ providers: ['local'] })
-  assert.isDefined(attempt)
+  assert.isDefined(attempt, stage)
   assert.strictEqual(attempt.stage, stage)
   return attempt
 })
@@ -87,6 +89,35 @@ const handIn = Effect.fnUntraced(function* (
   }
   assert.isTrue((yield* submit(attempt, result)).ok)
   yield* report(attempt, { state: 'succeeded' })
+})
+
+const identifyPlan = Effect.fnUntraced(function* (
+  plan: number,
+  approval: number,
+) {
+  const attempt = yield* next('plan_identity')
+  const { spec, task } = attempt
+  ok(spec.kind === 'action')
+  const cwd = mkdtempSync(join(tmpdir(), 'plan-'))
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => rmSync(cwd, { recursive: true, force: true })),
+  )
+  execFileSync('sh', ['-ec', spec.command], {
+    cwd,
+    env: Object.fromEntries(
+      spec.variables.map(({ name, value }) => [name, value]),
+    ),
+  })
+  const path = 'plan-identity.json'
+  const bytes = readFileSync(join(cwd, path))
+  assert.deepStrictEqual(JSON.parse(bytes.toString()), { plan, approval })
+  const digest = yield* memoryBlobs().put(task, Stream.succeed(bytes))
+  yield* report(attempt, {
+    state: 'succeeded',
+    result: { ok: true, exit_code: 0 },
+    files: [{ path, size: bytes.length, digest }],
+  })
+  return { cwd, digest }
 })
 
 it.effect('only the current reviewed plan can be approved', () =>
@@ -109,14 +140,16 @@ it.effect('only the current reviewed plan can be approved', () =>
       const gate = 'plan_approval'
       yield* handIn('plan', plan)
       yield* handIn('plan_review', { findings: [] })
+      yield* identifyPlan(1, 1)
       const first = yield* readOpenGate(task, gate)
-      assert.deepStrictEqual(first.subject, plan)
+      assert.deepInclude(first.subject, { result: plan })
       yield* reject(task, gate, 'Check the body too.')
       const revised = { ...plan, tests: ['Expect 200 and an empty body'] }
       yield* handIn('plan', revised)
       yield* handIn('plan_review', { findings: [] })
+      yield* identifyPlan(2, 2)
       const current = yield* readOpenGate(task, gate)
-      assert.deepStrictEqual(current.subject, revised)
+      assert.deepInclude(current.subject, { result: revised })
       assert.deepInclude(
         yield* decideGate({
           task,
@@ -162,7 +195,30 @@ it.effect(
           return git('rev-parse', 'HEAD')
         }
         mkdirSync(join(repo, 'scripts'))
-        for (const file of ['scripts/measure.ts', 'scripts/measure.json']) {
+        commit('package.json', '{}')
+        commit(
+          'pnpm-lock.yaml',
+          "lockfileVersion: '9.0'\nimporters:\n  .: {}\n",
+        )
+        commit('unchanged.ts', 'const link = verifyExpiry(value)')
+        const unusual = 'a\tb\nc.ts'
+        commit(unusual, 'verifyExpiry(input)')
+        if (process.platform === 'linux') {
+          const name = Buffer.concat([
+            Buffer.from(`${repo}/`),
+            Buffer.from([255]),
+          ])
+          writeFileSync(name, 'verifyBytes(input)')
+          git('add', '-A')
+        }
+        commit('identity.json', 'existing identity')
+        commit('change.patch', 'existing patch')
+        for (const file of [
+          'scripts/factory-review.ts',
+          'scripts/measure.ts',
+          'scripts/measure.json',
+          'scripts/evaluations.ts',
+        ]) {
           copyFileSync(join(root, file), join(repo, file))
           git('add', file)
         }
@@ -173,7 +229,7 @@ it.effect(
       const [base, head, flag] = process.argv.slice(2)
       if (flag !== '--json') throw Error('expected JSON')
       const git = require('node:child_process').execFileSync
-      const tree = git('git', ['rev-parse', head + '^{tree}']).toString().trim()
+      const tree = git('git', ['merge-tree', '--write-tree', base, head]).toString().trim()
       const failed = git('git', ['show', head + ':README.md']).toString() === 'broken'
       const reports = failed ? {head: {tail: 'x'.repeat(3000) + 'FAIL spelling'}} : {}
       console.log(JSON.stringify({base, head, tree, reports, classification: failed ? 'regression' : 'passed'}))
@@ -189,17 +245,20 @@ it.effect(
           base: revision,
         })
         git('checkout', '-qb', `task/${task}`)
-        const action = Effect.fnUntraced(function* (
-          stage: string,
-          head: string,
-          unavailable = false,
-        ) {
+        const workspace = Effect.fnUntraced(function* (stage: string) {
           const attempt = yield* next(stage)
           const { spec } = attempt
-          ok(spec.kind === 'action')
-          assert.isEmpty(spec.secrets)
+          if (stage !== 'implement') assert.isEmpty(spec.secrets)
           const cwd = mkdtempSync(join(repo, 'workspace-'))
           const result = join(cwd, 'result.json')
+          const files = join(cwd, 'inputs')
+          if (stage === 'standards_review') {
+            mkdirSync(files)
+            writeFileSync(
+              join(files, 'standards-handoff.json'),
+              'Earlier answer',
+            )
+          }
           const options = {
             cwd,
             encoding: 'utf8' as const,
@@ -211,6 +270,7 @@ it.effect(
               GIT_CONFIG_COUNT: '1',
               GIT_CONFIG_KEY_0: `url.${repo}.insteadOf`,
               GIT_CONFIG_VALUE_0: 'https://github.com/to11ai/nigel.git',
+              NIGEL_FILES: files,
               NIGEL_RESULT_FILE: result,
             },
           }
@@ -222,15 +282,21 @@ it.effect(
             ],
             options,
           )
-          if (unavailable) {
-            assert.notStrictEqual(start.status, 0)
-            return
-          }
+          return { attempt, options, result, start }
+        })
+        const action = Effect.fnUntraced(function* (
+          stage: string,
+          head: string,
+          expectedBase = revision,
+        ) {
+          const { attempt, options, result, start } = yield* workspace(stage)
+          const { spec } = attempt
+          ok(spec.kind === 'action')
           assert.strictEqual(start.status, 0, start.stderr)
           const run = spawnSync('sh', ['-c', spec.command], options)
           ok(run.status !== null)
           const file = JSON.parse(readFileSync(result, 'utf8'))
-          assert.deepInclude(file, { base: revision, head })
+          assert.deepInclude(file, { base: expectedBase, head })
           if (file.classification === 'regression')
             assert.include(run.stdout, 'FAIL spelling')
           if (run.stdout)
@@ -308,11 +374,66 @@ it.effect(
           small: true,
           additions: 1,
         })
+        assert.deepInclude(yield* action('evaluate', small), {
+          status: 'skipped',
+        })
         const reenter = Effect.gen(function* () {
-          const stop = yield* next('standards_review')
-          yield* report(stop, {
-            state: 'succeeded',
-            result: { ok: true, exit_code: 0 },
+          const { attempt, options, start } =
+            yield* workspace('standards_review')
+          assert.strictEqual(start.status, 0, start.stderr)
+          ok(attempt.spec.kind === 'agent')
+          assert.deepStrictEqual(
+            attempt.spec.skills.map((s) => s.name),
+            ['code-review'],
+          )
+          const read = (path: string) =>
+            readFileSync(join(options.cwd, path), 'utf8')
+          assert.isFalse(existsSync(join(options.cwd, 'base/.git')))
+          assert.isFalse(
+            existsSync(join(options.env.NIGEL_FILES, 'standards-handoff.json')),
+          )
+          assert.isFalse(existsSync(join(options.cwd, 'handoff.json')))
+          assert.isFalse(existsSync(join(options.cwd, 'base/README.md')))
+          assert.equal(read('base/identity.json'), 'existing identity')
+          assert.equal(read('base/change.patch'), 'existing patch')
+          const paths = read('paths.txt').split('\n')
+          const references = read('references/ve.txt').split('\n')
+          for (const path of ['unchanged.ts', unusual]) {
+            const row = JSON.stringify(`base/${path}`)
+            assert.include(paths, row)
+            assert.include(references, `verifyExpiry\t${row}`)
+          }
+          if (process.platform === 'linux') {
+            assert.include(paths, '"source-0.txt"\tff')
+            assert.include(references, 'verifyBytes\t"source-0.txt"')
+            assert.equal(read('source-0.txt'), 'verifyBytes(input)')
+          }
+          assert.include(read('base/unchanged.ts'), 'verifyExpiry(value)')
+          assert.include(read('change.patch'), '+Correct spelling')
+          assert.deepStrictEqual(JSON.parse(read('identity.json')), {
+            version: 2,
+            source: 'standards_review',
+            approval: task,
+            base: revision,
+            mergeBase: revision,
+            head: small,
+            promptVersion: revision,
+            entry: 1,
+            round: 2,
+          })
+          yield* report(attempt, { state: 'failed', reason: 'timeout' })
+          yield* moveTask({
+            task,
+            stage: 'requirements_review',
+            writer: 'person',
+            actor: alice,
+          })
+          const stale = yield* workspace('requirements_review')
+          assert.notStrictEqual(stale.start.status, 0)
+          assert.isFalse(existsSync(join(stale.options.cwd, 'identity.json')))
+          yield* report(stale.attempt, {
+            state: 'failed',
+            reason: 'setup_failed',
           })
           yield* moveTask({
             task,
@@ -324,7 +445,10 @@ it.effect(
         yield* reenter
         const large = commit('README.md', 'line\n'.repeat(41))
         yield* handIn('implement', { head: large })
-        yield* action('check', large)
+        assert.deepInclude(yield* action('check', large), {
+          entry: 3,
+          round: 1,
+        })
         const measured = yield* action('measure', large)
         assert.deepInclude(measured, {
           small: false,
@@ -354,7 +478,21 @@ it.effect(
           revision,
         )
         yield* handIn('plan_review', { findings: [] }, revision)
+        const identity = yield* identifyPlan(1, 1)
         yield* approve(task, 'plan_approval')
+        const receipt = yield* workspace('approved_plan')
+        ok(receipt.attempt.spec.kind === 'action')
+        assert.equal(receipt.attempt.spec.files[0]?.digest, identity.digest)
+        execFileSync('sh', ['-ec', receipt.attempt.spec.command], {
+          ...receipt.options,
+          env: { ...receipt.options.env, NIGEL_FILES: identity.cwd },
+        })
+        const file = JSON.parse(readFileSync(receipt.result, 'utf8'))
+        assert.deepStrictEqual(file, { plan: 1, approval: 1 })
+        yield* report(receipt.attempt, {
+          state: 'succeeded',
+          result: { ok: true, exit_code: 0, file },
+        })
         git('checkout', small, '--', 'README.md')
         const sensitive = commit('AGENTS.md', 'Check links')
         yield* handIn('implement', { head: sensitive })
@@ -363,9 +501,124 @@ it.effect(
           small: false,
           security: true,
         })
-        yield* reenter
-        yield* handIn('implement', { head: large })
-        yield* action('check', large, true)
+        assert.deepInclude(yield* action('evaluate', sensitive), {
+          status: 'incomplete',
+        })
+        assert.deepStrictEqual((yield* eventsOf(task)).at(-1), {
+          type: 'task.needs_decision',
+          payload: { stage: 'evaluate', reason: 'stopped' },
+        })
+        git('checkout', '-q', 'main')
+        mkdirSync(join(repo, 'lib'))
+        commit('lib/package.json', '{"name":"lib"}')
+        commit('package.json', '{"dependencies":{"lib":"link:./lib"}}')
+        commit(
+          'pnpm-lock.yaml',
+          `lockfileVersion: '9.0'
+importers:
+  .:
+    dependencies:
+      lib:
+        specifier: link:./lib
+        version: link:lib
+`,
+        )
+        const advanced = commit('README.md', 'Other spelling')
+        yield* moveTask({
+          task,
+          stage: 'implement',
+          writer: 'person',
+          actor: alice,
+          comment: 'Resolve the spelling conflict.',
+        })
+        const builder = yield* workspace('implement')
+        assert.equal(builder.start.status, 0, builder.start.stderr)
+        const local = (...args: string[]) =>
+          execFileSync('git', args, builder.options).trim()
+        assert.equal(local('rev-parse', 'HEAD'), sensitive)
+        assert.equal(
+          local('diff', '--name-only', '--diff-filter=U'),
+          'README.md',
+        )
+        assert.equal(local('rev-parse', 'MERGE_HEAD'), advanced)
+        assert.isTrue(
+          existsSync(
+            join(builder.options.cwd, 'node_modules/lib/package.json'),
+          ),
+        )
+        writeFileSync(
+          join(builder.options.cwd, 'README.md'),
+          'Resolved spelling',
+        )
+        local('add', 'README.md')
+        local('commit', '-qm', 'Resolve spelling')
+        local('push', '-q', 'origin', `HEAD:refs/heads/task/${task}`)
+        const resolved = local('rev-parse', 'HEAD')
+        assert.isTrue((yield* submit(builder.attempt, { head: resolved })).ok)
+        yield* report(builder.attempt, { state: 'succeeded' })
+        yield* action('check', resolved, advanced)
+        assert.deepInclude(yield* action('measure', resolved, advanced), {
+          mergeBase: advanced,
+        })
+        const drift = commit('other.md', 'Unrelated addition')
+        yield* moveTask({
+          task,
+          stage: 'check',
+          writer: 'person',
+          actor: alice,
+        })
+        const integration = yield* action('check', resolved, drift)
+        git('checkout', resolved, '--', 'README.md', 'AGENTS.md')
+        assert.equal(integration.tree, git('write-tree'))
+        assert.deepInclude(yield* action('measure', resolved, drift), {
+          mergeBase: advanced,
+        })
+        git('restore', '--staged', '--worktree', 'README.md', 'AGENTS.md')
+        commit('later.md', 'After the check')
+        const { setup, start } = builder.attempt.spec.environment
+        const prepare = (base: string) => {
+          const cwd = mkdtempSync(join(repo, 'correction-'))
+          const result = spawnSync(
+            'sh',
+            ['-ec', [...setup, ...start].join('\n')],
+            {
+              cwd,
+              encoding: 'utf8',
+              env: { ...builder.options.env, BASE_COMMIT: base },
+            },
+          )
+          return { cwd, ...result }
+        }
+        const correction = prepare(drift)
+        assert.equal(correction.status, 0, correction.stderr)
+        assert.isTrue(existsSync(join(correction.cwd, 'other.md')))
+        assert.isFalse(existsSync(join(correction.cwd, 'later.md')))
+        commit('package.json', '{"name":"main"}')
+        git('checkout', '-q', `task/${task}`)
+        commit('package.json', '{"name":"task"}')
+        const conflict = prepare('origin/main')
+        assert.equal(conflict.status, 1)
+        assert.include(
+          conflict.stderr,
+          'Resolve dependency conflicts on the task branch',
+        )
+        const unexpected = commit('README.md', 'Unexpected branch update')
+        yield* moveTask({
+          task,
+          stage: 'check',
+          writer: 'person',
+          actor: alice,
+        })
+        const stale = yield* workspace('check')
+        assert.notEqual(stale.start.status, 0)
+        assert.equal(
+          execFileSync(
+            'git',
+            ['rev-parse', 'FETCH_HEAD'],
+            stale.options,
+          ).trim(),
+          unexpected,
+        )
       }).pipe(Effect.scoped),
     ),
   20_000,

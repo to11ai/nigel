@@ -16,6 +16,7 @@
     "eligibility": "node scripts/eligibility.ts",
     "test:affected": "node scripts/affected.ts",
     "test:flake": "node scripts/flake.ts",
+    "test:harness": "pnpm --filter @nigel/engine exec vitest run --config test/harness/acceptance.config.ts",
     "test:review": "node scripts/test-review.ts",
     "test": "node --test scripts/*.test.ts && node packages/engine/bin/nigel.mjs test .nigel",
     "lint": "biome check ."

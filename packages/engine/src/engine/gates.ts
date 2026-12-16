@@ -2,8 +2,9 @@
 // docs/design/tasks-and-process.md). A gate opens when the walk enters it,
 // and the task waits on a person.
 
-import { DateTime, Effect, Schema } from 'effect'
+import { DateTime, Effect, Result, Schema } from 'effect'
 import type { GraphStage, ProcessGraph } from '../definition/checks/graph.ts'
+import type { ApprovalStage } from '../definition/stage.ts'
 import { quoted } from '../definition/words.ts'
 import { canonical } from '../store/canonical.ts'
 import { Database, type Row, type Statements } from '../store/database.ts'
@@ -25,6 +26,8 @@ import { engine } from './enter.ts'
 import { TaskRefusedError } from './errors.ts'
 import { graphOf } from './graph.ts'
 import { ownerInput } from './input.ts'
+import { catalogueOf } from './prompt.ts'
+import { selectInputs } from './spec.ts'
 import {
   byStage,
   gateKey,
@@ -48,13 +51,14 @@ interface DeclaredGate {
   readonly kind: GateKind
   readonly role: GateRole
   readonly timeoutMs: number
-  /** Nothing for a signal gate, which has no subject. */
+  /** No result for a signal or a files-only approval. */
   readonly subject: SubjectReference | undefined
+  readonly files?: ApprovalStage['approval']['files']
 }
 
 /**
  * What a stage declares as a gate, or nothing for a stage that is no gate.
- * The subject of an approval without `subject` is the result of the one
+ * The subject of an approval without `subject` or `files` is the result of the one
  * stage that it needs. A signal gate without `who` gets the role `owner`.
  * Why `owner`: an owner can answer by hand a gate that a connector would
  * answer, and the thread then says who was allowed.
@@ -63,18 +67,19 @@ function declaredGate(stage: GraphStage): DeclaredGate | undefined {
   const declared = stage.stage
   if (declared.kind === 'approval') {
     const [need] = stage.needs ?? []
-    const subject = declared.approval?.subject
+    const { subject, files } = (declared as ApprovalStage).approval
     return {
       kind: 'approval',
       role: declared.approval?.who ?? 'approver',
       timeoutMs: declared.approval?.timeout ?? defaults.definition.gateTimeout,
+      files,
       subject:
         subject?.stage !== undefined
           ? {
               stage: subject.stage,
               ...(subject.field === undefined ? {} : { field: subject.field }),
             }
-          : need === undefined
+          : files !== undefined || need === undefined
             ? undefined
             : { stage: need.name },
     }
@@ -127,8 +132,7 @@ export const openGate = Effect.fnUntraced(function* (
   const gate = declaredGate(stage)
   if (gate === undefined) return
   let subject: NonNullable<unknown> | null = null
-  // What `gate.opened` holds of the subject: its reference and its size.
-  let reference: { subject: SubjectReference; size: number } | undefined
+  let cursors: string[] = []
   if (gate.subject !== undefined) {
     const value = subjectOf(state.results, gate.subject)
     const removed = undecidedResults(state).includes(gate.subject.stage)
@@ -139,11 +143,30 @@ export const openGate = Effect.fnUntraced(function* (
       })
     }
     subject = value
-    reference = {
-      subject: gate.subject,
-      size: Buffer.byteLength(yield* canonical(value), 'utf8'),
-    }
   }
+  if (gate.files !== undefined) {
+    const catalogue = yield* catalogueOf(tx, task.id)
+    const selected = yield* Effect.result(
+      selectInputs(stage.name, gate.files, catalogue),
+    )
+    if (Result.isFailure(selected) || selected.success.size === 0) {
+      const first = gate.files[0]
+      const missing = Result.isFailure(selected)
+        ? selected.failure.missing
+        : undefined
+      const path = missing ?? (typeof first === 'string' ? first : first.path)
+      return yield* needDecision(context, 'file_fault', stage.name, {
+        files: [{ fault: 'missing', paths: [path] }],
+      })
+    }
+    const files = catalogue.filter((file) => selected.success.has(file.path))
+    cursors = files.map((file) => file.cursor)
+    subject = subject === null ? { files } : { result: subject, files }
+  }
+  const size =
+    subject === null
+      ? null
+      : Buffer.byteLength(yield* canonical(subject), 'utf8')
   const salt = yield* newSalt
   const digest = yield* gateDigest({
     task: task.id,
@@ -156,8 +179,8 @@ export const openGate = Effect.fnUntraced(function* (
   yield* tx.query(
     `insert into gates
        (task, gate, entry, kind, state, role, subject, subject_stage,
-        subject_field, subject_size, salt, digest, opened_at, deadline)
-     values ($1, $2, $3, $4, 'open', $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+        subject_field, subject_size, salt, digest, opened_at, deadline, file_cursors)
+     values ($1, $2, $3, $4, 'open', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
     [
       task.id,
       stage.name,
@@ -165,13 +188,14 @@ export const openGate = Effect.fnUntraced(function* (
       gate.kind,
       gate.role,
       subject === null ? null : JSON.stringify(subject),
-      reference?.subject.stage ?? null,
-      reference?.subject.field ?? null,
-      reference?.size ?? null,
+      gate.subject?.stage ?? null,
+      gate.subject?.field ?? null,
+      size,
       salt,
       digest,
       DateTime.toDate(at),
       DateTime.toDate(deadline),
+      cursors,
     ],
   )
   yield* tx.query(
@@ -189,7 +213,9 @@ export const openGate = Effect.fnUntraced(function* (
       role: gate.role,
       deadline: DateTime.formatIso(deadline),
       digest,
-      ...reference,
+      ...(gate.subject && { subject: gate.subject }),
+      ...(size !== null && { size }),
+      ...(cursors.length > 0 && { files: cursors }),
     },
     actor: engine,
   })
@@ -277,7 +303,7 @@ export const openRow = Effect.fnUntraced(function* (
     return undefined
   }
   const [row] = yield* tx.query(
-    `select role, subject, subject_stage, subject_size, salt, digest, deadline
+    `select role, subject, subject_size, salt, digest, deadline
        from gates
       where task = $1 and gate = $2 and entry = $3 and state = 'open'`,
     [task, gate, entry],
@@ -535,12 +561,10 @@ export const expireGate = Effect.fnUntraced(function* (
 
 /**
  * Whether a removal emptied the subject of an open gate: the row keeps the
- * reference and lost the copy. Such a gate can no longer be decided, as a
- * person cannot approve what can no longer be shown. A signal gate has no
- * reference, and every row of an approval has one (`0015_gates.sql`).
+ * size and lost the copy. Only a signal gate has no subject size.
  */
 export const subjectRemoved = (row: Row) =>
-  row.subject_stage !== null && row.subject === null
+  row.subject_size !== null && row.subject === null
 
 /** A read of the gate of a task, by the name of the gate. */
 export const GateRead = Schema.Struct({ task: Name.task, gate: Text })
