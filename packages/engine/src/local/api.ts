@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { open, readdir, rename } from 'node:fs/promises'
 import { userInfo } from 'node:os'
 import { join } from 'node:path'
-import { Cause, Context, Effect, Exit, Logger } from 'effect'
+import { Cause, Context, Deferred, Effect, Exit, Logger } from 'effect'
 import { ApiListenerError, listenForApi } from '../api/server.ts'
 import type { parseUp } from '../cli/commands.ts'
 import type { CliIo } from '../cli/run.ts'
@@ -13,6 +13,7 @@ import { outstandingExecutions } from '../runs/executions.ts'
 import { Database } from '../store/database.ts'
 import { TransactionClock } from '../store/transaction-clock.ts'
 import { withLocalStart } from './consent.ts'
+import { startControl } from './control.ts'
 import type { Folder } from './folder.ts'
 import { startDatabase } from './postgres.ts'
 import { localContent } from './secrets.ts'
@@ -89,6 +90,7 @@ export function withLocalApi<A>(
               ),
             }
         const content = yield* localContent(data, environment, token, app)
+        const initialized = yield* Deferred.make<void>()
         yield* listenForApi(token, app, {
           port,
           ready: () => ready,
@@ -100,8 +102,14 @@ export function withLocalApi<A>(
             admission,
           },
         })
+        if (start.status === 'ready')
+          yield* Effect.provide(
+            startControl(initialized, io.stderr),
+            start.services,
+          )
         folder.running()
         ready = true
+        yield* Deferred.succeed(initialized, undefined)
         return yield* Effect.promise(() => use(start))
       }).pipe(
         Effect.provide([
