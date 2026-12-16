@@ -837,10 +837,114 @@ process:
             needs: conformance
             when: task.visits.plan > 0 && has(task.results.conformance)
             approval: { who: approver, subject: task.results.conformance }
-    publish_request:
+    pull_request:
       needs: build
-      environment: stop
-      files: []
-      run: 'echo "Publication unavailable"'
+      environment: local
+      files: [findings.json]
+      with:
+        BASE_COMMIT: task.results.check.base
+        HEAD_COMMIT: task.results.check.head
+        TREE: task.results.check.tree
+        BUILD_ENTRY: string(task.visits.build)
+        BUILD_ROUND: string(task.results.check.round)
+        NO_PLAN: string(task.visits.no_plan)
+        DEVIATIONS: string(task.visits.deviations)
+        READY: >-
+          string(task.results.check.ok && task.results.check.classification == "passed" &&
+            task.results.check.entry == task.visits.build && task.results.check.head == task.results.implement.head &&
+            task.results.measure.ok && task.results.measure.head == task.results.check.head &&
+            task.results.measure.base == task.results.check.base && task.results.evaluate.ok &&
+            task.results.evaluate.head == task.results.check.head && task.results.evaluate.base == task.results.check.base &&
+            task.results.review_verdict.ok && task.results.review_verdict.verdict == "pass" &&
+            task.results.review_verdict.sources.size() == 0 &&
+            (task.visits.plan == 0 ? task.results.measure.small || task.results.?no_plan.approved.orValue(false) :
+              has(task.results.plan_approval) && has(task.results.approved_plan) &&
+              has(task.results.conformance) && has(task.results.deviations) &&
+              task.results.plan_approval.approved && task.results.approved_plan.plan == task.visits.plan &&
+              task.results.approved_plan.approval == task.visits.plan_approval &&
+              task.results.conformance.head == task.results.check.head && task.results.conformance.base == task.results.check.base &&
+              task.results.conformance.entry == task.visits.build && task.results.conformance.round == task.results.check.round &&
+              task.visits.deviations == task.visits.conformance && task.results.deviations.approved))
+      run: node scripts/factory-request.ts /etc/nigel/requests > "$NIGEL_RESULT_FILE"
       repeatable: true
+      result:
+        type: object
+        required:
+          [
+            repository,
+            number,
+            ticket,
+            parent,
+            url,
+            target,
+            head,
+            base,
+            tree,
+            entry,
+            round,
+          ]
+        properties:
+          entry: { type: integer, minimum: 1 }
+          round: { type: integer, minimum: 1 }
+          repository: { type: string }
+          number: { type: integer, minimum: 1 }
+          ticket: { type: integer, minimum: 1 }
+          parent: { type: integer, minimum: 1 }
+          url: { type: string }
+          target: { type: string }
+          head: { type: string }
+          base: { type: string }
+          tree: { type: string }
+      stops: >-
+        !result.ok || result.head != task.results.check.head || result.base != task.results.check.base ||
+        result.tree != task.results.check.tree || result.target != "main" ||
+        result.url != "https://github.com/" + result.repository + "/pull/" + string(result.number)
+    eligibility:
+      needs: pull_request
+      environment: local
+      files: []
+      artifacts: [{ url: task.results.pull_request.url, title: Pull request }]
+      with:
+        BASE_COMMIT: task.results.pull_request.base
+        HEAD_COMMIT: task.results.pull_request.head
+        TREE: task.results.pull_request.tree
+        BUILD_ENTRY: string(task.visits.build)
+        BUILD_ROUND: string(task.results.check.round)
+        NO_PLAN: string(task.visits.no_plan)
+        DEVIATIONS: string(task.visits.deviations)
+        REQUEST: task.results.pull_request.url
+        NUMBER: string(task.results.pull_request.number)
+        TICKET: string(task.results.pull_request.ticket)
+        PARENT: string(task.results.pull_request.parent)
+      run: node scripts/factory-request.ts /etc/nigel/requests > "$NIGEL_RESULT_FILE"
+      repeatable: true
+      result:
+        type: object
+        required: [status, authority, revision, reasons]
+        properties:
+          status: { type: string, enum: [eligible, blocked, unknown] }
+          authority: { type: string, enum: [denied, unknown] }
+          reasons: { type: array, items: { type: object } }
+          revision:
+            type: object
+            required: [url, branch, head, base, tree, merge, updatedAt]
+            properties:
+              url: { type: string }
+              branch: { type: string }
+              head: { type: string }
+              base: { type: string }
+              tree: { type: string }
+              merge: { type: string }
+              updatedAt: { type: string }
+      stops: >-
+        !result.ok || result.status != "eligible" || result.authority != "denied" || result.reasons.size() != 0 ||
+        !task.results.check.ok || task.results.check.classification != "passed" ||
+        !task.results.review_verdict.ok || task.results.review_verdict.verdict != "pass" || task.results.review_verdict.sources.size() != 0 ||
+        task.results.pull_request.entry != task.visits.build || task.results.pull_request.round != task.results.check.round ||
+        result.revision.url != task.results.pull_request.url || result.revision.branch != task.results.pull_request.target ||
+        result.revision.head != task.results.check.head || result.revision.base != task.results.check.base ||
+        result.revision.tree != task.results.check.tree
+    merged:
+      needs: eligibility
+      signal: { who: owner }
       passes: "false"
