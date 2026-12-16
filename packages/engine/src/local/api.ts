@@ -108,10 +108,12 @@ export function withLocalApi<A>(
         if (folder.state === 'interrupted')
           yield* Effect.uninterruptible(Effect.promise(() => folder.finish()))
         const app = yield* Database.connect(db.appUrl)
-        const executions = yield* Effect.provideService(
-          outstandingExecutions,
-          Database,
-          app,
+        // Why a transaction: interrupt a lock wait before closing the pool.
+        const executions = yield* app.transaction((tx) =>
+          Effect.provideService(outstandingExecutions, Database, {
+            ...app,
+            query: tx.query,
+          }),
         )
         const clock = yield* TransactionClock
         const admission = yield* Admission
@@ -145,9 +147,10 @@ export function withLocalApi<A>(
           },
         })
         if (start.status === 'ready') {
-          yield* Effect.provide(
-            startControl(initialized, io.stderr),
-            start.services,
+          const transcripts = localTranscripts(join(data, 'transcripts'))
+          yield* startControl(initialized, io.stderr).pipe(
+            Effect.provideService(Transcripts, transcripts),
+            Effect.provide(start.services),
           )
           yield* Effect.promise(() =>
             mkdir(root, { recursive: true, mode: 0o700 }),
@@ -174,10 +177,7 @@ export function withLocalApi<A>(
               FileActions,
               yield* Effect.provide(fileActions, start.services),
             ),
-            Effect.provideService(
-              Transcripts,
-              localTranscripts(join(data, 'transcripts')),
-            ),
+            Effect.provideService(Transcripts, transcripts),
             Effect.provideService(
               RunnerApi,
               RunnerApi.make(yield* Effect.provide(inProcess, start.services)),

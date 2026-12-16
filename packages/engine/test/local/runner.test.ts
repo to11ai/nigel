@@ -3,6 +3,7 @@ import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from '@effect/vitest'
 import { Context, Effect } from 'effect'
+import { Client } from 'pg'
 import { vi } from 'vitest'
 import { apiClient } from '../../src/api/client.ts'
 import { parseUp } from '../../src/cli/commands.ts'
@@ -334,6 +335,75 @@ it('cancels a blocked migration, releases PostgreSQL and starts again immediatel
   await expect(
     readFile(join(data.path, 'pg', 'postmaster.pid')),
   ).rejects.toMatchObject({ code: 'ENOENT' })
+  await withLocalApi(up, quiet, ready)
+  expect(ready).toHaveBeenCalledOnce()
+}, 20000)
+
+it('cancels a restart snapshot while another session still blocks it', async () => {
+  await using data = await mkdtempDisposable(join(tmpdir(), 'nigel-snapshot-'))
+  const up = startOptions(data.path, await freePort())
+  const controller = new AbortController()
+  const open = postgres.startDatabase
+  let blocker: Client | undefined
+  using _db = vi
+    .spyOn(postgres, 'startDatabase')
+    .mockImplementationOnce(async (...args) => {
+      const db = await open(...args)
+      try {
+        blocker = new Client({ connectionString: db.appUrl })
+        // Fast shutdown disconnects the session that still owns the lock.
+        blocker.on('error', () => {})
+        await blocker.connect()
+        await blocker.query(
+          'begin; lock table unresolved_executions in access exclusive mode',
+        )
+        return db
+      } catch (error) {
+        await db.stop()
+        throw error
+      }
+    })
+  const ready = vi.fn(async () => {})
+  const starting = withLocalApi(
+    up,
+    { ...quiet, signal: controller.signal },
+    ready,
+  ).catch((error) => error)
+  try {
+    await expect
+      .poll(
+        async () => {
+          if (!blocker) return
+          await blocker.query('select pg_stat_clear_snapshot()')
+          return (
+            await blocker.query(
+              `select 1 from pg_stat_activity where wait_event_type = 'Lock'
+                and pg_backend_pid() = any(pg_blocking_pids(pid))
+                and query like '%unresolved_executions%'`,
+            )
+          ).rowCount
+        },
+        { timeout: 10000 },
+      )
+      .toBe(1)
+    controller.abort('SIGTERM')
+    await expect
+      .poll(
+        async () =>
+          readFile(join(data.path, 'pg', 'postmaster.pid')).then(
+            () => 'running',
+            (error) => error.code,
+          ),
+        { timeout: 3000 },
+      )
+      .toBe('ENOENT')
+    expect(await starting).toBe('SIGTERM')
+    expect(ready).not.toHaveBeenCalled()
+  } finally {
+    controller.abort()
+    await blocker?.end()
+    await starting
+  }
   await withLocalApi(up, quiet, ready)
   expect(ready).toHaveBeenCalledOnce()
 }, 20000)
