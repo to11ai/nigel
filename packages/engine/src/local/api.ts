@@ -2,13 +2,14 @@ import { randomBytes } from 'node:crypto'
 import { open, readdir, rename } from 'node:fs/promises'
 import { userInfo } from 'node:os'
 import { join } from 'node:path'
-import { Cause, Effect, Exit, Logger } from 'effect'
+import { Cause, Context, Effect, Exit, Logger } from 'effect'
 import { ApiListenerError, listenForApi } from '../api/server.ts'
 import type { parseUp } from '../cli/commands.ts'
 import type { CliIo } from '../cli/run.ts'
 import { AskablePeople } from '../engine/people.ts'
 import { localBlobs } from '../runner/blobs.ts'
 import { Admission } from '../runs/admission.ts'
+import { outstandingExecutions } from '../runs/executions.ts'
 import { Database } from '../store/database.ts'
 import { TransactionClock } from '../store/transaction-clock.ts'
 import { withLocalStart } from './consent.ts'
@@ -38,10 +39,22 @@ async function localToken(folder: Folder) {
   throw new Error('Malformed local API token.')
 }
 
+type LocalStart = {
+  readonly executions: Effect.Success<typeof outstandingExecutions>
+} & (
+  | { readonly status: 'recovery_required' }
+  | {
+      readonly status: 'ready'
+      readonly services: Context.Context<
+        Database | AskablePeople | TransactionClock | Admission
+      >
+    }
+)
+
 export function withLocalApi<A>(
   parsed: ReturnType<typeof parseUp>,
   io: CliIo,
-  use: (people: AskablePeople['Service']) => Promise<A>,
+  use: (start: LocalStart) => Promise<A>,
 ) {
   return withLocalStart(parsed, io, async ({ data, port }, folder) => {
     const { username } = userInfo()
@@ -57,7 +70,24 @@ export function withLocalApi<A>(
         if (folder.state === 'interrupted')
           yield* Effect.uninterruptible(Effect.promise(() => folder.finish()))
         const app = yield* Database.connect(db.appUrl)
-        const people = yield* AskablePeople
+        const executions = yield* Effect.provideService(
+          outstandingExecutions,
+          Database,
+          app,
+        )
+        const clock = yield* TransactionClock
+        const admission = yield* Admission
+        const start: LocalStart = executions.some((e) => e.terminationPending)
+          ? { status: 'recovery_required', executions }
+          : {
+              status: 'ready',
+              executions,
+              services: Context.make(Database, app).pipe(
+                Context.add(AskablePeople, yield* AskablePeople),
+                Context.add(TransactionClock, clock),
+                Context.add(Admission, admission),
+              ),
+            }
         const content = yield* localContent(data, environment, token, app)
         yield* listenForApi(token, app, {
           port,
@@ -66,13 +96,13 @@ export function withLocalApi<A>(
           writes: {
             user: { id: username, name: username },
             content,
-            clock: yield* TransactionClock,
-            admission: yield* Admission,
+            clock,
+            admission,
           },
         })
         folder.running()
         ready = true
-        return yield* Effect.promise(() => use(people))
+        return yield* Effect.promise(() => use(start))
       }).pipe(
         Effect.provide([
           AskablePeople.layer([username]),
