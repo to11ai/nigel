@@ -33,6 +33,26 @@ function integer(value: unknown) {
   return typeof value === 'number' && Number.isSafeInteger(value) ? value : null
 }
 
+const waitEvents = new Set([
+  'task.created',
+  'stage.entered',
+  'run.queued',
+  'run.spec',
+  'run.started',
+  'run.tools',
+  'question.asked',
+  'question.answered',
+  'steering.delivered',
+  'run.paused',
+  'run.released',
+  'run.lease_expired',
+  'run.retried',
+  'result.submitted',
+  'result.rejected',
+  'run.ended',
+  'task.finished',
+])
+
 // Why: any test can print a reporter prefix. Rebuild each record from safe fields.
 function collectTiming(text: string) {
   const match = /^@nigel\/engine:test: nigel-(settings|timing) (.+)$/.exec(text)
@@ -53,7 +73,7 @@ function collectTiming(text: string) {
     omittedCases = integer(data.omittedCases)
     return
   }
-  const { id, state, spans } = data
+  const { id, state, spans, wait } = data
   if (
     timings.length >= 16 ||
     typeof id !== 'string' ||
@@ -68,6 +88,24 @@ function collectTiming(text: string) {
     start: integer(data.start),
     ms: integer(data.ms),
     omitted: integer(data.omitted),
+    wait:
+      state === 'failed' &&
+      wait &&
+      typeof wait === 'object' &&
+      'phase' in wait &&
+      (wait.phase === 'initial' || wait.phase === 'completion') &&
+      'events' in wait &&
+      Array.isArray(wait.events)
+        ? {
+            phase: wait.phase,
+            sessions: integer('sessions' in wait && wait.sessions),
+            entered: integer('entered' in wait && wait.entered),
+            returned: integer('returned' in wait && wait.returned),
+            events: wait.events
+              .slice(-16)
+              .filter((type) => waitEvents.has(type)),
+          }
+        : undefined,
     spans: Array.isArray(spans)
       ? spans.slice(0, 16).flatMap((span) => {
           if (

@@ -17,6 +17,7 @@ import { ToolServer } from '../../src/runner/tools.ts'
 import { memoryTranscripts } from '../../src/runner/transcripts.ts'
 import { heartbeat } from '../../src/runs/heartbeat.ts'
 import { Database } from '../../src/store/database.ts'
+import { eventTypeOf } from '../../src/store/event-types.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { eventsOf, newTask, queuedRun, withProcess } from '../helpers/engine.ts'
@@ -24,6 +25,7 @@ import { runWithFakes, untilTask } from '../helpers/execution.ts'
 import { claimed, passing, report } from '../helpers/runner.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
+import { currentTiming } from '../helpers/timing.ts'
 
 const asking = Effect.fnUntraced(function* (warm?: string) {
   const files = yield* fixtureFiles
@@ -3822,6 +3824,8 @@ it.effect(
         const { id, waiting, answer } = yield* asking('3s')
         const clock = yield* Clock.Clock
         let delay = false
+        let entered: number | null = null
+        let returned: number | null = null
         const { sessions } = yield* runWithFakes(
           (turn) =>
             turn === 1 ? [ask] : [{ type: 'wait', duration: 5000 }, submit],
@@ -3846,16 +3850,43 @@ it.effect(
             currentTimeMillis: Effect.suspend(() => {
               if (!delay) return clock.currentTimeMillis
               delay = false
-              return Effect.delay(clock.currentTimeMillis, 4000)
+              entered = clock.currentTimeMillisUnsafe()
+              return Effect.map(
+                Effect.delay(clock.currentTimeMillis, 4000),
+                (now) => {
+                  returned = now
+                  return now
+                },
+              )
             }),
           }),
         )
-        yield* waiting
+        // Why: reading the thread during polling would change the race.
+        const stalled = (phase: 'initial' | 'completion') =>
+          Effect.tapCause(() =>
+            Effect.gen(function* () {
+              const timing = currentTiming.getStore()
+              if (!timing) return
+              timing.wait = {
+                phase,
+                sessions: sessions.length,
+                entered,
+                returned,
+                events: [],
+              }
+              const events = yield* readThread(yield* Database, id)
+              timing.wait.events = events
+                .slice(-16)
+                .map((e) => e.type)
+                .filter((type) => eventTypeOf(type))
+            }).pipe(Effect.ignoreCause),
+          )
+        yield* waiting.pipe(stalled('initial'))
         yield* answer
         yield* untilTask(
           id,
           (t) => t.state === 'finished' || sessions.length > 1,
-        )
+        ).pipe(stalled('completion'))
         assert.lengthOf(sessions, 1)
         assert.lengthOf(
           (yield* eventsOf(id)).filter((e) => e.type === 'steering.delivered'),

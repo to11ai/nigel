@@ -1703,7 +1703,10 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               : spec.permissions.findIndex(
                   (rule) =>
                     (rule.kind === '*' || rule.kind === kind) &&
-                    matches(rule.match, subject),
+                    (rule.workspace
+                      ? subject === rule.match ||
+                        subject === `${sandbox.workspace}/${rule.match}`
+                      : matches(rule.match, subject)),
                 )
             const decision =
               !ambiguous &&

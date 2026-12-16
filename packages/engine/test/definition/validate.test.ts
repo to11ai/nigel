@@ -43,6 +43,45 @@ const stages = '/process/stages'
 const plan = `${stages}/planning/loop/stages/plan`
 const check = `${stages}/build/loop/stages/check`
 
+test('workspace permissions require an exact relative edit path', async () => {
+  const invalid = [
+    '../report',
+    'a/../report',
+    './report',
+    '/report',
+    'a//b',
+    '*.json',
+    'a?',
+    '[ab]',
+    'C:/report',
+    'a\\b',
+  ]
+  const files = await changed(
+    'agents/planner.md',
+    'permissions:',
+    [
+      'permissions:',
+      ...invalid.map(
+        (match) =>
+          `  - { kind: edit, workspace: true, match: '${match}', decision: allow }`,
+      ),
+      '  - { kind: execute, workspace: true, match: report, decision: allow }',
+      '  - { kind: edit, workspace: true, match: report.json, decision: allow }',
+      '  - { kind: edit, match: "*.json", decision: deny }',
+    ].join('\n'),
+  )
+  const { problems } = await changeOnly(files)
+  expect(found(problems)).toEqual(
+    [
+      ...invalid.map(
+        (_, index) =>
+          `error workspace_edit agents/planner.md /permissions/${index}/match`,
+      ),
+      `error workspace_edit agents/planner.md /permissions/${invalid.length}/kind`,
+    ].sort(),
+  )
+})
+
 test('reports invalid capabilities and stage overrides at their keys', async () => {
   const file = 'agents/planner.md'
   const files = await changed(

@@ -1319,7 +1319,10 @@ it.effect(
   - { kind: read, match: '*', decision: deny }
   - { kind: '*', match: 'a.[x]+**b*c', decision: allow }
   - { kind: edit, match: 'a*', decision: ask }
-  - { kind: execute, match: 'x?', decision: deny }`,
+  - { kind: execute, match: 'x?', decision: deny }
+  - { kind: edit, match: 'report.json', decision: deny }
+  - { kind: edit, match: 'report.json', workspace: true, decision: allow }
+  - { kind: edit, match: '*', decision: deny }`,
           ),
         })
         const { id } = yield* createTask(newTask(project))
@@ -1332,6 +1335,9 @@ it.effect(
           ['execute', 'x?', 'deny', 4],
           ['execute', 'xx?', 'allow', undefined],
           ['execute', 'x?\n', 'allow', undefined],
+          ['edit', 'report.json', 'deny', 5],
+          ['edit', `/fake/${run}-1/workspace/report.json`, 'allow', 6],
+          ['edit', `/fake/${run}-2/workspace/report.json`, 'deny', 7],
         ] as const
         const { sessions } = yield* runWithFakes([
           ...cases.map(([kind, subject], i) => ({

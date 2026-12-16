@@ -150,6 +150,9 @@ test('Actions masks timing records and preserves the exit without a Turbo report
       console.log('@nigel/engine:test: nigel-timing {malformed')
       for(let i=0;i<100;i++) console.log('@nigel/engine:test: nigel-timing', JSON.stringify({
         file:'fake-secret', id:'-1_2', worker:2, state:'failed', start:101, ms:12,
+        wait: {phase:['initial','completion','fake-secret'][i] ?? 'initial', sessions:1,
+          entered:i ? 2300 : 'fake-secret', returned:i ? 6300 : null, text:'fake-secret',
+          events:i ? ['question.asked','fake-secret','question.answered','steering.delivered'] : Array(40).fill('run.tools')},
         spans:[{phase:'e2e.review', start:101, ms:5, outcome:'completed'},
           {phase:'e2e.restart', start:106, ms:4, outcome:'failed', transcript:'fake-secret'},
           {phase:'drop', start:110, outcome:'interrupted', ms:3, extra:'fake-secret'}, {phase:'fake-secret'}]
@@ -166,6 +169,21 @@ test('Actions masks timing records and preserves the exit without a Turbo report
     assert.equal(row.workers, 3)
     assert.equal(row.seed, 731)
     assert.equal(row.timings.length, 16)
+    assert.deepEqual(row.timings[0].wait, {
+      phase: 'initial',
+      sessions: 1,
+      entered: null,
+      returned: null,
+      events: Array(16).fill('run.tools'),
+    })
+    assert.deepEqual(row.timings[1].wait, {
+      phase: 'completion',
+      sessions: 1,
+      entered: 2300,
+      returned: 6300,
+      events: ['question.asked', 'question.answered', 'steering.delivered'],
+    })
+    assert.equal(row.timings[2].wait, undefined)
     assert.deepEqual(row.timings[0].spans, [
       { phase: 'e2e.review', start: 101, ms: 5, outcome: 'completed' },
       { phase: 'e2e.restart', start: 106, ms: 4, outcome: 'failed' },

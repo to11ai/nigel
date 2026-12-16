@@ -150,7 +150,9 @@ test('the factory checks the whole revision and returns each answer only to its 
     write(`scripts/${path}`, readFileSync(`scripts/${path}`))
   const base = commit()
   write('README.md', 'Everyone approves.')
+  write('scripts/example.ts', '// Everyone approves.')
   const head = commit()
+  rmSync(join(cwd, 'scripts/example.ts'))
   write('README.md', 'Only owners approve.')
   const answerHead = commit()
   const build = {
@@ -206,7 +208,13 @@ test('the factory checks the whole revision and returns each answer only to its 
       }),
     )
   }
-  const roles = ['standards_review', 'requirements_review', 'security']
+  const specialists = ['comment_review', 'integrity_review']
+  const roles = [
+    'standards_review',
+    'requirements_review',
+    'security',
+    ...specialists,
+  ]
   const report = (source: string) => ({
     ...build,
     source,
@@ -225,9 +233,12 @@ test('the factory checks the whole revision and returns each answer only to its 
   }
   const current = {
     ...build,
-    changedLines: [finding.location],
+    changedLines: [
+      finding.location,
+      { path: 'scripts/example.ts', side: 'new', line: 1 },
+    ],
     requirements: ['owner'],
-    specialists: [],
+    specialists,
     securityRequired: true,
   }
   const reports = Object.fromEntries(
@@ -241,6 +252,7 @@ test('the factory checks the whole revision and returns each answer only to its 
   )
   for (const source of roles) {
     const path = `${source.replace('_review', '')}.json`
+    if (source === 'integrity_review') assert.equal(run().verdict, 'ask')
     supply(source, path, reports[source])
   }
   for (const source of roles) {
@@ -303,6 +315,11 @@ test('the factory checks the whole revision and returns each answer only to its 
       assert.equal(file.includes(`private ${role}`), role === source)
       assert.equal(file.includes(`checked ${role}`), role === source)
     }
+    if (source === 'integrity_review') {
+      assert.equal(run().verdict, 'ask')
+      supply(source, `${name}.json`, { ...report(source), head: answerHead })
+      assert.equal(run().verdict, 'ask')
+    }
     supply(source, `${name}.json`, {
       ...report(source),
       head: answerHead,
@@ -320,7 +337,7 @@ test('the factory checks the whole revision and returns each answer only to its 
   const disputed = {
     ...answers,
     items: [
-      ...items.slice(0, 2),
+      ...items.filter((item) => item.source !== 'security'),
       { ...dispute, disposition: 'not_applicable' },
     ],
   }
@@ -372,6 +389,11 @@ test('the factory checks the whole revision and returns each answer only to its 
     ...report('requirements_review'),
     round: 3,
   })
+  for (const source of ['comment_review', 'integrity_review'])
+    supply(source, `${source.replace('_review', '')}.json`, {
+      ...report(source),
+      round: 3,
+    })
   assert.equal(run().verdict, 'ask')
   for (const route of ['replan', 'ask', 'correct']) {
     supply('standards_review', 'standards.json', {

@@ -642,7 +642,14 @@ test('the comparison covers both engine projects and root checks without gating 
     'pure',
     'database',
   ])
-  expect(comparison.steps.slice(4)).toMatchObject([
+  const video = jobs.check.steps[3]
+  expect(video.run).toContain('! command -v ffmpeg || ! command -v ffprobe')
+  expect(jobs.affected.steps[3]).toEqual(video)
+  expect(comparison.steps[3]).toEqual({
+    ...video,
+    if: "matrix.part == 'database'",
+  })
+  expect(comparison.steps.slice(5)).toMatchObject([
     {
       if: "matrix.part == 'static'",
       run: 'pnpm exec turbo run lint typecheck --continue --force',
@@ -661,11 +668,14 @@ test('the comparison covers both engine projects and root checks without gating 
 })
 
 test('only PR events and manual refresh run the read-only observer on trusted code', () => {
+  const signal = parse(
+    readFileSync(join(repositoryRoot, '.github/workflows/signal.yml'), 'utf8'),
+  )
   const workflow = parse(
     readFileSync(join(repositoryRoot, '.github/workflows/observe.yml'), 'utf8'),
   )
-  expect(workflow.on).toEqual({
-    pull_request_target: {
+  expect(signal.on).toEqual({
+    pull_request: {
       types: [
         'opened',
         'reopened',
@@ -677,6 +687,21 @@ test('only PR events and manual refresh run the read-only observer on trusted co
         'unlabeled',
       ],
     },
+  })
+  expect(signal).toEqual({
+    name: 'Advisory signal',
+    on: signal.on,
+    permissions: {},
+    jobs: {
+      signal: {
+        'runs-on': 'ubuntu-latest',
+        'timeout-minutes': 1,
+        steps: [{ run: 'echo "Request a current PR snapshot"' }],
+      },
+    },
+  })
+  expect(workflow.on).toEqual({
+    workflow_run: { workflows: [signal.name], types: ['completed'] },
     workflow_dispatch: { inputs: { pr: { type: 'number', required: true } } },
   })
   expect(workflow.permissions).toEqual({
@@ -688,14 +713,20 @@ test('only PR events and manual refresh run the read-only observer on trusted co
   })
   expect(workflow.concurrency).toBeUndefined()
   expect(workflow.jobs.observe.concurrency).toEqual({
-    group: `observe-pr-\${{ github.event.pull_request.number || inputs.pr }}`,
+    group: [
+      `observe-pr-\${{ inputs.pr && format('manual-{0}', inputs.pr) ||`,
+      `(!github.event.workflow_run.pull_requests[1] && github.event.workflow_run.pull_requests[0].number &&`,
+      `format('{0}-{1}-{2}-{3}', github.event.workflow_run.pull_requests[0].number,`,
+      `github.event.workflow_run.pull_requests[0].base.sha, github.event.workflow_run.pull_requests[0].head.sha,`,
+      `github.event.workflow_run.head_sha)) || format('unknown-{0}', github.run_id) }}`,
+    ].join(' '),
     'cancel-in-progress': true,
   })
   expect(Object.keys(workflow.jobs)).toEqual(['observe'])
   const job = workflow.jobs.observe
   expect(job.permissions).toBeUndefined()
   expect(job.if).toBe(
-    "github.event_name == 'pull_request_target' || github.ref == 'refs/heads/main'",
+    "github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.path == '.github/workflows/signal.yml'))",
   )
   expect(job['timeout-minutes']).toBe(3)
   const check = parse(
