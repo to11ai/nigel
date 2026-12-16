@@ -84,11 +84,16 @@ it.effect('a failed redirect checks the remaining budget after cleanup', () =>
   withStore(() =>
     Effect.gen(function* () {
       const { id, run, end } = yield* plan()
+      let prompted = false
       const { sessions } = yield* runWithFakes([{ type: 'hang' }], {
         harness: { interrupt: false },
-        cleanup: Effect.sleep(5000),
+        // Why: a failed setup leaves no one to advance the cleanup clock.
+        cleanup: Effect.suspend(() =>
+          prompted ? Effect.sleep(5000) : Effect.void,
+        ),
       })
       yield* untilTask(id, () => !!sessions[0]?.messages.length, 'hold')
+      prompted = true
       yield* redirectTask({
         run,
         task: id,
