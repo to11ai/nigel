@@ -17,6 +17,7 @@ function job(id: number, start: number, end: number, conclusion = 'success') {
     id,
     name: 'check',
     run_attempt: 1,
+    created_at: time(start - 1),
     started_at: time(start),
     completed_at: time(end),
     conclusion,
@@ -67,6 +68,24 @@ test('a passing retry adds work but cannot replace the first failure', () => {
   assert.equal(ordinary.retries, 1)
   assert.equal(ordinary.retrySeconds, 120)
   assert.equal(ordinary.runner.total, 320)
+})
+
+test('a failed-only rerun copies a success but simultaneous executions both count', () => {
+  const passed = job(1, 5, 45)
+  const jobs = [
+    { ...passed, id: 4, run_attempt: 2, created_at: time(80) },
+    { ...job(5, 85, 100), run_attempt: 2 },
+    passed,
+    job(2, 5, 45),
+    job(3, 5, 65, 'failure'),
+  ]
+  const { ordinary } = baseline(day, (path) =>
+    path.includes('filter=all')
+      ? [{ total_count: jobs.length, jobs }]
+      : [{ total_count: 1, workflow_runs: [{ ...run, run_attempt: 2 }] }],
+  )
+  assert.equal(ordinary.retrySeconds, 15)
+  assert.equal(ordinary.runner.total, 155)
 })
 
 test('missing steps and cancellations keep observed work without inventing feedback or a verdict', () => {

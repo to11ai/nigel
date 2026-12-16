@@ -10,6 +10,7 @@ type Run = {
 type Step = { name: string; completed_at: string; conclusion: string | null }
 type Job = Step & {
   id: number
+  created_at: string
   started_at: string
   run_attempt: number
   steps?: Step[]
@@ -46,9 +47,18 @@ function work(jobs: Job[]) {
   return total(
     jobs
       .filter((job) => job.conclusion !== 'skipped')
-      .map((job) =>
-        seconds(Date.parse(job.started_at), Date.parse(job.completed_at)),
-      ),
+      .map((job) => {
+        const end = Date.parse(job.completed_at)
+        // Why: a failed-only rerun copies successful jobs with new ids but
+        // their original execution ended before the copy was created.
+        if (
+          job.run_attempt > 1 &&
+          job.conclusion === 'success' &&
+          end < Date.parse(job.created_at)
+        )
+          return 0
+        return seconds(Date.parse(job.started_at), end)
+      }),
   )
 }
 
