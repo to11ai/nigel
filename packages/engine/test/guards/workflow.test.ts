@@ -596,6 +596,31 @@ describe('the matcher for workflows', () => {
   })
 })
 
+test('only the attempt report uploads and a failed upload cannot change the check', () => {
+  const workflow = parse(
+    readFileSync(join(repositoryRoot, '.github/workflows/check.yml'), 'utf8'),
+  )
+  expect(workflow.permissions).toEqual({ contents: 'read' })
+  const job = workflow.jobs.check
+  expect(job.permissions).toBeUndefined()
+  expect(job.steps[0].with['persist-credentials']).toBe(false)
+  const [verify, upload] = job.steps.slice(-2)
+  expect(verify.id).toBe('verify')
+  // Why: the CI baseline uses this step's completion time for successful feedback.
+  expect(verify.name).toBe('Run pnpm check')
+  expect(verify['continue-on-error']).toBeUndefined()
+  expect(verify.run).toContain('node scripts/check-report.ts --actions')
+  expect(upload.uses).toMatch(/^actions\/upload-artifact@/)
+  expect(upload.if).toBe("!cancelled() && steps.verify.outputs.report != ''")
+  expect(upload['continue-on-error']).toBe(true)
+  expect(upload.with).toEqual({
+    name: `check-\${{ github.run_id }}-\${{ github.run_attempt }}`,
+    path: `\${{ steps.verify.outputs.report }}`,
+    'if-no-files-found': 'error',
+    'retention-days': `\${{ steps.verify.outcome == 'success' && 7 || 30 }}`,
+  })
+})
+
 test('only PR events and manual refresh run the read-only observer on trusted code', () => {
   const signal = parse(
     readFileSync(join(repositoryRoot, '.github/workflows/signal.yml'), 'utf8'),
