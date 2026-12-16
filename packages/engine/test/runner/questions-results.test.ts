@@ -218,8 +218,10 @@ for (const path of ['call', 'http'] as const) {
           const active = yield* submit('get_task', {})
           yield* TestClock.adjust(1500)
           yield* redirectTask({ task, run, ...by, text: 'Use HTTPS.' })
+          // The fake records steering before the runner wakes the sender.
+          // Wait for the next heartbeat or the probe can queue behind active.
           yield* untilTask(task, () =>
-            beats.some((beat) => beat.steering.length === 1),
+            beats.slice(0, -1).some((beat) => beat.steering.length === 1),
           )
           assert.isFalse(sessions[0]?.ended)
           assert.lengthOf(sessions[0]?.messages ?? [], 1)
