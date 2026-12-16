@@ -34,6 +34,17 @@ export default class TimingReporter implements Reporter {
     this.local = local
   }
 
+  onInit: Reporter['onInit'] = (vitest) => {
+    if (!this.local)
+      console.log(
+        'nigel-settings',
+        JSON.stringify({
+          workers: vitest.config.maxWorkers,
+          seed: vitest.getSeed(),
+        }),
+      )
+  }
+
   onTestRunEnd: Reporter['onTestRunEnd'] = (modules, errors, reason) => {
     if (!this.local && reason === 'passed' && !errors.length) return
     const cases = modules
