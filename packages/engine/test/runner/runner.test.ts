@@ -1737,6 +1737,7 @@ start: [fetch]`,
             NIGEL_RESULT_FILE: path,
           },
         })
+        yield* TestClock.adjust(1000)
         yield* untilTask(
           id,
           () =>
@@ -1746,6 +1747,7 @@ start: [fetch]`,
             batches.some((b) =>
               b.events.some((e) => e.type === 'action.output'),
             ),
+          'hold',
         )
         assert.strictEqual(box.files.get(path)?.length, 0)
         assert.isFalse(box.ended)
