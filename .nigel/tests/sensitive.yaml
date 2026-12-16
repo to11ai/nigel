@@ -42,9 +42,11 @@ stages:
   standards_review: [{ status: complete, summary: No rule violations. }]
   requirements_review: [{ status: complete, summary: The example is correct. }]
   security: [{ status: complete, summary: Approval boundary unclear. }]
-  check_security: [{ exit_code: 0, result: { valid: true, pending: true } }]
-  review_verdict: [{ exit_code: 0 }]
+  check_security:
+    [{ exit_code: 0, result: { valid: true, pending: true, review: 1 } }]
+  review_verdict: [{ exit_code: 0, result: { verdict: ask, sources: [] } }]
 outputs:
+  review_verdict: [{ findings.json: "{}" }]
   standards_review:
     - standards.json: '{"version":2,"source":"standards_review","status":"complete","findings":[]}'
   requirements_review:
@@ -64,6 +66,7 @@ expect:
       measure,
       no_plan,
       evaluate,
+      reviews,
       standards_review,
       requirements_review,
       security,
@@ -72,4 +75,4 @@ expect:
     ]
   state: needs_decision
   stage: review_verdict
-  reason: not_passed
+  reason: stopped

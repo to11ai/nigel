@@ -32,6 +32,65 @@ async function complete(dir: string) {
 
 const stateOf = (dir: string) => withFolder(dir, async (folder) => folder.state)
 
+it.for([
+  'outside',
+  'third link',
+  'other task',
+  'invalid task',
+  'two digests',
+  'two temporary names',
+  'invalid UUID',
+  'invalid digest',
+  'different inodes',
+  'symbolic link',
+])(
+  'refuses a blob publication with %s before changing permissions',
+  async (kind, { onTestFinished }) => {
+    const dir = await fixture(onTestFinished)
+    await mkdir(join(dir, '.nigel-initialized'), { recursive: true })
+    await complete(dir)
+    const root = join(dir, 'blobs')
+    const task = join(
+      root,
+      kind === 'invalid task'
+        ? 'tsk_invalid'
+        : 'tsk_01m904g9m0fparxt416r4hcvva',
+    )
+    const other = join(root, 'tsk_01m904g9m0fparxt416r4hcvvb')
+    await mkdir(task, { recursive: true })
+    await mkdir(other)
+    const uuid = 'a1234567-1234-4321-8123-123456789abc'
+    const first = join(
+      task,
+      kind === 'two digests'
+        ? 'a'.repeat(64)
+        : kind === 'invalid UUID'
+          ? uuid.replace('-4321-', '-5321-')
+          : uuid,
+    )
+    const second = join(
+      kind === 'other task' ? other : task,
+      kind === 'two temporary names'
+        ? uuid.replace(/^a/, 'b')
+        : 'b'.repeat(kind === 'invalid digest' ? 63 : 64),
+    )
+    const outside = `${dir}-outside`
+    await writeFile(first, 'saved')
+    await chmod(first, 0o644)
+    if (kind === 'symbolic link') await symlink(first, second)
+    else if (kind === 'different inodes') {
+      await writeFile(second, 'saved')
+      await link(first, outside)
+      await link(second, `${outside}-other`)
+    } else {
+      await link(first, kind === 'outside' ? outside : second)
+      if (kind === 'third link') await link(first, outside)
+    }
+    await expect(stateOf(dir)).rejects.toThrow('Unsafe')
+    expect(await mode(first)).toBe(0o644)
+  },
+)
+
 it('only the winner changes the folder, through startup and operation', async ({
   onTestFinished,
 }) => {

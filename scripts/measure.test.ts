@@ -11,11 +11,13 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { type TestContext, test } from 'node:test'
+import { noHarness } from './fixtures/no-harness.ts'
 
 function repository(t: TestContext) {
   const cwd = mkdtempSync(join(tmpdir(), 'measure-'))
   t.after(() => rmSync(cwd, { recursive: true, force: true }))
-  const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null' }
+  const PATH = `${noHarness(t)}:${process.env.PATH}`
+  const env = { ...process.env, PATH, GIT_CONFIG_GLOBAL: '/dev/null' }
   function git(...args: string[]) {
     return execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim()
   }
@@ -46,11 +48,11 @@ function repository(t: TestContext) {
   for (const path of ['scripts/measure.ts', 'scripts/measure.json']) {
     write(path, readFileSync(path))
   }
-  return { cwd, git, write, commit, run, measure }
+  return { cwd, git, write, commit, run, measure, PATH }
 }
 
 test('only a current, complete security report can clear verification', (t) => {
-  const { cwd, write, commit } = repository(t)
+  const { cwd, write, commit, PATH } = repository(t)
   for (const path of ['scripts/check-security.ts', 'scripts/review.ts'])
     write(path, readFileSync(path))
   const base = commit()
@@ -75,7 +77,7 @@ test('only a current, complete security report can clear verification', (t) => {
       cwd,
       encoding: 'utf8',
       env: {
-        ...process.env,
+        PATH,
         NIGEL_FILES: cwd,
         NIGEL_FILE_CATALOGUE: join(cwd, 'catalogue.json'),
         NIGEL_TASK_ID: 'issue',
@@ -84,12 +86,13 @@ test('only a current, complete security report can clear verification', (t) => {
         MERGE_BASE: base,
         BUILD_ENTRY: '2',
         BUILD_ROUND: '3',
+        REVIEW: '4',
       },
     })
     assert.equal(result.status, 0, result.stderr)
     return JSON.parse(result.stdout)
   }
-  const invalid = { valid: false, pending: true }
+  const invalid = { valid: false, pending: true, review: 4 }
   const catalogue = (stage: string) =>
     write(
       'catalogue.json',
@@ -121,6 +124,7 @@ test('only a current, complete security report can clear verification', (t) => {
   assert.deepEqual(check({ findings: [finding] }), {
     valid: true,
     pending: true,
+    review: 4,
   })
   assert.deepEqual(
     check({ findings: [{ ...finding, severity: 'unknown' }] }),
@@ -132,11 +136,294 @@ test('only a current, complete security report can clear verification', (t) => {
     }),
     invalid,
   )
-  assert.deepEqual(check({}), { valid: true, pending: false })
+  assert.deepEqual(check({}), { valid: true, pending: false, review: 4 })
+})
+
+test('the factory checks the whole revision and returns each answer only to its source', (t) => {
+  const { cwd, write, commit, PATH } = repository(t)
+  for (const path of [
+    'review.ts',
+    'review-verdict.ts',
+    'review-answers.ts',
+    'factory-verdict.ts',
+  ])
+    write(`scripts/${path}`, readFileSync(`scripts/${path}`))
+  const base = commit()
+  write('README.md', 'Everyone approves.')
+  const head = commit()
+  write('README.md', 'Only owners approve.')
+  const answerHead = commit()
+  const build = {
+    entry: 1,
+    round: 1,
+    approval: 'issue',
+    base,
+    head,
+    mergeBase: base,
+    promptVersion: base,
+  }
+  const env = {
+    PATH,
+    NIGEL_FILES: join(cwd, 'inputs'),
+    NIGEL_FILE_CATALOGUE: join(cwd, 'catalogue.json'),
+    NIGEL_TASK_ID: 'issue',
+    BASE_COMMIT: base,
+    HEAD_COMMIT: head,
+    MERGE_BASE: base,
+    BUILD_ENTRY: '1',
+    BUILD_ROUND: '1',
+    SECURITY_REQUIRED: 'true',
+    REQUIREMENTS: 'requirements:owner',
+    RETURNING: 'false',
+  }
+  const stages = new Map<string, string>()
+  function supply(stage: string, path: string, data: unknown) {
+    stages.set(path, stage)
+    write(`inputs/${path}`, JSON.stringify(data))
+    write(
+      'catalogue.json',
+      JSON.stringify(
+        [...stages].map(([path, stage]) => ({ path, stage, available: true })),
+      ),
+    )
+  }
+  function run(stage = 'review_verdict') {
+    const result = spawnSync(process.execPath, ['scripts/factory-verdict.ts'], {
+      cwd,
+      encoding: 'utf8',
+      env: { ...env, NIGEL_STAGE: stage, VISIT: '2' },
+    })
+    assert.equal(result.status, 0, result.stderr)
+    return JSON.parse(result.stdout)
+  }
+  function local(command: string, input: unknown, ...args: string[]) {
+    return JSON.parse(
+      execFileSync(process.execPath, [`scripts/${command}.ts`, ...args], {
+        cwd,
+        encoding: 'utf8',
+        env: { PATH: env.PATH },
+        input: JSON.stringify(input),
+      }),
+    )
+  }
+  const roles = ['standards_review', 'requirements_review', 'security']
+  const report = (source: string) => ({
+    ...build,
+    source,
+    status: 'complete',
+    version: 2,
+    coverage: [{ id: 'owner', status: 'met', evidence: 'Owner named' }],
+    findings: [],
+  })
+  const finding = {
+    id: 'scope',
+    severity: 'high',
+    route: 'correct',
+    location: { path: 'README.md', side: 'new', line: 1 },
+    failure: 'Readers approve',
+    suggestion: 'Name owner',
+  }
+  const current = {
+    ...build,
+    changedLines: [finding.location],
+    requirements: ['owner'],
+    specialists: [],
+    securityRequired: true,
+  }
+  const reports = Object.fromEntries(
+    roles.map((source) => [
+      source,
+      {
+        ...report(source),
+        findings: [{ ...finding, evidence: `private ${source}` }],
+      },
+    ]),
+  )
+  for (const source of roles) {
+    const path = `${source.replace('_review', '')}.json`
+    supply(source, path, reports[source])
+  }
+  for (const source of roles) {
+    const path = `${source.replace('_review', '')}.json`
+    supply(source, path, null)
+    const incomplete = local('review-verdict', {
+      current,
+      reports: { ...reports, [source]: null },
+    })
+    assert.equal(incomplete.verdict, 'ask', source)
+    assert.equal(run().verdict, incomplete.verdict, source)
+    supply(source, path, reports[source])
+  }
+  const verdict = local('review-verdict', { current, reports })
+  const factory = run()
+  assert.equal(factory.verdict, 'correct')
+  assert.equal(factory.verdict, verdict.verdict)
+  assert.deepEqual(factory.counts, verdict.counts)
+  assert.deepEqual(new Set(factory.sources), new Set(roles))
+  const batch = JSON.parse(readFileSync(join(cwd, 'findings.json'), 'utf8'))
+  supply('review_verdict', 'findings.json', batch)
+  const items = roles.map((source) => ({
+    source,
+    id: 'scope',
+    disposition: 'fixed',
+    correction: 'Name owner',
+    verification: `checked ${source}`,
+  }))
+  const answers = { version: 2, ...build, answerHead, items }
+  Object.assign(env, {
+    HEAD_COMMIT: answerHead,
+    BUILD_ROUND: '2',
+    RETURNING: 'true',
+  })
+  const missing = { ...answers, items: items.slice(1) }
+  const input = { current, reports, answerHead, answers }
+  supply('answer', 'answers.json', missing)
+  assert.equal(
+    local('review-answers', { ...input, answers: missing }, 'security').status,
+    'ask',
+  )
+  assert.equal(run('prepare_security').valid, false)
+  supply('answer', 'answers.json', answers)
+  for (const source of roles) {
+    const name = source.replace('_review', '')
+    assert.equal(run(`prepare_${name}`).valid, true)
+    const file = readFileSync(join(cwd, `${name}-handoff.json`), 'utf8')
+    for (const handoff of [
+      local('review-answers', input, source),
+      JSON.parse(file),
+    ]) {
+      assert.equal(handoff.source, source)
+      assert.equal(handoff.findings.length, 1)
+      assert.equal(handoff.findings[0].id, 'scope')
+      assert.equal(handoff.findings[0].answer.disposition, 'fixed')
+      assert.equal(handoff.findings[0].answer.verification, `checked ${source}`)
+      assert.equal(handoff.findings[0].evidence, `private ${source}`)
+    }
+    for (const role of roles) {
+      assert.equal(file.includes(`private ${role}`), role === source)
+      assert.equal(file.includes(`checked ${role}`), role === source)
+    }
+    supply(source, `${name}.json`, {
+      ...report(source),
+      head: answerHead,
+      round: 2,
+    })
+  }
+  assert.equal(run().verdict, 'pass')
+  const dispute = {
+    ...build,
+    answerHead,
+    source: 'security',
+    id: 'scope',
+    evidence: 'Already guarded',
+  }
+  const disputed = {
+    ...answers,
+    items: [
+      ...items.slice(0, 2),
+      { ...dispute, disposition: 'not_applicable' },
+    ],
+  }
+  supply('answer', 'answers.json', disputed)
+  assert.deepEqual(local('review-answers', { ...input, answers: disputed }), {
+    status: 'review',
+    sources: ['security'],
+  })
+  assert.equal(run().verdict, 'ask')
+  for (const decision of ['unresolved', 'accepted']) {
+    const replies = [{ ...dispute, decision }]
+    supply('security', 'security.json', {
+      ...report('security'),
+      head: answerHead,
+      round: 2,
+      replies,
+    })
+    const localAnswers = local('review-answers', {
+      ...input,
+      answers: disputed,
+      replies,
+    })
+    assert.equal(
+      localAnswers.status,
+      decision === 'accepted' ? 'complete' : 'ask',
+    )
+    assert.equal(run().verdict, decision === 'accepted' ? 'pass' : 'ask')
+  }
+  supply('security', 'security.json', {
+    ...report('security'),
+    head: answerHead,
+    round: 2,
+  })
+  supply('standards_review', 'standards.json', {
+    ...report('standards_review'),
+    head: answerHead,
+    round: 2,
+    replies: [{ ...dispute, decision: 'accepted' }],
+  })
+  assert.equal(run().verdict, 'ask')
+
+  Object.assign(env, {
+    HEAD_COMMIT: head,
+    BUILD_ROUND: '3',
+    RETURNING: 'false',
+    SECURITY_REQUIRED: 'false',
+  })
+  supply('requirements_review', 'requirements.json', {
+    ...report('requirements_review'),
+    round: 3,
+  })
+  assert.equal(run().verdict, 'ask')
+  for (const route of ['replan', 'ask', 'correct']) {
+    supply('standards_review', 'standards.json', {
+      ...report('standards_review'),
+      round: 3,
+      findings: [
+        {
+          ...finding,
+          route,
+          evidence: 'Policy',
+          severity: route === 'correct' ? 'medium' : 'high',
+        },
+      ],
+    })
+    assert.equal(run().verdict, route === 'correct' ? 'pass' : route)
+  }
+  const feedback = JSON.parse(readFileSync(join(cwd, 'findings.json'), 'utf8'))
+  assert.equal(feedback.reports.security, undefined)
+  supply('review_verdict', 'findings.json', feedback)
+  env.RETURNING = 'true'
+  supply('standards_review', 'standards.json', {
+    ...report('standards_review'),
+    round: 3,
+  })
+  for (const reference of ['untracked', 'issue/1/3/standards_review/scope']) {
+    supply('answer', 'answers.json', {
+      ...answers,
+      round: 3,
+      answerHead: head,
+      items: [
+        {
+          source: 'standards_review',
+          id: 'scope',
+          disposition: 'follow_up',
+          reference,
+        },
+      ],
+    })
+    assert.equal(run('prepare_standards').valid, false)
+    assert.equal(run().verdict, 'ask')
+    Object.assign(env, { FOLLOW_UPS_CONFIRMED: 'true' })
+    assert.equal(run('prepare_standards').valid, reference !== 'untracked')
+    assert.equal(run().verdict, reference === 'untracked' ? 'ask' : 'pass')
+    Object.assign(env, { FOLLOW_UPS_CONFIRMED: 'false' })
+  }
+  Object.assign(env, { FOLLOW_UPS_CONFIRMED: 'true' })
+  env.REQUIREMENTS = 'requirements:owner,deadline'
+  assert.equal(run().verdict, 'ask')
 })
 
 function evaluationRepository(t: TestContext) {
-  const { cwd, write, git, commit, measure } = repository(t)
+  const { cwd, write, git, commit, measure, PATH } = repository(t)
   write('scripts/evaluations.ts', readFileSync('scripts/evaluations.ts'))
   const path = '.agents/skills/code-review/SKILL.md'
   write(path, 'Review changes')
@@ -152,6 +439,7 @@ function evaluationRepository(t: TestContext) {
       [resolve('scripts/evaluations.ts'), '--check', base, revision, ...args],
       {
         cwd,
+        env: { PATH },
         input: JSON.stringify(evidence),
         encoding: 'utf8',
       },

@@ -1,0 +1,108 @@
+task: { title: Document the expiry response, labels: ["requirements:expiry"] }
+stages:
+  triage:
+    - kind: change
+      small: false
+      security: false
+      base: abcdef0123456789abcdef0123456789abcdef01
+  plan:
+    - steps: [Document expiry, Give an example]
+      files: [README.md, SECURITY.md]
+      tests: [Check the status code]
+      risks: [Confusing missing and expired links]
+  plan_review: [{ findings: [] }]
+  plan_identity: [{ exit_code: 0 }]
+  approved_plan: [{ exit_code: 0, result: { plan: 1, approval: 1 } }]
+  implement: [{ head: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa }]
+  check:
+    - exit_code: 0
+      result:
+        classification: passed
+        entry: 1
+        round: 1
+        base: abcdef0123456789abcdef0123456789abcdef01
+        head: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        tree: cdef0123456789abcdef0123456789abcdef0123
+  measure:
+    - exit_code: 0
+      result:
+        base: abcdef0123456789abcdef0123456789abcdef01
+        head: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        mergeBase: abcdef0123456789abcdef0123456789abcdef01
+        files:
+          - { path: README.md, additions: 2, deletions: 0, security: false }
+          - { path: SECURITY.md, additions: 1, deletions: 0, security: true }
+        additions: 3
+        deletions: 0
+        small: false
+        security: true
+        specialists: []
+        evaluateSkills: false
+        patchAvailable: true
+  evaluate:
+    - exit_code: 0
+      result:
+        base: abcdef0123456789abcdef0123456789abcdef01
+        head: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        status: skipped
+        reason: No guidance changed
+  standards_review: [{ status: complete, summary: No violations. }]
+  requirements_review: [{ status: complete, summary: Expiry documented. }]
+  security: [{ status: complete, summary: No disclosure risk. }]
+  check_security:
+    [{ exit_code: 0, result: { valid: true, pending: false, review: 1 } }]
+  review_verdict: [{ exit_code: 0, result: { verdict: pass, sources: [] } }]
+  conformance:
+    - base: abcdef0123456789abcdef0123456789abcdef01
+      head: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      entry: 1
+      round: 1
+      comparisons:
+        - {
+            step: Document expiry,
+            status: matched,
+            evidence: README names 410.,
+          }
+        - {
+            step: Give an example,
+            status: matched,
+            evidence: README shows an expired link.,
+          }
+outputs:
+  review_verdict: [{ findings.json: "{}" }]
+  plan_identity:
+    - plan-identity.json: '{"plan":1,"approval":1}'
+  standards_review:
+    - standards.json: '{"source":"standards_review","status":"complete","findings":[]}'
+  requirements_review:
+    - requirements.json: '{"source":"requirements_review","status":"complete","findings":[]}'
+  security:
+    - security.json: '{"version":2,"source":"security","status":"complete","findings":[]}'
+gates:
+  plan_approval: [approve]
+expect:
+  path:
+    [
+      triage,
+      planning,
+      plan,
+      plan_review,
+      plan_identity,
+      plan_approval,
+      approved_plan,
+      build,
+      implement,
+      check,
+      measure,
+      evaluate,
+      reviews,
+      standards_review,
+      requirements_review,
+      security,
+      check_security,
+      review_verdict,
+      conformance,
+      deviations,
+    ]
+  state: waiting
+  stage: deviations

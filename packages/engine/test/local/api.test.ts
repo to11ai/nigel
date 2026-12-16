@@ -1,9 +1,13 @@
 import {
   chmod,
+  link,
+  mkdir,
   mkdtempDisposable,
   readdir,
   readFile,
+  readlink,
   stat,
+  symlink,
   unlink,
   writeFile,
 } from 'node:fs/promises'
@@ -11,14 +15,17 @@ import { get } from 'node:http'
 import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { assert, expect, it } from '@effect/vitest'
-import { Effect } from 'effect'
+import { Context, Effect } from 'effect'
 import { vi } from 'vitest'
 import { apiClient } from '../../src/api/client.ts'
 import * as server from '../../src/api/server.ts'
 import { parseUp } from '../../src/cli/commands.ts'
+import { AskablePeople } from '../../src/engine/people.ts'
 import { withLocalApi } from '../../src/local/api.ts'
 import { freePort } from '../../src/local/postgres.ts'
-import { fixtureFiles } from '../helpers/snapshots.ts'
+import { giveBack } from '../../src/runs/give-back.ts'
+import { call, claimed } from '../helpers/runner.ts'
+import { fixtureFiles, named } from '../helpers/snapshots.ts'
 
 const quiet = { stdout: () => {}, stderr: () => {} }
 
@@ -57,7 +64,9 @@ it('authenticates reads, streams and downloads and queues work as the OS user wi
   await using data = await mkdtempDisposable(join(tmpdir(), 'nigel-api-'))
   const port = await freePort()
   const up = start(data.path, port)
-  const id = await withLocalApi(up, quiet, async (people) => {
+  const id = await withLocalApi(up, quiet, async (start) => {
+    expect(start.status).toBe('ready')
+    expect(start.executions).toEqual([])
     const token = await readFile(join(data.path, 'token'), 'utf8')
     const origin = `http://127.0.0.1:${port}`
     const authorization = `Bearer ${token}`
@@ -109,6 +118,8 @@ it('authenticates reads, streams and downloads and queues work as the OS user wi
     const { username } = userInfo()
     expect(created.number).toBe(1)
     expect(created.masking).toEqual({ replacements: 1 })
+    if (start.status !== 'ready') throw new Error('Unexpected hold')
+    const people = Context.get(start.services, AskablePeople)
     expect(await Effect.runPromise(people.names(created.id))).toEqual([
       username,
     ])
@@ -118,20 +129,160 @@ it('authenticates reads, streams and downloads and queues work as the OS user wi
     return created.id
   })
   const dir = join(data.path, 'blobs', id)
+  const [retained] = await readdir(dir)
+  assert.isDefined(retained)
+  await link(
+    join(dir, retained),
+    join(dir, 'b1234567-1234-4321-8123-123456789abc'),
+  )
   await writeFile(join(dir, 'a1234567-1234-4321-8123-123456789abc'), 'partial')
   await writeFile(join(dir, 'f'.repeat(64)), 'unreferenced')
-  await withLocalApi(up, quiet, async () => {
+  await link(
+    join(dir, 'f'.repeat(64)),
+    join(dir, 'c1234567-1234-4321-8123-123456789abc'),
+  )
+  await withLocalApi(up, quiet, async (start) => {
     const api = apiClient(
       port,
       await readFile(join(data.path, 'token'), 'utf8'),
     )
     expect((await Effect.runPromise(api.task(id))).queuedRun).not.toBeNull()
-    const [digest, ...others] = await readdir(dir)
-    expect(others).toEqual([])
-    assert.isDefined(digest)
-    expect(await readFile(join(dir, digest))).toEqual(Buffer.of(0, 255, 13))
+    expect(await readdir(dir)).toEqual([retained])
+    expect((await stat(join(dir, retained))).nlink).toBe(1)
+    expect(await readFile(join(dir, retained))).toEqual(Buffer.of(0, 255, 13))
+    if (start.status !== 'ready') throw new Error('Unexpected hold')
+    expect(
+      (await Effect.runPromise(Effect.provide(claimed, start.services))).task,
+    ).toBe(id)
   })
 }, 20000)
+
+it.each(['held', 'cancelled', 'termination', 'cleanup'] as const)(
+  'preserves a %s attempt across two local restarts',
+  async (state) => {
+    await using data = await mkdtempDisposable(join(tmpdir(), 'nigel-api-'))
+    const port = await freePort()
+    const up = start(data.path, port)
+    const { api, task, run, attempt, other } = await withLocalApi(
+      up,
+      quiet,
+      async (boot) => {
+        if (boot.status !== 'ready') throw new Error('Unexpected hold')
+        const api = apiClient(
+          port,
+          await readFile(join(data.path, 'token'), 'utf8'),
+        )
+        return Effect.runPromise(
+          Effect.gen(function* () {
+            const files = yield* fixtureFiles
+            yield* api.apply({ files })
+            yield* api.createTask({
+              project: 'issue-to-pr',
+              title: 'Plan',
+              creationRef: 'a1234567-1234-4321-8123-123456789abc',
+            })
+            const { task, run, attempt } = yield* claimed
+            if (state === 'held')
+              yield* call({ run, attempt }, 'ask', {
+                questions: [{ text: 'Port?' }],
+              })
+            if (state === 'cancelled') yield* api.cancel(task)
+            if (state === 'termination' || state === 'cleanup')
+              yield* giveBack({ run, attempt, activeMs: 1, pending: state })
+            yield* api.apply({ files: named(files, 'other') })
+            const other = yield* api.createTask({
+              project: 'other',
+              title: 'Wait',
+              creationRef: 'b1234567-1234-4321-8123-123456789abc',
+            })
+            return { api, task, run, attempt, other: other.id }
+          }).pipe(Effect.provide(boot.services)),
+        )
+      },
+    )
+    const held = state === 'held' || state === 'cancelled'
+    const workspace = join(data.path, 'workspaces', `${run}-${attempt}`)
+    const unrelated = join(data.path, 'workspaces', 'other')
+    const transcript = join(data.path, 'transcripts', `${run}.${attempt}.gz`)
+    const files = join(data.path, 'blobs', task)
+    await mkdir(files, { recursive: true })
+    const temporary = join(files, 'a1234567-1234-4321-8123-123456789abc')
+    const published = join(
+      files,
+      'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+    )
+    await writeFile(temporary, 'abc', { mode: 0o600 })
+    await link(temporary, published)
+    const original = await stat(temporary, { bigint: true })
+    await mkdir(workspace, { recursive: true })
+    await mkdir(unrelated)
+    await mkdir(join(data.path, 'transcripts'))
+    await writeFile(join(workspace, '.nigel-sandbox'), '')
+    const executable = join(workspace, 'build')
+    const alias = join(workspace, 'current')
+    await writeFile(executable, 'build script')
+    await chmod(executable, 0o751)
+    await chmod(workspace, 0o750)
+    await symlink('build', alias)
+    await writeFile(join(unrelated, 'keep'), 'unrelated')
+    await writeFile(transcript, 'evidence')
+    for (let restart = 1; restart <= 2; restart++) {
+      await withLocalApi(up, quiet, async (boot) => {
+        expect((await stat(workspace)).mode & 0o777).toBe(0o750)
+        expect((await stat(executable)).mode & 0o777).toBe(0o751)
+        expect(await readlink(alias)).toBe('build')
+        expect(await readFile(executable, 'utf8')).toBe('build script')
+        expect(await readFile(join(workspace, '.nigel-sandbox'), 'utf8')).toBe(
+          '',
+        )
+        expect(await readFile(join(unrelated, 'keep'), 'utf8')).toBe(
+          'unrelated',
+        )
+        expect(await readFile(transcript, 'utf8')).toBe('evidence')
+        for (const file of [temporary, published]) {
+          expect(await readFile(file, 'utf8')).toBe('abc')
+          expect(await stat(file, { bigint: true })).toMatchObject({
+            dev: original.dev,
+            ino: original.ino,
+            nlink: 2n,
+          })
+        }
+        expect(boot.status).toBe(
+          state === 'cleanup' ? 'ready' : 'recovery_required',
+        )
+        expect(boot.executions).toMatchObject([
+          {
+            task,
+            run,
+            attempt,
+            held,
+            terminationPending: state !== 'cleanup',
+            cleanupPending: state !== 'termination',
+          },
+        ])
+        expect(
+          (await Effect.runPromise(api.task(other))).queuedRun,
+        ).not.toBeNull()
+        if (boot.status === 'ready') {
+          if (restart === 2)
+            expect(
+              (await Effect.runPromise(Effect.provide(claimed, boot.services)))
+                .attempt,
+            ).toBe(2)
+        } else expect(boot).not.toHaveProperty('services')
+        if (state === 'held' && restart === 1) {
+          const answer = await Effect.runPromise(
+            api.answer(task, 1, { text: 'Use 8080' }),
+          )
+          expect((await Effect.runPromise(api.task(task))).head).toEqual(
+            answer.head,
+          )
+        }
+      })
+    }
+  },
+  20000,
+)
 
 it('refuses an occupied port and immediately starts a separate deployment on another port', async () => {
   await using home = await mkdtempDisposable(join(tmpdir(), 'nigel-api-'))
