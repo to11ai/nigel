@@ -21,10 +21,14 @@ start:
         git config user.email nigel@example.org
         git config credential.useHttpPath true
         git config credential.https://github.com/to11ai/nigel.git.helper '!f() { if test "$1" = get; then printf "username=x-access-token\npassword=%s\n" "$FACTORY_PUSH_TOKEN"; fi; }; f'
-        pnpm install --frozen-lockfile --ignore-scripts
-        if test "$BASE_COMMIT" = origin/main; then
-          git merge --no-commit --no-ff origin/main || test -n "$(git ls-files --unmerged)"
-        fi ;;
+        if ! git merge --no-commit --no-ff "$BASE_COMMIT"; then
+          test -n "$(git ls-files --unmerged)"
+          if ! git diff --quiet --diff-filter=U -- ':(glob)**/package.json' pnpm-lock.yaml pnpm-workspace.yaml; then
+            echo 'Resolve dependency conflicts on the task branch before retrying.' >&2
+            exit 1
+          fi
+        fi
+        pnpm install --frozen-lockfile --ignore-scripts ;;
       check|measure|evaluate|check_security|prepare_standards|prepare_requirements|prepare_security|review_verdict|pull_request|eligibility)
         set -eu
         case "$NIGEL_STAGE" in

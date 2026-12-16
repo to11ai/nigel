@@ -509,6 +509,20 @@ it.effect(
           payload: { stage: 'evaluate', reason: 'stopped' },
         })
         git('checkout', '-q', 'main')
+        mkdirSync(join(repo, 'lib'))
+        commit('lib/package.json', '{"name":"lib"}')
+        commit('package.json', '{"dependencies":{"lib":"link:./lib"}}')
+        commit(
+          'pnpm-lock.yaml',
+          `lockfileVersion: '9.0'
+importers:
+  .:
+    dependencies:
+      lib:
+        specifier: link:./lib
+        version: link:lib
+`,
+        )
         const advanced = commit('README.md', 'Other spelling')
         yield* moveTask({
           task,
@@ -527,6 +541,11 @@ it.effect(
           'README.md',
         )
         assert.equal(local('rev-parse', 'MERGE_HEAD'), advanced)
+        assert.isTrue(
+          existsSync(
+            join(builder.options.cwd, 'node_modules/lib/package.json'),
+          ),
+        )
         writeFileSync(
           join(builder.options.cwd, 'README.md'),
           'Resolved spelling',
@@ -554,7 +573,35 @@ it.effect(
         assert.deepInclude(yield* action('measure', resolved, drift), {
           mergeBase: advanced,
         })
+        git('restore', '--staged', '--worktree', 'README.md', 'AGENTS.md')
+        commit('later.md', 'After the check')
+        const { setup, start } = builder.attempt.spec.environment
+        const prepare = (base: string) => {
+          const cwd = mkdtempSync(join(repo, 'correction-'))
+          const result = spawnSync(
+            'sh',
+            ['-ec', [...setup, ...start].join('\n')],
+            {
+              cwd,
+              encoding: 'utf8',
+              env: { ...builder.options.env, BASE_COMMIT: base },
+            },
+          )
+          return { cwd, ...result }
+        }
+        const correction = prepare(drift)
+        assert.equal(correction.status, 0, correction.stderr)
+        assert.isTrue(existsSync(join(correction.cwd, 'other.md')))
+        assert.isFalse(existsSync(join(correction.cwd, 'later.md')))
+        commit('package.json', '{"name":"main"}')
         git('checkout', '-q', `task/${task}`)
+        commit('package.json', '{"name":"task"}')
+        const conflict = prepare('origin/main')
+        assert.equal(conflict.status, 1)
+        assert.include(
+          conflict.stderr,
+          'Resolve dependency conflicts on the task branch',
+        )
         const unexpected = commit('README.md', 'Unexpected branch update')
         yield* moveTask({
           task,
