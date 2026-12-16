@@ -549,8 +549,7 @@ process:
                     CHECK_ENTRY: string(task.results.check.entry)
                     BUILD_ROUND: string(task.results.check.round)
                   prompt: >-
-                    Do only Standards. Check repository rules, architecture, types, boundaries, ownership,
-                    unnecessary complexity and duplication. Judge smells separately from rule violations.
+                    Apply brief.json to the whole patch. Use paths.txt for both trees and verify any handoff.json.
                     Write standards.json with source standards_review.
                   result: review-summary
                   artifacts: [{ file: standards.json }]
@@ -579,11 +578,8 @@ process:
                     CHECK_ENTRY: string(task.results.check.entry)
                     BUILD_ROUND: string(task.results.check.round)
                   prompt: >-
-                    Do only Spec. Check behaviour, scope, failure and recovery, and regressions.
-                    Account for the outcome and every original criterion, invariant and constraint in coverage.
-                    An approved plan cannot narrow them. Mark each met with evidence, unmet with a blocking
-                    finding, deferred with explicit authority and a named owner, or unverified.
-                    Any unverified item makes the report incomplete.
+                    Apply brief.json to the whole patch. Use paths.txt for both trees and verify any handoff.json.
+                    Account for every original requirement in coverage, even those the plan omits.
                     Write requirements.json with source requirements_review.
                   result: review-summary
                   artifacts: [{ file: requirements.json }]
@@ -618,7 +614,8 @@ process:
                     CHECK_ENTRY: string(task.results.check.entry)
                     BUILD_ROUND: string(task.results.check.round)
                   prompt: >-
-                    Apply base/scripts/review-prompts/adversarial_review.md to the whole patch.
+                    Apply brief.json (base/scripts/review-prompts/adversarial_review.md) to the whole patch.
+                    Use paths.txt for both trees and verify any handoff.json.
                     Write adversarial.json with source adversarial_review.
                   result: review-summary
                   artifacts: [{ file: adversarial.json }]
@@ -651,7 +648,8 @@ process:
                     CHECK_ENTRY: string(task.results.check.entry)
                     BUILD_ROUND: string(task.results.check.round)
                   prompt: >-
-                    Apply base/scripts/review-prompts/ux_review.md to the whole patch.
+                    Apply brief.json (base/scripts/review-prompts/ux_review.md) to the whole patch.
+                    Use paths.txt for both trees and verify any handoff.json.
                     Write ux.json with source ux_review.
                   result: review-summary
                   artifacts: [{ file: ux.json }]
@@ -684,7 +682,8 @@ process:
                     CHECK_ENTRY: string(task.results.check.entry)
                     BUILD_ROUND: string(task.results.check.round)
                   prompt: >-
-                    Apply base/scripts/review-prompts/comment_review.md to the whole patch.
+                    Apply brief.json (base/scripts/review-prompts/comment_review.md) to the whole patch.
+                    Use paths.txt for both trees and verify any handoff.json.
                     Write comment.json with source comment_review.
                   result: review-summary
                   artifacts: [{ file: comment.json }]
@@ -717,7 +716,8 @@ process:
                     CHECK_ENTRY: string(task.results.check.entry)
                     BUILD_ROUND: string(task.results.check.round)
                   prompt: >-
-                    Apply base/scripts/review-prompts/ci_security_review.md to the whole patch.
+                    Apply brief.json (base/scripts/review-prompts/ci_security_review.md) to the whole patch.
+                    Use paths.txt for both trees and verify any handoff.json.
                     Write ci_security.json with source ci_security_review.
                   result: review-summary
                   artifacts: [{ file: ci_security.json }]
@@ -750,7 +750,8 @@ process:
                     CHECK_ENTRY: string(task.results.check.entry)
                     BUILD_ROUND: string(task.results.check.round)
                   prompt: >-
-                    Apply base/scripts/review-prompts/integrity_review.md to the whole patch.
+                    Apply brief.json (base/scripts/review-prompts/integrity_review.md) to the whole patch.
+                    Use paths.txt for both trees and verify any handoff.json.
                     Write integrity.json with source integrity_review.
                   result: review-summary
                   artifacts: [{ file: integrity.json }]
@@ -759,6 +760,7 @@ process:
                   needs: integrity_review
                   when: >-
                     task.results.triage.security || task.results.measure.security ||
+                    "security" in task.results.?review_verdict.sources.orValue([]) ||
                     task.results.?check_security.pending.orValue(false)
                   agent: security-reviewer
                   reads:
@@ -783,7 +785,7 @@ process:
                     CHECK_ENTRY: string(task.results.check.entry)
                     BUILD_ROUND: string(task.results.check.round)
                   prompt: >-
-                    Apply the Security rule in base/scripts/review-prompts/security.md to the whole patch.
+                    Apply brief.json to the whole patch. Use paths.txt for both trees and verify any handoff.json.
                     Write security.json with source security. Use critical, high, medium or low for each finding.
                   result: review-summary
                   artifacts: [{ file: security.json }]
@@ -792,6 +794,7 @@ process:
                   needs: security
                   when: >-
                     task.results.triage.security || task.results.measure.security ||
+                    "security" in task.results.?review_verdict.sources.orValue([]) ||
                     task.results.?check_security.pending.orValue(false)
                   environment: local
                   files: [security.json]
@@ -840,7 +843,7 @@ process:
                         task.results.approved_follow_ups.approval == task.visits.confirm_follow_ups &&
                         task.results.approved_follow_ups.findings + 1 == task.visits.review_verdict &&
                         task.results.approved_follow_ups.answers == task.visits.answer)
-                  run: node scripts/factory-verdict.ts > "$NIGEL_RESULT_FILE"
+                  run: node scripts/factory-verdict.ts /etc/nigel/reviews > "$NIGEL_RESULT_FILE"
                   repeatable: true
                   artifacts: [{ file: findings.json }]
                   result:

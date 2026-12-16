@@ -1,9 +1,77 @@
+import { isUtf8 } from 'node:buffer'
 import { execFileSync } from 'node:child_process'
+import { join } from 'node:path'
 import { engine, graph } from './affected-graph.ts'
-import { object, text } from './review.ts'
+import { baseText, requireBaseScript } from './measure.ts'
+import { type Family, object, text } from './review.ts'
+import { inventory } from './verification-inputs.ts'
+
+export type Settings = {
+  effort: 'medium' | 'high'
+  maxPromptBytes: number
+  timeoutMs: number
+}
+
+export function modelFor(family: Family, role: string) {
+  return family === 'astra'
+    ? 'gpt-6.3-astra'
+    : role === 'comment_review'
+      ? 'claude-sonnet-5-5'
+      : 'claude-opus-5-5'
+}
+
+export function riskPathsFor(files: { path: string; security: boolean }[]) {
+  const risk = new Set(inventory(new Set(files.map(({ path }) => path))))
+  for (const { path, security } of files) {
+    if (security || path.startsWith('packages/engine/src/')) risk.add(path)
+  }
+  return [...risk].sort()
+}
+
+export function reviewRules(base: string, sources: string[]) {
+  for (const path of [
+    'scripts/verification-inputs.ts',
+    'scripts/review.ts',
+    'scripts/review-source.ts',
+    'scripts/affected-graph.ts',
+    'packages/engine/test/guards/source.ts',
+  ])
+    requireBaseScript(base, join(import.meta.dirname, '..', path), path)
+  const rules = JSON.parse(
+    baseText(base, 'scripts/review-prompts/settings.json'),
+  )
+  const settings: Record<string, Settings> = {}
+  for (const source of sources) {
+    const { effort, maxPromptBytes, timeoutMs } = rules[source]
+    if (
+      (effort !== 'medium' && effort !== 'high') ||
+      !Number.isSafeInteger(maxPromptBytes) ||
+      maxPromptBytes <= 0 ||
+      !Number.isSafeInteger(timeoutMs) ||
+      timeoutMs <= 0 ||
+      timeoutMs > 2147483647 ||
+      Object.keys(rules[source]).length !== 3
+    )
+      throw new Error(`Invalid review settings: ${source}`)
+    settings[source] = { effort, maxPromptBytes, timeoutMs }
+  }
+  const paths = Object.fromEntries(
+    ['shared', ...sources].map((name) => [
+      name,
+      `scripts/review-prompts/${name}.md`,
+    ]),
+  )
+  const templates = new Map<string, string>()
+  for (const [name, path] of Object.entries(paths)) {
+    const template = baseText(base, path)
+    if (!text(template)) throw new Error(`Invalid review template: ${name}`)
+    templates.set(name, template)
+  }
+  return { settings, paths, templates }
+}
 
 // Why: neither checkout paths nor reviewer strings may reach Git as revision expressions.
-function snapshot(commit: string) {
+function snapshot(commit: string, allowByteNames: boolean) {
   const decode = new TextDecoder('utf8', { fatal: true, ignoreBOM: true })
   const options = ['--no-replace-objects', '--no-lazy-fetch']
   const maxBuffer = 64 * 1024 * 1024
@@ -13,12 +81,22 @@ function snapshot(commit: string) {
     { maxBuffer },
   )
   const entries = []
-  for (const row of decode.decode(listing).split('\0')) {
-    if (!row) continue
-    const match = /^100(?:644|755) blob ([0-9a-f]{40})\t(.+)$/s.exec(row)
-    if (match?.[1] && match[2]) entries.push({ id: match[1], path: match[2] })
-    else if (!row.startsWith('120000 blob '))
-      throw Error('Unsupported tree entry')
+  for (let start = 0; start < listing.length; ) {
+    const end = listing.indexOf(0, start)
+    const tab = listing.indexOf(9, start)
+    if (tab < start || tab >= end - 1) throw Error('Invalid tree entry')
+    const header = listing.toString('ascii', start, tab)
+    const name = listing.subarray(tab + 1, end)
+    start = end + 1
+    // Why: Git forbids a zero byte in a path, so a byte name cannot shadow a text name.
+    const path =
+      allowByteNames && !isUtf8(name)
+        ? `\0${name.toString('hex')}`
+        : decode.decode(name)
+    if (header.startsWith('120000 blob ')) continue
+    const id = /^100(?:644|755) blob ([0-9a-f]{40})$/.exec(header)?.[1]
+    if (!id) throw Error('Unsupported tree entry')
+    entries.push({ id, path })
   }
   const blobs = execFileSync('git', [...options, 'cat-file', '--batch'], {
     input: entries.map(({ id }) => `${id}\n`).join(''),
@@ -44,9 +122,13 @@ export function reviewSource(
   head: string,
   mergeBase: string,
   changed: string[],
+  allowByteNames = false,
 ) {
   const trees = { base, candidate: head }
-  const files = { base: snapshot(base), candidate: snapshot(head) }
+  const files = {
+    base: snapshot(base, allowByteNames),
+    candidate: snapshot(head, allowByteNames),
+  }
   const names = [...files.candidate.keys()]
     .filter((path) => path.startsWith(`${engine}/`))
     .map((path) => path.slice(engine.length + 1))
@@ -69,5 +151,5 @@ export function reviewSource(
         .filter(([, body]) => body.includes(search))
         .map(([path]) => path)
   }
-  return { context: { trees, mergeBase, suggestions }, lookup }
+  return { context: { trees, mergeBase, suggestions }, lookup, files }
 }

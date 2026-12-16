@@ -153,6 +153,8 @@ it.effect(
           assert.equal(env.NIGEL_STAGE, stage)
           const reply = replies.get(`${env.NIGEL_RUN_ID}:1`)
           assert.isDefined(reply)
+          assert.include(messages.join(''), 'brief.json')
+          assert.include(messages.join(''), 'paths.txt')
           assert.notMatch(messages.join('') + reply, /Private |Other example/)
           const box = sandboxes.find((b) =>
             b.commands.some((c) => c.env.NIGEL_RUN_ID === env.NIGEL_RUN_ID),
@@ -215,6 +217,8 @@ it.effect(
           for (const { env, messages } of attempts) {
             assert.equal(env.HEAD_COMMIT, 'c'.repeat(40))
             assert.equal(env.BUILD_ROUND, '2')
+            assert.include(messages.join(''), 'brief.json')
+            assert.include(messages.join(''), 'handoff.json')
             const box = sandboxes.find((b) =>
               b.commands.some(
                 (c) =>
@@ -234,6 +238,10 @@ it.effect(
             assert.equal(
               read(`${env.NIGEL_FILES}/${path}`),
               example.outputs?.[`prepare_${name}`]?.[0]?.[0]?.[1],
+            )
+            assert.equal(
+              JSON.parse(read(`${env.NIGEL_FILES}/${path}`)).source,
+              `claude:${stage}`,
             )
             const reply = replies.get(
               `${env.NIGEL_RUN_ID}:${env.NIGEL_ATTEMPT}`,
