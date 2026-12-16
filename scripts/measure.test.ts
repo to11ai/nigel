@@ -145,6 +145,7 @@ test('the factory checks the whole revision and returns each answer only to its 
     'review.ts',
     'review-verdict.ts',
     'review-answers.ts',
+    'factory-checklist.ts',
     'factory-verdict.ts',
   ])
     write(`scripts/${path}`, readFileSync(`scripts/${path}`))
@@ -176,6 +177,11 @@ test('the factory checks the whole revision and returns each answer only to its 
     BUILD_ROUND: '1',
     SECURITY_REQUIRED: 'true',
     REQUIREMENTS: 'requirements:owner',
+    PLAN: '1',
+    TREE: 'f'.repeat(40),
+    CHECK: 'passed',
+    EVALUATION: 'skipped',
+    EVALUATION_REASON: 'No guidance changed',
     RETURNING: 'false',
   }
   const stages = new Map<string, string>()
@@ -327,6 +333,26 @@ test('the factory checks the whole revision and returns each answer only to its 
     })
   }
   assert.equal(run().verdict, 'pass')
+  const passed = JSON.parse(readFileSync(join(cwd, 'findings.json'), 'utf8'))
+  assert.deepEqual(passed.checklist, {
+    plan: 1,
+    tree: 'f'.repeat(40),
+    check: 'passed',
+    evaluation: { status: 'skipped', reason: 'No guidance changed' },
+    reviews: [
+      'standards_review',
+      'requirements_review',
+      ...specialists,
+      'security',
+    ],
+    skipped: ['adversarial_review', 'ux_review', 'ci_security_review'].map(
+      (source) => ({ source, reason: 'No matching change or pending finding' }),
+    ),
+    outstanding: 0,
+  })
+  env.CHECK = 'incomplete'
+  assert.equal(run().verdict, 'ask')
+  env.CHECK = 'passed'
   const dispute = {
     ...build,
     answerHead,

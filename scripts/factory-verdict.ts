@@ -1,5 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { checklistFor } from './factory-checklist.ts'
 import { changedLines, measure, patch, requireBaseScript } from './measure.ts'
 import { object, requiredReviews, review, specialistSources } from './review.ts'
 import { checkAnswers } from './review-answers.ts'
@@ -116,7 +117,13 @@ const verdictForBuild = async () => {
     )
       return
   } else if (replies.length) return
-  const { verdict, counts, findings, reason } = review({ current, reports })
+  const {
+    verdict,
+    counts,
+    findings,
+    reason,
+    sources: reviews,
+  } = review({ current, reports })
   if (!findings) return { verdict, reason, sources: [] }
   const sources = [...new Set(findings.map((f) => f.source))]
   const proposed = findings
@@ -126,7 +133,16 @@ const verdictForBuild = async () => {
       id,
       reference: `${approval}/${BUILD_ENTRY}/${BUILD_ROUND}/${source}/${id}`,
     }))
-  writeFileSync('findings.json', JSON.stringify({ current, reports, proposed }))
+  const checklist = checklistFor(
+    reviews,
+    findings.length,
+    measured.report.evaluateSkills,
+  )
+  if (!checklist) return
+  writeFileSync(
+    'findings.json',
+    JSON.stringify({ checklist, current, reports, proposed }),
+  )
   return { verdict, counts, sources }
 }
 
