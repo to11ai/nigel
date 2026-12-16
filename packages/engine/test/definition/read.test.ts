@@ -553,7 +553,7 @@ expect: { path: [], state: finished }`,
       Effect.gen(function* () {
         const { definition } = yield* example({
           'tests/Bad.yaml': 'task: [',
-          'tests/stop.yaml': `task: { title: Draft, files: {} }
+          'tests/stop.yaml': `task: { title: Draft, files: { brief: 42, notes: text, notes/a: more } }
 stages: { planning: [], plan_approval: [], a/b: [], check: [{ exit_code: 0, ok: true }] }
 expect: { path: [plan, plan, end, missing], state: waiting, stage: plan, reason: stopped, extra: true }
 outputs: {}
@@ -571,7 +571,8 @@ outputs: {}
           [
             'name_form:/',
             'yaml_syntax:/',
-            'unknown_key:/task/files',
+            'schema:/task/files/brief',
+            'file_path:/task/files/notes~1a',
             'case_kind:/stages/planning',
             'case_kind:/stages/plan_approval',
             'unknown_key:/stages/check/0/ok',
@@ -587,6 +588,51 @@ outputs: {}
           ],
         )
       }),
+  )
+
+  it.effect('checks the initial path quota before running any case', () =>
+    Effect.gen(function* () {
+      const inputs = (count: number) =>
+        exampleCase.replace(
+          'title: Draft',
+          `title: Draft, files: { ${Array.from({ length: count }, (_, i) => `f${i}: ''`).join(', ')} }`,
+        )
+      const { definition } = yield* example({
+        'tests/full.yaml': inputs(200),
+        'tests/over.yaml': inputs(201),
+      })
+      const checked = yield* checkSuite(definition)
+      assert.isUndefined(checked.suite)
+      assert.deepStrictEqual(
+        checked.problems
+          .filter((p) => p.level === 'error')
+          .map((p) => [p.file, p.code, p.path]),
+        [['tests/over.yaml', 'limit', '/task/files']],
+      )
+    }),
+  )
+
+  it.effect('refuses malformed UTF-8 rather than changing initial bytes', () =>
+    Effect.gen(function* () {
+      const { definition } = yield* example({ 'tests/a.yaml': exampleCase })
+      const bytes = Buffer.from(
+        exampleCase.replace(
+          'title: Draft',
+          'title: Draft, files: { brief: X }',
+        ),
+      )
+      bytes[bytes.indexOf('X')] = 0xff
+      yield* Effect.promise(() =>
+        writeFile(join(definition, 'tests/a.yaml'), bytes),
+      )
+      const checked = yield* checkSuite(definition)
+      assert.isUndefined(checked.suite)
+      assert.isTrue(
+        checked.problems.some(
+          (p) => p.code === 'case_file' && p.message.includes('UTF-8'),
+        ),
+      )
+    }),
   )
 
   it.effect('checks a stage name even when its script is not a list', () =>

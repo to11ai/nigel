@@ -1,10 +1,12 @@
 import { Cause, Effect, Exit, type Layer, type Scope } from 'effect'
 import { AskablePeople } from '../../src/engine/people.ts'
+import { type BlobStore, Blobs } from '../../src/runner/blobs.ts'
 import { Admission } from '../../src/runs/admission.ts'
 import { Database, type Statements } from '../../src/store/database.ts'
 import type { Actor } from '../../src/store/event.ts'
 import type { TransactionClock } from '../../src/store/transaction-clock.ts'
 import { withTask } from '../../src/store/with-task.ts'
+import { memoryBlobs } from './blobs.ts'
 import { testTransactionClock } from './clock.ts'
 import {
   TestDatabase,
@@ -66,6 +68,7 @@ export const withStore = <A, E>(
     A,
     E,
     | Database
+    | BlobStore
     | TestDatabase
     | TransactionClock
     | AskablePeople
@@ -79,6 +82,7 @@ export const withStore = <A, E>(
     return yield* test(database).pipe(
       Effect.provideService(TestDatabase, database),
       Effect.provideService(Database, database.app),
+      Effect.provideService(Blobs, memoryBlobs()),
       Effect.provide([clock, testPeople, Admission.layer]),
     )
   })

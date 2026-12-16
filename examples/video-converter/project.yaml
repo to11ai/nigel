@@ -1,0 +1,16 @@
+schema: v1
+name: video-converter
+process:
+  start: convert
+  stages:
+    convert:
+      environment: media
+      files: [recording]
+      run: |
+        ffmpeg -nostdin -v error -xerror -protocol_whitelist file \
+          -i "$NIGEL_FILES/recording" -map 0:v:0 -map '0:a:0?' \
+          -vf 'pad=ceil(iw/2)*2:ceil(ih/2)*2' -pix_fmt yuv420p \
+          -c:v libx264 -c:a aac -movflags +faststart temporary.mp4 &&
+        mv temporary.mp4 converted.mp4
+      repeatable: true
+      artifacts: [{ file: converted.mp4 }]
