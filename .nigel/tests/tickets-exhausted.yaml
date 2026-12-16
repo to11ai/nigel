@@ -1,0 +1,67 @@
+task: { title: Add a health endpoint, start: grill }
+stages:
+  grill:
+    - base: abcdef0123456789abcdef0123456789abcdef01
+      interview: '{"reserved":[],"decisions":{"path":"/health"}}'
+  spec: [{ document: Add GET /health. }]
+  check_spec:
+    - exit_code: 0
+      result: { structural: pass, semanticReview: required, findings: [] }
+  spec_review: [{ findings: [] }]
+  tickets: [{}, {}, {}]
+  check_tickets:
+    - exit_code: 0
+      result:
+        {
+          structural: pass,
+          semanticReview: required,
+          findings: [],
+          summary: { parentBlockers: [], tickets: [{ id: probe }] },
+        }
+    - exit_code: 0
+      result:
+        {
+          structural: pass,
+          semanticReview: required,
+          findings: [],
+          summary: { parentBlockers: [], tickets: [{ id: probe }] },
+        }
+    - exit_code: 0
+      result:
+        {
+          structural: pass,
+          semanticReview: required,
+          findings: [],
+          summary: { parentBlockers: [], tickets: [{ id: probe }] },
+        }
+outputs:
+  tickets:
+    - breakdown.json: '{"version":1,"tickets":[{"id":"probe","body":"Add probe."}]}'
+    - breakdown.json: '{"version":1,"tickets":[{"id":"probe","body":"Add GET /health."}]}'
+    - breakdown.json: '{"version":1,"tickets":[{"id":"probe","body":"Return 200."}]}'
+gates:
+  spec_approval: [approve]
+  tickets_approval: [reject, reject, reject]
+expect:
+  path:
+    [
+      grill,
+      specification,
+      spec,
+      check_spec,
+      spec_review,
+      spec_approval,
+      ticketing,
+      tickets,
+      check_tickets,
+      tickets_approval,
+      tickets,
+      check_tickets,
+      tickets_approval,
+      tickets,
+      check_tickets,
+      tickets_approval,
+    ]
+  state: needs_decision
+  stage: ticketing
+  reason: not_passed
