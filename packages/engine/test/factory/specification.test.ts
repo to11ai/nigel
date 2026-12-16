@@ -2,7 +2,7 @@ import { ok } from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { assert, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import { readDefinitionDir } from '../../src/definition/read.ts'
@@ -323,6 +323,60 @@ const ticketing = Effect.gen(function* () {
   yield* approve(task, 'spec_approval')
   return task
 })
+
+it.effect('the ticketer can edit only the exact workspace breakdown', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const task = yield* ticketing
+      const run = yield* queuedRun(task)
+      yield* runWithFakes(
+        (_, __, session) => {
+          assert.isDefined(session.env.NIGEL_FILES)
+          const workspace = dirname(session.env.NIGEL_FILES)
+          const output = `${workspace}/breakdown.json`
+          return [
+            ...[
+              'breakdown.json',
+              output,
+              '/other/workspace/breakdown.json',
+              `${workspace}/nested/breakdown.json`,
+              `${workspace}/../breakdown.json`,
+              `${workspace}/nested/../breakdown.json`,
+              `${workspace}/breakdown.json.bak`,
+              `${workspace}/other.json`,
+            ].map((subject) => ({
+              type: 'permission' as const,
+              id: subject,
+              kind: 'edit' as const,
+              title: 'Write breakdown.json',
+              subject,
+              allow:
+                subject === output
+                  ? [
+                      {
+                        type: 'write' as const,
+                        path: 'breakdown.json',
+                        text: '{}',
+                      },
+                    ]
+                  : [],
+              deny: [],
+            })),
+            { type: 'call', name: 'submit_result', args: { result: {} } },
+          ]
+        },
+        { provider: (fake) => ({ ...fake, name: 'local' }) },
+      )
+      yield* untilTask(task, (t) => t.runs[run]?.state === 'succeeded')
+      assert.deepStrictEqual(
+        (yield* eventsOf(task))
+          .filter((e) => e.type === 'permission.decided')
+          .map((e) => (e.payload as PayloadOf<'permission.decided'>).decision),
+        ['allow', 'allow', 'deny', 'deny', 'deny', 'deny', 'deny', 'deny'],
+      )
+    }),
+  ),
+)
 
 const probe = {
   id: 'probe',
