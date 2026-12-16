@@ -8,6 +8,7 @@ import { moveTask } from '../../src/engine/move.ts'
 import { Database } from '../../src/store/database.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
+import { approve } from '../helpers/engine.ts'
 import { runWithFakes, untilTask } from '../helpers/execution.ts'
 import { applyFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
@@ -431,6 +432,8 @@ it.effect(
             writer: 'person',
             actor: alice,
           })
+          yield* untilTask(run.id, (t) => t.stage === 'confirm_without_plan')
+          yield* approve(run.id, 'confirm_without_plan')
           yield* stopped
         }
         const events = yield* readThread(yield* Database, run.id)

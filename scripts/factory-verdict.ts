@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { checklistFor } from './factory-checklist.ts'
 import { changedLines, measure, patch, requireBaseScript } from './measure.ts'
 import {
   checkReport,
@@ -206,7 +207,13 @@ const verdictForBuild = async () => {
     )
       return
   } else if (replies.length) return
-  const { verdict, counts, findings, reason } = review({ current, reports })
+  const {
+    verdict,
+    counts,
+    findings,
+    reason,
+    sources: reviews,
+  } = review({ current, reports })
   if (!findings) return { verdict, reason, sources: [] }
   const sources = [...new Set(findings.map((f) => f.source.split(':')[1]))]
   const proposed = findings
@@ -216,9 +223,15 @@ const verdictForBuild = async () => {
       id,
       reference: `${approval}/${BUILD_ENTRY}/${BUILD_ROUND}/${source}/${id}`,
     }))
+  const checklist = checklistFor(
+    reviews,
+    findings.length,
+    measured.report.evaluateSkills,
+  )
+  if (!checklist) return
   writeFileSync(
     'findings.json',
-    JSON.stringify({ current, reports, receipts, proposed }),
+    JSON.stringify({ checklist, current, reports, receipts, proposed }),
   )
   return { verdict, counts, sources }
 }

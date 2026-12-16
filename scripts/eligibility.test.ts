@@ -156,7 +156,7 @@ test('factory publication recovers one verified request and only presents fresh 
     changesDesign: false,
     entry: 1,
     round: 1,
-    approvals: { noPlan: 0, deviations: 0 },
+    approvals: { noPlan: 0, deviations: 0, withoutPlan: 1 },
     body: '## Summary\nCloses #2. Part of #1.\n## Evidence\nBefore: Error.\nAfter: Success.\n## Merge Danger\nDoor: two-way\nBlast Radius: README',
     head: revision.head,
     base: revision.base,
@@ -164,7 +164,6 @@ test('factory publication recovers one verified request and only presents fresh 
   }
   const save = (data: unknown) => writeFileSync(path, JSON.stringify(data))
   const read = () => JSON.parse(readFileSync(path, 'utf8'))
-  save({ handoff, head: revision.head, pulls: [], number: 7 })
   const build = {
     entry: 1,
     round: 1,
@@ -174,18 +173,55 @@ test('factory publication recovers one verified request and only presents fresh 
     mergeBase: revision.base,
     promptVersion: revision.base,
   }
-  const report = { ...build, version: 2, status: 'complete', findings: [] }
+  const report = {
+    ...build,
+    family: 'astra',
+    version: 2,
+    status: 'complete',
+    findings: [],
+  }
+  const receipt = { model: 'gpt-6.3-astra', durationMs: 100, usage: null }
   const batch = {
+    checklist: {
+      tree: revision.tree,
+      check: 'passed',
+      evaluation: { status: 'skipped', reason: 'No guidance changed' },
+      plan: 0,
+      reviews: ['astra:standards_review', 'astra:requirements_review'],
+      skipped: [
+        'adversarial_review',
+        'ux_review',
+        'comment_review',
+        'ci_security_review',
+        'integrity_review',
+        'security',
+      ].map((source) => ({
+        source,
+        reason: 'No matching change or pending finding',
+      })),
+      outstanding: 0,
+    },
     current: {
       ...build,
+      route: {
+        builder: 'claude',
+        reviewer: 'astra',
+        families: ['astra'],
+        reason: 'model inversion',
+        riskPaths: [],
+      },
       securityRequired: false,
       specialists: [],
       requirements: ['fix'],
       changedLines: [],
     },
+    receipts: {
+      'astra:standards_review': receipt,
+      'astra:requirements_review': receipt,
+    },
     reports: {
-      standards_review: { ...report, source: 'standards_review' },
-      requirements_review: {
+      'astra:standards_review': { ...report, source: 'standards_review' },
+      'astra:requirements_review': {
         ...report,
         source: 'requirements_review',
         coverage: [{ id: 'fix', status: 'met', evidence: 'Fixed' }],
@@ -200,6 +236,15 @@ test('factory publication recovers one verified request and only presents fresh 
     ]),
   )
   writeFileSync(resolve(root, 'findings.json'), JSON.stringify(batch))
+  const confirmed = createHash('sha256')
+    .update(JSON.stringify(batch))
+    .digest('hex')
+  save({
+    handoff: { ...handoff, confirmed },
+    head: revision.head,
+    pulls: [],
+    number: 7,
+  })
   const bin = noHarness(t)
   writeFileSync(
     resolve(bin, 'gh'),
@@ -228,6 +273,13 @@ test('factory publication recovers one verified request and only presents fresh 
           BUILD_ROUND: '1',
           NO_PLAN: '0',
           DEVIATIONS: '0',
+          WITHOUT_PLAN: '1',
+          PLAN: '0',
+          REQUIREMENTS: 'requirements:fix',
+          CHECK: 'passed',
+          EVALUATION: 'skipped',
+          EVALUATION_REASON: 'No guidance changed',
+          EVALUATE_SKILLS: 'false',
           REQUEST: url,
           NUMBER: '7',
           TICKET: '2',
@@ -241,6 +293,13 @@ test('factory publication recovers one verified request and only presents fresh 
   }
   for (const overrides of [
     { READY: 'false' },
+    { EVALUATE_SKILLS: 'true' },
+    { EVALUATION_REASON: 'Different evidence' },
+    { REQUIREMENTS: 'requirements:other' },
+    { WITHOUT_PLAN: '0' },
+    { PLAN: '1' },
+    { HEAD_COMMIT: revision.base },
+    { BASE_COMMIT: revision.tree },
     { DEVIATIONS: '1' },
     { NO_PLAN: '1' },
     { BUILD_ROUND: '2' },
@@ -249,9 +308,43 @@ test('factory publication recovers one verified request and only presents fresh 
     assert.equal(run('pull_request', overrides).status, 'needs_decision')
     assert.deepEqual(read().pulls, [])
   }
+  for (const checklist of [
+    { ...batch.checklist, tree: revision.head },
+    { ...batch.checklist, check: 'incomplete' },
+    { ...batch.checklist, evaluation: { status: 'skipped' } },
+    { ...batch.checklist, outstanding: 1 },
+    { ...batch.checklist, skipped: [] },
+    { ...batch.checklist, reviews: ['requirements_review'] },
+  ]) {
+    const changed = JSON.stringify({ ...batch, checklist })
+    writeFileSync(resolve(root, 'findings.json'), changed)
+    const original = read()
+    save({
+      ...original,
+      handoff: {
+        ...handoff,
+        confirmed: createHash('sha256').update(changed).digest('hex'),
+      },
+    })
+    assert.equal(run('pull_request').status, 'needs_decision')
+    assert.deepEqual(read().pulls, [])
+    save(original)
+  }
+  writeFileSync(
+    resolve(root, 'findings.json'),
+    JSON.stringify({ ...batch, receipts: {} }),
+  )
+  assert.equal(run('pull_request').status, 'needs_decision')
+  assert.deepEqual(read().pulls, [])
+  writeFileSync(resolve(root, 'findings.json'), JSON.stringify(batch, null, 2))
+  assert.equal(run('pull_request').status, 'needs_decision')
+  writeFileSync(resolve(root, 'findings.json'), JSON.stringify(batch))
   assert.equal(run('pull_request').url, url)
   const state = read()
-  assert.match(state.pulls[0].body, /standards_review/)
+  assert.match(
+    state.pulls[0].body,
+    /astra:standards_review, astra:requirements_review/,
+  )
   assert.ok(state.pulls[0].body.includes(revision.tree))
   state.pulls[0].body += '\nHuman notes'
   state.handoff.body += '\nMore context'
@@ -436,13 +529,25 @@ test('factory publication recovers one verified request and only presents fresh 
   assert.equal(check(advanced).status, 'unknown')
   Object.assign(advanced.handoff, { base, tree, entry: 2 })
   save(advanced)
-  const pins = { BASE_COMMIT: base, TREE: tree, BUILD_ENTRY: '2' }
+  const pins = {
+    BASE_COMMIT: base,
+    TREE: tree,
+    BUILD_ENTRY: '2',
+    WITHOUT_PLAN: '2',
+  }
   assert.equal(run('pull_request', pins).status, 'needs_decision')
   assert.deepEqual(read(), advanced)
   for (const identity of [batch.current, ...Object.values(batch.reports)]) {
     Object.assign(identity, { entry: 2, base, promptVersion: base })
   }
+  batch.checklist.tree = tree
   writeFileSync(resolve(root, 'findings.json'), JSON.stringify(batch))
+  assert.equal(run('pull_request', pins).status, 'needs_decision')
+  advanced.handoff.approvals.withoutPlan = 2
+  advanced.handoff.confirmed = createHash('sha256')
+    .update(JSON.stringify(batch))
+    .digest('hex')
+  save(advanced)
   assert.equal(run('pull_request', pins).url, url)
   const recovered = read()
   assert.equal(recovered.pulls.length, 1)

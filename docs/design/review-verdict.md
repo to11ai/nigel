@@ -105,7 +105,13 @@ After review, `plan_identity` writes the current plan visit and the next approva
 
 After the reviews, `conformance` runs in a fresh read-only review workspace if the task entered `plan`, even when the measured change is small. It reads only the plan, its approval, the check and the measurement from earlier stages. Its [report](../../.nigel/schemas/conformance.yaml) names the measured base and head, build entry and round. It repeats each step in order with evidence and a status of `matched`, `deviated` or `unverified`. A missing or stale approval, a different revision or round, a different list of steps or an unverified step stops the build for a decision.
 
-`deviations` shows the entire report to an approver, even when every step matches. Only a person's rejection starts another round at `implement`, subject to the [shared build limit](../roadmap.md#01-nigel-builds-nigel). Neither a small task without a plan nor permission at `no_plan` requires a comparison.
+From 0.1 each `deviated` step needs a nonblank `justification` explaining why the change still meets the requirements. Evidence of the difference alone is insufficient. The person judges the reasons at `deviations` along with the whole report, even when every step matches.
+
+## One confirmation before publication (0.1)
+
+At `deviations` approve the comparison and checked build together. Without a plan, `confirm_without_plan` shows the integration check instead of a comparison. This includes small changes. Earlier permission at `no_plan` only allows the reviews to proceed. Rejecting either final confirmation starts another round at `implement`, subject to the [shared build limit](../roadmap.md#01-nigel-builds-nigel).
+
+At either gate download the [bound version](implementation.md#api-and-cli) of `findings.json` before deciding. Inspect `checklist` for the tested tree, integration check, evaluation id or reason for skipping, plan visit (zero without a plan), completed reviews, reasons for skips and outstanding count. Completed reviews name each `family:role`; skips name only roles. Compare `current` with the task, approved requirement ids, head, base, merge base, build entry and round. Read `reports` for coverage and findings and match each review to its entry in `receipts`. The person confirms all of this evidence once. The [request action](implementation.md#one-pull-request-per-task-in-01-alpha) refuses a replacement file or any remaining finding, even when the verdict alone says `pass`. The confirmation grants no merge rights.
 
 ## One local review
 

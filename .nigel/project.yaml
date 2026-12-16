@@ -836,6 +836,12 @@ process:
                     BUILD_ENTRY: string(task.visits.build)
                     BUILD_ROUND: string(task.results.check.round)
                     REQUIREMENTS: task.labels[?0].orValue("")
+                    TREE: task.results.check.tree
+                    PLAN: string(task.visits.plan)
+                    CHECK: 'task.results.check.ok ? task.results.check.classification : "failed"'
+                    EVALUATION: 'task.results.evaluate.ok ? task.results.evaluate.status : "failed"'
+                    EVALUATION_REASON: task.results.evaluate.?reason.orValue("")
+                    EVALUATION_ID: task.results.evaluate.?id.orValue("")
                     SECURITY_REQUIRED: string(task.results.?check_security.review.orValue(0) == task.visits.standards_review)
                     RETURNING: string(task.results.?review_verdict.sources.orValue([]).size() > 0)
                     FOLLOW_UPS_CONFIRMED: >-
@@ -880,20 +886,36 @@ process:
               BUILD_ENTRY: string(task.visits.build)
               CHECK_ENTRY: string(task.results.check.entry)
               BUILD_ROUND: string(task.results.check.round)
-            prompt: Compare the measured change with every approved plan step. A person decides whether to accept the result.
+            prompt: Compare the measured change with every approved plan step. For each deviation, give a justification explaining why it meets the requirements. If you cannot justify it, mark it unverified.
             result: conformance
             stops: >-
               !has(task.results.plan_approval) || !task.results.plan_approval.approved ||
               !has(task.results.approved_plan) || task.results.approved_plan.plan != task.visits.plan ||
               task.results.approved_plan.approval != task.visits.plan_approval ||
               !has(task.results.plan) || result.comparisons.map(c, c.step) != task.results.plan.steps ||
-              result.comparisons.exists(c, c.status == "unverified") ||
+              result.comparisons.exists(c, c.status == "unverified" || (c.status == "deviated" && !has(c.justification))) ||
               result.base != task.results.measure.base || result.head != task.results.measure.head ||
               result.entry != task.visits.build || result.round != task.results.check.round
           deviations:
             needs: conformance
             when: task.visits.plan > 0 && has(task.results.conformance)
-            approval: { who: approver, subject: task.results.conformance }
+            description: Confirm the revision, checklist and reports in findings.json together with the plan comparison and each justification.
+            approval:
+              {
+                who: approver,
+                subject: task.results.conformance,
+                files: [findings.json],
+              }
+          confirm_without_plan:
+            needs: deviations
+            when: task.visits.plan == 0
+            description: Confirm this checked revision without a plan after inspecting the checklist and reports in findings.json.
+            approval:
+              {
+                who: approver,
+                subject: task.results.check,
+                files: [findings.json],
+              }
     pull_request:
       needs: build
       environment: local
@@ -906,6 +928,14 @@ process:
         BUILD_ROUND: string(task.results.check.round)
         NO_PLAN: string(task.visits.no_plan)
         DEVIATIONS: string(task.visits.deviations)
+        WITHOUT_PLAN: string(task.visits.confirm_without_plan)
+        PLAN: string(task.visits.plan)
+        REQUIREMENTS: task.labels[?0].orValue("")
+        CHECK: task.results.check.classification
+        EVALUATE_SKILLS: string(task.results.measure.evaluateSkills)
+        EVALUATION: task.results.evaluate.status
+        EVALUATION_REASON: task.results.evaluate.?reason.orValue("")
+        EVALUATION_ID: task.results.evaluate.?id.orValue("")
         READY: >-
           string(task.results.check.ok && task.results.check.classification == "passed" &&
             task.results.check.entry == task.visits.build && task.results.check.head == task.results.implement.head &&
@@ -914,11 +944,14 @@ process:
             task.results.evaluate.head == task.results.check.head && task.results.evaluate.base == task.results.check.base &&
             task.results.review_verdict.ok && task.results.review_verdict.verdict == "pass" &&
             task.results.review_verdict.sources.size() == 0 &&
-            (task.visits.plan == 0 ? task.results.measure.small || task.results.?no_plan.approved.orValue(false) :
+            (task.visits.plan == 0 ? task.results.?confirm_without_plan.approved.orValue(false) &&
+              (task.results.measure.small || task.results.?no_plan.approved.orValue(false)) :
               has(task.results.plan_approval) && has(task.results.approved_plan) &&
               has(task.results.conformance) && has(task.results.deviations) &&
               task.results.plan_approval.approved && task.results.approved_plan.plan == task.visits.plan &&
               task.results.approved_plan.approval == task.visits.plan_approval &&
+              has(task.results.plan) && task.results.conformance.comparisons.map(c, c.step) == task.results.plan.steps &&
+              task.results.conformance.comparisons.all(c, c.status == "matched" || (c.status == "deviated" && has(c.justification))) &&
               task.results.conformance.head == task.results.check.head && task.results.conformance.base == task.results.check.base &&
               task.results.conformance.entry == task.visits.build && task.results.conformance.round == task.results.check.round &&
               task.visits.deviations == task.visits.conformance && task.results.deviations.approved))
@@ -969,6 +1002,8 @@ process:
         BUILD_ROUND: string(task.results.check.round)
         NO_PLAN: string(task.visits.no_plan)
         DEVIATIONS: string(task.visits.deviations)
+        WITHOUT_PLAN: string(task.visits.confirm_without_plan)
+        PLAN: string(task.visits.plan)
         REQUEST: task.results.pull_request.url
         NUMBER: string(task.results.pull_request.number)
         TICKET: string(task.results.pull_request.ticket)
