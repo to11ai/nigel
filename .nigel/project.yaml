@@ -102,12 +102,47 @@ process:
               files: [breakdown.json]
     publish:
       needs: ticketing
-      description: Publication is unavailable. Leave the approved breakdown for a person.
-      environment: stop
+      environment: local
+      with:
+        BASE_COMMIT: task.results.grill.base
+        PUBLICATION: string(task.visits.publish)
+        APPROVAL: string(task.visits.tickets_approval)
+        READY: string(task.results.spec_approval.approved && task.results.tickets_approval.approved && task.results.check_tickets.ok)
       files: [{ approved_by: tickets_approval }]
-      run: 'echo "Publication unavailable"'
+      run: node scripts/publish-tickets.ts --factory /etc/nigel/requests < "$NIGEL_FILES/breakdown.json" > "$NIGEL_RESULT_FILE"
       repeatable: true
-      passes: "false"
+      result:
+        type: object
+        required: [status]
+        properties:
+          status: { type: string, enum: [published, needs_decision] }
+          approval: { type: integer, minimum: 1 }
+          tickets: { type: object, minProperties: 1 }
+          repository: { type: string, minLength: 1 }
+          parent: { type: integer, minimum: 1 }
+      stops: >-
+        !result.ok || result.status != "published" || !has(result.tickets) || !has(result.repository) ||
+        !has(result.parent) || result.?approval.orValue(0) != task.visits.tickets_approval
+    documents:
+      needs: publish
+      environment: local
+      files: [{ approved_by: tickets_approval }]
+      with:
+        BASE_COMMIT: task.results.grill.base
+        REPOSITORY: task.results.publish.?repository.orValue("")
+        PARENT: string(task.results.publish.?parent.orValue(0))
+        READY: >-
+          string(task.results.publish.ok && task.results.publish.status == "published" && has(task.results.publish.tickets) &&
+            task.results.publish.?approval.orValue(0) == task.visits.tickets_approval)
+      run: node scripts/factory-request.ts /etc/nigel/requests > "$NIGEL_RESULT_FILE"
+      repeatable: true
+      result:
+        type: object
+        required: [status]
+        properties:
+          status: { type: string, enum: [unchanged, open, needs_decision] }
+          url: { type: string, minLength: 1 }
+      stops: '!result.ok || !(result.status == "unchanged" || (result.status == "open" && has(result.url)))'
     triage:
       agent: triager
       prompt: Classify the issue and assess its size and security relevance.

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import {
   mkdirSync,
   readFileSync,
@@ -25,9 +26,9 @@ if (
   !task ||
   !/^tsk_[0-7][0-9a-hjkmnp-tv-z]{25}$/.test(task) ||
   !base ||
-  !head ||
-  !tree ||
-  ![head, base, tree].every((id) => /^[a-f0-9]{40}$/.test(id))
+  !/^[a-f0-9]{40}$/.test(base) ||
+  (stage !== 'documents' &&
+    (!head || !tree || ![head, tree].every((id) => /^[a-f0-9]{40}$/.test(id))))
 )
   throw Error('Missing checked revision')
 const path = join(root, `${task}.json`)
@@ -93,16 +94,67 @@ function publish() {
   )
     throw Error('Missing or stale review')
   const state = read()
+  const { handoff } = state
+  if (!current(handoff)) throw Error('Invalid request handoff')
+  const body = `${handoff.body}\n\nChecked ${head} against ${base}. Integration tree: ${tree}.\nReviews: ${sources?.join(', ')}. No outstanding findings.`
+  return {
+    ...reconcile(state, body),
+    base,
+    tree,
+    entry: handoff.entry,
+    round: handoff.round,
+    ticket: handoff.ticket,
+    parent: handoff.parent,
+  }
+}
+
+function documents() {
+  const state = read()
+  const { handoff } = state
+  if (
+    process.env.READY !== 'true' ||
+    handoff.base !== base ||
+    handoff.repository !== process.env.REPOSITORY ||
+    handoff.parent !== Number(process.env.PARENT)
+  )
+    throw Error('Missing matching publication')
+  const git = (...args: string[]) =>
+    execFileSync('git', args, { encoding: 'utf8' })
+  const branch = `refs/heads/task/${task}`
+  const tip =
+    git('for-each-ref', '--format=%(objectname)', branch).trim() || handoff.base
+  if (tip !== state.head || tip !== handoff.head)
+    throw Error('Task branch moved')
+  git('merge-base', '--is-ancestor', handoff.base, tip)
+  const paths = git(
+    'diff',
+    '--no-ext-diff',
+    '--no-renames',
+    '--name-only',
+    '-z',
+    handoff.base,
+    tip,
+  )
+    .split('\0')
+    .filter(Boolean)
+  const documents = paths.filter(
+    (path) => path === 'GLOSSARY.md' || /^docs\/adr\/[^/]+\.md$/.test(path),
+  )
+  if (!documents.length) return { status: 'unchanged' }
+  if (documents.length !== paths.length)
+    throw Error('Unexpected changes alongside documents')
+  return reconcile(state, handoff.body)
+}
+
+function reconcile(state: Destination, body: string) {
   const { handoff, number } = state
   if (
-    !current(handoff) ||
     !Number.isSafeInteger(number) ||
     number < 1 ||
     !Array.isArray(state.pulls) ||
     state.pulls.some((pull) => pull.number !== number)
   )
     throw Error('Invalid request handoff')
-  const body = `${handoff.body}\n\nChecked ${head} against ${base}. Integration tree: ${tree}.\nReviews: ${sources?.join(', ')}. No outstanding findings.`
   function write(pull: Pull) {
     if (!isDeepStrictEqual(read(), state)) return 'unknown' as const
     writeFileSync(`${path}.next`, JSON.stringify({ ...state, pulls: [pull] }), {
@@ -121,15 +173,7 @@ function publish() {
     },
   )
   if (result.status !== 'open') throw Error(result.reason)
-  return {
-    ...result,
-    base,
-    tree,
-    entry: handoff.entry,
-    round: handoff.round,
-    ticket: handoff.ticket,
-    parent: handoff.parent,
-  }
+  return result
 }
 
 function eligibility() {
@@ -211,11 +255,13 @@ function eligibility() {
 
 try {
   if (stage === 'eligibility') console.log(JSON.stringify(eligibility()))
-  else if (stage === 'pull_request') {
+  else if (stage === 'pull_request' || stage === 'documents') {
     // Why: all writers of the controlled destination must exclude edits during reconciliation.
     mkdirSync(`${path}.lock`)
     try {
-      console.log(JSON.stringify(publish()))
+      console.log(
+        JSON.stringify(stage === 'documents' ? documents() : publish()),
+      )
     } finally {
       rmdirSync(`${path}.lock`)
     }

@@ -24,9 +24,12 @@ type Page = Ref & {
   }
 }
 
+const factory = process.argv[2] === '--factory'
+
 function github(query: string, variables: object) {
+  const command = factory ? join(process.argv[3] as string, 'gh') : 'gh'
   const reply = JSON.parse(
-    execFileSync('gh', ['api', 'graphql', '--input', '-'], {
+    execFileSync(command, ['api', 'graphql', '--input', '-'], {
       input: JSON.stringify({ query, variables }),
       encoding: 'utf8',
       maxBuffer: 16 * 1024 * 1024,
@@ -126,9 +129,44 @@ function dependencyOrder({ tickets, existing }: Proposal) {
   return ordered
 }
 
+function factoryArguments() {
+  const root = process.argv[3]
+  const { NIGEL_TASK_ID: task, BASE_COMMIT, READY } = process.env
+  assert(
+    root &&
+      root.startsWith('/') &&
+      process.argv.length === 4 &&
+      task &&
+      /^tsk_[0-7][0-9a-hjkmnp-tv-z]{25}$/.test(task) &&
+      READY === 'true' &&
+      /^[1-9]\d*$/.test(process.env.APPROVAL ?? '') &&
+      BASE_COMMIT,
+    'Incomplete feature approval',
+  )
+  const text = readFileSync(join(root, `${task}.json`), 'utf8').trim()
+  const state = JSON.parse(text)
+  const { handoff } = state
+  assert(
+    JSON.stringify(state) === text &&
+      handoff.base === BASE_COMMIT &&
+      typeof handoff.repository === 'string' &&
+      Number.isSafeInteger(handoff.parent),
+    'Invalid publication handoff',
+  )
+  const start =
+    process.env.NIGEL_ATTEMPT === '1' && process.env.PUBLICATION === '1'
+  return [
+    handoff.repository as string,
+    String(handoff.parent),
+    join(root, `${task}.publication`),
+    start ? '--start' : undefined,
+  ]
+}
+
 function publicationInput() {
-  const [repository, parentNumber, directory, mode, extra] =
-    process.argv.slice(2)
+  const [repository, parentNumber, directory, mode, extra] = factory
+    ? factoryArguments()
+    : process.argv.slice(2)
   assert(
     extra === undefined && (mode === undefined || mode === '--start'),
     'Use --start only on first publication',
@@ -380,11 +418,21 @@ function publish() {
         `Wrong reply for ${key}`,
       )
     }
-  return Object.fromEntries(ordered.map(({ id }) => [id, resolve(id).number]))
+  return {
+    status: 'published',
+    ...(factory && {
+      repository,
+      parent: parentNumber,
+      approval: Number(process.env.APPROVAL),
+    }),
+    tickets: Object.fromEntries(
+      ordered.map(({ id }) => [id, resolve(id).number]),
+    ),
+  }
 }
 
 try {
-  console.log(JSON.stringify({ status: 'published', tickets: publish() }))
+  console.log(JSON.stringify(publish()))
 } catch (error) {
   console.log(
     JSON.stringify({
