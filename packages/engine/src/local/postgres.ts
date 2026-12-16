@@ -93,11 +93,17 @@ async function readCredentials(file: string) {
   throw new Error('Missing or invalid PostgreSQL credentials in db.json')
 }
 
-function ps(pid: number, field: string) {
+function ps(pid: number, field: 'command' | 'ppid') {
+  // Linux ps replaces characters it cannot print. Keep the original argument
+  // boundaries too, so a space in the directory is never an argument break.
+  if (field === 'command' && process.platform === 'linux')
+    return readFile(`/proc/${pid}/cmdline`)
+      .then((bytes) => new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+      .catch(() => '')
   return new Promise<string>((resolve, reject) => {
     const child = startProcess(
       ['/bin/ps', '-ww', '-p', String(pid), '-o', `${field}=`],
-      {},
+      field === 'command' ? { LC_ALL: 'en_US.UTF-8' } : {},
       { stdio: ['ignore', 'pipe', 'ignore'] },
     )
     let output = ''
@@ -111,9 +117,26 @@ function ps(pid: number, field: string) {
 
 const launchFile = 'nigel-launch.json'
 
+function postgresFlags(launch: string | null) {
+  return [
+    '-c',
+    `listen_addresses=${host}`,
+    '-c',
+    'unix_socket_directories=',
+    ...(launch === null ? [] : ['-c', `nigel.launch_id=${launch}`]),
+  ]
+}
+
 function serverCommand(directory: string, port: number, launch: string | null) {
-  const base = `/postgres -D ${directory} -p ${port} -c listen_addresses=${host} -c unix_socket_directories=`
-  return launch === null ? base : `${base} -c nigel.launch_id=${launch}`
+  const args = [
+    '/postgres',
+    '-D',
+    directory,
+    '-p',
+    String(port),
+    ...postgresFlags(launch),
+  ]
+  return process.platform === 'linux' ? `${args.join('\0')}\0` : args.join(' ')
 }
 
 // Only the first four lines identify the launch. PostgreSQL updates the
@@ -206,7 +229,7 @@ async function recover(
   }
   const command = await ps(pid, 'command')
   const launch =
-    / -c nigel\.launch_id=([a-f0-9]{32})$/u.exec(command)?.[1] ?? null
+    /nigel\.launch_id=([a-f0-9]{32})\0?$/u.exec(command)?.[1] ?? null
   if (!command.endsWith(serverCommand(path, port, launch))) throw ambiguous
   const lock = await Database.claim(
     `postgres://${owner.user}:${owner.password}@${host}:${port}/${name}`,
@@ -304,13 +327,7 @@ export async function startPostgres(folder: Folder | string) {
     authMethod: 'scram-sha-256',
     persistent: true,
     autoRehydrateSymlinks: true,
-    postgresFlags: [
-      '-c',
-      `listen_addresses=${host}`,
-      '-c',
-      'unix_socket_directories=',
-      ...(launch === null ? [] : ['-c', `nigel.launch_id=${launch}`]),
-    ],
+    postgresFlags: postgresFlags(launch),
     onLog: () => {},
   })
   if (fresh)

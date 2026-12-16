@@ -20,8 +20,11 @@ import { startDatabase, startPostgres } from '../../src/local/postgres.ts'
 import { Database } from '../../src/store/database.ts'
 import { insertProject } from '../helpers/store.ts'
 
-async function deployment(test: (folder: Folder) => Promise<void>) {
-  const dir = await mkdtemp(join(tmpdir(), 'nigel-ownership-'))
+async function deployment(
+  test: (folder: Folder) => Promise<void>,
+  prefix = 'nigel-ownership-',
+) {
+  const dir = await mkdtemp(join(tmpdir(), prefix))
   try {
     await withFolder(dir, async (folder) => {
       await folder.begin()
@@ -225,6 +228,17 @@ it('refuses a live owner, reports loss and replaces only a proven abandoned serv
   })
 }, 20000)
 
+it('starts and recovers a managed server in a non-ASCII folder', async () => {
+  await deployment(async (folder) => {
+    const pg = await startPostgres(folder)
+    try {
+      await tryStart(folder)
+    } finally {
+      await pg.stop()
+    }
+  }, 'nigel-東京 café-')
+}, 20000)
+
 it('leaves a marked server running without exact proof of this launch', async () => {
   await deployment(async (folder) => {
     const file = join(folder.path, 'pg', 'nigel-launch.json')
@@ -271,17 +285,21 @@ it.each(['managed', 'legacy'])(
       const file = join(folder.path, 'pg', 'postmaster.pid')
       await rename(ident, `${ident}.saved`)
       execFileSync('mkfifo', [ident])
+      // Open both ends before startup so even a failed wait can release the read.
+      const gate = await open(ident, constants.O_RDWR | constants.O_NONBLOCK)
       // The private test server uses the same unmarked command as older releases.
       const starting = startPostgres(kind === 'legacy' ? folder.path : folder)
-      const gate = await vi.waitFor(
-        () => open(ident, constants.O_WRONLY | constants.O_NONBLOCK),
-        { timeout: 5000 },
-      )
-      await wait(2100)
-      await gate.close()
-      const pg = await starting
       try {
-        await rename(`${ident}.saved`, ident)
+        try {
+          await Promise.race([
+            starting,
+            vi.waitFor(() => readFile(file), { timeout: 5000 }),
+          ])
+          await wait(2100)
+        } finally {
+          await rename(`${ident}.saved`, ident).finally(() => gate.close())
+        }
+        const pg = await starting
         const original = await readFile(file, 'utf8')
         const fields = original.split('\n')
         const [row] = await query(
@@ -305,7 +323,7 @@ it.each(['managed', 'legacy'])(
         }
         await (await startPostgres(folder)).stop()
       } finally {
-        await pg.stop()
+        await (await starting).stop()
       }
     })
   },
