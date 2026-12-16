@@ -14,6 +14,7 @@ import {
 import { get } from 'node:http'
 import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
+import { setTimeout as wait } from 'node:timers/promises'
 import { assert, expect, it } from '@effect/vitest'
 import { Context, Effect } from 'effect'
 import { vi } from 'vitest'
@@ -59,6 +60,76 @@ it('serves authenticated inspection on the default port with one private token a
 
 const start = (data: string, port: number) =>
   parseUp(['up', '--data', data, '--port', String(port), '--trusted-local'])
+
+it('settles a cancelled dependency without a separate worker only while ready', async () => {
+  await using data = await mkdtempDisposable(join(tmpdir(), 'nigel-api-'))
+  const port = await freePort()
+  const up = start(data.path, port)
+  const { api, held, blocked } = await withLocalApi(up, quiet, async (boot) => {
+    if (boot.status !== 'ready') throw new Error('Unexpected hold')
+    const api = apiClient(
+      port,
+      await readFile(join(data.path, 'token'), 'utf8'),
+    )
+    const files = await Effect.runPromise(fixtureFiles)
+    await Effect.runPromise(api.apply({ files }))
+    const project = 'issue-to-pr'
+    const need = await Effect.runPromise(
+      api.createTask({ project, title: 'Plan' }),
+    )
+    const task = await Effect.runPromise(
+      api.createTask({ project, title: 'Build', needs: [need.id] }),
+    )
+    await Effect.runPromise(api.cancel(need.id))
+    await vi.waitFor(
+      async () => {
+        expect(
+          (await Effect.runPromise(api.events(task.id))).events,
+        ).toContainEqual(
+          expect.objectContaining({
+            type: 'task.needs_decision',
+            payload: { reason: 'needed_task_cancelled' },
+          }),
+        )
+      },
+      { timeout: 8000, interval: 100 },
+    )
+    const held = await Effect.runPromise(
+      api.createTask({ project, title: 'Review' }),
+    )
+    const blocked = await Effect.runPromise(
+      api.createTask({ project, title: 'Publish', needs: [held.id] }),
+    )
+    await Effect.runPromise(Effect.provide(claimed, boot.services))
+    return { api, held, blocked }
+  })
+  await withLocalApi(up, quiet, async (boot) => {
+    expect(boot.status).toBe('recovery_required')
+    const sent = vi.fn()
+    expect(
+      await Effect.runPromise(
+        Effect.flip(
+          api.createTask(
+            {
+              project: 'issue-to-pr',
+              title: 'Input on hold',
+              files: [{ path: 'clip', size: 1, bytes: [Buffer.of(255)] }],
+            },
+            sent,
+          ),
+        ),
+      ),
+    ).toMatchObject({ status: 503 })
+    expect(sent).not.toHaveBeenCalled()
+    await Effect.runPromise(api.cancel(held.id))
+    await wait(5100)
+    expect(
+      (await Effect.runPromise(api.events(blocked.id))).events.map(
+        (event) => event.type,
+      ),
+    ).toEqual(['task.created', 'task.blocked'])
+  })
+}, 30000)
 
 it('authenticates reads, streams and downloads and queues work as the OS user without dispatch', async () => {
   await using data = await mkdtempDisposable(join(tmpdir(), 'nigel-api-'))
@@ -147,7 +218,7 @@ it('authenticates reads, streams and downloads and queues work as the OS user wi
       await readFile(join(data.path, 'token'), 'utf8'),
     )
     expect((await Effect.runPromise(api.task(id))).queuedRun).not.toBeNull()
-    expect(await readdir(dir)).toEqual([retained])
+    await vi.waitFor(async () => expect(await readdir(dir)).toEqual([retained]))
     expect((await stat(join(dir, retained))).nlink).toBe(1)
     expect(await readFile(join(dir, retained))).toEqual(Buffer.of(0, 255, 13))
     if (start.status !== 'ready') throw new Error('Unexpected hold')
@@ -367,7 +438,9 @@ it('refuses writes during partial startup, preserves both faults and releases th
   expect(uploadStatus).toBe(503)
   expect(sent).not.toHaveBeenCalled()
   expect(write).not.toHaveBeenCalled()
-  expect(await readdir(join(data.path, 'blobs'))).toEqual([])
+  await expect(stat(join(data.path, 'blobs'))).rejects.toMatchObject({
+    code: 'ENOENT',
+  })
   await expect(
     stat(join(data.path, 'pg', 'postmaster.pid')),
   ).rejects.toMatchObject({ code: 'ENOENT' })

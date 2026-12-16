@@ -174,14 +174,16 @@ function invalidField(issue: SchemaIssue.Issue) {
   ).replaceAll('\u0000', '\ufffd')
 }
 
+const isUpload = (c: Context<Control>) =>
+  c.req.path === '/tasks' &&
+  c.req.header('Content-Type')?.toLowerCase() === uploadType
+
 function controlBody(
   limit: number,
   bodyless = false,
 ): MiddlewareHandler<Control> {
   return async (c, next) => {
-    const upload =
-      c.req.path === '/tasks' &&
-      c.req.header('Content-Type')?.toLowerCase() === uploadType
+    const upload = isUpload(c)
     if (
       (!upload &&
         !bodyless &&
@@ -303,7 +305,15 @@ export function apiRoutes(
         401,
       )
     }
-    if (ready && !ready() && c.req.method !== 'GET' && c.req.method !== 'HEAD')
+    if (
+      (ready &&
+        !ready() &&
+        c.req.method !== 'GET' &&
+        c.req.method !== 'HEAD') ||
+      (c.req.method === 'POST' &&
+        isUpload(c) &&
+        (!actions || !blobs || !writes))
+    )
       return c.json(failure('unavailable', 'Writes are unavailable.'), 503)
     await next()
   })
@@ -680,7 +690,7 @@ export function apiRoutes(
       c.json(failure('invalid_input', 'Invalid creation input.', field), 422)
     if (decoded._tag === 'Failure')
       return invalid(invalidField(decoded.failure.issue))
-    if (!writes || (source && (!actions || !blobs)))
+    if (!writes)
       return c.json(failure('unavailable', 'Writes are unavailable.'), 503)
     const upload = 'files' in decoded.success ? decoded.success : undefined
     const {
