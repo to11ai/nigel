@@ -3,10 +3,14 @@ import { assert, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import { stageScript, startCase } from '../../src/cases/agent.ts'
 import { checkSuite, type DefinitionCase } from '../../src/definition/cases.ts'
+import { runAction } from '../../src/engine/background.ts'
+import { createTask } from '../../src/engine/create.ts'
+import { foldTask } from '../../src/engine/fold.ts'
 import { moveTask } from '../../src/engine/move.ts'
 import {
   approve,
   eventsOf,
+  newTask,
   readOpenGate,
   reject,
   signal,
@@ -28,22 +32,71 @@ const start = Effect.fnUntraced(function* (name: string) {
   const id = run.id
   let script = { script: run.script, answer: run.answer }
   const { sessions, sandboxes } = yield* runWithFakes(
-    (turn, message, session) => script.script(turn, message, session),
+    (turn, message, session) => {
+      const steps = script.script(turn, message, session)
+      if (session.env.NIGEL_STAGE !== 'outcome') return steps
+      return [
+        {
+          type: 'permission',
+          id: 'example',
+          kind: 'read',
+          title: 'Inspect the example',
+          subject: '/work/run/workspace/landed/README.md',
+          deny: [{ type: 'fail', text: 'Cannot inspect the example' }],
+          allow: [],
+        },
+        {
+          type: 'permission',
+          id: 'edit',
+          kind: 'edit',
+          title: 'Change the example',
+          subject: 'landed/README.md',
+          allow: [{ type: 'fail', text: 'Reviewer can edit the example' }],
+          deny: [],
+        },
+        {
+          type: 'permission',
+          id: 'ask',
+          kind: 'other',
+          title: 'Ask a question',
+          subject: 'mcp__nigel__ask',
+          source: { server: 'nigel', tool: 'ask' },
+          allow: [{ type: 'fail', text: 'Reviewer can ask for a verdict' }],
+          deny: [],
+        },
+        {
+          type: 'permission',
+          id: 'submit',
+          kind: 'other',
+          title: 'Submit the verdict',
+          subject: 'mcp__nigel__submit_result',
+          source: { server: 'nigel', tool: 'submit_result' },
+          allow: steps,
+          deny: [{ type: 'fail', text: 'Cannot submit the verdict' }],
+        },
+      ]
+    },
     {
       provider: (fake) => ({ ...fake, name: 'local' }),
       secrets: [
         ['ANTHROPIC_API_KEY', 'auth-value'],
         ['FACTORY_PUSH_TOKEN', 'push-value'],
+        ['GH_TOKEN', 'read-value'],
       ],
       answer: (_, command) => script.answer(command),
     },
   )
+  // Observe the first review separately from the rest of the build. Each
+  // wait covers a bounded stretch of work on the real database.
+  if (name === 'small')
+    yield* untilTask(id, (t) => t.visits.standards_review === 1)
   const paused = untilTask(
     id,
     (t) => t.state === 'waiting' || t.state === 'needs_decision',
   )
   return {
     id,
+    project,
     sessions,
     sandboxes,
     paused,
@@ -105,6 +158,146 @@ it.effect(
   20_000,
 )
 
+it.effect.each([
+  'met',
+  'unmet',
+  'unverifiable',
+  'failed verification',
+  'wrong tree',
+  'wrong revision',
+])(
+  'the dependent waits for a verified, independently met outcome: %s',
+  (verdict) =>
+    withStore((db) =>
+      Effect.gen(function* () {
+        const { id, project, paused, replay, sessions, sandboxes } =
+          yield* start('small')
+        assert.equal((yield* paused).stage, 'merged')
+        const dependent = yield* createTask(newTask(project, { needs: [id] }))
+        const unblock = runAction({
+          task: dependent.id,
+          kind: 'unblock',
+          key: id,
+        })
+        assert.isFalse(yield* unblock)
+        const landed = 'e'.repeat(40)
+        const report = {
+          number: 7,
+          head: 'bcdef0123456789abcdef0123456789abcdef012',
+          target: 'main',
+          landed,
+        }
+        const failed = verdict === 'failed verification'
+        const judged = !failed && verdict !== 'wrong tree'
+        replay({
+          verify_merge: [
+            failed
+              ? {
+                  exit_code: 1,
+                  result: { verified: false, reason: 'No proof' },
+                }
+              : {
+                  exit_code: 0,
+                  result: {
+                    verified: true,
+                    repository: 'acme/api',
+                    ...report,
+                    tree: judged
+                      ? 'cdef0123456789abcdef0123456789abcdef0123'
+                      : 'f'.repeat(40),
+                  },
+                },
+          ],
+          outcome: [
+            {
+              landed: verdict === 'wrong revision' ? report.head : landed,
+              verdict: verdict === 'wrong revision' ? 'met' : verdict,
+              evidence: 'README example inspected.',
+            },
+          ],
+        })
+        yield* signal(id, 'merged', report)
+        const end = yield* untilTask(
+          id,
+          (t) => t.state === 'finished' || t.state === 'needs_decision',
+        )
+        const met = verdict === 'met'
+        assert.equal(end.state, met ? 'finished' : 'needs_decision')
+        if (!met) assert.equal(end.stage, judged ? 'outcome' : 'verify_merge')
+        const verification = sandboxes
+          .flatMap((box) => box.commands)
+          .find(
+            ({ env }) =>
+              env.NIGEL_STAGE === 'verify_merge' && env.NIGEL_RESULT_FILE,
+          )
+        assert.deepInclude(verification?.env, {
+          BASE_COMMIT: base,
+          REPOSITORY: 'acme/api',
+          NUMBER: '7',
+          HEAD_COMMIT: report.head,
+          TARGET: 'main',
+          LANDED: landed,
+          TREE: 'cdef0123456789abcdef0123456789abcdef0123',
+          GH_TOKEN: 'read-value',
+        })
+        const judges = sessions.filter((s) => s.env.NIGEL_STAGE === 'outcome')
+        assert.lengthOf(judges, judged ? 1 : 0)
+        for (const { messages, env } of judges) {
+          assert.equal(env.LANDED, landed)
+          assert.isUndefined(env.FACTORY_PUSH_TOKEN)
+          assert.isUndefined(env.GH_TOKEN)
+          const prompt = messages.join('')
+          assert.include(prompt, 'Use approval in the example.')
+          assert.include(prompt, landed)
+          assert.notMatch(
+            prompt,
+            /No rule violations|The example is correct|### implement/,
+          )
+        }
+        if (verdict === 'unmet') {
+          yield* moveTask({
+            task: id,
+            stage: 'merged',
+            actor: alice,
+            writer: 'person',
+          })
+          assert.equal((yield* paused).stage, 'merged')
+          yield* signal(id, 'merged', { ...report, head: 'f'.repeat(40) })
+          assert.equal((yield* paused).reason, 'not_passed')
+          replay({
+            outcome: [
+              { landed, verdict: 'met', evidence: 'README corrected.' },
+            ],
+          })
+          yield* moveTask({
+            task: id,
+            stage: 'outcome',
+            actor: alice,
+            writer: 'person',
+          })
+          const retry = yield* untilTask(
+            id,
+            (t) => t.state === 'finished' || t.state === 'needs_decision',
+          )
+          assert.equal(retry.state, 'needs_decision')
+        }
+        assert.equal(yield* unblock, met)
+        const thread = (yield* eventsOf(dependent.id)).map((e) => e.type)
+        assert.deepStrictEqual(thread.slice(0, 2), [
+          'task.created',
+          'task.blocked',
+        ])
+        assert.equal(thread.includes('task.unblocked'), met)
+        assert.equal(thread.includes('run.queued'), met)
+        assert.equal(
+          (yield* foldTask(db.app, dependent.id)).state === 'blocked',
+          !met,
+        )
+      }),
+    ),
+  20_000,
+)
+
 it.effect(
   'a fresh observation of drift stops the task without discarding the eligible revision',
   () =>
@@ -161,6 +354,7 @@ const planned = Effect.gen(function* () {
   const run = yield* start('planned')
   assert.equal((yield* run.paused).stage, 'plan_approval')
   yield* approve(run.id, 'plan_approval')
+  yield* untilTask(run.id, (t) => t.visits.standards_review === 1)
   assert.equal((yield* run.paused).stage, 'deviations')
   return run
 })

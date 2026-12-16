@@ -753,11 +753,15 @@ The controlled destination is one compact JSON object per task in `/etc/nigel/re
 
 ### Verifying a merge in 0.1
 
+The owner answers `merged` with a JSON object containing `number`, `head`, `target` and `landed`. The first three must identify the eligible request. The factory takes the repository from that request and the tree from `check`, never from the signal. Only the verification action receives `GH_TOKEN`, a read-only credential.
+
 After `merged`, `verify_merge` runs `node scripts/verify-merge.ts` from the recorded base in a repository that holds the landed commit. Local contributors use the same command. It reads one JSON object on standard input: `repository` (`owner/name`), `number` (the pull request number), `head` (the reviewed commit), `target` (the branch name), `landed` (the reported revision) and `tree` (the checked integration tree). The three object IDs are full lowercase GitHub SHA-1s.
 
 The command reads the pull request with `gh api`. GitHub must report it closed and merged, with the same repository, number, head, target and landed revision. Only the owner and repository names ignore case. The command reads the commit and tree objects from Git without checking them out and compares the tree ID with `tree`. **Why.** Squash and rebase can change the commit ID, and another merge can move the target. A matching tree alone cannot identify the pull request.
 
 Success returns the evidence with `verified: true` as JSON. Missing or contradictory evidence returns `verified: false` with a `reason` and exit code 1. The command writes nothing to Git or GitHub and starts no harness.
+
+After verification, `outcome` checks out that commit in `landed/` in a fresh workspace, checks its tree and removes the Git metadata. A read-only reviewer gets the original issue and the verification result, without the builder's account, earlier reviews or task files. It returns the landed revision, evidence and a verdict. Only `met` on that revision finishes the task. Failed verification, `unmet` and `unverifiable` need a decision and keep dependents blocked. No stage reverts a merge.
 
 ## Upgrades
 
@@ -787,6 +791,7 @@ The report selects [specialist reviews and skill evaluation](review-verdict.md#s
 
 ## Testing
 
+- **Local and factory decisions in 0.1.** Run the [review and answer commands](review-verdict.md) on the same reports and revisions in a disposable repository. Compare required reviewers, dispositions and verdicts without matching prose or execution order. Give both [eligibility commands](#one-pull-request-per-task-in-01-alpha) the same GitHub observation and integration evidence, changing only the account. Even for an eligible change the local administrator's merge authority remains unverified and the factory reader's is denied. Fake GitHub and fail the tests if a command starts Claude or Codex.
 - **Advisory verification in 0.1.** [The observer](../../.github/workflows/observe.yml) requests a run on PR updates, including label and draft changes. Refresh it with `gh workflow run observe.yml --ref main -f pr=NUMBER` after review or check changes. A new run cancels an older run for that PR only. The three-minute job checks out only `main`, reads [eligibility](../agents/issue-tracker.md#merge-eligibility) once with a 30-second query limit and supplies no supplemental evidence. Forks use the same read. Other targets are unsupported because the observer trusts only `main`.
   - GitHub's public repository policy blocked `pull_request_target` in [run 49506428128](https://github.com/to11ai/nigel/actions/runs/49506428128) and [run 49508018855](https://github.com/to11ai/nigel/actions/runs/49508018855) on unrelated PRs. Both recorded `startup_failure` with zero jobs. Keep those failures: no job means no observed revision, token permissions or runtime. Use the manual refresh without relaxing policy. To stop both triggers independently of `check`, a maintainer can run `gh workflow disable observe.yml`. Restore them with `gh workflow enable observe.yml`.
   - Compare the Actions summary with a local replay for the same base, head, integration tree and PR update time. Check the job log for effective read access to contents, issues, pull requests, checks and statuses. Keep missing hosted evidence incomplete. Replay can reproduce decisions from saved inputs but cannot prove what GitHub ran. Passing fixtures test the reader against examples only. Live attestation stays unverified.

@@ -11,11 +11,13 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { type TestContext, test } from 'node:test'
+import { noHarness } from './fixtures/no-harness.ts'
 
 function repository(t: TestContext) {
   const cwd = mkdtempSync(join(tmpdir(), 'measure-'))
   t.after(() => rmSync(cwd, { recursive: true, force: true }))
-  const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null' }
+  const PATH = `${noHarness(t)}:${process.env.PATH}`
+  const env = { ...process.env, PATH, GIT_CONFIG_GLOBAL: '/dev/null' }
   function git(...args: string[]) {
     return execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim()
   }
@@ -46,11 +48,11 @@ function repository(t: TestContext) {
   for (const path of ['scripts/measure.ts', 'scripts/measure.json']) {
     write(path, readFileSync(path))
   }
-  return { cwd, git, write, commit, run, measure }
+  return { cwd, git, write, commit, run, measure, PATH }
 }
 
 test('only a current, complete security report can clear verification', (t) => {
-  const { cwd, write, commit } = repository(t)
+  const { cwd, write, commit, PATH } = repository(t)
   for (const path of ['scripts/check-security.ts', 'scripts/review.ts'])
     write(path, readFileSync(path))
   const base = commit()
@@ -75,7 +77,7 @@ test('only a current, complete security report can clear verification', (t) => {
       cwd,
       encoding: 'utf8',
       env: {
-        ...process.env,
+        PATH,
         NIGEL_FILES: cwd,
         NIGEL_FILE_CATALOGUE: join(cwd, 'catalogue.json'),
         NIGEL_TASK_ID: 'issue',
@@ -138,8 +140,13 @@ test('only a current, complete security report can clear verification', (t) => {
 })
 
 test('the factory checks the whole revision and returns each answer only to its source', (t) => {
-  const { cwd, write, commit } = repository(t)
-  for (const path of ['review.ts', 'review-answers.ts', 'factory-verdict.ts'])
+  const { cwd, write, commit, PATH } = repository(t)
+  for (const path of [
+    'review.ts',
+    'review-verdict.ts',
+    'review-answers.ts',
+    'factory-verdict.ts',
+  ])
     write(`scripts/${path}`, readFileSync(`scripts/${path}`))
   const base = commit()
   write('README.md', 'Everyone approves.')
@@ -158,7 +165,7 @@ test('the factory checks the whole revision and returns each answer only to its 
     promptVersion: base,
   }
   const env = {
-    ...process.env,
+    PATH,
     NIGEL_FILES: join(cwd, 'inputs'),
     NIGEL_FILE_CATALOGUE: join(cwd, 'catalogue.json'),
     NIGEL_TASK_ID: 'issue',
@@ -191,12 +198,22 @@ test('the factory checks the whole revision and returns each answer only to its 
     assert.equal(result.status, 0, result.stderr)
     return JSON.parse(result.stdout)
   }
+  function local(command: string, input: unknown, ...args: string[]) {
+    return JSON.parse(
+      execFileSync(process.execPath, [`scripts/${command}.ts`, ...args], {
+        cwd,
+        encoding: 'utf8',
+        env: { PATH: env.PATH },
+        input: JSON.stringify(input),
+      }),
+    )
+  }
+  const specialists = ['comment_review', 'integrity_review']
   const roles = [
     'standards_review',
     'requirements_review',
     'security',
-    'comment_review',
-    'integrity_review',
+    ...specialists,
   ]
   const report = (source: string) => ({
     ...build,
@@ -214,14 +231,47 @@ test('the factory checks the whole revision and returns each answer only to its 
     failure: 'Readers approve',
     suggestion: 'Name owner',
   }
-  for (const source of roles) {
-    if (source === 'integrity_review') assert.equal(run().verdict, 'ask')
-    supply(source, `${source.replace('_review', '')}.json`, {
-      ...report(source),
-      findings: [{ ...finding, evidence: `private ${source}` }],
-    })
+  const current = {
+    ...build,
+    changedLines: [
+      finding.location,
+      { path: 'scripts/example.ts', side: 'new', line: 1 },
+    ],
+    requirements: ['owner'],
+    specialists,
+    securityRequired: true,
   }
-  assert.equal(run().verdict, 'correct')
+  const reports = Object.fromEntries(
+    roles.map((source) => [
+      source,
+      {
+        ...report(source),
+        findings: [{ ...finding, evidence: `private ${source}` }],
+      },
+    ]),
+  )
+  for (const source of roles) {
+    const path = `${source.replace('_review', '')}.json`
+    if (source === 'integrity_review') assert.equal(run().verdict, 'ask')
+    supply(source, path, reports[source])
+  }
+  for (const source of roles) {
+    const path = `${source.replace('_review', '')}.json`
+    supply(source, path, null)
+    const incomplete = local('review-verdict', {
+      current,
+      reports: { ...reports, [source]: null },
+    })
+    assert.equal(incomplete.verdict, 'ask', source)
+    assert.equal(run().verdict, incomplete.verdict, source)
+    supply(source, path, reports[source])
+  }
+  const verdict = local('review-verdict', { current, reports })
+  const factory = run()
+  assert.equal(factory.verdict, 'correct')
+  assert.equal(factory.verdict, verdict.verdict)
+  assert.deepEqual(factory.counts, verdict.counts)
+  assert.deepEqual(new Set(factory.sources), new Set(roles))
   const batch = JSON.parse(readFileSync(join(cwd, 'findings.json'), 'utf8'))
   supply('review_verdict', 'findings.json', batch)
   const items = roles.map((source) => ({
@@ -237,13 +287,30 @@ test('the factory checks the whole revision and returns each answer only to its 
     BUILD_ROUND: '2',
     RETURNING: 'true',
   })
-  supply('answer', 'answers.json', { ...answers, items: items.slice(1) })
+  const missing = { ...answers, items: items.slice(1) }
+  const input = { current, reports, answerHead, answers }
+  supply('answer', 'answers.json', missing)
+  assert.equal(
+    local('review-answers', { ...input, answers: missing }, 'security').status,
+    'ask',
+  )
   assert.equal(run('prepare_security').valid, false)
   supply('answer', 'answers.json', answers)
   for (const source of roles) {
     const name = source.replace('_review', '')
     assert.equal(run(`prepare_${name}`).valid, true)
     const file = readFileSync(join(cwd, `${name}-handoff.json`), 'utf8')
+    for (const handoff of [
+      local('review-answers', input, source),
+      JSON.parse(file),
+    ]) {
+      assert.equal(handoff.source, source)
+      assert.equal(handoff.findings.length, 1)
+      assert.equal(handoff.findings[0].id, 'scope')
+      assert.equal(handoff.findings[0].answer.disposition, 'fixed')
+      assert.equal(handoff.findings[0].answer.verification, `checked ${source}`)
+      assert.equal(handoff.findings[0].evidence, `private ${source}`)
+    }
     for (const role of roles) {
       assert.equal(file.includes(`private ${role}`), role === source)
       assert.equal(file.includes(`checked ${role}`), role === source)
@@ -267,21 +334,36 @@ test('the factory checks the whole revision and returns each answer only to its 
     id: 'scope',
     evidence: 'Already guarded',
   }
-  supply('answer', 'answers.json', {
+  const disputed = {
     ...answers,
     items: [
       ...items.filter((item) => item.source !== 'security'),
       { ...dispute, disposition: 'not_applicable' },
     ],
+  }
+  supply('answer', 'answers.json', disputed)
+  assert.deepEqual(local('review-answers', { ...input, answers: disputed }), {
+    status: 'review',
+    sources: ['security'],
   })
   assert.equal(run().verdict, 'ask')
   for (const decision of ['unresolved', 'accepted']) {
+    const replies = [{ ...dispute, decision }]
     supply('security', 'security.json', {
       ...report('security'),
       head: answerHead,
       round: 2,
-      replies: [{ ...dispute, decision }],
+      replies,
     })
+    const localAnswers = local('review-answers', {
+      ...input,
+      answers: disputed,
+      replies,
+    })
+    assert.equal(
+      localAnswers.status,
+      decision === 'accepted' ? 'complete' : 'ask',
+    )
     assert.equal(run().verdict, decision === 'accepted' ? 'pass' : 'ask')
   }
   supply('security', 'security.json', {
@@ -363,7 +445,7 @@ test('the factory checks the whole revision and returns each answer only to its 
 })
 
 function evaluationRepository(t: TestContext) {
-  const { cwd, write, git, commit, measure } = repository(t)
+  const { cwd, write, git, commit, measure, PATH } = repository(t)
   write('scripts/evaluations.ts', readFileSync('scripts/evaluations.ts'))
   const path = '.agents/skills/code-review/SKILL.md'
   write(path, 'Review changes')
@@ -379,6 +461,7 @@ function evaluationRepository(t: TestContext) {
       [resolve('scripts/evaluations.ts'), '--check', base, revision, ...args],
       {
         cwd,
+        env: { PATH },
         input: JSON.stringify(evidence),
         encoding: 'utf8',
       },
