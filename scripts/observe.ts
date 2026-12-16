@@ -12,8 +12,18 @@ const env = process.env
 const repository = env.GITHUB_REPOSITORY ?? ''
 const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH ?? '', 'utf8'))
 const manual = env.GITHUB_EVENT_NAME === 'workflow_dispatch'
-const expected = event.pull_request
-const number = Number(manual ? event.inputs?.pr : expected?.number)
+const run = env.GITHUB_EVENT_NAME === 'workflow_run' && event.workflow_run
+const associations =
+  run?.event === 'pull_request' &&
+  run.path === '.github/workflows/signal.yml' &&
+  run.repository?.full_name === repository &&
+  Array.isArray(run.pull_requests)
+    ? run.pull_requests
+    : []
+const expected = associations.length === 1 ? associations[0] : undefined
+const candidate = manual ? Number(event.inputs?.pr) : expected?.number
+const number =
+  Number.isSafeInteger(candidate) && candidate > 0 ? candidate : null
 const replay = process.argv.includes('--replay')
 
 function incompleteSelection(reason: string) {
@@ -268,23 +278,26 @@ function unavailable(observation: string, reason: string) {
   return { observation, status: 'unknown', revision: null, reasons: [reason] }
 }
 
-function names(labels: { name: string }[]) {
-  if (
-    !Array.isArray(labels) ||
-    !labels.every((label) => typeof label?.name === 'string' && label.name)
-  )
-    return undefined
-  return JSON.stringify(labels.map((label) => label.name).sort())
-}
-
 function snapshot() {
+  if (associations.length > 1)
+    return unavailable(
+      'ambiguous',
+      'Multiple PRs for this signal. Use manual refresh on main.',
+    )
   if (
-    !Number.isSafeInteger(number) ||
-    number < 1 ||
+    !number ||
     !repository ||
-    !env.TRUSTED_SHA
+    !env.TRUSTED_SHA ||
+    (!manual &&
+      (!expected.base?.ref ||
+        !expected.base.sha ||
+        !expected.head?.sha ||
+        !run.head_sha))
   )
-    return unavailable('missing', 'Missing PR or trusted checkout identity')
+    return unavailable(
+      'missing',
+      'Missing PR or trusted checkout identity. Use manual refresh on main.',
+    )
   const response = replay ? undefined : github(number, 30_000)
   const failed = unavailable('failed', 'GitHub read failed or timed out')
   if (response?.error || response?.signal) return failed
@@ -319,17 +332,6 @@ function snapshot() {
         ),
         revision,
       }
-    const eventLabels = names(expected?.labels)
-    const currentLabels = names(pr.labels?.nodes)
-    if (
-      !manual &&
-      (!expected.base?.sha ||
-        !expected.head?.sha ||
-        !expected.base.ref ||
-        typeof expected.draft !== 'boolean' ||
-        eventLabels === undefined)
-    )
-      return unavailable('missing', 'Missing PR event fields')
     const result = decide(current)
     const reasons = result.reasons.map(({ reason }) => reason)
     if (pr.baseRef?.target?.oid === env.TRUSTED_SHA && base !== env.TRUSTED_SHA)
@@ -347,10 +349,7 @@ function snapshot() {
         (expected.base.sha !== revision.base ||
           expected.head.sha !== revision.head ||
           expected.base.ref !== revision.branch ||
-          (typeof pr.isDraft === 'boolean' && expected.draft !== pr.isDraft) ||
-          (currentLabels !== undefined &&
-            pr.labels.nodes.length === pr.labels.totalCount &&
-            eventLabels !== currentLabels))) ||
+          run.head_sha !== revision.head)) ||
       revision.base !== env.TRUSTED_SHA ||
       moved ||
       current.matchingParents === false
@@ -427,7 +426,8 @@ const summary = [
   'Job completion grants no approval or merge authority.',
   '',
   '```text',
-  `${repository} #${number} | ${observation} | ${status} | ${report.elapsedMs} ms`,
+  `${repository} #${number ?? 'unknown'} | ${observation} | ${status} | ${report.elapsedMs} ms`,
+  'Draft and labels reflect the current read, not the original event.',
   `Target ${shown?.branch || 'unknown'} | Updated ${shown?.updatedAt || 'unknown'}`,
   `Base  ${shown?.base || 'unknown'}`,
   `Head  ${shown?.head || 'unknown'}`,
