@@ -11,12 +11,14 @@ import { fakeHarnessAdapter } from '../../src/harness/fake.ts'
 import type { EngineTools } from '../../src/harness/types.ts'
 import { withLocalApi } from '../../src/local/api.ts'
 import { withFolder } from '../../src/local/folder.ts'
+import * as postgres from '../../src/local/postgres.ts'
 import { freePort, startDatabase } from '../../src/local/postgres.ts'
 import { ToolListenerError } from '../../src/runner/http-tools.ts'
 import * as runner from '../../src/runner/runner.ts'
 import { ToolServer } from '../../src/runner/tools.ts'
 import { Database } from '../../src/store/database.ts'
 import { driftOf } from '../helpers/fold.ts'
+import { toolCaller } from '../helpers/mcp.ts'
 
 const quiet = { stdout: () => {}, stderr: () => {} }
 const startOptions = (data: string, port: number, ...args: string[]) =>
@@ -107,10 +109,12 @@ it('shares one place across projects, authenticates tools separately and reaches
   using _adapter = vi.spyOn(claude, 'claudeCodeAdapter').mockReturnValue(
     Effect.succeed({
       ...fake,
-      start: (spec) => {
+      engineTools: 'http',
+      start: Effect.fnUntraced(function* (spec) {
         sessions.push(spec.tools)
-        return fake.start(spec)
-      },
+        const call = yield* toolCaller('http', spec.tools)
+        return yield* fake.start({ ...spec, tools: { ...spec.tools, call } })
+      }),
     }),
   )
   await withLocalApi(up, quiet, async () => {
@@ -234,6 +238,44 @@ it('unwinds tool and runner failures without dispatching queued work', async () 
       .toBe('run_failed:secret_missing')
   })
   await checkStopped(data.path)
+}, 20000)
+
+it('interrupts a draining runner when database ownership is lost', async () => {
+  await using data = await mkdtempDisposable(join(tmpdir(), 'nigel-drain-'))
+  const up = startOptions(data.path, await freePort())
+  const ownership = Promise.withResolvers<'lost'>()
+  const open = postgres.startDatabase
+  using _db = vi
+    .spyOn(postgres, 'startDatabase')
+    .mockImplementationOnce(async (folder) => ({
+      ...(await open(folder)),
+      ownership: ownership.promise,
+    }))
+  const start = runner.startRunner
+  let interrupted = false
+  using _runner = vi
+    .spyOn(runner, 'startRunner')
+    .mockImplementationOnce((...args) =>
+      Effect.map(start(...args), (running) => ({
+        ...running,
+        stop: Effect.gen(function* () {
+          ownership.resolve('lost')
+          yield* Effect.sleep(1000)
+          yield* running.stop
+        }).pipe(
+          Effect.onInterrupt(() =>
+            Effect.sync(() => {
+              interrupted = true
+            }),
+          ),
+        ),
+      })),
+    )
+  await expect(withLocalApi(up, quiet, async () => {})).rejects.toThrow(
+    /Lost PostgreSQL ownership/,
+  )
+  expect(interrupted).toBe(true)
+  await withLocalApi(up, quiet, async () => {})
 }, 20000)
 
 it('keeps four default places available after a missing setup tool', async () => {

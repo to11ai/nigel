@@ -24,6 +24,7 @@ import { localSandboxProvider } from '../sandbox/local.ts'
 import { Database } from '../store/database.ts'
 import { TransactionClock } from '../store/transaction-clock.ts'
 import { withLocalStart } from './consent.ts'
+import { startControl } from './control.ts'
 import type { Folder } from './folder.ts'
 import { startDatabase } from './postgres.ts'
 import { localContent, localSecrets } from './secrets.ts'
@@ -119,6 +120,10 @@ export function withLocalApi<A>(
           },
         })
         if (start.status === 'ready') {
+          yield* Effect.provide(
+            startControl(initialized, io.stderr),
+            start.services,
+          )
           yield* Effect.promise(() =>
             mkdir(root, { recursive: true, mode: 0o700 }),
           )
@@ -163,8 +168,14 @@ export function withLocalApi<A>(
             Effect.provideService(ToolServer, tools),
           )
           full = runner.full
+          // The serving race has ended. Keep watching ownership while reports drain.
           yield* Effect.addFinalizer(() =>
-            ownershipLost ? Effect.void : runner.stop,
+            ownershipLost
+              ? Effect.void
+              : Effect.raceFirst(
+                  Effect.interruptible(runner.stop),
+                  Effect.interruptible(Effect.orDie(lost)),
+                ),
           )
         }
         folder.running()
