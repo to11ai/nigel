@@ -7,7 +7,12 @@ type Run = {
   created_at: string
   run_attempt: number
 }
-type Step = { name: string; completed_at: string; conclusion: string | null }
+type Step = {
+  name: string
+  started_at?: string
+  completed_at: string
+  conclusion: string | null
+}
 type Job = Step & {
   id: number
   created_at: string
@@ -62,9 +67,43 @@ function work(jobs: Job[]) {
   )
 }
 
+function comparison(run: Run, all: Job[]) {
+  const created = Date.parse(run.created_at)
+  const jobs = all
+    .filter((job) => job.run_attempt === 1 && job.conclusion !== 'skipped')
+    .map((job) => {
+      const start = Date.parse(job.started_at)
+      const step = job.steps?.find(
+        (step) =>
+          step.conclusion !== 'skipped' &&
+          (step.name === 'Run pnpm check' ||
+            step.name.startsWith('Verify ') ||
+            step.name === 'Affected engine tests'),
+      )
+      return {
+        name: job.name,
+        queue: seconds(created, start),
+        setup: step?.started_at
+          ? seconds(start, Date.parse(step.started_at))
+          : null,
+        runner: work([job]),
+        result: step?.conclusion ?? null,
+        feedback:
+          step &&
+          (step.conclusion === 'success' || step.conclusion === 'failure')
+            ? seconds(created, Date.parse(step.completed_at))
+            : null,
+      }
+    })
+  return { run: run.id, event: run.event, jobs }
+}
+
 function measure(run: Run, all: Job[]) {
   const jobs = all.filter(
-    (job) => job.run_attempt === 1 && job.conclusion !== 'skipped',
+    (job) =>
+      job.run_attempt === 1 &&
+      job.conclusion !== 'skipped' &&
+      !job.name.startsWith('Compare '),
   )
   const complete =
     new Set(all.map((job) => job.run_attempt)).size === run.run_attempt
@@ -163,12 +202,15 @@ export function baseline(day: string, read = pages) {
     'ordinary' | 'extended' | 'main',
     ReturnType<typeof measure>[]
   > = { ordinary: [], extended: [], main: [] }
+  const comparisons = []
   for (const run of runs) {
     const jobs = collect(
       read(`runs/${run.id}/jobs?filter=all`),
       (page) => page.jobs,
     )
     const row = measure(run, jobs)
+    if (jobs.some((job) => job.name.startsWith('Compare ')))
+      comparisons.push(comparison(run, jobs))
     if (run.event === 'push' && run.head_branch === 'main')
       groups.main.push(row)
     else if (
@@ -184,6 +226,7 @@ export function baseline(day: string, read = pages) {
   const { median, p95 } = ordinary.verdict
   return {
     day,
+    comparisons,
     ordinary,
     extended: summary(groups.extended),
     main: summary(groups.main),
