@@ -87,10 +87,15 @@ it.effect(
           { input: 'actor' },
         )
         assert.isUndefined(yield* claim())
-        assert.isTrue(
-          yield* decide.pipe(Effect.provideService(RecoveryOwner, alice)),
+        const receipt = yield* decide.pipe(
+          Effect.provideService(RecoveryOwner, alice),
         )
         const event = (yield* readThread(yield* Database, first.task)).at(-1)
+        if (!event) return assert.fail('Expected a decision')
+        assert.deepStrictEqual(receipt, {
+          cursor: event.cursor,
+          head: { task: first.task, cursor: event.cursor, hash: event.hash },
+        })
         assert.deepStrictEqual(event?.actor, alice)
       }),
     ),
@@ -189,7 +194,7 @@ it.effect.each(['proof', 'person'] as const)(
         }).pipe(Effect.provideService(RecoveryOwner, alice))
         const proof = inspectExecution({ ...first, evidence: 'verified_stop' })
         if (winner === 'person') {
-          assert.isTrue(yield* accept)
+          assert.containsAllKeys(yield* accept, ['cursor', 'head'])
           assert.deepStrictEqual(yield* proof, { stale: true })
         } else {
           assert.deepStrictEqual(yield* proof, { verified: true })
@@ -340,7 +345,7 @@ it.effect('new evidence invalidates a decision even after cancellation', () =>
         [decide(latest.cursor), decide(latest.cursor)],
         { concurrency: 2 },
       )
-      assert.deepStrictEqual(replies.sort(), [false, true])
+      assert.deepStrictEqual(replies.map(Boolean).sort(), [false, true])
       assert.isUndefined(yield* claim())
     }),
   ),

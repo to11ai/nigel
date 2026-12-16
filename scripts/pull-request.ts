@@ -37,6 +37,21 @@ function decision(reason: string) {
   return { status: 'needs_decision', reason } as const
 }
 
+export function intactSummary(
+  pull: Pull,
+  task: string,
+): pull is Pull & { summary: string } {
+  const start = `<!-- nigel:${task} -->`
+  const end = `<!-- /nigel:${task} -->`
+  return (
+    !!pull.summary?.startsWith(`${start}\n`) &&
+    pull.summary.endsWith(`\n${end}`) &&
+    pull.body.includes(pull.summary) &&
+    pull.body.indexOf(start) === pull.body.lastIndexOf(start) &&
+    pull.body.indexOf(end) === pull.body.lastIndexOf(end)
+  )
+}
+
 export function pullRequest(input: Request, github: GitHub) {
   const { repository, task, head, target, body } = input
   if (
@@ -98,13 +113,7 @@ export function pullRequest(input: Request, github: GitHub) {
       )
     if (pull.state !== 'open')
       return decision(`Pull request #${pull.number} is ${pull.state}`)
-    if (
-      !pull.summary?.startsWith(`${start}\n`) ||
-      !pull.summary.endsWith(`\n${end}`) ||
-      !pull.body.includes(pull.summary) ||
-      pull.body.indexOf(start) !== pull.body.lastIndexOf(start) ||
-      pull.body.indexOf(end) !== pull.body.lastIndexOf(end)
-    )
+    if (!intactSummary(pull, task))
       return decision('Missing, edited or ambiguous factory summary')
     if (pull.summary === summary) {
       return {

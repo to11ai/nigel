@@ -1,0 +1,2 @@
+sandbox: docker
+image: node:24

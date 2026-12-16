@@ -70,6 +70,13 @@ const noText: Listed = {
   'src/store/retention.ts': {
     applyRetention: 'takes nothing',
   },
+  'src/store/structure.ts': {
+    isObject: 'checks the shape of a value in memory',
+    isRemovalMark: 'recognises a removed payload without reaching the database',
+  },
+  'src/store/snapshots.ts': {
+    maskingDefinitions: 'takes a connection, and no text',
+  },
   'src/store/transcripts.ts': {
     unwantedTranscripts: 'takes nothing',
   },

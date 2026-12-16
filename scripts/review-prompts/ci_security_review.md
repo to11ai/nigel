@@ -1,0 +1,1 @@
+Compare the automation's permissions and input handling with the base. Check which revision supplies each workflow input, which jobs receive it and whether the job has more authority than its work needs.

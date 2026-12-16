@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, test } from 'vitest'
+import { parse } from 'yaml'
 import { repositoryRoot } from './source.ts'
 
 // Continuous integration installs exactly what the lock file names, adds or
@@ -14,8 +15,8 @@ interface Line {
   readonly inBlock: boolean
 }
 
-// No YAML library is a dependency, so the guard reads a workflow line by
-// line. It tells YAML lines from the lines of a block scalar. The checks
+// The install guard reads a workflow line by line. It tells YAML lines
+// from the lines of a block scalar. The checks
 // refuse a line that they cannot read with confidence rather than pass it.
 const readLines = (text: string): ReadonlyArray<Line> => {
   const lines: Array<Line> = []
@@ -593,6 +594,74 @@ describe('the matcher for workflows', () => {
       workflowViolations(valid.replace('      - run: pnpm check\n', script)),
     ).toEqual([])
   })
+})
+
+test('only PR events and manual refresh run the read-only observer on trusted code', () => {
+  const workflow = parse(
+    readFileSync(join(repositoryRoot, '.github/workflows/observe.yml'), 'utf8'),
+  )
+  expect(workflow.on).toEqual({
+    pull_request_target: {
+      types: [
+        'opened',
+        'reopened',
+        'synchronize',
+        'edited',
+        'ready_for_review',
+        'converted_to_draft',
+        'labeled',
+        'unlabeled',
+      ],
+    },
+    workflow_dispatch: { inputs: { pr: { type: 'number', required: true } } },
+  })
+  expect(workflow.permissions).toEqual({
+    contents: 'read',
+    issues: 'read',
+    'pull-requests': 'read',
+    checks: 'read',
+    statuses: 'read',
+  })
+  expect(workflow.concurrency).toBeUndefined()
+  expect(workflow.jobs.observe.concurrency).toEqual({
+    group: `observe-pr-\${{ github.event.pull_request.number || inputs.pr }}`,
+    'cancel-in-progress': true,
+  })
+  expect(Object.keys(workflow.jobs)).toEqual(['observe'])
+  const job = workflow.jobs.observe
+  expect(job.permissions).toBeUndefined()
+  expect(job.if).toBe(
+    "github.event_name == 'pull_request_target' || github.ref == 'refs/heads/main'",
+  )
+  expect(job['timeout-minutes']).toBe(3)
+  const check = parse(
+    readFileSync(join(repositoryRoot, '.github/workflows/check.yml'), 'utf8'),
+  )
+  const actions = check.jobs.check.steps.map(
+    (step: { uses?: string }) => step.uses,
+  )
+  const action = (name: string) =>
+    actions.find((uses?: string) => uses?.startsWith(`actions/${name}@`))
+  expect(job.steps).toEqual([
+    {
+      uses: action('checkout'),
+      id: 'trusted',
+      with: { ref: 'refs/heads/main', 'persist-credentials': false },
+    },
+    {
+      uses: action('setup-node'),
+      with: { 'node-version': 24, 'package-manager-cache': false },
+    },
+    {
+      id: 'report',
+      run: 'node scripts/observe.ts',
+      env: {
+        GH_TOKEN: `\${{ github.token }}`,
+        TRUSTED_SHA: `\${{ steps.trusted.outputs.commit }}`,
+      },
+    },
+  ])
+  expect(job.outputs.report).toBe(`\${{ steps.report.outputs.report }}`)
 })
 
 // Every file under .github/workflows, at any depth.

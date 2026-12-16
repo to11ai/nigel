@@ -190,7 +190,7 @@ const adapter = Effect.fnUntraced(function* (
       injectMidTurn: false,
       interrupt: false,
       permissionRequests: false,
-      usage: false,
+      usage: !candidate,
       isolatedSettings: false,
       modelRoute: false,
       clientTools: false,

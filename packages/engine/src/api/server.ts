@@ -11,11 +11,21 @@ import { type Context, Hono, type MiddlewareHandler } from 'hono'
 import { decideGate, signalGate } from '../engine/answer.ts'
 import { createTask } from '../engine/create.ts'
 import { readGate } from '../engine/gates.ts'
-import { currentResult, inspectTask } from '../engine/inspection.ts'
+import {
+  conditionReads,
+  currentResult,
+  inspectTask,
+  recentTasks,
+} from '../engine/inspection.ts'
 import { cancelTask, raiseBudget } from '../engine/move.ts'
 import { retryTask } from '../engine/retry.ts'
 import type { BlobStore } from '../runner/blobs.ts'
 import { Admission } from '../runs/admission.ts'
+import {
+  acceptExecutionRisk,
+  executionRecovery,
+  RecoveryOwner,
+} from '../runs/recovery.ts'
 import { withHalvesReplaced } from '../store/canonical.ts'
 import { readContent } from '../store/content.ts'
 import { Database } from '../store/database.ts'
@@ -25,12 +35,15 @@ import { findTask } from '../store/task.ts'
 import { readEvent, readPage, verifyThread } from '../store/thread.ts'
 import { TransactionClock } from '../store/transaction-clock.ts'
 import {
+  AcceptRisk,
+  ActivityQuery,
   Applied,
   Apply,
   CreateTask,
   Creation,
   CurrentResult,
   Decision,
+  ExecutionRecovery,
   Failure,
   GateReply,
   Health,
@@ -39,9 +52,12 @@ import {
   Raise,
   Recovered,
   Recovery,
+  Redirect,
+  Retry,
   Signal,
   SteeringText,
   TaskDetail,
+  TaskList,
   Verify,
 } from './contract.ts'
 import { downloads } from './files.ts'
@@ -50,6 +66,8 @@ import { steer } from './steering.ts'
 import { trackCommit, type WriteOptions } from './writes.ts'
 
 interface ApiOptions {
+  readonly port?: number
+  readonly ready?: () => boolean
   readonly full?: (() => boolean) | undefined
   readonly blobs?: BlobStore
   readonly writes?: WriteOptions
@@ -72,7 +90,8 @@ export const listenForApi = Effect.fnUntraced(function* (
   const listener = createServer()
   yield* Effect.acquireRelease(
     Effect.tryPromise({
-      try: () => once(listener.listen(0, '127.0.0.1'), 'listening'),
+      try: () =>
+        once(listener.listen(options?.port ?? 0, '127.0.0.1'), 'listening'),
       catch: (cause) =>
         new ApiListenerError({
           message: 'Cannot start the local API.',
@@ -218,7 +237,7 @@ export function apiRoutes(
   port: number,
   token: string,
   database: Database['Service'],
-  { full, blobs, writes }: ApiOptions = {},
+  { full, blobs, writes, ready }: ApiOptions = {},
   live = liveReads(database),
 ) {
   const app = new Hono<Control>()
@@ -245,6 +264,8 @@ export function apiRoutes(
         401,
       )
     }
+    if (ready && !ready() && c.req.method !== 'GET' && c.req.method !== 'HEAD')
+      return c.json(failure('unavailable', 'Writes are unavailable.'), 503)
     await next()
   })
   app.notFound((c) => c.json(failure('not_found', 'Route not found.'), 404))
@@ -270,7 +291,26 @@ export function apiRoutes(
     await next()
   }
   app.get('/tasks/:id/wait', live.wait)
+  app.get('/tasks/:id/recovery', noQuery, async (c) => {
+    const result = await readTask(c, (task) =>
+      executionRecovery({ task }).pipe(
+        Effect.provideService(Database, database),
+      ),
+    )
+    if (Result.isFailure(result)) return readFailure(c, result.failure)
+    return c.json(Schema.encodeSync(ExecutionRecovery)(result.success))
+  })
   app.get('/tasks/:id/events/stream', live.stream)
+  app.get('/tasks/:id/events/:cursor/reads', noQuery, async (c) => {
+    const result = await readTask(c, (task) =>
+      conditionReads(database, task, c.req.param('cursor')),
+    )
+    if (Result.isFailure(result))
+      return readFailure(c, result.failure, 'cursor')
+    return result.success
+      ? c.json(result.success)
+      : c.json(failure('not_found', 'Condition not found.'), 404)
+  })
   app.get('/tasks/:id/events/:cursor', noQuery, async (c) => {
     const result = await readTask(c, (task) =>
       readEvent(database, task, c.req.param('cursor')),
@@ -291,7 +331,9 @@ export function apiRoutes(
   })
   app.get('/tasks/:id/events', async (c) => {
     const query = new URL(c.req.url).searchParams
-    const decoded = Schema.decodeResult(PageQuery)(Object.fromEntries(query), {
+    const decoded = Schema.decodeResult(
+      query.has('view') ? ActivityQuery : PageQuery,
+    )(Object.fromEntries(query), {
       onExcessProperty: 'error',
     })
     if (Result.isFailure(decoded))
@@ -307,13 +349,32 @@ export function apiRoutes(
       if (query.getAll(field).length > 1)
         return c.json(failure('invalid_input', 'Repeated field.', field), 422)
     }
+    if (
+      query.has('recent') &&
+      (query.has('after') || !/^\d+$/u.test(query.get('recent') ?? ''))
+    )
+      return c.json(
+        failure(
+          'invalid_input',
+          'Invalid recent count or conflicting cursor.',
+          'recent',
+        ),
+        422,
+      )
     const result = await readTask(c, (task) =>
       readPage(database, task, decoded.success),
     )
     if (Result.isSuccess(result)) return c.json(result.success)
-    return readFailure(c, result.failure, 'after')
+    return readFailure(
+      c,
+      result.failure,
+      'field' in result.failure || query.get('through')?.includes('\0')
+        ? 'through'
+        : 'after',
+    )
   })
-  if (blobs) app.get('/tasks/:id/files/:cursor', downloads(database, blobs))
+  if (blobs)
+    app.get('/tasks/:id/files/:cursor', noQuery, downloads(database, blobs))
   const inspect = async (
     c: Context<Control>,
     read: Effect.Effect<
@@ -390,6 +451,14 @@ export function apiRoutes(
       ),
     ),
   )
+  app.get('/tasks', (c) =>
+    inspect(
+      c,
+      recentTasks.pipe(
+        Effect.map((tasks) => c.json(Schema.encodeSync(TaskList)({ tasks }))),
+      ),
+    ),
+  )
   app.get('/tasks/:id', (c) =>
     inspect(
       c,
@@ -412,10 +481,18 @@ export function apiRoutes(
   const withText =
     (action: 'comment' | 'answer' | 'redirect') =>
     async (c: Context<Control>) => {
-      const decoded = Schema.decodeUnknownResult(SteeringText)(c.var.body, {
-        onExcessProperty: 'error',
-      })
-      if (Result.isFailure(decoded))
+      const strict = { onExcessProperty: 'error' } as const
+      const decoded =
+        action === 'redirect'
+          ? Result.map(
+              Schema.decodeUnknownResult(Redirect)(c.var.body, strict),
+              (input) => ({ action, ...input }),
+            )
+          : Result.map(
+              Schema.decodeUnknownResult(SteeringText)(c.var.body, strict),
+              (input) => ({ action, ...input }),
+            )
+      if (decoded._tag === 'Failure')
         return c.json(
           failure(
             'invalid_input',
@@ -424,7 +501,7 @@ export function apiRoutes(
           ),
           422,
         )
-      return steer(c, database, writes, { action, ...decoded.success })
+      return steer(c, database, writes, decoded.success)
     }
   app.post(
     '/tasks/:id/comments',
@@ -512,6 +589,7 @@ export function apiRoutes(
           ),
           Effect.provideService(Database, commit.database),
           Effect.provideService(TransactionClock, writes.clock),
+          Effect.scoped,
           Effect.result,
         ),
         { signal: c.req.raw.signal },
@@ -586,6 +664,7 @@ export function apiRoutes(
       }).pipe(
         Effect.provideService(Database, commit.database),
         Effect.provideService(TransactionClock, writes.clock),
+        Effect.scoped,
         Effect.result,
       ),
       { signal: c.req.raw.signal },
@@ -705,6 +784,7 @@ export function apiRoutes(
             Effect.provideService(Database, commit.database),
             Effect.provideService(TransactionClock, writes.clock),
             Effect.provideService(Admission, writes.admission),
+            Effect.scoped,
             Effect.catchTag('NoAnswerError', () =>
               Effect.succeed(commit.noAnswer()),
             ),
@@ -714,7 +794,8 @@ export function apiRoutes(
     )
   }
   for (const [action, schema] of [
-    ['retry', Recovery],
+    ['accept-risk', AcceptRisk],
+    ['retry', Retry],
     ['cancel', Recovery],
     ['raise', Raise],
   ] as const) {
@@ -740,6 +821,43 @@ export function apiRoutes(
         const result = await Effect.runPromise(
           Effect.gen(function* () {
             const task = yield* findTask(commit.database, c.req.param('id'))
+            if ('inspection' in request) {
+              const { content, masking } = yield* writes.content.check(
+                { note: request.note },
+                request.keepPossibleSecrets,
+              )
+              const event = yield* readEvent(
+                commit.database,
+                task,
+                request.inspection,
+              )
+              const receipt =
+                event?.type === 'execution.inspected' &&
+                event.run &&
+                event.attempt &&
+                (yield* acceptExecutionRisk({
+                  run: event.run,
+                  attempt: event.attempt,
+                  cursor: request.inspection,
+                  note: content.note ?? '',
+                }).pipe(
+                  Effect.provideService(RecoveryOwner, {
+                    ...writes.user,
+                    kind: 'user',
+                  }),
+                ))
+              if (!receipt)
+                return c.json(
+                  failure(
+                    'stale_inspection',
+                    'Inspect recovery again. This inspection does not allow acceptance.',
+                  ),
+                  409,
+                )
+              return c.json(
+                Recovered.make({ ...receipt, ...(masking && { masking }) }),
+              )
+            }
             const { content, masking } = yield* writes.content.check(
               request.comment === undefined ? {} : { comment: request.comment },
               request.keepPossibleSecrets,
@@ -756,16 +874,20 @@ export function apiRoutes(
                     ...input,
                     durationMs: request.durationMs,
                   })
-                : action === 'retry'
-                  ? yield* retryTask(input)
+                : 'failure' in request
+                  ? yield* retryTask({ ...input, failure: request.failure })
                   : yield* cancelTask(input)
             return c.json(
-              Recovered.make({ ...evidence, ...(masking && { masking }) }),
+              Schema.encodeSync(Recovered)({
+                ...evidence,
+                ...(masking && { masking }),
+              }),
             )
           }).pipe(
             Effect.provideService(Database, commit.database),
             Effect.provideService(TransactionClock, writes.clock),
             Effect.provideService(Admission, writes.admission),
+            Effect.scoped,
             Effect.result,
           ),
           { signal: c.req.raw.signal },
@@ -773,15 +895,26 @@ export function apiRoutes(
         if (Result.isSuccess(result)) return result.success
         const error = result.failure
         switch (error._tag) {
+          case 'CursorError':
+            return readFailure(c, error, 'inspection')
           case 'NotFoundError':
             return c.json(failure('not_found', 'Task not found.'), 404)
           case 'ContentError':
-            if (error.code === 'invalid_input') return invalid('comment')
+            if (error.code === 'invalid_input')
+              return invalid(action === 'accept-risk' ? 'note' : 'comment')
             return c.json(
               failure(error.code, error.message, error.field),
               error.status,
             )
           case 'TaskRefusedError':
+            if (action === 'retry' && error.input === 'state')
+              return c.json(
+                failure(
+                  'stale_retry',
+                  'Inspect the task again. This failure no longer awaits retry.',
+                ),
+                409,
+              )
             return error.input === 'state'
               ? c.json(
                   failure(

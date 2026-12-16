@@ -363,7 +363,12 @@ describe('an attempt that runs again while its answers are not confirmed', () =>
       withStore(() =>
         Effect.gen(function* () {
           const { task, attempt } = yield* answered
-          yield* redirectTask({ task, text: 'Use HTTPS.', ...byAlice })
+          yield* redirectTask({
+            run: attempt.run,
+            task,
+            text: 'Use HTTPS.',
+            ...byAlice,
+          })
           const from = yield* countOf(task)
           assert.deepStrictEqual(
             yield* report(attempt, { state: 'succeeded' }, 300),

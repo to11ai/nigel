@@ -505,7 +505,7 @@ it.effect('never repeats a recovery write after a lost or unusable reply', () =>
       )
     })
     for (const write of [
-      client.retry('task'),
+      client.retry('task', { failure: '1' }),
       client.cancel('task'),
       client.raise('task', { durationMs: 123 }),
     ]) {

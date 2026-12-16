@@ -18,8 +18,8 @@ function git(...args: string[]) {
   return new TextDecoder('utf8', { fatal: true, ignoreBOM: true }).decode(bytes)
 }
 
-function matches(path: string, rules: string[]) {
-  return rules.some((rule) =>
+function matchingRule(path: string, rules: string[]) {
+  return rules.find((rule) =>
     rule.endsWith('/') ? path.startsWith(rule) : path === rule,
   )
 }
@@ -38,6 +38,15 @@ async function containsZero(blobs: Set<string>) {
   return found
 }
 
+export function baseText(base: string, path: string) {
+  return git('cat-file', 'blob', `${base}:${path}`)
+}
+
+export function requireBaseScript(base: string, file: string, path: string) {
+  if (baseText(base, path) !== readFileSync(file, 'utf8'))
+    throw new Error(`Run ${path} from the recorded base`)
+}
+
 export async function measure(base: string, head: string) {
   for (const id of [base, head]) {
     if (
@@ -46,11 +55,7 @@ export async function measure(base: string, head: string) {
     )
       throw new Error('Expected a full commit id')
   }
-  if (
-    git('cat-file', 'blob', `${base}:scripts/measure.ts`) !==
-    readFileSync(import.meta.filename, 'utf8')
-  )
-    throw new Error('Run scripts/measure.ts from the recorded base')
+  requireBaseScript(base, import.meta.filename, 'scripts/measure.ts')
   const rules = JSON.parse(
     git('cat-file', 'blob', `${base}:scripts/measure.json`),
   )
@@ -67,8 +72,8 @@ export async function measure(base: string, head: string) {
     throw new Error('Invalid measurement rules')
   const mergeBase = git('merge-base', '--all', base, head).trim()
   if (mergeBase.includes('\n')) throw new Error('Multiple merge bases')
-  const { blobs, ...report } = await changes(mergeBase, head, rules)
-  return { report: { base, head, mergeBase, ...report }, blobs }
+  const { blobs, matches, ...report } = await changes(mergeBase, head, rules)
+  return { report: { base, head, mergeBase, ...report }, blobs, matches }
 }
 
 function diff(mergeBase: string) {
@@ -90,7 +95,11 @@ export async function patch({
   blobs,
 }: Awaited<ReturnType<typeof measure>>) {
   const { mergeBase, head, small } = report
-  if (!small && (await containsZero(blobs))) throw new Error('Binary change')
+  if (
+    report.files.some((file) => file.additions === null) ||
+    (!small && (await containsZero(blobs)))
+  )
+    throw new Error('Binary change')
   const bytes = execFileSync(
     'git',
     [
@@ -105,6 +114,46 @@ export async function patch({
     { env, maxBuffer: 16 * 1024 * 1024 },
   )
   return new TextDecoder('utf8', { fatal: true }).decode(bytes)
+}
+
+// Why: Git quotes patch paths. The same ordered, no-renames diff supplies
+// raw names, with one name for both headers of a file type change.
+export function changedLines(change: string, files: { path: string }[]) {
+  const ranges: { path: string; side: string; line: number; end: number }[] = []
+  let file = -1
+  let header = ''
+  let old = 0
+  let next = 0
+  let inHunk = false
+  for (const [row] of change.matchAll(/[^\n]*\n/g)) {
+    if (row.startsWith('diff --git ')) {
+      if (row !== header) file++
+      header = row
+      inHunk = false
+      continue
+    }
+    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(row)
+    if (hunk) {
+      old = Number(hunk[1])
+      next = Number(hunk[2])
+      inHunk = true
+    } else if (inHunk && (row[0] === ' ' || row === '\n')) {
+      old++
+      next++
+    } else if (inHunk && (row[0] === '-' || row[0] === '+')) {
+      const path = files[file]?.path
+      if (!path) throw new Error('Missing measured path')
+      const side = row[0] === '-' ? 'old' : 'new'
+      const line = side === 'old' ? old++ : next++
+      const last = ranges.at(-1)
+      if (last?.path === path && last.side === side && last.end + 1 === line)
+        last.end = line
+      else ranges.push({ path, side, line, end: line })
+    }
+  }
+  if (file + 1 !== files.length)
+    throw new Error('Patch differs from measurement')
+  return ranges
 }
 
 async function* diffRecords(mergeBase: string, head: string) {
@@ -158,6 +207,7 @@ async function changes(
   let additions = 0
   let deletions = 0
   const files = []
+  const sensitive = []
   const records = diffRecords(mergeBase, head)
   for await (const row of records) {
     // Each raw mode record has one path without rename detection. The numstat records repeat it.
@@ -180,56 +230,67 @@ async function changes(
     const name = row.subarray(second + 1)
     const path = name.toString('utf8')
     const pathHex = isUtf8(name) ? undefined : name.toString('hex')
-    const security =
-      path
-        .split(/[\\/]/)
-        .some(
-          (part) =>
-            !part ||
-            part === '.' ||
-            part === '..' ||
-            part.toLowerCase() === '.git',
-        ) ||
-      rules.sensitiveNames.includes(basename(path)) ||
-      matches(path, rules.sensitivePaths)
+    const unsafe = path
+      .split(/[\\/]/)
+      .some(
+        (part) =>
+          !part ||
+          part === '.' ||
+          part === '..' ||
+          part.toLowerCase() === '.git',
+      )
+    const rule = unsafe
+      ? 'unsafe path component'
+      : rules.sensitiveNames.includes(basename(path))
+        ? basename(path)
+        : matchingRule(path, rules.sensitivePaths)
+    if (rule) sensitive.push({ path, rule })
     const file = {
       path,
       pathHex,
       additions: added === '-' ? null : Number(added),
       deletions: deleted === '-' ? null : Number(deleted),
-      security,
+      security: !!rule,
     }
     additions += file.additions ?? 0
     deletions += file.deletions ?? 0
     files.push(file)
   }
-  const security = files.some((file) => file.security)
+  const security = sensitive.length > 0
   const paths = files.map((file) => file.path)
-  const touches = (pattern: RegExp) => paths.some((path) => pattern.test(path))
-  const guidance = touches(/(^|\/)(AGENTS|CLAUDE|SKILL)\.md$/)
-  const evaluateSkills =
-    guidance ||
-    touches(
-      /^(\.agents\/skills|\.claude\/skills|\.nigel\/(agents|skills)|evaluations)\//,
-    )
-  const ci = touches(/^\.github\/(workflows|actions)\//)
-  const specialists = []
-  if (
-    touches(
+  function hits(...patterns: RegExp[]) {
+    return paths.flatMap((path) => {
+      const rule = patterns.find((pattern) => pattern.test(path))
+      return rule ? [{ path, rule: rule.toString() }] : []
+    })
+  }
+  const guidance = /(^|\/)(AGENTS|CLAUDE|SKILL)\.md$/
+  const evaluation =
+    /^(\.agents\/skills|\.claude\/skills|\.nigel\/(agents|skills)|evaluations|scripts\/review-prompts)\//
+  const evaluateSkills = paths.some(
+    (path) => guidance.test(path) || evaluation.test(path),
+  )
+  const ci = /^\.github\/(workflows|actions)\//
+  const matches = {
+    adversarial_review: hits(
       /^packages\/engine\/src\/(definition|engine|store|runs|runner|harness|sandbox)\//,
-    )
-  )
-    specialists.push('adversarial_review')
-  if (touches(/^packages\/engine\/(src\/(cli|api|local)|bin)\//))
-    specialists.push('ux_review')
-  if (
-    guidance ||
-    touches(/^(packages\/engine\/(src|test|bin)|scripts)\/.*\.(ts|tsx|mjs)$/s)
-  )
-    specialists.push('comment_review')
-  if (ci) specialists.push('ci_security_review')
-  if (ci || evaluateSkills || touches(/^(\.nigel|scripts|docs\/agents)\//))
-    specialists.push('integrity_review')
+    ),
+    ux_review: hits(/^packages\/engine\/(src\/(cli|api|local)|bin)\//),
+    comment_review: hits(
+      guidance,
+      /^(packages\/engine\/(src|test|bin)|scripts)\/.*\.(ts|tsx|mjs)$/s,
+    ),
+    ci_security_review: hits(ci),
+    integrity_review: hits(
+      ci,
+      guidance,
+      evaluation,
+      /^(\.nigel|scripts|docs\/agents)\//,
+    ),
+  }
+  const specialists = Object.entries(matches)
+    .filter(([, paths]) => paths.length)
+    .map(([source]) => source)
   const small =
     files.length > 0 &&
     regular &&
@@ -239,11 +300,12 @@ async function changes(
       (file) =>
         !file.pathHex &&
         file.additions !== null &&
-        matches(file.path, rules.allowed),
+        matchingRule(file.path, rules.allowed),
     ) &&
     !(await containsZero(blobs))
   return {
     blobs,
+    matches: { ...matches, security: sensitive },
     additions,
     deletions,
     small,
@@ -257,5 +319,10 @@ async function changes(
 if (import.meta.main) {
   const [base, head] = process.argv.slice(2)
   if (!base || !head) throw new Error('Expected base and head')
-  console.log(JSON.stringify((await measure(base, head)).report))
+  const measured = await measure(base, head)
+  const patchAvailable = await patch(measured).then(
+    () => true,
+    () => false,
+  )
+  console.log(JSON.stringify({ ...measured.report, patchAvailable }))
 }
