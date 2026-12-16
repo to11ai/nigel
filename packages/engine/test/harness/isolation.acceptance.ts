@@ -220,6 +220,38 @@ it.live('the root calls every engine tool on the first turn', () =>
   }),
 )
 
+it.live('Write and Edit ask for the absolute workspace path', () =>
+  Effect.gen(function* () {
+    const { session, sandbox, next } = yield* attempt()
+    const path = join(sandbox.workspace, 'report.json')
+    const subjects: string[] = []
+    yield* Effect.forkScoped(
+      Stream.runForEach(session.events, (event) => {
+        if (event.type !== 'permission') return Effect.void
+        subjects.push(event.subject)
+        return session.decidePermission(
+          event.id,
+          event.kind === 'edit' && event.subject === path ? 'allow' : 'deny',
+        )
+      }),
+    )
+    tool((yield* next).response, 'toolu_write', 'Write', {
+      file_path: path,
+      content: 'first',
+    })
+    const second = yield* next
+    assert.equal(readFileSync(path, 'utf8'), 'first')
+    tool(second.response, 'toolu_edit', 'Edit', {
+      file_path: path,
+      old_string: 'first',
+      new_string: 'second',
+    })
+    yield* next
+    assert.deepStrictEqual(subjects, [path, path])
+    assert.equal(readFileSync(path, 'utf8'), 'second')
+  }),
+)
+
 it.live('a write needs a fresh decision and interruption withdraws it', () =>
   Effect.gen(function* () {
     const { session, sandbox, next } = yield* attempt()

@@ -7,6 +7,34 @@ import { processGraph } from './graph.ts'
 // One problem per repeated path, at the first repeat, naming every item.
 export const files: CrossCheck = ({ read }) => {
   const problems: Problem[] = []
+  for (const [name, agent] of Object.entries(read.agents)) {
+    for (const [index, rule] of (agent.permissions ?? []).entries()) {
+      if (!rule?.workspace) continue
+      const file = `agents/${name}.md`
+      const path = `/permissions/${index}`
+      if (rule.kind !== undefined && rule.kind !== 'edit') {
+        problems.push({
+          level: 'error',
+          code: 'workspace_edit',
+          file,
+          path: `${path}/kind`,
+          message: 'Only an edit rule may set workspace: true.',
+        })
+      }
+      if (rule.match === undefined) continue
+      const fault = pathFault(rule.match)
+      if (fault || /[*?[\]{}]/u.test(rule.match)) {
+        problems.push({
+          level: 'error',
+          code: 'workspace_edit',
+          file,
+          path: `${path}/match`,
+          message:
+            fault?.message ?? 'Use one exact workspace path without wildcards.',
+        })
+      }
+    }
+  }
   const graph = processGraph(read)
   for (const reader of graph.stages) {
     const { stage, path } = reader
