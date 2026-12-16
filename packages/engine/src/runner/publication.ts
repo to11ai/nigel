@@ -4,9 +4,12 @@ import type { fileActions } from '../engine/background.ts'
 import { artifactArguments } from '../engine/tools.ts'
 import type { ToolCall } from '../runs/tool-call.ts'
 import type { Sandbox } from '../sandbox/types.ts'
+import { Database } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
+import { newId } from '../store/ids.ts'
+import { TransactionClock } from '../store/transaction-clock.ts'
 import { RunnerApi } from './api.ts'
-import { Blobs } from './blobs.ts'
+import { type BlobStore, Blobs } from './blobs.ts'
 import { type Masker, maskerOf } from './step.ts'
 
 export function scanFile({ pattern, longest }: Masker) {
@@ -32,6 +35,21 @@ const readArguments = Schema.decodeUnknownResult(artifactArguments, {
 export const FileActions = Context.Service<Effect.Success<typeof fileActions>>(
   '@nigel/engine/runner/FileActions',
 )
+
+// Keep the publication permit until creation commits or refuses the task.
+export const beginUpload = Effect.fnUntraced(function* (
+  blobs: BlobStore,
+  actions: Effect.Success<typeof fileActions>,
+) {
+  const clock = yield* TransactionClock
+  const db = yield* Database
+  const uploadId = yield* db.transaction((tx) =>
+    Effect.flatMap(clock.time(tx), (time) => newId('tsk', time)),
+  )
+  yield* Effect.addFinalizer(() => blobs.pruneEmpty(uploadId))
+  const promoted = yield* actions.publish(uploadId, blobs.delete)
+  return { uploadId, promoted }
+})
 
 export const publication = Effect.fnUntraced(function* (
   task: string,

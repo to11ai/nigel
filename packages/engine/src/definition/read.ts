@@ -2,7 +2,7 @@
 // It reads with the file module of Node.js: the file system module of Effect
 // is not stable.
 
-import { Buffer } from 'node:buffer'
+import { Buffer, isUtf8 } from 'node:buffer'
 import { constants, type Stats } from 'node:fs'
 import {
   lstat,
@@ -244,10 +244,12 @@ export const readCaseFiles = Effect.fnUntraced(function* (dir: string) {
       problems.push({ ...limit, file, message: `case suite: ${limit.message}` })
       break
     }
-    const text = yield* io(real, () => readCase(real, entry, folder, stats))
-    if (text === undefined)
+    const bytes = yield* io(real, () => readCase(real, entry, folder, stats))
+    if (bytes === undefined)
       fault(file, 'case_file', `the case changed while reading ${folder}`)
-    else files[file] = text
+    else if (!isUtf8(bytes))
+      fault(file, 'case_file', 'A case must be UTF-8 text.')
+    else files[file] = bytes.toString('utf8')
   }
   return { files, problems }
 })
@@ -289,7 +291,7 @@ async function readCase(
       offset += bytesRead
     }
     if ((await handle.stat()).size !== entry.size) return undefined
-    return bytes.toString('utf8')
+    return bytes
   } finally {
     await handle.close()
   }

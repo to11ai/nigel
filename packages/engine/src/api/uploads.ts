@@ -2,12 +2,9 @@ import { Cause, Effect, Stream } from 'effect'
 import { validDestinations } from '../definition/file-path.ts'
 import type { fileActions } from '../engine/background.ts'
 import type { BlobStore } from '../runner/blobs.ts'
-import { scanFile } from '../runner/publication.ts'
+import { beginUpload, scanFile } from '../runner/publication.ts'
 import type { Masker } from '../runner/step.ts'
-import { Database } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
-import { newId } from '../store/ids.ts'
-import { TransactionClock } from '../store/transaction-clock.ts'
 import { ContentError } from './content.ts'
 import type { Upload } from './contract.ts'
 
@@ -56,13 +53,7 @@ export function uploadReader(reader: ReadableStreamDefaultReader<Uint8Array>) {
       masker: Masker | undefined,
     ) {
       if (!masker || !validDestinations(files)) return yield* invalid()
-      const clock = yield* TransactionClock
-      const db = yield* Database
-      const uploadId = yield* db.transaction((tx) =>
-        Effect.flatMap(clock.time(tx), (time) => newId('tsk', time)),
-      )
-      yield* Effect.addFinalizer(() => blobs.pruneEmpty(uploadId))
-      const promoted = yield* actions.publish(uploadId, blobs.delete)
+      const { uploadId, promoted } = yield* beginUpload(blobs, actions)
       const entries = []
       const held = new Set<string>()
       let total = 0
