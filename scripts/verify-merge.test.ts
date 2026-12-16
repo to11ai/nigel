@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { type TestContext, test } from 'node:test'
+import { noHarness } from './fixtures/no-harness.ts'
 
 function squash(t: TestContext) {
   const cwd = mkdtempSync(join(tmpdir(), 'verify-merge-'))
@@ -58,13 +59,14 @@ echo "$PULL"
 `,
     { mode: 0o755 },
   )
+  const bin = noHarness(t)
   function run(record: unknown = evidence, response: unknown = pull) {
     return spawnSync(process.execPath, [resolve('scripts/verify-merge.ts')], {
       cwd,
       encoding: 'utf8',
       input: JSON.stringify(record),
       env: {
-        PATH: `${cwd}:${process.env.PATH}`,
+        PATH: `${bin}:${cwd}:${process.env.PATH}`,
         PULL: JSON.stringify(response),
       },
     })
