@@ -36,6 +36,38 @@ function job(id: number, start: number, end: number, conclusion = 'success') {
   }
 }
 
+test('comparison failures and delays do not change required timing or status', () => {
+  const shadow = {
+    ...job(2, 3, 240),
+    name: 'Compare pure',
+    steps: [
+      {
+        name: 'Verify engine project',
+        started_at: time(15),
+        completed_at: time(237),
+        conclusion: 'failure',
+      },
+    ],
+  }
+  const { ordinary, comparisons } = baseline(day, (path) =>
+    path.includes('/jobs')
+      ? [{ total_count: 2, jobs: [job(1, 10, 210), shadow] }]
+      : [{ total_count: 1, workflow_runs: [run] }],
+  )
+  assert.equal(ordinary.queue.median, 10)
+  assert.equal(ordinary.verdict.median, 200)
+  assert.equal(ordinary.failures, 0)
+  assert.equal(ordinary.runner.total, 437)
+  assert.deepEqual(comparisons[0]?.jobs[1], {
+    name: 'Compare pure',
+    queue: 3,
+    setup: 12,
+    runner: 237,
+    result: 'failure',
+    feedback: 237,
+  })
+})
+
 test('overlapping jobs count twice for work but only once for elapsed time', () => {
   const { ordinary } = baseline(day, (path) =>
     path.includes('/jobs')

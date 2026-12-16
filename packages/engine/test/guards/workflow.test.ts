@@ -621,6 +621,45 @@ test('only the attempt report uploads and a failed upload cannot change the chec
   })
 })
 
+test('the comparison covers both engine projects and root checks without gating check', () => {
+  const { jobs, on } = parse(
+    readFileSync(join(repositoryRoot, '.github/workflows/check.yml'), 'utf8'),
+  )
+  expect(on).toEqual({ pull_request: null, push: { branches: ['main'] } })
+  expect(jobs.check.needs).toBeUndefined()
+  expect(jobs.check['continue-on-error']).toBeUndefined()
+  const comparison = jobs.compare
+  expect(comparison['continue-on-error']).toBe(true)
+  expect(comparison['timeout-minutes']).toBe(10)
+  expect(comparison.strategy['fail-fast']).toBe(false)
+  expect(comparison.steps[0].with).toEqual({
+    'persist-credentials': false,
+    'fetch-depth': 2,
+  })
+  expect(comparison.strategy.matrix.part).toEqual([
+    'static',
+    'root',
+    'pure',
+    'database',
+  ])
+  expect(comparison.steps.slice(4)).toMatchObject([
+    {
+      if: "matrix.part == 'static'",
+      run: 'pnpm exec turbo run lint typecheck --continue --force',
+    },
+    { if: "matrix.part == 'root'", run: 'pnpm test' },
+    {
+      if: "matrix.part == 'pure' || matrix.part == 'database'",
+      run: `pnpm --filter @nigel/engine test --project "\${{ matrix.part }}"`,
+    },
+  ])
+  expect(jobs.affected.if).toBe("github.event_name == 'pull_request'")
+  expect(jobs.affected['continue-on-error']).toBe(true)
+  expect(jobs.affected.steps.at(-1).run).toContain(
+    'test:affected "$BASE" --early',
+  )
+})
+
 test('only PR events and manual refresh run the read-only observer on trusted code', () => {
   const workflow = parse(
     readFileSync(join(repositoryRoot, '.github/workflows/observe.yml'), 'utf8'),
