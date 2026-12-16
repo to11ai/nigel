@@ -62,8 +62,12 @@ export const startControl = Effect.fnUntraced(function* (
     Effect.gen(function* () {
       const unwanted = yield* unwantedTranscripts()
       if (!reconcile && !unwanted.length) return
-      // Read after the rows: releasing a holder can leave an unresolved execution.
-      const protectedAttempts = new Set((yield* outstandingExecutions).map(key))
+      // Read after the rows: releasing a holder can leave termination pending.
+      const protectedAttempts = new Set(
+        (yield* outstandingExecutions)
+          .filter((e) => e.held || e.terminationPending)
+          .map(key),
+      )
       const [, failures] = yield* Effect.partition(unwanted, (row) => {
         if (row.runner !== null || protectedAttempts.has(key(row)))
           return Effect.void

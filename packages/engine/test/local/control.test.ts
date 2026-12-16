@@ -9,6 +9,7 @@ import {
   TranscriptError,
   Transcripts,
 } from '../../src/runner/transcripts.ts'
+import { outstandingExecutions } from '../../src/runs/executions.ts'
 import { giveBack } from '../../src/runs/give-back.ts'
 import { Database, DatabaseError } from '../../src/store/database.ts'
 import { removePayload } from '../../src/store/removal.ts'
@@ -18,6 +19,7 @@ import { TransactionClock } from '../../src/store/transaction-clock.ts'
 import {
   deletedTranscripts,
   type TranscriptAttempt,
+  transcriptDeleted,
 } from '../../src/store/transcripts.ts'
 import {
   applyProcess,
@@ -62,13 +64,9 @@ it.effect(
         const { project } = yield* applyProcess(chain)
         const { id } = yield* createTask(newTask(project))
         const { run, attempt } = yield* claimOf(id)
-        const first = { run, attempt }
+        const held = { run, attempt }
         const objects = memoryTranscripts()
-        yield* objects.put(first, Stream.empty)
-        yield* giveBack({ ...first, activeMs: 0, pending: 'cleanup' })
-        const next = yield* claimOf(id)
-        const second = { run: next.run, attempt: next.attempt }
-        yield* objects.put(second, Stream.empty)
+        yield* objects.put(held, Stream.empty)
         const spec = (yield* readThread(app, id)).find(
           (e) => e.type === 'run.spec',
         )
@@ -88,28 +86,66 @@ it.effect(
             })
             yield* Deferred.succeed(initialized, undefined)
             yield* round
-            assert.deepStrictEqual(yield* objects.list(), [first, second])
-            assert.deepStrictEqual(
-              yield* deletedTranscripts([first, second]),
-              [],
-            )
-            yield* giveBack({ ...second, activeMs: 0 })
+            assert.deepStrictEqual(yield* objects.list(), [held])
+            assert.deepStrictEqual(yield* deletedTranscripts([held]), [])
+            yield* giveBack({ ...held, activeMs: 0 })
             yield* TestClock.adjust(5000)
             yield* Deferred.await(removed)
           }),
         )
-        assert.deepStrictEqual(yield* objects.list(), [first])
-        assert.deepStrictEqual(yield* deletedTranscripts([first, second]), [])
+        assert.deepStrictEqual(yield* objects.list(), [])
+        assert.deepStrictEqual(yield* deletedTranscripts([held]), [])
         const { initialized, round } = yield* control(objects)
         yield* Deferred.succeed(initialized, undefined)
         yield* round
-        assert.deepStrictEqual(yield* objects.list(), [first])
-        assert.deepStrictEqual(yield* deletedTranscripts([first, second]), [
-          second,
-        ])
+        assert.deepStrictEqual(yield* deletedTranscripts([held]), [held])
       }),
     ),
 )
+
+for (const pending of ['held', 'termination', 'both', 'cleanup'] as const) {
+  it.effect(
+    `protects only held or termination-pending objects in both cleanup paths: ${pending}`,
+    () =>
+      withStore(({ app }) =>
+        Effect.gen(function* () {
+          const { project } = yield* applyProcess(chain)
+          const { id } = yield* createTask(newTask(project))
+          const { run, attempt } = yield* claimOf(id)
+          const address = { run, attempt }
+          const spec = (yield* readThread(app, id)).find(
+            (e) => e.type === 'run.spec',
+          )
+          yield* removePayload(id, spec?.cursor ?? '', 'Private.', alice)
+          if (pending !== 'held')
+            yield* giveBack({ ...address, activeMs: 0, pending })
+          const before = yield* outstandingExecutions
+          assert.lengthOf(before, 1)
+          const objects = memoryTranscripts()
+          for (const late of [false, true]) {
+            if (late) yield* transcriptDeleted(run, attempt)
+            yield* objects.put(address, Stream.empty)
+            yield* Effect.scoped(
+              Effect.gen(function* () {
+                const { initialized, round } = yield* control(objects)
+                yield* Deferred.succeed(initialized, undefined)
+                yield* round
+              }),
+            )
+            assert.deepStrictEqual(
+              yield* objects.list(),
+              pending === 'cleanup' ? [] : [address],
+            )
+            assert.deepStrictEqual(
+              yield* deletedTranscripts([address]),
+              late || pending === 'cleanup' ? [address] : [],
+            )
+            assert.deepStrictEqual(yield* outstandingExecutions, before)
+          }
+        }),
+      ),
+  )
+}
 
 it.effect(
   'retries a failed deletion without delaying other expired transcripts',
@@ -153,6 +189,60 @@ it.effect(
         yield* TestClock.adjust(5000)
         yield* round
         assert.deepStrictEqual(yield* deletedTranscripts(attempts), attempts)
+        assert.deepStrictEqual(lines.slice(1), [
+          'Transcript cleanup recovered.',
+        ])
+      }),
+    ),
+)
+
+it.effect(
+  'retries the startup sweep until listing and late deletion both succeed',
+  () =>
+    withStore(({ app }) =>
+      Effect.gen(function* () {
+        const { project } = yield* applyProcess(chain)
+        const { id } = yield* createTask(newTask(project))
+        const { run } = yield* claimOf(id)
+        const late = { run, attempt: 1 }
+        const ordinary = { run, attempt: 2 }
+        yield* giveBack({ ...late, activeMs: 0 })
+        yield* claimOf(id)
+        yield* giveBack({ ...ordinary, activeMs: 0 })
+        const spec = (yield* readThread(app, id)).find(
+          (e) => e.type === 'run.spec',
+        )
+        yield* removePayload(id, spec?.cursor ?? '', 'Private.', alice)
+        yield* transcriptDeleted(run, 1)
+        const objects = memoryTranscripts()
+        yield* objects.put(late, Stream.empty)
+        yield* objects.put(ordinary, Stream.empty)
+        let listings = 0
+        const failure = Effect.fail(new TranscriptError({ cause: 'private' }))
+        const { initialized, round, lines } = yield* control({
+          ...objects,
+          list: () => (++listings === 1 ? failure : objects.list()),
+          delete: (address) =>
+            address.attempt === 1 && listings === 2
+              ? failure
+              : objects.delete(address),
+        })
+        yield* Deferred.succeed(initialized, undefined)
+        yield* round
+        assert.deepStrictEqual(yield* objects.list(), [late])
+        assert.deepStrictEqual(yield* deletedTranscripts([ordinary]), [
+          ordinary,
+        ])
+        yield* TestClock.adjust(5000)
+        yield* round
+        assert.deepStrictEqual(yield* objects.list(), [late])
+        assert.deepStrictEqual(lines, ['Transcript cleanup failed. Retrying.'])
+        yield* TestClock.adjust(5000)
+        yield* round
+        assert.deepStrictEqual(yield* objects.list(), [])
+        yield* TestClock.adjust(5000)
+        yield* round
+        assert.strictEqual(listings, 3)
         assert.deepStrictEqual(lines.slice(1), [
           'Transcript cleanup recovered.',
         ])
