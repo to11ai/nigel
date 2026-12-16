@@ -3,6 +3,7 @@ import { assert, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import { startCase } from '../../src/cases/agent.ts'
 import { checkSuite } from '../../src/definition/cases.ts'
+import { Blobs } from '../../src/runner/blobs.ts'
 import { Database } from '../../src/store/database.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
@@ -24,6 +25,7 @@ const edit = Effect.fnUntraced(function* (holdRelease: boolean) {
     holdRelease ? { ...article, gates: review } : article,
   )
   const { sandboxes, sessions } = yield* runWithFakes(run.script, {
+    blobs: yield* Blobs,
     overrides: run.form,
     answer: (_, command) => run.answer(command),
   })
@@ -36,6 +38,31 @@ const edit = Effect.fnUntraced(function* (holdRelease: boolean) {
     (task) => task.gates['release:1'] !== undefined,
   )
   assert.include(sessions[0]?.messages[0], 'Explain how solar panels work.')
+  const env = sessions[0]?.env
+  const box = sandboxes[0]
+  assert.isDefined(box)
+  assert.isDefined(env?.NIGEL_FILE_CATALOGUE)
+  const inputs = [
+    ['input/brief.txt', 'Énergie ☀\n'],
+    ['source.txt', '/etc/hosts'],
+  ] as const
+  assert.deepStrictEqual(
+    JSON.parse(
+      new TextDecoder().decode(box.files.get(env.NIGEL_FILE_CATALOGUE)),
+    ),
+    inputs.map(([path, text]) => ({
+      path,
+      size: Buffer.byteLength(text),
+      stage: '@input',
+      trust: 'person',
+      available: true,
+    })),
+  )
+  for (const [path, text] of inputs)
+    assert.deepStrictEqual(
+      box.files.get(`${env.NIGEL_FILES}/${path}`),
+      new TextEncoder().encode(text),
+    )
   assert.equal(task.gates['review:1']?.state, 'rejected')
   assert.equal(task.gates['review:2']?.state, 'approved')
   const drafts = (yield* readThread(yield* Database, run.id)).filter(

@@ -1,6 +1,7 @@
 import { Effect, Schema, SchemaIssue } from 'effect'
 import { failureReasons } from '../runs/reasons.ts'
 import { formErrors } from '../runs/result-form.ts'
+import { defaults } from '../store/defaults.ts'
 import { isStart, processGraph } from './checks/graph.ts'
 import {
   checkValue,
@@ -8,7 +9,7 @@ import {
   type DeclaredSchema,
 } from './declared-schema.ts'
 import { decodeKeyByKey } from './decode.ts'
-import { pathFault } from './file-path.ts'
+import { destinationFault, pathFault } from './file-path.ts'
 import { fileNameForm } from './forms.ts'
 import { problemsOf } from './issues.ts'
 import { type Partly, parseDefinition, unstorableFile } from './parse.ts'
@@ -41,6 +42,11 @@ const CaseFile = Schema.Struct({
     start: Schema.optionalKey(
       Text.annotate({
         description: 'A legal start instead of the process default.',
+      }),
+    ),
+    files: Schema.optionalKey(
+      Schema.Record(Text, Text).annotate({
+        description: 'Initial task paths mapped to inline UTF-8 text.',
       }),
     ),
   }).annotate({ description: 'The task the test person creates.' }),
@@ -240,8 +246,22 @@ export const checkSuite = Effect.fnUntraced(function* (
         fault(path, 'unknown_stage', `no stage is named ${quoted(key)}`)
       return stage
     }
-    // A script that is not a list still has a name to check.
     const keys = keysIn(source.files, documents)
+    if (value.task?.files) {
+      const paths = new Set(keys(file, '/task/files'))
+      if (paths.size > defaults.tools.paths)
+        fault(
+          '/task/files',
+          'limit',
+          `A task holds at most ${defaults.tools.paths} file paths.`,
+        )
+      for (const path of paths) {
+        const problem = destinationFault(path, paths)
+        if (problem)
+          fault(pointer(['task', 'files', path]), 'file_path', problem.message)
+      }
+    }
+    // A script that is not a list still has a name to check.
     const names = value.stages ? keys(file, '/stages') : []
     const producers = new Set(value.outputs ? keys(file, '/outputs') : [])
     const outputs = new Map(Object.entries(value.outputs ?? {}))

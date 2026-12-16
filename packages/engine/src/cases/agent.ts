@@ -1,11 +1,14 @@
-import { Clock, Duration, Effect } from 'effect'
+import { Clock, Duration, Effect, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import type { DefinitionCase } from '../definition/cases.ts'
 import { decideGate, signalGate } from '../engine/answer.ts'
+import { fileActions } from '../engine/background.ts'
 import { createTask } from '../engine/create.ts'
 import { TaskRefusedError } from '../engine/errors.ts'
 import type { SessionRecord, Step } from '../harness/fake.ts'
 import { inProcess, type RunnerForm } from '../runner/api.ts'
+import { Blobs } from '../runner/blobs.ts'
+import { beginUpload } from '../runner/publication.ts'
 import type { Command, CommandAnswer } from '../sandbox/fake.ts'
 import { Database } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
@@ -115,11 +118,31 @@ export const startCase = Effect.fn('startCase')(function* (
     writer: 'person',
     actor: { kind: 'user', id: 'test', name: 'test' },
   } as const
-  const { id } = yield* createTask({
-    ...example.task,
-    project,
-    ...person,
-  })
+  const { files, ...task } = example.task
+  const input = { ...task, project, ...person }
+  const { id } = yield* Effect.scoped(
+    Effect.gen(function* () {
+      const sources = Object.entries(files ?? {})
+      if (!sources.length) return yield* createTask(input)
+      const blobs = yield* Blobs
+      const { uploadId, promoted } = yield* beginUpload(
+        blobs,
+        yield* fileActions,
+      )
+      const entries = []
+      for (const [path, text] of sources) {
+        const bytes = Buffer.from(text, 'utf8')
+        yield* blobs.checkSpace(bytes.length)
+        const digest = yield* blobs.put(
+          uploadId,
+          Stream.succeed(bytes),
+          promoted,
+        )
+        entries.push({ path, size: bytes.length, digest })
+      }
+      return yield* createTask({ ...input, files: { uploadId, entries } })
+    }),
+  )
   const stages = stageScript(example.stages, example.outputs)
   // The fakes stop without a result. Report the scripted reason on the same
   // attempt, so even a repeated end goes through the ordinary fence.
