@@ -364,6 +364,49 @@ test('factory publication recovers one verified request and only presents fresh 
   save(closed)
   assert.equal(run('pull_request').status, 'needs_decision')
   assert.deepEqual(read(), closed)
+
+  const advanced = structuredClone(snapshot)
+  const base = 'e'.repeat(40)
+  const tree = 'f'.repeat(40)
+  const pr = advanced.page.data.repository.pullRequest
+  pr.baseRefOid = pr.baseRef.target.oid = base
+  pr.potentialMergeCommit = {
+    oid: '1'.repeat(40),
+    tree: { oid: tree },
+    parents: connection({ oid: base }, { oid: revision.head }),
+  }
+  assert.equal(check(advanced).status, 'unknown')
+  Object.assign(advanced.handoff, { base, tree, entry: 2 })
+  save(advanced)
+  const pins = { BASE_COMMIT: base, TREE: tree, BUILD_ENTRY: '2' }
+  assert.equal(run('pull_request', pins).status, 'needs_decision')
+  assert.deepEqual(read(), advanced)
+  for (const identity of [batch.current, ...Object.values(batch.reports)]) {
+    Object.assign(identity, { entry: 2, base, promptVersion: base })
+  }
+  writeFileSync(resolve(root, 'findings.json'), JSON.stringify(batch))
+  assert.equal(run('pull_request', pins).url, url)
+  const recovered = read()
+  assert.equal(recovered.pulls.length, 1)
+  assert.equal(recovered.pulls[0].number, 7)
+  assert.ok(
+    recovered.pulls[0].body.includes(
+      `against ${base}. Integration tree: ${tree}`,
+    ),
+  )
+  assert.match(recovered.pulls[0].body, /Human notes$/)
+  assert.equal(run('eligibility', pins).status, 'unknown')
+  recovered.evidence.revision = {
+    ...revision,
+    base,
+    tree,
+    merge: pr.potentialMergeCommit.oid,
+  }
+  recovered.run = 'run2'
+  save(recovered)
+  const renewed = run('eligibility', { ...pins, NIGEL_RUN_ID: 'run2' })
+  assert.equal(renewed.status, 'eligible')
+  assert.equal(renewed.authority, 'denied')
 })
 
 function replay(input: unknown, ...args: string[]) {

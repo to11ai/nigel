@@ -739,6 +739,10 @@ The deployment can supply `workingTools` to `runCli`. The standalone command has
 
 ### One pull request per task in 0.1-alpha
 
+In 0.1, after an [owner move for a base change](../roadmap.md#01-nigel-builds-nigel), the first `check` of the new `build` entry resolves `origin/main` in its own fresh clone. The first entry still uses the triage commit. Later rounds of an entry use the commit recorded by `check`, as do measurement, reviews and merge verification. **Why.** The base can advance again between workspaces. Publication must stop rather than carry the reviews to a different base.
+
+On re-entry at `implement`, the local workspace resumes the task branch and prepares a merge of `origin/main` into it without committing. Unmerged files go to the builder for correction within the approved approach. Other merge failures stop setup. This changes neither the remote branch nor who can merge the pull request.
+
 The software factory's [pull request command](../../scripts/pull-request.ts) takes the repository, task id, reviewed head commit, target branch and the [PR handoff](../skill-handoffs.md) with its parent number. It checks the proposed summary before contacting the destination. It reserves HTML comment openers for the task markers so an unfinished comment cannot hide human text. Diagram arrows are allowed. A structural match grants no approval. The command starts no harness and has no merge operation.
 
 The fake GitHub destination reads the tip and **all** requests for `task/<task id>` in that repository, including closed requests and other targets. It reports `unknown` for an incomplete read or a write that could still take effect. Only confirmed absence at the reviewed tip permits creation. The destination checks absence and the tip again at creation. A lost reply needs a decision. A later entry reads the same history before acting, even if the reviewed head has changed.
