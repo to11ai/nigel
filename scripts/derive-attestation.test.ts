@@ -123,6 +123,152 @@ function run(input: string) {
   return { status, stdout }
 }
 
+function sessions(highRisk = true) {
+  const input = JSON.parse(JSON.stringify(evidence()))
+  const batch = JSON.parse(input.file.findings)
+  const families = highRisk ? ['claude', 'astra'] : ['claude']
+  batch.current.route = {
+    builder: 'astra',
+    reviewer: 'claude',
+    riskPaths: highRisk ? ['scripts/example.ts'] : [],
+    reason: highRisk ? 'high risk' : 'model inversion',
+    families,
+  }
+  batch.current.specialists = ['comment_review']
+  input.trusted.current = structuredClone(batch.current)
+  input.trusted.models = {}
+  input.trusted.settings = {}
+  input.execution.runs = []
+  const reports = {
+    ...batch.reports,
+    comment_review: {
+      ...batch.reports.standards_review,
+      source: 'comment_review',
+    },
+  }
+  batch.reports = {}
+  batch.receipts = {}
+  batch.checklist.skipped.splice(2, 1)
+  for (const role of Object.keys(reports)) {
+    const settings = {
+      effort: 'high',
+      maxPromptBytes: 524288,
+      timeoutMs: 600000,
+    }
+    input.trusted.settings[role] = settings
+    for (const family of families) {
+      const id = `${family}:${role}`
+      const actual =
+        family === 'astra'
+          ? 'gpt-6.3-astra'
+          : role === 'comment_review'
+            ? 'claude-sonnet-5-5'
+            : model
+      input.trusted.models[id] = actual
+      const receipt = {
+        model: actual,
+        settings,
+        status: 'complete',
+        durationMs: 20,
+        usage: null,
+        promptVersion: base,
+        settingsVersion: base,
+        sourceAccess: { base, candidate: head },
+        confirmedEffort: family === 'astra' ? 'high' : null,
+      }
+      const report = { ...reports[role], family }
+      input.execution.runs.push({ id, available: true, ...receipt, report })
+      batch.receipts[id] = receipt
+      batch.reports[id] = report
+    }
+  }
+  batch.checklist.reviews = Object.keys(batch.reports)
+  return {
+    input,
+    batch,
+    derive: () => {
+      input.file.findings = JSON.stringify(batch)
+      input.confirmation.confirmed = createHash('sha256')
+        .update(input.file.findings)
+        .digest('hex')
+      return deriveAttestation(JSON.stringify(input))
+    },
+  }
+}
+
+test('qualified sessions keep every actual model in verdict order', () => {
+  const { input, derive } = sessions()
+  input.execution.runs.reverse()
+  const record = derive()
+  assert.ok(record)
+  assert.equal(record.version, 2)
+  assert.deepEqual(
+    record.reviewers.map(({ id, model }) => [id, model]),
+    [
+      ['claude:standards_review', model],
+      ['astra:standards_review', 'gpt-6.3-astra'],
+      ['claude:requirements_review', model],
+      ['astra:requirements_review', 'gpt-6.3-astra'],
+      ['claude:comment_review', 'claude-sonnet-5-5'],
+      ['astra:comment_review', 'gpt-6.3-astra'],
+    ],
+  )
+  assert.ok(!record.checks.some((check) => check.id === 'comment_review'))
+  assert.doesNotMatch(
+    JSON.stringify(record),
+    /private|scripts\/example|durationMs|usage/,
+  )
+  assert.equal(sessions(false).derive()?.reviewers.length, 3)
+})
+
+test('a fresh digest cannot hide missing, swapped or stale family evidence', () => {
+  for (const change of [
+    'missing',
+    'duplicate',
+    'removed',
+    'swapped',
+    'route',
+    'family',
+    'extra',
+    'settings',
+    'model',
+    'effort',
+    'candidate',
+    'time',
+    'version',
+    'receipt',
+    'prompt',
+  ]) {
+    const { input, batch, derive } = sessions()
+    const runs = input.execution.runs
+    const run = runs[1]
+    const receipt = batch.receipts[run.id]
+    if (change === 'missing') delete batch.receipts[run.id]
+    if (change === 'duplicate') runs[0] = run
+    if (change === 'removed') run.available = false
+    if (change === 'swapped') [runs[0].id, run.id] = [run.id, runs[0].id]
+    if (change === 'route') batch.current.route.riskPaths = ['untrusted']
+    if (change === 'family')
+      batch.current.route.families = input.trusted.current.route.families = [
+        'claude',
+      ]
+    if (change === 'extra') batch.receipts.other = receipt
+    if (change === 'settings')
+      run.settings = receipt.settings = { ...run.settings, effort: 'medium' }
+    if (change === 'model') run.model = receipt.model = model
+    if (change === 'effort')
+      run.confirmedEffort = receipt.confirmedEffort = null
+    if (change === 'candidate')
+      run.sourceAccess = receipt.sourceAccess = { base, candidate: base }
+    if (change === 'time') run.durationMs = receipt.durationMs = 600001
+    if (change === 'version')
+      run.settingsVersion = receipt.settingsVersion = head
+    if (change === 'receipt') receipt.durationMs = 42
+    if (change === 'prompt') run.promptVersion = receipt.promptVersion = head
+    assert.equal(derive(), undefined, change)
+  }
+})
+
 test('the confirmed final round replays in checklist order and passes the independent reader', () => {
   const input = evidence()
   const result = run(JSON.stringify(input))

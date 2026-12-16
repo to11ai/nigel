@@ -1,6 +1,11 @@
 import { readFileSync } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
-import { object, revision } from './review.ts'
+import {
+  object,
+  requiredReviews,
+  revision,
+  specialistSources,
+} from './review.ts'
 
 type Row = Record<string, unknown>
 
@@ -14,7 +19,7 @@ function id(value: unknown): value is string {
 function rows(
   name: string,
   items: unknown,
-  inspect: (row: Row) => string | undefined,
+  inspect: (row: Row, id: string) => string | undefined,
 ) {
   if (!Array.isArray(items) || (!items.length && name !== 'findings'))
     return `missing ${name}`
@@ -23,14 +28,9 @@ function rows(
     if (!object(item) || !id(item.id)) return `invalid ${name} id`
     if (seen.has(item.id)) return `duplicate ${name} id`
     seen.add(item.id)
-    const error = inspect(item)
+    const error = inspect(item, item.id)
     if (error) return error
   }
-  if (
-    name === 'reviewers' &&
-    (!seen.has('standards_review') || !seen.has('requirements_review'))
-  )
-    return 'missing mandatory reviewers'
 }
 
 function rule(row: Row) {
@@ -72,9 +72,39 @@ function reviewer(row: Row): string | undefined {
   )
 }
 
+function reviewProblem(reviewers: unknown, families: string[]) {
+  const ids = new Set<string>()
+  const roles = new Set(requiredReviews([], false))
+  const known = requiredReviews(specialistSources, true)
+  const error = rows('reviewers', reviewers, (row, source) => {
+    ids.add(source)
+    if (families.length) {
+      const [family, role, ...extra] = source.split(':')
+      if (
+        !family ||
+        !families.includes(family) ||
+        !role ||
+        extra.length ||
+        !known.includes(role)
+      )
+        return 'invalid reviewers session'
+      roles.add(role)
+    }
+    return reviewer(row)
+  })
+  if (error) return error
+  if (!families.length) {
+    for (const role of roles)
+      if (!ids.has(role)) return 'missing mandatory reviewers'
+  }
+  for (const family of families)
+    for (const role of roles)
+      if (!ids.has(`${family}:${role}`)) return 'missing family reviewers'
+}
+
 export function recordProblem(record: Row) {
   const { version, result, ...evidence } = record
-  if (version !== 1) return 'unsupported version'
+  if (version !== 1 && version !== 2) return 'unsupported version'
   if (result !== 'pass') return 'invalid result'
   const {
     repository,
@@ -88,12 +118,22 @@ export function recordProblem(record: Row) {
     rules,
     checks,
     reviewers,
+    families,
     entry,
     round,
     pr,
     ...extra
   } = evidence
-  if (Object.keys(extra).length) return 'unexpected fields'
+  if (Object.keys(extra).length || (version === 1 && families !== undefined))
+    return 'unexpected fields'
+  if (
+    version === 2 &&
+    (!Array.isArray(families) ||
+      !families.length ||
+      new Set(families).size !== families.length ||
+      !families.every((family) => family === 'claude' || family === 'astra'))
+  )
+    return 'invalid families'
   if (typeof repository !== 'string' || !/^[\w.-]+\/[\w.-]+$/.test(repository))
     return 'invalid repository'
   if (typeof target !== 'string' || !/^[\w.-]+(?:\/[\w.-]+)*$/.test(target))
@@ -129,7 +169,7 @@ export function recordProblem(record: Row) {
   return (
     rows('rules', rules, rule) ??
     rows('checks', checks, check) ??
-    rows('reviewers', reviewers, reviewer)
+    reviewProblem(reviewers, Array.isArray(families) ? families : [])
   )
 }
 

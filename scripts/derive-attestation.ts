@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { isDeepStrictEqual as same } from 'node:util'
 import { recordProblem } from './attestation.ts'
 import { checklistFor } from './factory-checklist.ts'
-import { object, review, reviewBuild } from './review.ts'
+import { object, review, reviewBuild, selected } from './review.ts'
 
 function compact(raw: string) {
   try {
@@ -12,6 +12,43 @@ function compact(raw: string) {
   } catch (error) {
     if (!(error instanceof SyntaxError)) throw error
   }
+}
+
+function matchesReceipt(
+  run: Record<string, unknown>,
+  confirmed: unknown,
+  settings: unknown,
+  current: Record<string, unknown>,
+) {
+  const { available, id, report, ...receipt } = run
+  if (!object(report) || !object(settings) || typeof report.source !== 'string')
+    return false
+  const limits = settings[report.source]
+  return (
+    object(limits) &&
+    (limits.effort === 'medium' || limits.effort === 'high') &&
+    typeof limits.maxPromptBytes === 'number' &&
+    Number.isSafeInteger(limits.maxPromptBytes) &&
+    limits.maxPromptBytes > 0 &&
+    typeof limits.timeoutMs === 'number' &&
+    Number.isSafeInteger(limits.timeoutMs) &&
+    limits.timeoutMs > 0 &&
+    limits.timeoutMs <= 2147483647 &&
+    same(receipt, confirmed) &&
+    same(receipt.settings, limits) &&
+    receipt.promptVersion === current.base &&
+    receipt.settingsVersion === current.base &&
+    same(receipt.sourceAccess, {
+      base: current.base,
+      candidate: current.head,
+    }) &&
+    receipt.confirmedEffort ===
+      (report.family === 'astra' ? limits.effort : null) &&
+    typeof receipt.durationMs === 'number' &&
+    Number.isSafeInteger(receipt.durationMs) &&
+    receipt.durationMs >= 0 &&
+    receipt.durationMs <= limits.timeoutMs
+  )
 }
 
 export function deriveAttestation(raw: string) {
@@ -64,9 +101,10 @@ export function deriveAttestation(raw: string) {
     return
 
   const batch = compact(file.findings)
+  const route = current.route
   if (
     !batch ||
-    Object.keys(batch).length !== 4 ||
+    Object.keys(batch).length !== (route ? 5 : 4) ||
     !same(batch.current, current) ||
     !object(batch.reports) ||
     !same(batch.proposed, [])
@@ -77,6 +115,14 @@ export function deriveAttestation(raw: string) {
   const { verdict, sources, findings } = review(batch)
   // Why: a passing verdict alone can still leave findings at the confirmation gate.
   if (verdict !== 'pass' || findings?.length !== 0 || !sources) return
+  const roles = selected(current)
+  if (!roles) return
+  const receipts = batch.receipts
+  if (
+    route &&
+    (!object(receipts) || Object.keys(receipts).length !== sources.length)
+  )
+    return
   const { check, evaluation, runs } = execution
   if (
     check !== 'passed' ||
@@ -85,7 +131,8 @@ export function deriveAttestation(raw: string) {
     !Array.isArray(runs)
   )
     return
-  const checklist = checklistFor(sources, 0, evaluateSkills, {
+  // Why: selection and skips belong to roles, but completion belongs to sessions.
+  const checklist = checklistFor(roles, 0, evaluateSkills, {
     TREE: tree,
     CHECK: check,
     PLAN: String(plan),
@@ -99,7 +146,7 @@ export function deriveAttestation(raw: string) {
   if (
     !checklist ||
     !same(checklist.evaluation, evaluation) ||
-    !same(batch.checklist, checklist)
+    !same(batch.checklist, { ...checklist, reviews: sources })
   )
     return
 
@@ -113,14 +160,18 @@ export function deriveAttestation(raw: string) {
   for (const id of sources) {
     const run: unknown = runs.find(
       (item) =>
-        object(item) && object(item.report) && item.report.source === id,
+        object(item) &&
+        object(item.report) &&
+        (route ? item.id : item.report.source) === id,
     )
     if (
       !object(run) ||
       run.available !== true ||
       run.status !== 'complete' ||
       !same(run.report, batch.reports[id]) ||
-      run.model !== models[id]
+      run.model !== models[id] ||
+      (object(receipts) &&
+        !matchesReceipt(run, receipts[id], trusted.settings, current))
     )
       return
     reviewers.push({ id, model: run.model, findings: [] })
@@ -128,7 +179,9 @@ export function deriveAttestation(raw: string) {
   const { base, head, entry, round, approval } = build
   const skip = (id: string) => ({ id, status: 'skip', reason: 'not_selected' })
   const record = {
-    version: 1,
+    ...(object(route)
+      ? { version: 2, families: route.families }
+      : { version: 1 }),
     result: 'pass',
     repository,
     target,
