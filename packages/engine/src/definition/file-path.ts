@@ -1,5 +1,18 @@
 import { eventLimits } from './limits.ts'
 
+/** A file cannot also be a directory for another input. */
+export function validDestinations(files: readonly { path: string }[]) {
+  const paths = new Set(files.map((file) => file.path))
+  if (paths.size !== files.length) return false
+  for (const path of paths) {
+    if (pathFault(path)) return false
+    for (let i = path.indexOf('/'); i >= 0; i = path.indexOf('/', i + 1)) {
+      if (paths.has(path.slice(0, i))) return false
+    }
+  }
+  return true
+}
+
 // The first rule that a path breaks. Why no `.` either: `out/./a` would
 // name the file of `out/a` a second time. Why no `\` or drive letter:
 // Windows would read `..\a` or `C:/a` outside the workspace.

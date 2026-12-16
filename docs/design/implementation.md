@@ -205,6 +205,7 @@ The rule is in [What an agent can reach](runs-and-sandboxes.md#what-an-agent-can
 - `nigel up` creates the data folder so that only the user can enter it. The database, the passwords, the token of the API, the stored secrets, the raw transcripts, the home folder of each attempt and the workspaces of the `local` provider lie inside it.
 - An initialized folder may also contain `blobs/`, `transcripts/` and `workspaces/`. Check the file store tree and transcript files as private data. Check the workspace root only. **Why.** An attempt may still own its files and links. Startup must not follow them or change their permissions.
 - **Interrupted publication.** A crash can leave both names of a [published file](runs-and-sandboxes.md#storage) before the store removes its temporary name. Accept an owned regular file with exactly two links only when the temporary UUID v4 and the published digest name identify the same device and inode in one `blobs/<task>/` directory with a valid task id. Leave both names for recovery. A link in another task or outside the store cannot complete the pair.
+- From 0.1, accept only temporary UUIDs and digest names under `blobs/<task id>/`. The API and runner share one set of publication permits so file recovery skips [streamed task inputs](http-api.md#streamed-task-inputs) still in flight. During partial startup or a recovery hold, refuse uploads with 503 after authentication and before sending `100 Continue`.
 - In alpha the control plane and the MCP tool server have separate applications, listeners, routes, credentials and authorization checks. Neither accepts the other's token. Each listener requires `Host: 127.0.0.1:<port>` with its own actual port. If `Origin` is present, it must be `http://127.0.0.1:<port>` for that listener. Enable no cross-origin access. The control plane requires `Authorization: Bearer <token>` even for health, streams and downloads. Never put a token in a URL.
 - Alpha's internal [`withLocalApi`](../../packages/engine/src/local/api.ts) starts under folder ownership. During initialization only, if `token` is absent, write 32 random bytes as 64 lowercase hex characters to `.token-new` (0600), sync it, rename it to `token` and sync the directory. Only an unfinished initialization without `token` may reuse the temporary file. Refuse an unreadable or malformed token. Finish initialization after the database checks and before binding the API. A busy port fails with `--port` and `NIGEL_URL` guidance, without changing the token.
 - Before binding, read the [restart snapshot](runs-and-sandboxes.md#runs-runners-and-workspaces) as the application. Return each affected task, run and attempt with its holder and pending work flags. Any pending termination means `recovery_required` across all projects. Serve authenticated inspection and answers, but withhold execution services. Do not construct providers, check leases, sweep stores or start background work on this path. Neither consent nor elapsed time nor missing process groups settle a claim. Cleanup alone permits `ready`: the caller receives the same admission controller as the API and must still claim through it. Neither result reconciles or removes evidence.
@@ -409,7 +410,7 @@ The table gives the file limits for 0.1-alpha and 0.1. In 0.2 they rise to **5 G
 | Recent tasks across all projects | 20 |
 | Verification client reply including retention | 4 MiB |
 | HTTP body to apply a definition | 32 MiB |
-| HTTP body to create a task | 2 MiB |
+| HTTP JSON to create a task, including [upload metadata](http-api.md#streamed-task-inputs) but excluding file bytes | 2 MiB |
 | HTTP body to signal a gate | 1 MiB |
 | Any other HTTP control body | 512 KiB |
 | Title and body of a new task | 1 KiB and 256 KiB respectively, in UTF-8 |
@@ -562,7 +563,7 @@ nigel validate [<dir>] [--strict] [--verbose]
 nigel test [<dir>]                           # runs the cases of a definition with the fakes
 nigel apply [<dir>] [--project <id or name>] # --project names the project to apply to, and a new name renames it
 nigel task create                            # guided creation at a terminal
-nigel task create --project <id or name> --title <text> [--body <text> | --body-file <path>] [--label <label>]... [--start <stage>] [--needs <id>]... [--creation-ref <uuid>] [-f | --follow]
+nigel task create --project <id or name> --title <text> [--body <text> | --body-file <path>] [--file <task-path>=<local-source>]... [--label <label>]... [--start <stage>] [--needs <id>]... [--creation-ref <uuid>] [-f | --follow]
 nigel task list [--project <name>] [--state <state>]   # filters from 0.1
 nigel task show <id> [--verbose]
 nigel task files <id> [--verbose]
@@ -607,6 +608,8 @@ Show connection loss and recovery on stderr only in text mode. Ctrl+C stops watc
 Check flags before prompting. With both `--project` and `--title`, submit without prompting. Otherwise, at an [interactive terminal](cli-style.md#keep-the-terminal-usable-between-commands), keep the supplied arguments and ask for the missing project and title. Suggest the project name from the local `.nigel/project.yaml` only when asking. Offer an optional description with `/edit` if no body was supplied. Review the inputs and [confirm creation](cli-style.md#confirm-the-requested-action). Labels, dependencies and a starting stage need flags. Outside guided mode, missing required arguments are usage errors.
 
 Guided creation keeps complete lines pasted across prompts. An unfinished line at EOF never confirms creation.
+
+From 0.1 split `--file` at the first `=`. Use a regular local file for each source. Show the mappings at guided confirmation. To recover a lost reply, repeat the same [task paths and bytes in the same order](http-api.md#creation-references).
 
 For a value starting with a dash, put its option last, as in `nigel task create --project api --title -- "- Plan"`. The [literal argument rule](#help-and-arguments-in-01-alpha) applies to the rest of the command.
 

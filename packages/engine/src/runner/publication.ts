@@ -7,7 +7,23 @@ import type { Sandbox } from '../sandbox/types.ts'
 import { defaults } from '../store/defaults.ts'
 import { RunnerApi } from './api.ts'
 import { Blobs } from './blobs.ts'
-import { maskerOf } from './step.ts'
+import { type Masker, maskerOf } from './step.ts'
+
+export function scanFile({ pattern, longest }: Masker) {
+  let tail = ''
+  return (chunk: Uint8Array) => {
+    if (!pattern) return false
+    const text =
+      tail +
+      Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength).toString(
+        'latin1',
+      )
+    pattern.lastIndex = 0
+    if (pattern.test(text)) return true
+    tail = text.slice(Math.max(0, text.length - longest + 1))
+    return false
+  }
+}
 
 const readArguments = Schema.decodeUnknownResult(artifactArguments, {
   onExcessProperty: 'error',
@@ -25,31 +41,20 @@ export const publication = Effect.fnUntraced(function* (
   const blobs = yield* Blobs
   const api = yield* RunnerApi
   const actions = yield* FileActions
-  const { pattern, longest } = maskerOf(values, true)
+  const masker = maskerOf(values, true)
   const { fileBytes } = defaults.tools
   const publish = Effect.gen(function* () {
     const promoted = yield* actions.publish(task, blobs.delete)
     return Effect.fnUntraced(function* (path: string) {
       let size = 0
-      let tail = ''
+      const secret = scanFile(masker)
       const bytes = sandbox
         .readTaskFile(path, fileBytes, blobs.checkSpace)
         .pipe(
           Stream.tap((chunk) => {
             size += chunk.byteLength
             if (size > fileBytes) return Effect.fail('too_large' as const)
-            if (pattern) {
-              const text =
-                tail +
-                Buffer.from(
-                  chunk.buffer,
-                  chunk.byteOffset,
-                  chunk.byteLength,
-                ).toString('latin1')
-              pattern.lastIndex = 0
-              if (pattern.test(text)) return Effect.fail('secret' as const)
-              tail = text.slice(Math.max(0, text.length - longest + 1))
-            }
+            if (secret(chunk)) return Effect.fail('secret' as const)
             return Effect.void
           }),
         )

@@ -2,16 +2,20 @@
 // docs/design/tasks-and-process.md).
 
 import { Effect, Result, Schema } from 'effect'
+import { validDestinations } from '../definition/file-path.ts'
 import { listed, quoted } from '../definition/words.ts'
+import { ReadFile, validFile } from '../runs/input.ts'
 import { canonical } from '../store/canonical.ts'
 import { defaults } from '../store/defaults.ts'
 import type { Trust } from '../store/event.ts'
 import { sha256 } from '../store/hash.ts'
+import { isId } from '../store/ids.ts'
 import { InputActor, Name, Text } from '../store/input.ts'
 import { loadDefinition } from '../store/snapshots.ts'
 import { withNewTask } from '../store/with-task.ts'
 import { engine } from './enter.ts'
 import { TaskRefusedError } from './errors.ts'
+import { checkFiles } from './file-limits.ts'
 import { graphOf, startNamed } from './graph.ts'
 import { ownerInput } from './input.ts'
 import { lockNeeds, resolveNeeds } from './needs.ts'
@@ -37,6 +41,12 @@ export const NewTask = Schema.Struct({
   /** The project, by its id or by its name. */
   project: Name.project,
   creationRef: Schema.optional(Text),
+  files: Schema.optional(
+    Schema.Struct({
+      uploadId: Text,
+      entries: Schema.Array(Schema.Struct({ path: Text, ...ReadFile.fields })),
+    }),
+  ),
   /** Masked by the layer that calls, before it calls. */
   title: Text,
   /** Masked by the layer that calls, before it calls. */
@@ -82,6 +92,14 @@ const refuse = (input: TaskRefusedError['input'], message: string) =>
  */
 export const createTask = ownerInput(NewTask, (input) => {
   const ref = input.creationRef
+  const files = input.files?.entries ?? []
+  if (
+    input.files &&
+    (!isId('tsk', input.files.uploadId) ||
+      !files.every(validFile) ||
+      !validDestinations(files))
+  )
+    return refuse('files', 'invalid uploaded files')
   if (
     ref !== undefined &&
     !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
@@ -148,6 +166,7 @@ export const createTask = ownerInput(NewTask, (input) => {
             labels: input.labels,
             needs,
             start: input.start ?? null,
+            ...(files.length && { files }),
           }),
         )
         if (prior) {
@@ -184,6 +203,7 @@ export const createTask = ownerInput(NewTask, (input) => {
       }
       const waiting = yield* lockNeeds(tx, project.id, resolved)
       const context = yield* insert({
+        uploadId: input.files?.uploadId,
         title: input.title,
         inputs: { body: input.body, trust: trustOf[input.writer] },
         labels: input.labels,
@@ -221,6 +241,16 @@ export const createTask = ownerInput(NewTask, (input) => {
         actor: input.actor,
         trust: trustOf[input.writer],
       })
+      if ((yield* checkFiles(context, files)).faults.size)
+        return yield* refuse('files', 'task input files exceed storage limits')
+      for (const file of files) {
+        yield* context.append({
+          type: 'artifact.added',
+          payload: { ...file, stage: '@input' },
+          actor: input.actor,
+          trust: trustOf[input.writer],
+        })
+      }
       // The course begins at the start, and the walk enters it once the
       // task is not blocked.
       yield* context.save({ course: start.success.name })
