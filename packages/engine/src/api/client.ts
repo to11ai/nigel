@@ -153,7 +153,7 @@ export interface InputFile {
 type Post = {
   input: unknown
   onSend?: () => void
-  files?: readonly InputFile[] | undefined
+  upload?: { files: readonly InputFile[]; failed: boolean } | undefined
 }
 
 async function* uploadBody(metadata: string, files: readonly InputFile[]) {
@@ -189,7 +189,8 @@ export function apiClient(port: number, token: string) {
     let received = false
     const receive = Effect.tryPromise({
       try: async (signal) => {
-        const files = post?.files?.length ? post.files : undefined
+        const upload = post?.upload
+        const files = upload?.files
         const body = JSON.stringify(
           files
             ? {
@@ -231,14 +232,17 @@ export function apiClient(port: number, token: string) {
             if (waitForContinue) {
               req.once('continue', () => {
                 onSend()
-                if (!files) return req.end(body)
+                if (!upload) return req.end(body)
                 // A pipeline would destroy the socket on source failure, even
                 // while the client is still reading a definitive refusal.
-                const source = Readable.from(uploadBody(body, files), {
+                const source = Readable.from(uploadBody(body, upload.files), {
                   objectMode: false,
                 })
                 source.once('error', (error) => {
-                  if (!received) req.destroy(error)
+                  if (received || req.destroyed || req.writableEnded) return
+                  // Why definitive: the server requires the final HTTP chunk before commit.
+                  upload.failed = true
+                  req.destroy(error)
                 })
                 req.once('response', () => {
                   source.unpipe(req)
@@ -450,7 +454,7 @@ export function apiClient(port: number, token: string) {
     limit: number,
     input: unknown,
     onDispatch?: () => void,
-    files?: readonly InputFile[],
+    upload?: Post['upload'],
   ) {
     let started = false
     const onSend = () => {
@@ -460,7 +464,7 @@ export function apiClient(port: number, token: string) {
     const result = yield* read(path, schema, limit, {
       input,
       onSend,
-      files,
+      upload,
     }).pipe(
       Effect.mapError((error) =>
         started &&
@@ -759,7 +763,7 @@ export function apiClient(port: number, token: string) {
         Schema.encodeSync(Apply)(input),
         onDispatch,
       ),
-    createTask: (
+    createTask: Effect.fnUntraced(function* (
       {
         creationRef,
         keepPossibleSecrets,
@@ -767,8 +771,9 @@ export function apiClient(port: number, token: string) {
         ...fields
       }: typeof CreateTask.Type & { files?: readonly InputFile[] },
       onDispatch?: () => void,
-    ) =>
-      write(
+    ) {
+      const upload = files?.length ? { files, failed: false } : undefined
+      return yield* write(
         '/tasks',
         Creation,
         defaults.creationReplyBytes,
@@ -778,8 +783,17 @@ export function apiClient(port: number, token: string) {
           keep_possible_secrets: keepPossibleSecrets,
         },
         onDispatch,
-        files,
-      ),
+        upload,
+      ).pipe(
+        Effect.mapError((error) =>
+          upload?.failed && error._tag === 'OutcomeUnknownError'
+            ? new IntegrityError({
+                message: 'Input file changed size or could not be read.',
+              })
+            : error,
+        ),
+      )
+    }),
     health: read('/health', Health, defaults.health.replyBytes),
     listTasks: () => read('/tasks', TaskList, defaults.inspection.replyBytes),
     recovery: (id: string) =>

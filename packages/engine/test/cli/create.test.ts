@@ -128,6 +128,28 @@ it('takes a final dash-prefixed title literally and never enables flags after --
   assert.lengthOf(writes, 1)
 })
 
+it('reports a changed local input without suggesting commit recovery', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'inputs-'))
+  const source = join(dir.path, 'clip')
+  await writeFile(source, 'original')
+  await using server = await local((req) => req.resume())
+  const answers = ['Plan', 'y']
+  const result = await invoke(
+    ['create', '--project', 'api', '--body', '', '--file', `clip=${source}`],
+    {
+      tty: true,
+      env: { NIGEL_URL: server.url, NIGEL_TOKEN: token },
+      readLine: async () => {
+        await writeFile(source, 'short')
+        return answers.shift()
+      },
+    },
+  )
+  assert.equal(result.code, 1)
+  assert.include(result.stderr.join('\n'), '[invalid_input]')
+  assert.notInclude(result.stderr.join('\n'), '--creation-ref')
+})
+
 it('handles rejected prompt reads before dispatch, including interruption during confirmation', async () => {
   let writes = 0
   await using server = await local((_, res) => {

@@ -600,6 +600,49 @@ it.effect('recovers explicitly when the database loses the commit reply', () =>
   ),
 )
 
+it('distinguishes a failed local source from a lost creation reply', async () => {
+  let completed = 0
+  const server = createServer((req, res) => {
+    req.on('end', () => {
+      completed++
+      res.destroy()
+    })
+    req.resume()
+  })
+  await once(server.listen(0, '127.0.0.1'), 'listening')
+  try {
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('Missing port')
+    async function* broken() {
+      yield Buffer.of(1)
+      throw new Error('private source detail')
+    }
+    for (const [bytes, expected] of [
+      [[Buffer.of(1)], 'IntegrityError'],
+      [[Buffer.of(1, 2), Buffer.of(3)], 'IntegrityError'],
+      [broken(), 'IntegrityError'],
+      [[Buffer.of(1, 2)], 'OutcomeUnknownError'],
+    ] as const) {
+      const error = await Effect.runPromise(
+        Effect.flip(
+          apiClient(address.port, token).createTask({
+            project: 'example',
+            title: 'Plan',
+            creationRef,
+            files: [{ path: 'clip', size: 2, bytes }],
+          }),
+        ),
+      )
+      assert.equal(error._tag, expected)
+      assert.notInclude(error.message, 'private source detail')
+    }
+    assert.equal(completed, 1)
+  } finally {
+    server.closeAllConnections()
+    server.close()
+  }
+})
+
 it('keeps an early upload refusal even when the source fails before the reply ends', async () => {
   const server = createServer()
   const closed = Promise.withResolvers<void>()

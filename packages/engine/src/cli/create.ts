@@ -279,6 +279,8 @@ export async function createTask(
         .pipe(
           Effect.mapError((fault) => {
             if (fault._tag === 'OutcomeUnknownError') return uncertain
+            if (fault._tag === 'IntegrityError')
+              return { code: 'invalid_input', message: fault.message }
             if (fault._tag === 'ApiError') {
               const { code, field } = fault.error
               const message = refusals.get(code)
