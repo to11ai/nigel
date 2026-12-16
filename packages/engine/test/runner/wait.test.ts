@@ -13,6 +13,7 @@ import {
   HarnessError,
 } from '../../src/harness/types.ts'
 import { inProcess } from '../../src/runner/api.ts'
+import { ToolServer } from '../../src/runner/tools.ts'
 import { memoryTranscripts } from '../../src/runner/transcripts.ts'
 import { heartbeat } from '../../src/runs/heartbeat.ts'
 import { Database } from '../../src/store/database.ts'
@@ -875,7 +876,7 @@ it.effect.each([true, false])(
             },
           },
         )
-        yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+        yield* untilTask(id, () => sessions[0]?.messages.length === 1, 'hold')
         yield* redirectTask({
           run,
           task: id,
@@ -883,6 +884,9 @@ it.effect.each([true, false])(
           writer: 'person',
           text: 'Change direction.',
         })
+        // The redirect must reach the idle session before the build restarts.
+        yield* TestClock.adjust(1000)
+        yield* untilTask(id, () => sessions[0]?.messages.length === 2, 'hold')
         const done = yield* untilTask(id, (t) => t.state === 'finished')
         assert.isAtLeast(done.runs[run]?.activeMs ?? 0, 5700)
         assert.lengthOf(sessions, 1)
@@ -1193,11 +1197,15 @@ it.effect('a withdrawn redirect leaves a refusal for the next redirect', () =>
       yield* untilTask(id, () => sessions[0]?.messages.length === 1, 'hold')
       yield* comment(id, 'Pending.')
       yield* comment(id, 'Accepted.')
-      yield* untilTask(id, () => sessions[0]?.joined.length === 1)
-      yield* TestClock.adjust(5000)
+      // The comment joins the first turn. Only the redirect goes to idle.
+      yield* TestClock.adjust(1000)
+      yield* untilTask(id, () => sessions[0]?.joined.length === 1, 'hold')
+      yield* TestClock.adjust(4000)
+      yield* beats.at(-1)?.settled ?? Effect.void
       const by = { task: id, actor: alice, writer: 'person' } as const
       yield* redirectTask({ run, ...by, text: 'Old.' })
-      yield* untilTask(id, () => sessions[0]?.attempts.length === 3)
+      yield* TestClock.adjust(1000)
+      yield* untilTask(id, () => sessions[0]?.attempts.length === 3, 'hold')
       const pending = 'Comment from alice:\n\nPending.'
       assert.strictEqual(
         sessions[0]?.attempts[2]?.message,
@@ -2609,7 +2617,8 @@ it.effect(
   () =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, waiting, answer } = yield* asking()
+        const { id, run, answer } = yield* asking()
+        let replied = false
         const { sessions } = yield* runWithFakes(
           [
             ask,
@@ -2617,11 +2626,31 @@ it.effect(
             { type: 'wait', duration: 2500 },
             submit,
           ],
-          { injectMidTurn: true, ackDelay: 4000 },
+          {
+            injectMidTurn: true,
+            ackDelay: 4000,
+            server: {
+              open: (call) =>
+                ToolServer.inProcess.open((name, args) =>
+                  Effect.map(call(name, args), (reply) => {
+                    if (name === 'ask') replied = true
+                    return reply
+                  }),
+                ),
+            },
+          },
         )
-        yield* waiting
+        // The question commits before the harness can schedule its restart.
+        yield* untilTask(
+          id,
+          (t) => replied && t.runs[run]?.state === 'waiting',
+          'hold',
+        )
         yield* TestClock.adjust(500)
         yield* answer
+        // Wait for insertion on the first heartbeat, not the delayed receipt.
+        yield* TestClock.adjust(500)
+        yield* untilTask(id, () => sessions[0]?.messages.length === 2, 'hold')
         yield* untilTask(id, (task) => task.state === 'finished')
         assert.lengthOf(sessions[0]?.joined ?? [], 1)
         const turns = (yield* Metric.snapshot).filter(
