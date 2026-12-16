@@ -2,7 +2,7 @@ import { mkdtempDisposable, readdir, readFile } from 'node:fs/promises'
 import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from '@effect/vitest'
-import { Effect } from 'effect'
+import { Context, Effect } from 'effect'
 import { vi } from 'vitest'
 import { apiClient } from '../../src/api/client.ts'
 import { parseUp } from '../../src/cli/commands.ts'
@@ -13,10 +13,12 @@ import { withLocalApi } from '../../src/local/api.ts'
 import { withFolder } from '../../src/local/folder.ts'
 import * as postgres from '../../src/local/postgres.ts'
 import { freePort, startDatabase } from '../../src/local/postgres.ts'
+import { RunnerApi } from '../../src/runner/api.ts'
 import { ToolListenerError } from '../../src/runner/http-tools.ts'
 import * as runner from '../../src/runner/runner.ts'
 import { ToolServer } from '../../src/runner/tools.ts'
 import { Database } from '../../src/store/database.ts'
+import * as migrations from '../../src/store/migrate.ts'
 import { driftOf } from '../helpers/fold.ts'
 import { toolCaller } from '../helpers/mcp.ts'
 
@@ -240,42 +242,210 @@ it('unwinds tool and runner failures without dispatching queued work', async () 
   await checkStopped(data.path)
 }, 20000)
 
-it('interrupts a draining runner when database ownership is lost', async () => {
-  await using data = await mkdtempDisposable(join(tmpdir(), 'nigel-drain-'))
+it.each([true, false])(
+  'reports pending work without cutting off a slow stop (terminal: %s)',
+  async (errorTty) => {
+    await using data = await mkdtempDisposable(join(tmpdir(), 'nigel-slow-'))
+    const port = await freePort()
+    const up = startOptions(data.path, port)
+    const lines: string[] = []
+    const io = {
+      ...quiet,
+      errorTty,
+      stderr: (line: string) => lines.push(line),
+    }
+    const start = runner.startRunner
+    const draining = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    using _runner = vi
+      .spyOn(runner, 'startRunner')
+      .mockImplementationOnce((...args) =>
+        Effect.map(start(...args), (running) => ({
+          ...running,
+          stop: Effect.andThen(
+            Effect.promise(() => {
+              draining.resolve()
+              return release.promise
+            }),
+            running.stop,
+          ),
+        })),
+      )
+    const stopped = withLocalApi(up, io, async () => {
+      vi.useFakeTimers({
+        toFake: ['setInterval', 'clearInterval', 'performance'],
+      })
+    })
+    try {
+      await Promise.race([draining.promise, stopped])
+      vi.advanceTimersByTime(9999)
+      expect(lines).toEqual([])
+      vi.advanceTimersByTime(1)
+      expect(lines).toEqual([expect.stringMatching(/10 s.*runner/)])
+      vi.advanceTimersByTime(60_000)
+      if (errorTty) expect(lines.at(-1)).toMatch(/70 s.*runner/)
+      else expect(lines).toHaveLength(1)
+      const api = apiClient(
+        port,
+        await readFile(join(data.path, 'token'), 'utf8'),
+      )
+      await expect(
+        Effect.runPromise(
+          Effect.flip(api.apply({ files: definition('late') })),
+        ),
+      ).resolves.toMatchObject({ status: 503 })
+    } finally {
+      release.resolve()
+      try {
+        await stopped
+      } finally {
+        vi.useRealTimers()
+      }
+    }
+  },
+  20000,
+)
+
+it('cancels a blocked migration, releases PostgreSQL and starts again immediately', async () => {
+  await using data = await mkdtempDisposable(join(tmpdir(), 'nigel-interrupt-'))
   const up = startOptions(data.path, await freePort())
-  const ownership = Promise.withResolvers<'lost'>()
+  const controller = new AbortController()
+  using _migration = vi.spyOn(migrations, 'migrate').mockReturnValueOnce(
+    Effect.gen(function* () {
+      const db = yield* Database
+      return yield* db.transaction((tx) =>
+        Effect.gen(function* () {
+          yield* Effect.forkChild(tx.query('select pg_sleep(30)'))
+          const sleeping = db.query(
+            `select 1 from pg_stat_activity where wait_event = 'PgSleep'`,
+          )
+          while (!(yield* sleeping).length) yield* Effect.sleep(10)
+          controller.abort('SIGTERM')
+          return yield* Effect.never
+        }),
+      )
+    }),
+  )
+  const ready = vi.fn(async () => {})
+  await expect(
+    withLocalApi(up, { ...quiet, signal: controller.signal }, ready),
+  ).rejects.toBe('SIGTERM')
+  expect(ready).not.toHaveBeenCalled()
+  await expect(
+    readFile(join(data.path, 'pg', 'postmaster.pid')),
+  ).rejects.toMatchObject({ code: 'ENOENT' })
+  await withLocalApi(up, quiet, ready)
+  expect(ready).toHaveBeenCalledOnce()
+}, 20000)
+
+const terminateOwner = (app: Database['Service']) =>
+  app
+    .query(
+      `select pg_terminate_backend(pid) from pg_locks where locktype = 'advisory' and granted`,
+    )
+    .pipe(Effect.orDie)
+
+it.each(['service', 'give-back'])(
+  'stops execution and leaves uncertainty after lock loss during %s',
+  async (phase) => {
+    await using data = await mkdtempDisposable(join(tmpdir(), 'nigel-loss-'))
+    const port = await freePort()
+    const up = startOptions(data.path, port)
+    const controller = new AbortController()
+    const health = `http://127.0.0.1:${port}/health`
+    let reachableDuringCleanup: boolean | undefined
+    const fake = await Effect.runPromise(
+      fakeHarnessAdapter({
+        name: 'claude-code',
+        versions: ['1.2.3'],
+        script: () => [{ type: 'hang' }],
+        cleanup: Effect.promise(async () => {
+          reachableDuringCleanup = await fetch(health).then(
+            () => true,
+            () => false,
+          )
+        }),
+      }),
+    )
+    using _adapter = vi
+      .spyOn(claude, 'claudeCodeAdapter')
+      .mockReturnValue(Effect.succeed(fake))
+    let app: Database['Service']
+    const make = RunnerApi.make
+    const giveBack = vi.fn(() =>
+      Effect.andThen(terminateOwner(app), Effect.never),
+    )
+    using _api = vi
+      .spyOn(RunnerApi, 'make')
+      .mockImplementationOnce((form) => make({ ...form, giveBack }))
+    let id = ''
+    await expect(
+      withLocalApi(
+        up,
+        { ...quiet, signal: controller.signal },
+        async (start) => {
+          if (start.status !== 'ready') throw new Error('Not ready')
+          app = Context.get(start.services, Database)
+          const api = apiClient(
+            port,
+            await readFile(join(data.path, 'token'), 'utf8'),
+          )
+          await Effect.runPromise(api.apply({ files: definition('news') }))
+          id = (
+            await Effect.runPromise(
+              api.createTask({ project: 'news', title: 'Draft' }),
+            )
+          ).id
+          await expect
+            .poll(() => fake.record[0]?.messages.length, { timeout: 5000 })
+            .toBe(1)
+          if (phase === 'service') await Effect.runPromise(terminateOwner(app))
+          else controller.abort('SIGINT')
+          await new Promise<void>(() => {})
+        },
+      ),
+    ).rejects.toThrow(/Lost PostgreSQL ownership.*Restart/)
+    expect(fake.record[0]?.ended).toBe(true)
+    expect(reachableDuringCleanup).toBe(phase === 'give-back')
+    expect(giveBack).toHaveBeenCalledTimes(phase === 'service' ? 0 : 1)
+    await expect(fetch(health)).rejects.toThrow()
+    await withLocalApi(up, quiet, async (start) => {
+      expect(start.status).toBe('recovery_required')
+      expect(start.executions).toMatchObject([
+        { task: id, attempt: 1, terminationPending: true },
+      ])
+    })
+  },
+  20000,
+)
+
+it('reports lock loss even after the last runner report', async () => {
+  await using data = await mkdtempDisposable(join(tmpdir(), 'nigel-last-'))
+  const up = startOptions(data.path, await freePort())
   const open = postgres.startDatabase
   using _db = vi
     .spyOn(postgres, 'startDatabase')
-    .mockImplementationOnce(async (folder) => ({
-      ...(await open(folder)),
-      ownership: ownership.promise,
-    }))
-  const start = runner.startRunner
-  let interrupted = false
-  using _runner = vi
-    .spyOn(runner, 'startRunner')
-    .mockImplementationOnce((...args) =>
-      Effect.map(start(...args), (running) => ({
-        ...running,
-        stop: Effect.gen(function* () {
-          ownership.resolve('lost')
-          yield* Effect.sleep(1000)
-          yield* running.stop
-        }).pipe(
-          Effect.onInterrupt(() =>
-            Effect.sync(() => {
-              interrupted = true
-            }),
-          ),
-        ),
-      })),
-    )
+    .mockImplementationOnce(async (folder) => {
+      const db = await open(folder)
+      return {
+        ...db,
+        stop: async () => {
+          try {
+            await Effect.runPromise(
+              Effect.scoped(
+                Effect.flatMap(Database.connect(db.appUrl), terminateOwner),
+              ),
+            )
+            await db.ownership
+          } finally {
+            await db.stop()
+          }
+        },
+      }
+    })
   await expect(withLocalApi(up, quiet, async () => {})).rejects.toThrow(
-    /Lost PostgreSQL ownership/,
+    /Lost PostgreSQL ownership.*Restart/,
   )
-  expect(interrupted).toBe(true)
-  await withLocalApi(up, quiet, async () => {})
 }, 20000)
 
 it('keeps four default places available after a missing setup tool', async () => {
