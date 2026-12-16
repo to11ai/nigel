@@ -2,6 +2,8 @@ task:
   title: Name the approver
   body: "owner: Only the owner approves."
   labels: ["requirements:owner"]
+gates:
+  no_plan: [approve]
 stages:
   triage:
     - {
@@ -40,12 +42,23 @@ stages:
         base: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
         head: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
         mergeBase: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-        files: [{ path: README.md }]
-        additions: 1
+        files:
+          - { path: README.md }
+          - { path: packages/engine/src/engine/owner.ts }
+          - { path: packages/engine/src/cli/owner.ts }
+          - { path: .github/workflows/owner.yml }
+        additions: 4
         deletions: 1
-        small: true
-        security: false
-        specialists: []
+        small: false
+        security: true
+        specialists:
+          [
+            adversarial_review,
+            ux_review,
+            comment_review,
+            ci_security_review,
+            integrity_review,
+          ]
         evaluateSkills: false
         patchAvailable: true
     - exit_code: 0
@@ -68,7 +81,7 @@ stages:
           base: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa,
           head: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb,
           status: skipped,
-          reason: Documentation only,
+          reason: No guidance or skill changes,
         }
     - exit_code: 0
       result:
@@ -84,6 +97,15 @@ stages:
   requirements_review:
     - { status: complete, summary: Private criterion }
     - { status: complete, summary: Criterion met }
+  adversarial_review: [{ status: complete, summary: Private retry check }]
+  ux_review:
+    - { status: complete, summary: Private command }
+    - { status: complete, summary: Command removed }
+  comment_review: [{ status: complete, summary: Private wording }]
+  ci_security_review: [{ status: complete, summary: Private workflow }]
+  integrity_review:
+    - { status: complete, summary: Private policy }
+    - { status: complete, summary: Policy restored }
   security:
     - { status: complete, summary: Private concern }
     - { status: complete, summary: Disagreement remains }
@@ -95,7 +117,14 @@ stages:
       result:
         {
           verdict: correct,
-          sources: [standards_review, requirements_review, security],
+          sources:
+            [
+              standards_review,
+              requirements_review,
+              ux_review,
+              integrity_review,
+              security,
+            ],
         }
     - { exit_code: 0, result: { verdict: ask, sources: [] } }
   correct: [{ exit_code: 0 }]
@@ -110,7 +139,22 @@ stages:
   prepare_standards: [{ exit_code: 0, result: { valid: true, visit: 2 } }]
   prepare_requirements: [{ exit_code: 0, result: { valid: true, visit: 2 } }]
   prepare_security: [{ exit_code: 0, result: { valid: true, visit: 2 } }]
+  prepare_ux: [{ exit_code: 0, result: { valid: true, visit: 2 } }]
+  prepare_integrity: [{ exit_code: 0, result: { valid: true, visit: 2 } }]
 outputs:
+  adversarial_review: [{ adversarial.json: '{"findings":[]}' }]
+  ux_review:
+    - ux.json: '{"findings":[{"id":"command"}]}'
+    - ux.json: '{"findings":[]}'
+  comment_review: [{ comment.json: '{"findings":[]}' }]
+  ci_security_review: [{ ci_security.json: '{"findings":[]}' }]
+  integrity_review:
+    - integrity.json: '{"findings":[{"id":"policy"}]}'
+    - integrity.json: '{"findings":[]}'
+  prepare_ux:
+    - ux-handoff.json: '{"id":"command","answer":"command removed"}'
+  prepare_integrity:
+    - integrity-handoff.json: '{"id":"policy","answer":"policy restored"}'
   standards_review:
     - standards.json: '{"findings":[{"id":"rule"}]}'
     - standards.json: '{"findings":[]}'
@@ -121,10 +165,10 @@ outputs:
     - security.json: '{"findings":[{"id":"concern"}]}'
     - security.json: '{"replies":[{"id":"concern","decision":"unresolved"}]}'
   review_verdict:
-    - findings.json: '{"reports":"all three reports"}'
+    - findings.json: '{"reports":"all eight reports"}'
     - findings.json: "{}"
   answer:
-    - answers.json: '{"version":2,"items":["rule","criterion","concern"]}'
+    - answers.json: '{"version":2,"items":["rule","criterion","command","policy","concern"]}'
   prepare_standards:
     - standards-handoff.json: '{"id":"rule","answer":"rule correction"}'
   prepare_requirements:
@@ -139,10 +183,16 @@ expect:
       implement,
       check,
       measure,
+      no_plan,
       evaluate,
       reviews,
       standards_review,
       requirements_review,
+      adversarial_review,
+      ux_review,
+      comment_review,
+      ci_security_review,
+      integrity_review,
       security,
       check_security,
       review_verdict,
@@ -155,9 +205,13 @@ expect:
       answer,
       prepare_standards,
       prepare_requirements,
+      prepare_ux,
+      prepare_integrity,
       prepare_security,
       standards_review,
       requirements_review,
+      ux_review,
+      integrity_review,
       security,
       check_security,
       review_verdict,

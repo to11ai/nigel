@@ -1,0 +1,83 @@
+task: { title: Clarify the test comment, labels: ["requirements:wording"] }
+stages:
+  triage:
+    - kind: change
+      small: true
+      security: false
+      base: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  implement:
+    - head: dddddddddddddddddddddddddddddddddddddddd
+    - head: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+  check:
+    - exit_code: 1
+      result:
+        classification: regression
+        entry: 1
+        round: 1
+        base: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        head: dddddddddddddddddddddddddddddddddddddddd
+        reports: { head: { tail: Stale reference } }
+    - exit_code: 0
+      result:
+        classification: passed
+        entry: 1
+        round: 2
+        base: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        head: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+        tree: cccccccccccccccccccccccccccccccccccccccc
+  measure:
+    - exit_code: 0
+      result:
+        base: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        head: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+        mergeBase: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        files: [{ path: packages/engine/test/example.test.ts }]
+        additions: 1
+        deletions: 1
+        small: true
+        security: false
+        specialists: [comment_review]
+        evaluateSkills: false
+        patchAvailable: true
+  evaluate:
+    - exit_code: 0
+      result:
+        base: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+        head: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+        status: skipped
+        reason: No skill changes
+  standards_review: [{ status: complete, summary: No violations }]
+  requirements_review: [{ status: complete, summary: Wording corrected }]
+  comment_review: [{ status: complete, summary: No stale references }]
+  review_verdict:
+    [
+      {
+        exit_code: 0,
+        result: { verdict: ask, reason: Stale comment_review, sources: [] },
+      },
+    ]
+outputs:
+  standards_review: [{ standards.json: '{"round":2,"findings":[]}' }]
+  requirements_review: [{ requirements.json: '{"round":2,"findings":[]}' }]
+  comment_review: [{ comment.json: '{"round":1,"findings":[]}' }]
+  review_verdict: [{ findings.json: "{}" }]
+expect:
+  path:
+    [
+      triage,
+      build,
+      implement,
+      check,
+      implement,
+      check,
+      measure,
+      evaluate,
+      reviews,
+      standards_review,
+      requirements_review,
+      comment_review,
+      review_verdict,
+    ]
+  state: needs_decision
+  stage: review_verdict
+  reason: stopped
