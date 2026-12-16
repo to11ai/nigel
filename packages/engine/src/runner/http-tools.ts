@@ -20,7 +20,19 @@ export class ToolListenerError extends Schema.TaggedError<ToolListenerError>()(
 
 export const listenForTools = Effect.fnUntraced(function* (limit?: number) {
   const { app, open } = toolRoutes(limit)
-  const listener = createServer(getRequestListener(app.fetch))
+  const serve = getRequestListener(app.fetch)
+  const listener = createServer((request, response) => {
+    const host = `127.0.0.1:${request.socket.localPort}`
+    const origin = request.headers.origin
+    if (
+      request.headers.host !== host ||
+      (origin !== undefined && origin !== `http://${host}`)
+    ) {
+      response.writeHead(403).end()
+      return
+    }
+    return serve(request, response)
+  })
   yield* Effect.acquireRelease(
     Effect.tryPromise({
       try: () => once(listener.listen(0, '127.0.0.1'), 'listening'),
