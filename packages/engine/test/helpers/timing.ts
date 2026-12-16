@@ -2,7 +2,19 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { performance } from 'node:perf_hooks'
 import { Effect, Exit } from 'effect'
 
-type Phase = 'setup' | 'remove' | 'scan' | 'fold' | 'drop'
+type Phase =
+  | 'setup'
+  | 'remove'
+  | 'scan'
+  | 'fold'
+  | 'drop'
+  | 'e2e.review'
+  | 'e2e.restart'
+  | 'e2e.plan'
+  | 'e2e.correction'
+  | 'e2e.deviations'
+  | 'e2e.merge'
+  | 'e2e.outcome'
 interface Span {
   phase: Phase
   start: number
@@ -13,6 +25,13 @@ interface Span {
 export interface Timing {
   spans: Span[]
   omitted: number
+  wait?: {
+    phase: 'initial' | 'completion'
+    sessions: number
+    entered: number | null
+    returned: number | null
+    events: string[]
+  }
 }
 
 declare module 'vitest' {

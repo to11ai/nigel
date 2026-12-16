@@ -3,6 +3,7 @@ import {
   link,
   mkdir,
   mkdtempDisposable,
+  readdir,
   readFile,
   readlink,
   stat,
@@ -13,7 +14,8 @@ import {
 import { get } from 'node:http'
 import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
-import { expect, it } from '@effect/vitest'
+import { setTimeout as wait } from 'node:timers/promises'
+import { assert, expect, it } from '@effect/vitest'
 import { Context, Effect } from 'effect'
 import { vi } from 'vitest'
 import { apiClient } from '../../src/api/client.ts'
@@ -23,8 +25,14 @@ import { AskablePeople } from '../../src/engine/people.ts'
 import { withLocalApi } from '../../src/local/api.ts'
 import { freePort } from '../../src/local/postgres.ts'
 import { giveBack } from '../../src/runs/give-back.ts'
+import { Database } from '../../src/store/database.ts'
+import { removePayload } from '../../src/store/removal.ts'
+import { readThread } from '../../src/store/thread.ts'
+import { deletedTranscripts } from '../../src/store/transcripts.ts'
+import { queuedRun, succeed } from '../helpers/engine.ts'
 import { call, claimed } from '../helpers/runner.ts'
 import { fixtureFiles, named } from '../helpers/snapshots.ts'
+import { alice } from '../helpers/store.ts'
 
 const quiet = { stdout: () => {}, stderr: () => {} }
 
@@ -59,6 +67,76 @@ it('serves authenticated inspection on the default port with one private token a
 const start = (data: string, port: number) =>
   parseUp(['up', '--data', data, '--port', String(port), '--trusted-local'])
 
+it('settles a cancelled dependency without a separate worker only while ready', async () => {
+  await using data = await mkdtempDisposable(join(tmpdir(), 'nigel-api-'))
+  const port = await freePort()
+  const up = start(data.path, port)
+  const { api, held, blocked } = await withLocalApi(up, quiet, async (boot) => {
+    if (boot.status !== 'ready') throw new Error('Unexpected hold')
+    const api = apiClient(
+      port,
+      await readFile(join(data.path, 'token'), 'utf8'),
+    )
+    const files = await Effect.runPromise(fixtureFiles)
+    await Effect.runPromise(api.apply({ files }))
+    const project = 'issue-to-pr'
+    const need = await Effect.runPromise(
+      api.createTask({ project, title: 'Plan' }),
+    )
+    const task = await Effect.runPromise(
+      api.createTask({ project, title: 'Build', needs: [need.id] }),
+    )
+    await Effect.runPromise(api.cancel(need.id))
+    await vi.waitFor(
+      async () => {
+        expect(
+          (await Effect.runPromise(api.events(task.id))).events,
+        ).toContainEqual(
+          expect.objectContaining({
+            type: 'task.needs_decision',
+            payload: { reason: 'needed_task_cancelled' },
+          }),
+        )
+      },
+      { timeout: 8000, interval: 100 },
+    )
+    const held = await Effect.runPromise(
+      api.createTask({ project, title: 'Review' }),
+    )
+    const blocked = await Effect.runPromise(
+      api.createTask({ project, title: 'Publish', needs: [held.id] }),
+    )
+    await Effect.runPromise(Effect.provide(claimed, boot.services))
+    return { api, held, blocked }
+  })
+  await withLocalApi(up, quiet, async (boot) => {
+    expect(boot.status).toBe('recovery_required')
+    const sent = vi.fn()
+    expect(
+      await Effect.runPromise(
+        Effect.flip(
+          api.createTask(
+            {
+              project: 'issue-to-pr',
+              title: 'Input on hold',
+              files: [{ path: 'clip', size: 1, bytes: [Buffer.of(255)] }],
+            },
+            sent,
+          ),
+        ),
+      ),
+    ).toMatchObject({ status: 503 })
+    expect(sent).not.toHaveBeenCalled()
+    await Effect.runPromise(api.cancel(held.id))
+    await wait(5100)
+    expect(
+      (await Effect.runPromise(api.events(blocked.id))).events.map(
+        (event) => event.type,
+      ),
+    ).toEqual(['task.created', 'task.blocked'])
+  })
+}, 30000)
+
 it('authenticates reads, streams and downloads and queues work as the OS user without dispatch', async () => {
   await using data = await mkdtempDisposable(join(tmpdir(), 'nigel-api-'))
   const port = await freePort()
@@ -92,14 +170,30 @@ it('authenticates reads, streams and downloads and queues work as the OS user wi
     const api = apiClient(port, token)
     const files = await Effect.runPromise(fixtureFiles)
     await Effect.runPromise(api.apply({ files }))
+    const secret = Buffer.from(token)
+    expect(
+      await Effect.runPromise(
+        Effect.flip(
+          api.createTask({
+            project: 'issue-to-pr',
+            title: 'Private',
+            files: [{ path: 'clip', size: secret.length, bytes: [secret] }],
+          }),
+        ),
+      ),
+    ).toMatchObject({ status: 422, error: { code: 'secret_in_input' } })
     const created = await Effect.runPromise(
       api.createTask({
         project: 'issue-to-pr',
         title: `Plan ${token}`,
+        files: [
+          { path: 'clip', size: 3, bytes: [Buffer.of(0, 255), Buffer.of(13)] },
+        ],
         creationRef: 'a1234567-1234-4321-8123-123456789abc',
       }),
     )
     const { username } = userInfo()
+    expect(created.number).toBe(1)
     expect(created.masking).toEqual({ replacements: 1 })
     if (start.status !== 'ready') throw new Error('Unexpected hold')
     const people = Context.get(start.services, AskablePeople)
@@ -111,16 +205,87 @@ it('authenticates reads, streams and downloads and queues work as the OS user wi
     ).toEqual({ kind: 'user', id: username, name: username })
     return created.id
   })
+  const dir = join(data.path, 'blobs', id)
+  const [retained] = await readdir(dir)
+  assert.isDefined(retained)
+  await link(
+    join(dir, retained),
+    join(dir, 'b1234567-1234-4321-8123-123456789abc'),
+  )
+  await writeFile(join(dir, 'a1234567-1234-4321-8123-123456789abc'), 'partial')
+  await writeFile(join(dir, 'f'.repeat(64)), 'unreferenced')
+  await link(
+    join(dir, 'f'.repeat(64)),
+    join(dir, 'c1234567-1234-4321-8123-123456789abc'),
+  )
   await withLocalApi(up, quiet, async (start) => {
     const api = apiClient(
       port,
       await readFile(join(data.path, 'token'), 'utf8'),
     )
     expect((await Effect.runPromise(api.task(id))).queuedRun).not.toBeNull()
+    await vi.waitFor(async () => expect(await readdir(dir)).toEqual([retained]))
+    expect((await stat(join(dir, retained))).nlink).toBe(1)
+    expect(await readFile(join(dir, retained))).toEqual(Buffer.of(0, 255, 13))
     if (start.status !== 'ready') throw new Error('Unexpected hold')
     expect(
       (await Effect.runPromise(Effect.provide(claimed, start.services))).task,
     ).toBe(id)
+  })
+}, 20000)
+
+it('finishes a missing object on restart and removes its late copy only', async () => {
+  await using data = await mkdtempDisposable(join(tmpdir(), 'nigel-api-'))
+  const port = await freePort()
+  const up = start(data.path, port)
+  const root = join(data.path, 'transcripts')
+  const { address, wanted } = await withLocalApi(up, quiet, async (boot) => {
+    if (boot.status !== 'ready') throw new Error('Unexpected hold')
+    const api = apiClient(
+      port,
+      await readFile(join(data.path, 'token'), 'utf8'),
+    )
+    return Effect.runPromise(
+      Effect.gen(function* () {
+        yield* api.apply({ files: yield* fixtureFiles })
+        const project = 'issue-to-pr'
+        const task = yield* api.createTask({ project, title: 'Plan' })
+        const address = { run: yield* queuedRun(task.id), attempt: 1 }
+        yield* succeed(task.id, { plan: 'Check the port.' })
+        const keep = yield* api.createTask({ project, title: 'Build' })
+        const wanted = join(root, `${yield* queuedRun(keep.id)}.1.gz`)
+        yield* succeed(keep.id, { plan: 'Add a test.' })
+        const spec = (yield* readThread(yield* Database, task.id)).find(
+          (e) => e.type === 'run.spec',
+        )
+        yield* removePayload(task.id, spec?.cursor ?? '', 'Private.', alice)
+        return { address, wanted }
+      }).pipe(Effect.provide(boot.services)),
+    )
+  })
+  await mkdir(root, { recursive: true })
+  await writeFile(wanted, 'keep')
+  await withLocalApi(up, quiet, async (boot) => {
+    if (boot.status !== 'ready') throw new Error('Unexpected hold')
+    await vi.waitFor(async () => {
+      const deleted = await Effect.runPromise(
+        Effect.provide(deletedTranscripts([address]), boot.services),
+      )
+      expect(deleted).toEqual([address])
+    })
+  })
+  const late = join(root, `${address.run}.1.gz`)
+  const unknown = join(root, `${address.run}.2147483648.gz`)
+  await writeFile(late, 'late')
+  await writeFile(unknown, 'outside the database attempt range')
+  await withLocalApi(up, quiet, async () => {
+    await vi.waitFor(async () => {
+      await expect(stat(late)).rejects.toMatchObject({ code: 'ENOENT' })
+    })
+    expect(await readFile(unknown, 'utf8')).toBe(
+      'outside the database attempt range',
+    )
+    expect(await readFile(wanted, 'utf8')).toBe('keep')
   })
 }, 20000)
 
@@ -183,7 +348,7 @@ it.each(['held', 'cancelled', 'termination', 'cleanup'] as const)(
     const original = await stat(temporary, { bigint: true })
     await mkdir(workspace, { recursive: true })
     await mkdir(unrelated)
-    await mkdir(join(data.path, 'transcripts'))
+    await mkdir(join(data.path, 'transcripts'), { recursive: true })
     await writeFile(join(workspace, '.nigel-sandbox'), '')
     const executable = join(workspace, 'build')
     const alias = join(workspace, 'current')
@@ -279,11 +444,24 @@ it('refuses writes during partial startup, preserves both faults and releases th
   const up = start(data.path, port)
   const listen = server.listenForApi
   let status: number | undefined
+  const sent = vi.fn()
+  let uploadStatus: number | undefined
+  const write = vi.fn()
   using _fail = vi
     .spyOn(server, 'listenForApi')
     .mockImplementationOnce((token, app, options) =>
       Effect.gen(function* () {
-        yield* listen(token, app, options)
+        yield* listen(
+          token,
+          {
+            ...app,
+            transaction: (body) => {
+              write()
+              return app.transaction(body)
+            },
+          },
+          options,
+        )
         yield* Effect.addFinalizer(() =>
           Effect.die(new Error('private cleanup detail')),
         )
@@ -293,6 +471,18 @@ it('refuses writes during partial startup, preserves both faults and releases th
         )
         if (reply._tag === 'Failure' && reply.failure._tag === 'ApiError')
           status = reply.failure.status
+        const upload = yield* Effect.result(
+          apiClient(port, token).createTask(
+            {
+              project: 'issue-to-pr',
+              title: 'Plan',
+              files: [{ path: 'clip', size: 1, bytes: [Buffer.of(255)] }],
+            },
+            sent,
+          ),
+        )
+        if (upload._tag === 'Failure' && upload.failure._tag === 'ApiError')
+          uploadStatus = upload.failure.status
         return yield* new server.ApiListenerError({
           message: 'Cannot start the local API.',
           cause: new Error('private detail'),
@@ -306,6 +496,12 @@ it('refuses writes during partial startup, preserves both faults and releases th
   })
   expect(ready).not.toHaveBeenCalled()
   expect(status).toBe(503)
+  expect(uploadStatus).toBe(503)
+  expect(sent).not.toHaveBeenCalled()
+  expect(write).not.toHaveBeenCalled()
+  await expect(stat(join(data.path, 'blobs'))).rejects.toMatchObject({
+    code: 'ENOENT',
+  })
   await expect(
     stat(join(data.path, 'pg', 'postmaster.pid')),
   ).rejects.toMatchObject({ code: 'ENOENT' })

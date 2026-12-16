@@ -165,23 +165,23 @@ async function secure(
   }
   async function blobs(path: string) {
     for (const task of await readdir(path)) {
+      if (!isId('tsk', task))
+        throw new Error('Unsafe blob folder in deployment')
       const folder = join(path, task)
       await inspect(folder, 'directory')
       // A crash between publication and unlink can leave both names. Account
       // for every link within this task before changing any permissions.
       const unmatched = new Map<string, 'digest' | 'temporary'>()
       for (const name of await readdir(folder)) {
+        const digest = blobDigest.test(name)
+        if (!digest && !temporaryBlob.test(name))
+          throw new Error('Unsafe blob name in deployment')
         const info = await inspect(join(folder, name), 'blob')
         if (info.nlink === 1n) continue
         const key = `${info.dev}:${info.ino}`
         const first = unmatched.get(key)
-        const kind = blobDigest.test(name)
-          ? 'digest'
-          : temporaryBlob.test(name)
-            ? 'temporary'
-            : undefined
-        if (!isId('tsk', task) || !kind || first === kind)
-          throw new Error('Unsafe blob links in deployment')
+        const kind = digest ? 'digest' : 'temporary'
+        if (first === kind) throw new Error('Unsafe blob links in deployment')
         if (first === undefined) unmatched.set(key, kind)
         else unmatched.delete(key)
       }

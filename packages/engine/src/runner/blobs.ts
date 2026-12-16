@@ -14,6 +14,7 @@ export class BlobError extends Schema.TaggedError<BlobError>()('BlobError', {
 export const Blobs = Context.Service<BlobStore>('@nigel/engine/runner/Blobs')
 
 export interface BlobStore {
+  readonly pruneEmpty: (task: string) => Effect.Effect<void>
   readonly recover: (
     actions: Pick<Effect.Success<typeof fileActions>, 'recover'>,
   ) => Effect.Effect<void>
@@ -53,7 +54,10 @@ export const temporaryBlob =
   /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u
 
 /** The root is a private directory of the control plane, outside the sandbox. */
-export function localBlobs(root: string): BlobStore {
+export function localBlobs(
+  root: string,
+  preserve?: ReadonlySet<string>,
+): BlobStore {
   const directory = (task: string) => {
     if (!isId('tsk', task)) throw new TypeError('invalid task')
     return join(root, task)
@@ -68,6 +72,14 @@ export function localBlobs(root: string): BlobStore {
   const unlink = (file: string) =>
     Effect.uninterruptible(io(() => fs.rm(file, { force: true })))
   const remove = (task: string, digest: string) => unlink(path(task, digest))
+  const pruneEmpty = (task: string) =>
+    io(() => fs.rmdir(directory(task))).pipe(
+      Effect.catch((error) =>
+        error.code === 'ENOTEMPTY' || error.code === 'ENOENT'
+          ? Effect.void
+          : Effect.logError('Could not prune empty upload folder', { task }),
+      ),
+    )
   const scan = Effect.fnUntraced(function* (task: string) {
     const dir = directory(task)
     const files = yield* io(() => fs.readdir(dir, { withFileTypes: true }))
@@ -85,6 +97,7 @@ export function localBlobs(root: string): BlobStore {
     return digests
   })
   return {
+    pruneEmpty,
     recover: (actions) =>
       Effect.gen(function* () {
         const entries = yield* io(() =>
@@ -92,7 +105,8 @@ export function localBlobs(root: string): BlobStore {
         )
         for (const entry of entries) {
           const task = entry.name
-          if (!entry.isDirectory() || !isId('tsk', task)) continue
+          if (!entry.isDirectory() || !isId('tsk', task) || preserve?.has(task))
+            continue
           yield* actions
             .recover(task, scan(task), remove)
             .pipe(

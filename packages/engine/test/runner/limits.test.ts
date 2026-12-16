@@ -84,11 +84,16 @@ it.effect('a failed redirect checks the remaining budget after cleanup', () =>
   withStore(() =>
     Effect.gen(function* () {
       const { id, run, end } = yield* plan()
+      let prompted = false
       const { sessions } = yield* runWithFakes([{ type: 'hang' }], {
         harness: { interrupt: false },
-        cleanup: Effect.sleep(5000),
+        // Why: a failed setup leaves no one to advance the cleanup clock.
+        cleanup: Effect.suspend(() =>
+          prompted ? Effect.sleep(5000) : Effect.void,
+        ),
       })
-      yield* untilTask(id, () => !!sessions[0]?.messages.length)
+      yield* untilTask(id, () => !!sessions[0]?.messages.length, 'hold')
+      prompted = true
       yield* redirectTask({
         run,
         task: id,
@@ -624,7 +629,7 @@ it.effect(
           { type: 'say', text: 'Working.' },
           { type: 'stuck' },
         ])
-        yield* untilTask(id, () => !!sessions[0]?.messages.length)
+        yield* untilTask(id, () => !!sessions[0]?.messages.length, 'hold')
         yield* TestClock.adjust(21_000)
         assert.isTrue(sessions[0]?.ended)
         yield* release
@@ -780,7 +785,7 @@ it.effect('a result received before expiry survives a blocked batch', () =>
         { type: 'wait', duration: 1000 },
         submit('ready'),
       ])
-      yield* untilTask(id, () => !!sessions[0]?.messages.length)
+      yield* untilTask(id, () => !!sessions[0]?.messages.length, 'hold')
       yield* TestClock.adjust(6000)
       yield* release
       const task = yield* end
@@ -817,7 +822,7 @@ for (const idle of [false, true])
                   { type: 'hang' },
                 ],
           )
-          yield* untilTask(id, () => !!sessions[0]?.messages.length)
+          yield* untilTask(id, () => !!sessions[0]?.messages.length, 'hold')
           yield* TestClock.adjust(6000)
           assert.strictEqual(sessions[0]?.interrupts, idle ? 0 : 1)
           assert.isTrue(sessions[0]?.ended)
@@ -985,7 +990,7 @@ it.effect.each([false, true])(
               : [{ type: 'say', text: 'Working.' }, { type: 'stuck' }],
           { injectMidTurn, ackDelay: 30_000 },
         )
-        yield* untilTask(id, () => !!sessions[0]?.messages.length)
+        yield* untilTask(id, () => !!sessions[0]?.messages.length, 'hold')
         yield* commentTask({
           task: id,
           actor: alice,
@@ -1110,7 +1115,7 @@ it.effect(
             },
           },
         })
-        yield* untilTask(id, () => !!sessions[0]?.messages.length)
+        yield* untilTask(id, () => !!sessions[0]?.messages.length, 'hold')
         yield* TestClock.adjust(20_000)
         assert.deepInclude(sessions[0], { ended: true, interrupts: 1 })
         yield* Deferred.await(committed)

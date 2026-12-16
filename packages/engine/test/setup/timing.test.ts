@@ -64,6 +64,7 @@ it('keeps the failed case and interrupted phase without printing private text', 
       'run',
       '--config',
       'test/setup/timing-run/vitest.config.ts',
+      '--maxWorkers=2',
     ],
     {
       encoding: 'utf8',
@@ -76,6 +77,7 @@ it('keeps the failed case and interrupted phase without printing private text', 
     },
   )
   assert.equal(run.status, 1, run.stderr)
+  assert.include(run.stdout, 'nigel-settings {"workers":2,"seed":null}')
   const lines = run.stdout
     .split('\n')
     .filter((line) => line.startsWith('nigel-timing '))

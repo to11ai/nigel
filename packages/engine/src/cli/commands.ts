@@ -1,4 +1,5 @@
 import { parseDuration } from '../definition/duration.ts'
+import { validDestinations } from '../definition/file-path.ts'
 import { stageNamePattern } from '../definition/stage.ts'
 import { didYouMean } from '../definition/words.ts'
 import { defaults } from '../store/defaults.ts'
@@ -577,6 +578,12 @@ const createValues = [
       'Read <path> instead of text. Standard input (-) requires --project and --title.',
   },
   {
+    ...flag('--file', 'Stream a local file to a task path (repeatable)'),
+    type: 'task-path=local-source',
+    repeatable: true,
+    default: null,
+  },
+  {
     ...flag('--label', 'Add a label (repeatable)'),
     type: 'text',
     repeatable: true,
@@ -731,6 +738,7 @@ function parseCommand(argv: string[], tty: boolean, root: Command) {
   let body: string | undefined
   let start: string | undefined
   let creationRef: string | undefined
+  const mappings: { path: string; source: string }[] = []
   const labels: string[] = []
   const needs: string[] = []
   let lines: number | undefined
@@ -828,6 +836,17 @@ function parseCommand(argv: string[], tty: boolean, root: Command) {
           case '--start':
             start = value
             break
+          case '--file': {
+            const split = value.indexOf('=')
+            if (split < 1 || split === value.length - 1)
+              error ??= 'Expected task-path=local-source after --file.'
+            else
+              mappings.push({
+                path: value.slice(0, split),
+                source: value.slice(split + 1),
+              })
+            break
+          }
           case '--label':
             labels.push(value)
             break
@@ -1043,6 +1062,8 @@ function parseCommand(argv: string[], tty: boolean, root: Command) {
     current === resultShow
   const execute = !flags.has('--help') && !flags.has('--version')
   if (current === create) {
+    if (mappings.length > defaults.tools.paths || !validDestinations(mappings))
+      error ??= 'Use distinct, valid task paths within the file limit.'
     if (literal && args.length)
       error ??= 'Put all options before -- and only the final value after it.'
     if (flags.has('--follow') && flags.has('--json'))
@@ -1239,7 +1260,17 @@ function parseCommand(argv: string[], tty: boolean, root: Command) {
     walk: walk ? value : undefined,
     creation:
       current === create
-        ? { project, title, body, bodyFile, start, labels, needs, creationRef }
+        ? {
+            project,
+            title,
+            body,
+            bodyFile,
+            start,
+            labels,
+            needs,
+            creationRef,
+            files: mappings,
+          }
         : undefined,
     after,
     lines:

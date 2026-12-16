@@ -18,6 +18,7 @@ function record(test: TestCase) {
         ? Math.round(diagnostic.duration)
         : null,
     omitted: timing?.omitted ?? null,
+    wait: state === 'failed' ? timing?.wait : undefined,
     spans:
       timing?.spans.map(({ phase, start, ms, outcome }) => ({
         phase,
@@ -32,6 +33,17 @@ export default class TimingReporter implements Reporter {
   readonly local: boolean
   constructor(local: boolean) {
     this.local = local
+  }
+
+  onInit: Reporter['onInit'] = (vitest) => {
+    if (!this.local)
+      console.log(
+        'nigel-settings',
+        JSON.stringify({
+          workers: vitest.config.maxWorkers,
+          seed: vitest.getSeed(),
+        }),
+      )
   }
 
   onTestRunEnd: Reporter['onTestRunEnd'] = (modules, errors, reason) => {

@@ -89,6 +89,19 @@ export const CreateTask = Schema.Struct({
   }),
 )
 
+export const uploadType = 'application/vnd.nigel.task'
+export const Upload = Schema.Struct({
+  task: CreateTask,
+  files: Schema.Array(
+    Schema.Struct({
+      path: Text,
+      size: Schema.Int.check(
+        Schema.isBetween({ minimum: 0, maximum: defaults.tools.fileBytes }),
+      ),
+    }),
+  ).check(Schema.isMinLength(1), Schema.isMaxLength(defaults.tools.paths)),
+})
+
 export const Creation = Schema.Struct({
   id: Schema.NonEmptyString,
   number: Schema.Int.check(Schema.isGreaterThan(0)),
