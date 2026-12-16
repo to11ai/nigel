@@ -34,6 +34,7 @@
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/.nigel/**",
+        "$TURBO_ROOT$/examples/content-factory/**",
         "$TURBO_ROOT$/examples/video-converter/**",
         "$TURBO_ROOT$/.agents/skills/domain-modeling/**",
         "$TURBO_ROOT$/.agents/skills/grill-with-docs/**",

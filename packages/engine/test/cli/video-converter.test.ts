@@ -1,6 +1,5 @@
 import { execFile } from 'node:child_process'
 import {
-  mkdir,
   mkdtempDisposable,
   readdir,
   rm,
@@ -12,11 +11,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { assert, it } from '@effect/vitest'
 import { Effect } from 'effect'
-import { ContentCheck } from '../../src/api/content.ts'
-import { listenForApi } from '../../src/api/server.ts'
-import { fileActions } from '../../src/engine/background.ts'
 import { foldTask } from '../../src/engine/fold.ts'
-import { localBlobs } from '../../src/runner/blobs.ts'
 import { Admission } from '../../src/runs/admission.ts'
 import { localSandboxProvider } from '../../src/sandbox/local.ts'
 import { defaults } from '../../src/store/defaults.ts'
@@ -25,8 +20,8 @@ import { TransactionClock } from '../../src/store/transaction-clock.ts'
 import { runWithFakes } from '../helpers/execution.ts'
 import { fixture } from '../helpers/fixtures.ts'
 import { applyFiles } from '../helpers/snapshots.ts'
-import { alice, withStore } from '../helpers/store.ts'
-import { invoke } from './task.ts'
+import { withStore } from '../helpers/store.ts'
+import { mediaApi } from './media.ts'
 
 const exec = promisify(execFile)
 
@@ -80,42 +75,7 @@ for (const scenario of ['conversion', 'bad input', 'missing output'])
                   defaults.mcp.bodyBytes,
                 )
               })
-            const objects = join(dir.path, 'objects')
-            yield* Effect.promise(() => mkdir(objects, { mode: 0o700 }))
-            const blobs = localBlobs(objects)
-            const token = 'local-control'
-            const port = yield* listenForApi(token, app, {
-              actions: yield* fileActions,
-              blobs,
-              writes: {
-                user: alice,
-                clock: yield* TransactionClock,
-                admission: yield* Admission,
-                content: ContentCheck.local(
-                  Effect.succeed({
-                    token,
-                    stored: new Map(),
-                    declared: [],
-                    environment: {},
-                  }),
-                ),
-              },
-            })
-            const task = (args: string[], code = 0) =>
-              Effect.promise(async () => {
-                const result = await invoke([...args, '--json'], {
-                  env: {
-                    NIGEL_URL: `http://127.0.0.1:${port}`,
-                    NIGEL_TOKEN: token,
-                  },
-                })
-                assert.equal(
-                  result.code,
-                  code,
-                  [...result.stderr, ...result.stdout].join('\n'),
-                )
-                return JSON.parse(result.stdout.join('\n'))
-              })
+            const { task, blobs } = yield* mediaApi(dir.path)
             const { id } = yield* task([
               'create',
               '--project',
