@@ -25,6 +25,13 @@ interface Span {
 export interface Timing {
   spans: Span[]
   omitted: number
+  wait?: {
+    phase: 'initial' | 'completion'
+    sessions: number
+    entered: number | null
+    returned: number | null
+    events: string[]
+  }
 }
 
 declare module 'vitest' {
