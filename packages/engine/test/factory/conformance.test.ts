@@ -43,17 +43,36 @@ const start = Effect.fnUntraced(function* (name: string) {
           title: 'Inspect the example',
           subject: '/work/run/workspace/landed/README.md',
           deny: [{ type: 'fail', text: 'Cannot inspect the example' }],
-          allow: [
-            {
-              type: 'permission',
-              id: 'edit',
-              kind: 'edit',
-              title: 'Change the example',
-              subject: 'landed/README.md',
-              allow: [{ type: 'fail', text: 'Reviewer can edit the example' }],
-              deny: steps,
-            },
-          ],
+          allow: [],
+        },
+        {
+          type: 'permission',
+          id: 'edit',
+          kind: 'edit',
+          title: 'Change the example',
+          subject: 'landed/README.md',
+          allow: [{ type: 'fail', text: 'Reviewer can edit the example' }],
+          deny: [],
+        },
+        {
+          type: 'permission',
+          id: 'ask',
+          kind: 'other',
+          title: 'Ask a question',
+          subject: 'mcp__nigel__ask',
+          source: { server: 'nigel', tool: 'ask' },
+          allow: [{ type: 'fail', text: 'Reviewer can ask for a verdict' }],
+          deny: [],
+        },
+        {
+          type: 'permission',
+          id: 'submit',
+          kind: 'other',
+          title: 'Submit the verdict',
+          subject: 'mcp__nigel__submit_result',
+          source: { server: 'nigel', tool: 'submit_result' },
+          allow: steps,
+          deny: [{ type: 'fail', text: 'Cannot submit the verdict' }],
         },
       ]
     },
@@ -67,6 +86,10 @@ const start = Effect.fnUntraced(function* (name: string) {
       answer: (_, command) => script.answer(command),
     },
   )
+  // Observe the first review separately from the rest of the build. Each
+  // wait covers a bounded stretch of work on the real database.
+  if (name === 'small')
+    yield* untilTask(id, (t) => t.visits.standards_review === 1)
   const paused = untilTask(
     id,
     (t) => t.state === 'waiting' || t.state === 'needs_decision',
@@ -149,13 +172,13 @@ it.effect.each([
       Effect.gen(function* () {
         const { id, project, paused, replay, sessions, sandboxes } =
           yield* start('small')
+        assert.equal((yield* paused).stage, 'merged')
         const dependent = yield* createTask(newTask(project, { needs: [id] }))
         const unblock = runAction({
           task: dependent.id,
           kind: 'unblock',
           key: id,
         })
-        assert.equal((yield* paused).stage, 'merged')
         assert.isFalse(yield* unblock)
         const landed = 'e'.repeat(40)
         const report = {
@@ -331,6 +354,7 @@ const planned = Effect.gen(function* () {
   const run = yield* start('planned')
   assert.equal((yield* run.paused).stage, 'plan_approval')
   yield* approve(run.id, 'plan_approval')
+  yield* untilTask(run.id, (t) => t.visits.standards_review === 1)
   assert.equal((yield* run.paused).stage, 'deviations')
   return run
 })
