@@ -17,3 +17,4 @@ properties:
         step: { type: string, maxLength: 1000, pattern: '\S' }
         status: { type: string, enum: [matched, deviated, unverified] }
         evidence: { type: string, maxLength: 1000, pattern: '\S' }
+        justification: { type: string, maxLength: 1000, pattern: '\S' }

@@ -86,6 +86,7 @@ stages:
       verdict: unverifiable
       evidence: The example is generated and the output is unavailable.
 gates:
+  confirm_without_plan: [approve]
   merged:
     payload:
       number: 7
@@ -113,6 +114,7 @@ expect:
       standards_review,
       requirements_review,
       review_verdict,
+      confirm_without_plan,
       pull_request,
       eligibility,
       merged,

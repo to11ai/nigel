@@ -108,7 +108,8 @@ it.effect(
           verdict: 'pass',
           sources: [],
         })
-        assert.deepInclude((yield* readOpenGate(id, 'deviations')).subject, {
+        const gate = yield* readOpenGate(id, 'deviations')
+        assert.deepInclude((gate.subject as { result: object }).result, {
           round: 2,
           head: 'c'.repeat(40),
         })
