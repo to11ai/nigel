@@ -642,7 +642,13 @@ test('only PR events and manual refresh run the read-only observer on trusted co
   })
   expect(workflow.concurrency).toBeUndefined()
   expect(workflow.jobs.observe.concurrency).toEqual({
-    group: `observe-pr-\${{ inputs.pr || (!github.event.workflow_run.pull_requests[1] && github.event.workflow_run.pull_requests[0].number) || format('unknown-{0}', github.run_id) }}`,
+    group: [
+      `observe-pr-\${{ inputs.pr && format('manual-{0}', inputs.pr) ||`,
+      `(!github.event.workflow_run.pull_requests[1] && github.event.workflow_run.pull_requests[0].number &&`,
+      `format('{0}-{1}-{2}-{3}', github.event.workflow_run.pull_requests[0].number,`,
+      `github.event.workflow_run.pull_requests[0].base.sha, github.event.workflow_run.pull_requests[0].head.sha,`,
+      `github.event.workflow_run.head_sha)) || format('unknown-{0}', github.run_id) }}`,
+    ].join(' '),
     'cancel-in-progress': true,
   })
   expect(Object.keys(workflow.jobs)).toEqual(['observe'])
