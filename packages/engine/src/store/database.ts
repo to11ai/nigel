@@ -206,6 +206,51 @@ export class Database extends Context.Service<
 
   static readonly layer = (address: string) =>
     Layer.effect(Database, Database.connect(address))
+
+  /** Never pool or reconnect the session that owns the control plane. */
+  static async claim(address: string) {
+    const client = new Client({
+      connectionString: address,
+      connectionTimeoutMillis: auxiliaryConnectMs,
+      query_timeout: auxiliaryConnectMs,
+    })
+    const ownership = Promise.withResolvers<'released' | 'lost'>()
+    let lost = false
+    const disconnected = () => {
+      lost = true
+      ownership.resolve('lost')
+    }
+    client.on('error', disconnected).on('end', disconnected)
+    try {
+      await client.connect()
+      const result = await client.query(
+        `select pg_try_advisory_lock(17479, 1) as acquired,
+                pg_backend_pid() as backend,
+                floor(extract(epoch from pg_postmaster_start_time()))::text as started,
+                (select setting from pg_settings where name = 'data_directory') as directory`,
+      )
+      if (!result.rows[0].acquired) {
+        await client.end()
+        return undefined
+      }
+      return {
+        backend: Number(result.rows[0].backend),
+        directory: result.rows[0].directory as string | null,
+        started: String(result.rows[0].started),
+        ownership: ownership.promise,
+        get lost() {
+          return lost
+        },
+        async release() {
+          ownership.resolve('released')
+          await client.end()
+        },
+      }
+    } catch {
+      await client.end()
+      throw new Error('Cannot establish PostgreSQL ownership')
+    }
+  }
 }
 
 const run = (

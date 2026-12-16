@@ -23,6 +23,7 @@ export class TaskRefusedError extends Schema.TaggedError<TaskRefusedError>()(
       'gate',
       'actor',
       'cursor',
+      'failure',
       'digest',
       'note',
       'payload',
@@ -43,12 +44,13 @@ export class TaskRefusedError extends Schema.TaggedError<TaskRefusedError>()(
 
 /**
  * A redirect that the engine refuses: `no_live_run` when no agent of the
- * task is running, waiting or paused. Nothing was written.
+ * task is running, waiting or paused, `stale_run` for a replacement.
+ * Nothing was written.
  */
 export class RedirectRefusedError extends Schema.TaggedError<RedirectRefusedError>()(
   'RedirectRefusedError',
   {
-    why: Schema.Literal('no_live_run'),
+    why: Schema.Literals(['no_live_run', 'stale_run']),
     message: Schema.String,
   },
 ) {}
@@ -60,8 +62,9 @@ export class RedirectRefusedError extends Schema.TaggedError<RedirectRefusedErro
  * that a removal emptied and no move has decided, `expression_error` when a
  * value of `with` of the stage cannot be worked out, `prompt_too_large`
  * when the thread cannot record the prompt after its cut: it is longer than
- * one content, or its events do not fit in `run.spec`, and `file_fault`
- * when a required selector (`missing`) matched nothing. `evaluated` is the
+ * one content, or its events do not fit in `run.spec`, `file_fault`
+ * when a required selector (`missing`) matched nothing, and `recovery_blocked`
+ * when a variable needs a producer no longer allowed. `evaluated` is the
  * payload of the `condition.evaluated` that records the fault of a value of
  * `with`. Nothing was written.
  */
@@ -73,6 +76,7 @@ export class SpecRefusedError extends Schema.TaggedError<SpecRefusedError>()(
       'expression_error',
       'prompt_too_large',
       'file_fault',
+      'recovery_blocked',
     ]),
     stage: Schema.String,
     missing: Schema.optionalKey(Schema.String),

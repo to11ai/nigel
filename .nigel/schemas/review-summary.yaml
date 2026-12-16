@@ -1,0 +1,6 @@
+type: object
+additionalProperties: false
+required: [status, summary]
+properties:
+  status: { type: string, enum: [complete, incomplete] }
+  summary: { type: string, maxLength: 1000, pattern: '\S' }

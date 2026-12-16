@@ -1,0 +1,1 @@
+Trace who can supply each changed input and who can observe the result. Check that the control plane still owns identity, trust and authorization, and that sensitive content stays within its intended boundary.

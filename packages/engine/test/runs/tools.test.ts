@@ -964,7 +964,12 @@ describe('get_task', () => {
           yield* answerQuestion({ ...by, question: 1, text: '8080.' })
           yield* skipQuestion({ ...by, question: 2 })
           yield* commentTask({ ...by, text: 'Check the route.' })
-          yield* redirectTask({ ...by, writer: 'person', text: 'Use HTTPS.' })
+          yield* redirectTask({
+            run: attempt.run,
+            ...by,
+            writer: 'person',
+            text: 'Use HTTPS.',
+          })
           const update = [
             { text: 'Update from planner:', trust: 'person' },
             { text: 'Started.', trust: 'agent' },

@@ -1,0 +1,1 @@
+Compare comments and guidance with the behaviour they describe. Check whether moved code leaves a stale reference or a reason that no longer holds. Cite the contradiction rather than rewording accurate text.

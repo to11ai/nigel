@@ -4,9 +4,128 @@ import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { assert, expect, it } from '@effect/vitest'
 import { Effect } from 'effect'
+import EmbeddedPostgres from 'embedded-postgres'
+import { vi } from 'vitest'
+import { withFolder } from '../../src/local/folder.ts'
 import { startPostgres } from '../../src/local/postgres.ts'
 import { Database } from '../../src/store/database.ts'
 import { migrate, readMigrations } from '../../src/store/migrate.ts'
+
+it('resumes unpublished credentials and initdb without adopting partial files', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'nigel-local-'))
+  const file = join(dir, 'db.json')
+  try {
+    await withFolder(dir, async (folder) => {
+      await expect(
+        startPostgres(folder).then((pg) => pg.stop()),
+      ).rejects.toThrow('initialization')
+      await folder.begin()
+      await writeFile(join(dir, '.db-new'), '{')
+    })
+    const mask = process.umask()
+    const initialize = EmbeddedPostgres.prototype.initialise
+    using _interrupted = vi
+      .spyOn(EmbeddedPostgres.prototype, 'initialise')
+      .mockImplementationOnce(async function (this: EmbeddedPostgres) {
+        assert.equal(process.umask() & 0o077, 0o077)
+        await initialize.call(this)
+        throw new Error('interrupted after initdb')
+      })
+    await expect(withFolder(dir, startPostgres)).rejects.toThrow(
+      'interrupted after initdb',
+    )
+    assert.equal(process.umask(), mask)
+    await expect(stat(join(dir, 'pg'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    })
+    await expect(stat(join(dir, '.db-new'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    })
+    const saved = await readFile(file, 'utf8')
+    const staging = join(dir, '.pg-init-abcdef1234567890')
+    await mkdir(staging)
+    await writeFile(join(staging, 'PG_VERSION'), 'partial')
+    using _failed = vi
+      .spyOn(EmbeddedPostgres.prototype, 'start')
+      .mockRejectedValueOnce(new Error('before role creation'))
+    await expect(withFolder(dir, startPostgres)).rejects.toThrow(
+      'did not start',
+    )
+    const cluster = await stat(join(dir, 'pg'))
+    await withFolder(dir, async (folder) => {
+      const pg = await startPostgres(folder)
+      await pg.stop()
+    })
+    assert.equal((await stat(join(dir, 'pg'))).ino, cluster.ino)
+    assert.equal(await readFile(file, 'utf8'), saved)
+    assert.equal(await readFile(join(staging, 'PG_VERSION'), 'utf8'), 'partial')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}, 20000)
+
+it('stops after a bad application login and reopens without replacing data', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'nigel-local-'))
+  const file = join(dir, 'db.json')
+  try {
+    await withFolder(dir, async (folder) => {
+      await folder.begin()
+      const pg = await startPostgres(folder)
+      try {
+        await Effect.runPromise(
+          Effect.gen(function* () {
+            const owner = yield* Database.connect(pg.ownerUrl)
+            yield* owner.query('create table saved as select 42 as value')
+          }).pipe(Effect.scoped),
+        )
+      } finally {
+        await pg.stop()
+      }
+      await writeFile(join(dir, 'token'), 'saved')
+      await folder.finish()
+    })
+    const saved = await readFile(file, 'utf8')
+    const wrong = JSON.parse(saved)
+    wrong.app.password = '0'.repeat(64)
+    await writeFile(file, JSON.stringify(wrong))
+    await expect(
+      withFolder(dir, async (folder) => {
+        const pg = await startPostgres(folder)
+        await pg.stop()
+      }),
+    ).rejects.toThrow('db.json')
+    await expect(stat(join(dir, 'pg', 'postmaster.pid'))).rejects.toMatchObject(
+      { code: 'ENOENT' },
+    )
+    assert.equal(await readFile(file, 'utf8'), JSON.stringify(wrong))
+    await writeFile(file, saved)
+    await withFolder(dir, async (folder) => {
+      const pg = await startPostgres(folder)
+      try {
+        await Effect.runPromise(
+          Effect.gen(function* () {
+            const owner = yield* Database.connect(pg.ownerUrl)
+            assert.deepStrictEqual(yield* owner.query('select * from saved'), [
+              { value: 42 },
+            ])
+            yield* owner.query('drop role nigel_app')
+          }).pipe(Effect.scoped),
+        )
+      } finally {
+        await pg.stop()
+      }
+    })
+    await expect(
+      withFolder(dir, async (folder) => {
+        const pg = await startPostgres(folder)
+        await pg.stop()
+      }),
+    ).rejects.toThrow('roles')
+    assert.equal(await readFile(file, 'utf8'), saved)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+}, 20000)
 
 it('a private server keeps its two roles and the migrated database across starts', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'nigel-local-'))
@@ -17,6 +136,10 @@ it('a private server keeps its two roles and the migrated database across starts
     for (const first of [true, false]) {
       const pg = await startPostgres(dir)
       try {
+        assert.equal(
+          pg.notes.some((note) => note.includes('power loss')),
+          process.platform === 'darwin',
+        )
         assert.equal(process.umask(), mask)
         assert.equal((await stat(file)).mode & 0o777, 0o600)
         const text = await readFile(file, 'utf8')
@@ -63,13 +186,14 @@ it('a private server keeps its two roles and the migrated database across starts
   }
 }, 20000)
 
-it('a failed initialization restores the process umask', async () => {
+it('refuses a partial cluster without creating credentials', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'nigel-local-'))
-  const mask = process.umask()
   try {
     await mkdir(join(dir, 'pg', 'occupied'), { recursive: true })
-    await expect(startPostgres(dir)).rejects.toThrow(/init script failed/u)
-    assert.equal(process.umask(), mask)
+    await expect(startPostgres(dir)).rejects.toThrow('Incomplete PostgreSQL')
+    await expect(stat(join(dir, 'db.json'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    })
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

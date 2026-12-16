@@ -1,0 +1,13 @@
+sandbox: local
+setup:
+  - git clone --single-branch --branch main --no-tags https://github.com/to11ai/nigel.git base
+start:
+  - |
+    set -eu
+    test "${BUILD_ENTRY:?}" = "${CHECK_ENTRY:?}"
+    git -C base merge-base --is-ancestor "${BASE_COMMIT:?}" origin/main
+    git -C base checkout --detach "$BASE_COMMIT"
+    git -C base fetch origin "refs/heads/task/$NIGEL_TASK_ID"
+    test "$(git -C base rev-parse FETCH_HEAD)" = "${HEAD_COMMIT:?}"
+    node base/scripts/factory-review.ts
+    rm -rf base/.git

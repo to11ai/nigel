@@ -27,7 +27,7 @@ import {
   structured,
   threadOfAttempt,
 } from './prompt.ts'
-import { matchesPath } from './spec.ts'
+import { approvedInputs, matchesPath } from './spec.ts'
 import { byStage, readState } from './state.ts'
 import { toolArguments } from './tool-arguments.ts'
 import { textTrust } from './trust.ts'
@@ -236,15 +236,21 @@ const getTask = toolArguments(
     )
     const emptied = state.emptied
     // The pinned stage still determines the handoff after a removal deletes the stored list.
-    const matches = run.selectors?.map((item) =>
-      matchesPath(typeof item === 'string' ? item : item.path),
+    const { approved } = yield* approvedInputs(context, run.selectors)
+    const matches = run.selectors?.flatMap((item) =>
+      typeof item === 'object' && 'approved_by' in item
+        ? []
+        : [matchesPath(typeof item === 'string' ? item : item.path)],
     )
     const thread = yield* threadOfAttempt(
       tx,
       task.id,
       run.id,
       run.attempt,
-      (path) => matches === undefined || matches.some((test) => test(path)),
+      (path, cursor) =>
+        matches === undefined ||
+        approved.has(cursor) ||
+        matches.some((test) => test(path)),
     )
     const page = yield* filePage(run, thread.files, args.files?.after)
     if (!page)

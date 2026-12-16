@@ -2,6 +2,8 @@
 
 This public development case checks whether a task can advance on work the owner superseded. It is not a withheld validation case.
 
+The [review comparison](comparison.md) measures what the regression adds to repository guards and distinguishes those checks from independent reviews.
+
 ## Agent input
 
 Give the reviewer only [input.md](input.md) and the relevant source excerpts from one revision. Set `revision` to one full id from `run.ts` and run this in Bash from the repository root for each trial. The filter removes standalone comments in these pinned files because they explain the outcome.

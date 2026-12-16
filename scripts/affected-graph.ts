@@ -5,21 +5,28 @@ import { importsOf } from '../packages/engine/test/guards/source.ts'
 export const engine = 'packages/engine'
 
 export function affected(changed: string[]) {
-  const distance = new Map<string, number>()
-  const files = new Set(
-    globSync(['src/**/*.ts', 'test/**/*.ts', 'src/**/*.mjs'], {
-      cwd: engine,
-    })
-      .map((file) => file.split(sep).join('/'))
-      .sort(),
+  const files = globSync(['src/**/*.ts', 'test/**/*.ts', 'src/**/*.mjs'], {
+    cwd: engine,
+  }).map((file) => file.split(sep).join('/'))
+  return graph(changed, files, (file) =>
+    readFileSync(`${engine}/${file}`, 'utf8'),
   )
+}
+
+export function graph(
+  changed: string[],
+  names: string[],
+  read: (file: string) => string,
+) {
+  const distance = new Map<string, number>()
+  const files = new Set(names.sort())
   const tests = [...files]
     .filter((file) => file.startsWith('test/') && file.endsWith('.test.ts'))
     .sort()
   const broaden: string[] = []
   const reverse = new Map<string, string[]>()
   for (const file of files) {
-    const text = readFileSync(`${engine}/${file}`, 'utf8')
+    const text = read(file)
     if (
       changed.length &&
       !file.startsWith('test/guards/') &&

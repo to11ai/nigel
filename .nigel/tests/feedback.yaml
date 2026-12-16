@@ -1,0 +1,106 @@
+task:
+  title: Correct the spelling of approval in the README
+  body: "spelling: Use approval in the example."
+  labels: ["requirements:spelling"]
+stages:
+  triage:
+    - kind: change
+      small: true
+      security: false
+      base: abcdef0123456789abcdef0123456789abcdef01
+  implement: [{ head: bcdef0123456789abcdef0123456789abcdef012 }]
+  check:
+    - exit_code: 0
+      result:
+        classification: passed
+        entry: 1
+        round: 1
+        base: abcdef0123456789abcdef0123456789abcdef01
+        head: bcdef0123456789abcdef0123456789abcdef012
+        tree: cdef0123456789abcdef0123456789abcdef0123
+  measure:
+    - exit_code: 0
+      result:
+        base: abcdef0123456789abcdef0123456789abcdef01
+        head: bcdef0123456789abcdef0123456789abcdef012
+        mergeBase: abcdef0123456789abcdef0123456789abcdef01
+        files:
+          [{ path: README.md, additions: 1, deletions: 1, security: false }]
+        additions: 1
+        deletions: 1
+        small: true
+        security: false
+        specialists: []
+        evaluateSkills: false
+        patchAvailable: true
+  evaluate:
+    - exit_code: 0
+      result:
+        base: abcdef0123456789abcdef0123456789abcdef01
+        head: bcdef0123456789abcdef0123456789abcdef012
+        status: skipped
+        reason: No guidance or skill evaluation inputs changed
+  standards_review:
+    - { status: complete, summary: Minor wording suggestion. }
+    - { status: complete, summary: Follow-up recorded. }
+  requirements_review:
+    - { status: complete, summary: The example is correct. }
+    - { status: complete, summary: Still correct. }
+  review_verdict:
+    - { exit_code: 0, result: { verdict: pass, sources: [standards_review] } }
+    - { exit_code: 0, result: { verdict: pass, sources: [] } }
+  answer:
+    [
+      {
+        status: complete,
+        summary: Tracked wording separately.,
+        followUps: true,
+      },
+    ]
+  approved_follow_ups:
+    - { exit_code: 0, result: { approval: 1, findings: 1, answers: 1 } }
+  prepare_standards: [{ exit_code: 0, result: { valid: true, visit: 2 } }]
+  pull_request: [{ exit_code: 1, result: { reason: Pull request closed } }]
+outputs:
+  review_verdict:
+    - findings.json: '{"proposed":[{"id":"wording"}]}'
+    - findings.json: "{}"
+  answer:
+    - answers.json: '{"version":2,"items":[{"id":"wording","disposition":"follow_up"}]}'
+  prepare_standards:
+    - standards-handoff.json: '{"id":"wording","answer":"follow_up"}'
+  standards_review:
+    - standards.json: '{"findings":[{"id":"wording","severity":"low"}]}'
+    - standards.json: |
+        {"version":2,"source":"standards_review","entry":1,"round":1,"approval":"issue","base":"abcdef0123456789abcdef0123456789abcdef01","promptVersion":"abcdef0123456789abcdef0123456789abcdef01","mergeBase":"abcdef0123456789abcdef0123456789abcdef01","head":"bcdef0123456789abcdef0123456789abcdef012","status":"complete","findings":[]}
+  requirements_review:
+    - requirements.json: '{"findings":[]}'
+    - requirements.json: |
+        {"version":2,"source":"requirements_review","entry":1,"round":1,"approval":"issue","base":"abcdef0123456789abcdef0123456789abcdef01","promptVersion":"abcdef0123456789abcdef0123456789abcdef01","mergeBase":"abcdef0123456789abcdef0123456789abcdef01","head":"bcdef0123456789abcdef0123456789abcdef012","status":"complete","findings":[],"coverage":[{"id":"spelling","status":"met","evidence":"README example uses approval."}]}
+gates:
+  confirm_follow_ups: [approve]
+expect:
+  path:
+    [
+      triage,
+      build,
+      implement,
+      check,
+      measure,
+      evaluate,
+      reviews,
+      standards_review,
+      requirements_review,
+      review_verdict,
+      answer,
+      confirm_follow_ups,
+      approved_follow_ups,
+      prepare_standards,
+      standards_review,
+      requirements_review,
+      review_verdict,
+      pull_request,
+    ]
+  state: needs_decision
+  stage: pull_request
+  reason: stopped

@@ -1,0 +1,24 @@
+{
+  "approvalPolicy": "never",
+  "approvalsReviewer": "user",
+  "cwd": "/review",
+  "model": "gpt-6.3-astra",
+  "modelProvider": "openai",
+  "sandbox": { "type": "readOnly" },
+  "thread": {
+    "cliVersion": "0.177.4",
+    "createdAt": 1,
+    "cwd": "/review",
+    "environments": [],
+    "ephemeral": true,
+    "id": "fresh",
+    "modelProvider": "openai",
+    "preview": "",
+    "projectId": null,
+    "sessionId": "fresh",
+    "source": "appServer",
+    "status": { "type": "idle" },
+    "turns": [],
+    "updatedAt": 1
+  }
+}

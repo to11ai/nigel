@@ -149,29 +149,36 @@ export const Artifact = Schema.Record(Schema.String, Schema.Unknown)
   )
 export type Artifact = typeof Artifact.Type
 
+const fileSelector = Schema.Union([
+  Text,
+  Schema.Struct({
+    path: Text.annotate({
+      description: 'A task path or pattern, such as clips/*.mp4.',
+    }),
+    optional: Schema.Boolean.annotate({
+      description: 'Allow no match. Every matching file is still selected.',
+    }),
+  }),
+])
+const selectorLimit = Schema.isMaxLength(definitionLimits.fileSelectors, {
+  code: 'limit',
+  message: `A stage can name at most ${definitionLimits.fileSelectors} file selectors.`,
+})
+
 // The inputs and outputs of a stage that runs.
 const stageFiles = {
   files: Schema.optionalKey(
     Schema.Array(
       Schema.Union([
-        Text,
+        fileSelector,
         Schema.Struct({
-          path: Text.annotate({
-            description: 'A task path or pattern to copy, such as clips/*.mp4.',
-          }),
-          optional: Schema.Boolean.annotate({
-            description:
-              'Allow no match. Every matching file must still be copied.',
+          approved_by: Text.annotate({
+            description: 'The approval gate whose exact files to copy.',
           }),
         }),
       ]),
     )
-      .check(
-        Schema.isMaxLength(definitionLimits.fileSelectors, {
-          code: 'limit',
-          message: `A stage can name at most ${definitionLimits.fileSelectors} file selectors.`,
-        }),
-      )
+      .check(selectorLimit)
       .annotate({
         description:
           'Task paths to copy. Omit for all visible files or give [] for none. * matches within a component and ** spans directories.',
@@ -267,6 +274,12 @@ export const WrittenAgentStage = Schema.Struct({
         'The names of further skills under skills/ that the run gets, as text.',
     }),
   ),
+  reads: Schema.optionalKey(
+    Schema.Array(Text).annotate({
+      description:
+        'The stages whose context the agent receives. Omit for ordinary visibility or use [] for no earlier entries. This does not change needs.',
+    }),
+  ),
   ...variables,
   ...stageFiles,
   ...outcome,
@@ -340,11 +353,17 @@ export const WrittenApprovalStage = Schema.Struct({
         description: `How long the gate waits, a duration such as 72h. Without it the gate waits ${durationText(definitionLimits.gateTimeout)}.`,
       }),
     ),
+    files: Schema.optionalKey(
+      Schema.NonEmptyArray(fileSelector).check(selectorLimit).annotate({
+        description:
+          'Task paths or patterns to approve. Bind at least one matching version when the gate opens.',
+      }),
+    ),
     subject: Schema.optionalKey(
       Subject.pipe(
         Schema.annotateEncoded({
           description:
-            'The result that the approval is about, as task.results.<stage> or task.results.<stage>.<field>. It names a result and is not an expression. Without it the approval is about the result of the one stage that it needs.',
+            'The result that the approval is about, as task.results.<stage> or task.results.<stage>.<field>. It names a result and is not an expression. Without subject or files the approval is about the result of the one stage that it needs.',
         }),
       ),
     ),
@@ -456,6 +475,7 @@ function keysOfOtherKinds(
     if (own.has(key)) continue
     const kinds = stageKinds.filter((other) => keysOfKind[other].includes(key))
     problems[key] = {
+      ...(key === 'reads' && { code: 'invalid_reads' }),
       message: `${quoted(key)} is for a stage with ${listed(kinds.map(quoted), 'or')}`,
     }
   }
