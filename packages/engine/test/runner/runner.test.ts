@@ -1737,16 +1737,20 @@ start: [fetch]`,
             NIGEL_RESULT_FILE: path,
           },
         })
-        yield* TestClock.adjust(1000)
+        yield* TestClock.adjust(defaults.runner.heartbeatMs)
+        // A flush of prepare and fetch can hold the append lock while the
+        // action queues its output. Its next timer starts after the receipt.
+        const output = (type: string) =>
+          batches.flatMap((b) => b.events.filter((e) => e.type === type))
+        yield* untilTask(id, () => output('setup.output').length === 2, 'hold')
+        if (output('action.output').length === 0)
+          yield* TestClock.adjust(defaults.runner.batchMs)
         yield* untilTask(
           id,
           () =>
             beats.some((b) =>
               b.attempts.some((a) => a.run === run && a.activeMs > 0),
-            ) &&
-            batches.some((b) =>
-              b.events.some((e) => e.type === 'action.output'),
-            ),
+            ) && output('action.output').length > 0,
           'hold',
         )
         assert.strictEqual(box.files.get(path)?.length, 0)
