@@ -1,9 +1,20 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
+import { constants } from 'node:fs'
+import {
+  mkdtemp,
+  open,
+  readFile,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { assert, expect, it } from '@effect/vitest'
 import { Effect } from 'effect'
+import { vi } from 'vitest'
 import { type Folder, withFolder } from '../../src/local/folder.ts'
 import { startDatabase, startPostgres } from '../../src/local/postgres.ts'
 import { Database } from '../../src/store/database.ts'
@@ -213,6 +224,93 @@ it('refuses a live owner, reports loss and replaces only a proven abandoned serv
     }
   })
 }, 20000)
+
+it('leaves a marked server running without exact proof of this launch', async () => {
+  await deployment(async (folder) => {
+    const file = join(folder.path, 'pg', 'nigel-launch.json')
+    const first = await startPostgres(folder)
+    await first.stop()
+    const stale = await readFile(file, 'utf8')
+    const pg = await startPostgres(folder)
+    try {
+      assert.equal((await stat(file)).mode & 0o777, 0o600)
+      const saved = JSON.parse(await readFile(file, 'utf8'))
+      const [row] = await query(
+        pg.ownerUrl,
+        `select current_setting('nigel.launch_id') as launch,
+                extract(epoch from pg_postmaster_start_time())::text as started`,
+      )
+      assert.equal(saved.launch, row?.launch)
+      assert.notEqual(saved.launch, JSON.parse(stale).launch)
+      assert.equal(saved.sqlStart, row?.started)
+      await rm(file)
+      for (const proof of [
+        undefined,
+        '{',
+        stale,
+        JSON.stringify({ ...saved, sqlStart: `${saved.sqlStart}1` }),
+      ]) {
+        if (proof !== undefined) await writeFile(file, proof, { mode: 0o600 })
+        await expect(tryStart(folder)).rejects.toThrow('nigel-launch.json')
+        await query(pg.appUrl, 'select 1')
+      }
+    } finally {
+      await pg.stop()
+    }
+  })
+}, 20000)
+
+it.each(['managed', 'legacy'])(
+  'checks separate startup seconds for a %s server',
+  async (kind) => {
+    await deployment(async (folder) => {
+      await (await startPostgres(folder)).stop()
+      // PostgreSQL reads pg_ident.conf after writing the PID start and before
+      // sampling the SQL start. Hold that read across two second boundaries.
+      const ident = join(folder.path, 'pg', 'pg_ident.conf')
+      const file = join(folder.path, 'pg', 'postmaster.pid')
+      await rename(ident, `${ident}.saved`)
+      execFileSync('mkfifo', [ident])
+      // The private test server uses the same unmarked command as older releases.
+      const starting = startPostgres(kind === 'legacy' ? folder.path : folder)
+      const gate = await vi.waitFor(
+        () => open(ident, constants.O_WRONLY | constants.O_NONBLOCK),
+        { timeout: 5000 },
+      )
+      await wait(2100)
+      await gate.close()
+      const pg = await starting
+      try {
+        await rename(`${ident}.saved`, ident)
+        const original = await readFile(file, 'utf8')
+        const fields = original.split('\n')
+        const [row] = await query(
+          pg.ownerUrl,
+          'select floor(extract(epoch from pg_postmaster_start_time()))::text as started',
+        )
+        assert.isAtLeast(Number(row?.started) - Number(fields[2]), 2)
+        if (kind === 'legacy') {
+          await expect(tryStart(folder)).rejects.toThrow('ownership')
+          await query(pg.appUrl, 'select 1')
+          return
+        }
+        // A forged PID start would pass the legacy equality check.
+        fields[2] = String(row?.started)
+        try {
+          await writeFile(file, fields.join('\n'))
+          await expect(tryStart(folder)).rejects.toThrow('ownership')
+          await query(pg.appUrl, 'select 1')
+        } finally {
+          await writeFile(file, original)
+        }
+        await (await startPostgres(folder)).stop()
+      } finally {
+        await pg.stop()
+      }
+    })
+  },
+  20000,
+)
 
 it('waits for a slow shutdown checkpoint before starting the replacement', async () => {
   await deployment(async (folder) => {
