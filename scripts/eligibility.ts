@@ -190,7 +190,9 @@ export function observe(page: Page, number: number) {
   }
   if (pr.baseRef?.target?.oid !== revision.base)
     unknown('Missing or stale base branch tip')
-  if (pr.baseRefName !== repo.defaultBranchRef?.name)
+  if (!pr.baseRefName || !repo.defaultBranchRef?.name)
+    unknown('Missing target or default branch')
+  else if (pr.baseRefName !== repo.defaultBranchRef.name)
     block('Target is not the default base')
   const issues = read('closing issues', pr.closingIssuesReferences)
   if (!issues.length) unknown('No closing issue to check for blockers')
@@ -227,14 +229,12 @@ export function observe(page: Page, number: number) {
       // Why: the rollup can show only the retry even when the suite retains a failure.
       if ('name' in check) {
         const runs = read(`attempts for ${name}`, check.checkSuite?.checkRuns)
+        const current = runs.filter((run) => run.id === check.id)
         if (
           !check.id ||
-          !runs.some(
-            (run) =>
-              run.id === check.id &&
-              run.name === name &&
-              run.conclusion === check.conclusion,
-          )
+          current.length !== 1 ||
+          current[0]?.name !== name ||
+          current[0]?.conclusion !== check.conclusion
         )
           unknown(`Cannot verify current attempt for ${name}`)
         for (const run of runs) {
@@ -383,7 +383,8 @@ export function observe(page: Page, number: number) {
       (r) =>
         r.state === 'APPROVED' &&
         r.author?.__typename === 'User' &&
-        r.author.id &&
+        typeof r.author.id === 'string' &&
+        r.author.id.trim() &&
         r.commit?.oid === revision.head,
     ),
   }

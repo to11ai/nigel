@@ -621,6 +621,7 @@ test('offline merge observation names the exact integration without granting aut
 test('offline merge observation retains blockers despite four reported passes', () => {
   for (const [change, reason] of [
     [{ headRepository: { nameWithOwner: 'other/api' } }, /fork/i],
+    [{ baseRefName: 'release' }, /Target/],
     [{ labels: connection({ name: 'Hold' }) }, /hold/i],
     [{ isDraft: true }, /Draft/],
     [
@@ -662,10 +663,35 @@ test('offline merge observation retains blockers despite four reported passes', 
   assert.match(JSON.stringify(report.reasons), /also recorded FAILURE/)
 })
 
+test('offline merge observation rejects conflicting conclusions for the same attempt', () => {
+  const failed = { ...attempt, conclusion: 'FAILURE' }
+  const checks = connection({
+    ...check,
+    checkSuite: { checkRuns: connection(failed, attempt) },
+  })
+  const report = predict(
+    JSON.stringify({ page: proposal({}, checks), evidence }),
+  )
+  assert.equal(report.status, 'unknown')
+  assert.match(JSON.stringify(report.reasons), /current attempt/)
+})
+
+test('offline merge observation needs an identified user on the current head', () => {
+  for (const review of [
+    { ...approved, author: { __typename: 'User', id: {} } },
+    { ...approved, author: { __typename: 'Bot', id: 'agent' } },
+    { ...approved, commit: { oid: revision.base } },
+  ]) {
+    const page = proposal({ reviews: connection(review) })
+    assert.equal(predict(JSON.stringify({ page, evidence })).status, 'unknown')
+  }
+})
+
 test('offline merge observation requires independent, current evidence and a read-only observer', () => {
   const admin = proposal()
   admin.data.repository.viewerPermission = 'ADMIN'
   for (const [snapshot, reason] of [
+    [proposal({ baseRefName: undefined }), /branch/],
     [admin, /authority/],
     [proposal({ headRepository: null }), /repository/],
     [proposal({ reviews: connection() }), /approval/],

@@ -28,7 +28,7 @@ function replay() {
     reasons.push({ status: 'unknown', reason: 'Missing head repository', url })
   else if (source !== nameWithOwner)
     reasons.push({ status: 'blocked', reason: 'PR from a fork', url })
-  if (branch !== 'main')
+  if (branch && branch !== 'main')
     reasons.push({ status: 'blocked', reason: 'Target is not main', url })
   if (current.authority !== 'denied')
     reasons.push({
