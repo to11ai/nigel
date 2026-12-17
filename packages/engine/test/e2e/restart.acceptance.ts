@@ -3,6 +3,7 @@ import {
   readdir,
   readFile,
   realpath,
+  rename,
   unlink,
   writeFile,
 } from 'node:fs/promises'
@@ -125,7 +126,9 @@ test.each(['intact', 'missing'])(
         expect(await held.exit()).toEqual([null, 'SIGKILL'])
       }
     }
-    await writeFile(join(home.path, 'challenge'), 'after restart')
+    const staging = join(home.path, 'challenge.tmp')
+    await writeFile(staging, 'after restart')
+    await rename(staging, join(home.path, 'challenge'))
     await expect
       .poll(() => readFile(join(home.path, 'answer'), 'utf8'), {
         timeout: 3000,
