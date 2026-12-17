@@ -11,27 +11,102 @@ import {
 } from 'node:fs'
 import { resolve } from 'node:path'
 import { test } from 'node:test'
+import { fakeDestination } from './fixtures/fake-destination.ts'
 import { noHarness } from './fixtures/no-harness.ts'
+import {
+  approved,
+  attempt,
+  check,
+  connection,
+  evidence,
+  issue,
+  merge,
+  page,
+  proposal,
+  revision,
+  url,
+} from './fixtures/proposal.ts'
 import { decide } from './merge-decision.ts'
 
-const url = 'https://github.com/acme/api/pull/7'
-const revision = {
-  url,
-  updatedAt: '2026-12-13T00:00:00Z',
-  branch: 'main',
-  base: 'a'.repeat(40),
-  head: 'b'.repeat(40),
-  merge: 'c'.repeat(40),
-  tree: 'd'.repeat(40),
-}
+test('the separate merger recovers a lost squash response without a second write', (t) => {
+  const host = fakeDestination()
+  t.after(host.close)
+  assert.equal(host.observe(), 'would-merge')
+  assert.equal(host.merge('interrupt'), 'interrupted')
+  const landed = host.tip()
+  assert.notEqual(landed, host.revision.head)
+  assert.notEqual(landed, host.revision.base)
+  assert.notEqual(landed, host.revision.merge)
+  const recovered = host.reconcile()
+  assert.equal(recovered.report.landed, landed)
+  assert.equal(recovered.verification.result.verified, true)
+  assert.deepEqual(host.merge(), recovered)
+  assert.equal(host.writes(), 1)
+})
 
-const evidence = {
-  revision,
-  dependencies: 'passed',
-  checks: 'passed',
-  confirmations: 'passed',
-  reviews: 'passed',
-} as const
+test('a fresh prediction for another tree cannot authorize the original operation', (t) => {
+  const host = fakeDestination()
+  t.after(host.close)
+  assert.equal(host.observe(), 'would-merge')
+  host.pr.potentialMergeCommit.tree.oid = revision.tree
+  host.results.revision.tree = revision.tree
+  assert.equal(host.observe(), 'would-merge')
+  assert.equal(host.merge(), 'refused')
+  assert.equal(host.tip(), host.revision.base)
+})
+
+test('the separate merger refuses an unguarded destination or changes since observation', (t) => {
+  const host = fakeDestination()
+  t.after(host.close)
+  assert.equal(host.observe(), 'would-merge')
+  const { pr, results } = host
+  host.guarded = false
+  assert.equal(host.merge(), 'refused')
+  host.guarded = true
+  const objection = {
+    ...approved,
+    url: `${url}#pullrequestreview-2`,
+    author: { __typename: 'User', id: 'bob' },
+    commit: { oid: host.revision.head },
+    state: 'CHANGES_REQUESTED',
+  }
+  for (const change of [
+    { labels: connection({ name: 'hold' }) },
+    { reviews: connection(...pr.reviews.nodes, objection) },
+    { isDraft: true },
+    { headRefOid: revision.head },
+    {
+      potentialMergeCommit: {
+        ...pr.potentialMergeCommit,
+        tree: { oid: revision.tree },
+      },
+    },
+  ]) {
+    const before = { ...pr }
+    Object.assign(pr, change)
+    assert.equal(host.merge(), 'refused', JSON.stringify(change))
+    Object.assign(pr, before)
+  }
+  for (const key of [
+    'checks',
+    'confirmations',
+    'dependencies',
+    'reviews',
+  ] as const) {
+    results[key] = 'failed'
+    assert.equal(host.merge(), 'refused', key)
+    results[key] = 'passed'
+  }
+  assert.equal(host.observe(), 'would-merge')
+  assert.equal(host.tip(), host.revision.base)
+  host.advanceBase()
+  const moved = host.tip()
+  assert.notEqual(moved, host.revision.base)
+  assert.equal(host.merge(), 'refused')
+  assert.equal(host.tip(), moved)
+  assert.equal(host.writes(), 0)
+})
+
 test('a complete decision never transfers merge authority to the caller', () => {
   const current = { revision, reasons: [], authority: 'denied' } as const
   assert.equal(decide(current, evidence).status, 'eligible')
@@ -78,71 +153,6 @@ test('a complete decision never transfers merge authority to the caller', () => 
   )
 })
 
-function connection(...nodes: unknown[]) {
-  return { nodes, totalCount: nodes.length }
-}
-const attempt = {
-  id: 'new',
-  name: 'check',
-  conclusion: 'SUCCESS',
-  url: `${url}/checks/2`,
-}
-const check = {
-  id: attempt.id,
-  checkSuite: { checkRuns: connection(attempt) },
-  name: 'check',
-  isRequired: true,
-  status: 'COMPLETED',
-  conclusion: 'SUCCESS',
-}
-const merge = {
-  oid: revision.merge,
-  tree: { oid: revision.tree },
-  parents: connection({ oid: revision.base }, { oid: revision.head }),
-}
-const issue = {
-  url: 'https://github.com/acme/api/issues/2',
-  parent: null,
-  blockedBy: connection(),
-}
-function page(
-  overrides: Record<string, unknown> = {},
-  contexts = connection(check),
-) {
-  return {
-    data: {
-      repository: {
-        nameWithOwner: 'acme/api',
-        defaultBranchRef: { name: 'main' },
-        viewerPermission: 'ADMIN',
-        pullRequest: {
-          url,
-          number: 7,
-          updatedAt: revision.updatedAt,
-          headRef: {
-            target: { oid: revision.head, statusCheckRollup: { contexts } },
-          },
-          baseRef: { target: { oid: revision.base } },
-          state: 'OPEN',
-          isDraft: false,
-          labels: connection(),
-          mergeStateStatus: 'CLEAN',
-          baseRefName: 'main',
-          baseRefOid: revision.base,
-          headRefOid: revision.head,
-          potentialMergeCommit: merge,
-          closingIssuesReferences: connection(issue),
-          reviewDecision: null,
-          dismissals: { filteredCount: 0, nodes: [] },
-          reviews: connection(),
-          reviewThreads: connection(),
-          reviewRequests: connection(),
-          ...overrides,
-        },
-      },
-    },
-  }
-}
 test('factory publication recovers one verified request and only presents fresh evidence to a person', (t) => {
   mkdirSync('.amp/in/orb-backup', { recursive: true })
   const root = mkdtempSync(resolve('.amp/in/orb-backup/request-'))
@@ -571,27 +581,6 @@ test('factory publication recovers one verified request and only presents fresh 
   assert.equal(renewed.status, 'eligible')
   assert.equal(renewed.authority, 'denied')
 })
-
-const approved = {
-  url: `${url}#pullrequestreview-1`,
-  author: { __typename: 'User', id: 'alice' },
-  state: 'APPROVED',
-  submittedAt: revision.updatedAt,
-  commit: { oid: revision.head },
-}
-
-function proposal(overrides = {}, contexts = connection(check)) {
-  const snapshot = page(
-    {
-      headRepository: { nameWithOwner: 'acme/api' },
-      reviews: connection(approved),
-      ...overrides,
-    },
-    contexts,
-  )
-  snapshot.data.repository.viewerPermission = 'READ'
-  return snapshot
-}
 
 function predict(input: string) {
   const run = spawnSync(
