@@ -314,10 +314,12 @@ export function observe(page: Page, number: number) {
       if (!name || typeof check.isRequired !== 'boolean')
         unknown('Incomplete check identity or requirement')
       if (job) {
+        const beforeRead = reasons.length
         const runs = read(
           `attempts for ${name || 'unnamed job'}`,
           check.checkSuite?.checkRuns,
         )
+        const incomplete = reasons.length !== beforeRead
         const current = runs.filter((run) => run.id === check.id)
         // Why: a missing rollup name cannot erase a failed retry in the same suite.
         const matched = current[0]?.name
@@ -352,12 +354,12 @@ export function observe(page: Page, number: number) {
           current[0]?.conclusion !== check.conclusion
         )
           unknown(`Cannot verify current attempt for ${name}`)
+        const beforeSuite = reasons.length
         const suite = new Set(runs.map((run) => run.id))
         if (suite.size !== runs.length)
           unknown(`Incomplete attempt for ${name}`)
         // Each run belongs to one suite. A repeated list must match the whole prior set.
         const previous = attempts.get(check.id)?.suite
-        let conflict = false
         for (const run of runs) {
           if (
             typeof run.name !== 'string' ||
@@ -381,24 +383,21 @@ export function observe(page: Page, number: number) {
           if (
             prior?.suite !== previous ||
             (previous && previous.size !== suite.size)
-          ) {
-            conflict = true
+          )
             unknown(`Conflicting suite membership for ${name}`)
-          }
           if (
             prior &&
             (prior.name !== run.name || prior.conclusion !== run.conclusion)
-          ) {
-            conflict = true
+          )
             unknown(`Conflicting check attempt for ${name}`)
-          }
           attempts.set(run.id, {
             name: run.name,
             conclusion: run.conclusion,
             suite,
           })
         }
-        if (conflict) for (const id of suite) disputed.add(id)
+        if (incomplete || reasons.length !== beforeSuite)
+          for (const id of suite) disputed.add(id)
         if (!mandatory && reasons.length === before) optional.add(check.id)
       } else {
         if (!statusStates.has(check.state))

@@ -973,6 +973,26 @@ test('an optional failure is not a retry of a required status or job with the sa
   assert.equal(predict(JSON.stringify({ page, evidence })).status, 'blocked')
   const shared = { ...optional, checkSuite: retry.checkSuite }
   const sibling = { ...passed, id: 'sibling', name: 'preview' }
+  const complete = connection(passed, failed, sibling)
+  for (const checkRuns of [
+    connection(passed, failed, { ...sibling, conclusion: undefined }),
+    connection(passed, failed, { ...sibling, conclusion: 'BOGUS' }),
+    connection(passed, failed, sibling, sibling),
+    { ...complete, totalCount: 4 },
+  ]) {
+    const required = { ...retry, checkSuite: { checkRuns } }
+    const other = { ...shared, checkSuite: { checkRuns: complete } }
+    for (const jobs of [
+      [required, other],
+      [other, required],
+    ]) {
+      const page = proposal({}, connection(check, ...jobs))
+      assert.equal(
+        predict(JSON.stringify({ page, evidence })).status,
+        'blocked',
+      )
+    }
+  }
   for (const other of [
     { ...sibling, id: 'different' },
     { ...sibling, conclusion: 'FAILURE' },
