@@ -62,10 +62,11 @@ jobs:
       root: ${{ steps.record.outputs.root }}
       pure: ${{ steps.record.outputs.pure }}
       database: ${{ steps.record.outputs.database }}
+      smoke: ${{ steps.record.outputs.smoke }}
     strategy:
       fail-fast: false
       matrix:
-        part: [static, root, pure, database]
+        part: [static, root, pure, database, smoke]
     steps:
       - &integration
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -95,11 +96,21 @@ jobs:
         id: engine
         if: matrix.part == 'pure' || matrix.part == 'database'
         run: pnpm --filter @nigel/engine test --project "${{ matrix.part }}"
+      - name: Verify CLI publication
+        id: smoke
+        if: matrix.part == 'smoke'
+        run: |
+          report="$RUNNER_TEMP/smoke.json"
+          pnpm --filter @nigel/engine test --project database test/cli/journey.test.ts \
+            -t '^publishes the reviewed revision and verifies the receipt through the executable$' \
+            --reporter=default --reporter=json --outputFile.json="$report"
+          # A name filter that matches no tests can still exit successfully.
+          node -e 'require("node:assert/strict").equal(require(process.argv[1]).numPassedTests, 1)' "$report"
       - id: record
         if: always()
         env:
           BASE: ${{ github.event.before }}
-          OUTCOME: ${{ matrix.part == 'static' && steps.static.outcome || matrix.part == 'root' && steps.root.outcome || steps.engine.outcome }}
+          OUTCOME: ${{ matrix.part == 'static' && steps.static.outcome || matrix.part == 'root' && steps.root.outcome || matrix.part == 'smoke' && steps.smoke.outcome || steps.engine.outcome }}
         run: node scripts/ci-verdict.ts "${{ matrix.part }}" >> "$GITHUB_OUTPUT"
 
   affected:
