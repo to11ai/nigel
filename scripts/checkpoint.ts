@@ -47,6 +47,17 @@ const steps = [
   'redirect.interrupts',
   'redirect.message',
   'redirect.reminder',
+  'surviving.prompt',
+  'surviving.insert',
+  'surviving.finished',
+  'surviving.active',
+  'surviving.sessions',
+  'surviving.interrupts',
+  'surviving.messages',
+  'surviving.sessionEnded',
+  'surviving.sandboxEnded',
+  'surviving.delivered',
+  'surviving.notice',
 ] as const
 
 export type Step = (typeof steps)[number]
