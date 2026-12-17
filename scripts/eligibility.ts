@@ -227,35 +227,22 @@ export function observe(page: Page, number: number) {
       unknown('Missing required check job')
     // Why: each job in a suite can report the same attempts independently.
     const rollup = new Set<string>()
+    const verified = new Set<string>()
     const required = new Set<string>(['check'])
     const attempts = new Map<
       string,
       { name: string; conclusion: string | null }
     >()
     for (const check of checks) {
-      if (!('name' in check)) continue
-      if (rollup.has(check.id)) unknown(`Duplicate rollup job ${check.name}`)
-      rollup.add(check.id)
-      if (check.isRequired) required.add(check.name)
-      const runs = check.checkSuite?.checkRuns?.nodes
-      for (const run of [check, ...(Array.isArray(runs) ? runs : [])]) {
-        if (!identified(run?.id)) continue
-        const prior = attempts.get(run.id)
-        if (
-          prior &&
-          (prior.name !== run.name || prior.conclusion !== run.conclusion)
-        )
-          unknown(`Conflicting check attempt for ${check.name}`)
-        attempts.set(run.id, run)
-      }
-    }
-    for (const check of checks) {
       const name = 'name' in check ? check.name : check.context
       if (!name || typeof check.isRequired !== 'boolean')
         unknown('Incomplete check identity or requirement')
-      if (!check.isRequired && name !== 'check') continue
+      const mandatory = check.isRequired || name === 'check'
+      if (mandatory) required.add(name)
       // Why: the rollup can show only the retry even when the suite retains a failure.
       if ('name' in check) {
+        if (rollup.has(check.id)) unknown(`Duplicate rollup job ${name}`)
+        rollup.add(check.id)
         const runs = read(`attempts for ${name}`, check.checkSuite?.checkRuns)
         const current = runs.filter((run) => run.id === check.id)
         if (
@@ -265,11 +252,20 @@ export function observe(page: Page, number: number) {
           current[0]?.conclusion !== check.conclusion
         )
           unknown(`Cannot verify current attempt for ${name}`)
+        const suite = new Set<string>()
         for (const run of runs) {
-          if (!run.name || !identified(run.id))
+          if (!run.name || !identified(run.id) || suite.has(run.id))
             unknown(`Incomplete attempt for ${name}`)
-          if (run.name !== name) continue
-          attempts.delete(run.id)
+          suite.add(run.id)
+          const prior = attempts.get(run.id)
+          if (
+            prior &&
+            (prior.name !== run.name || prior.conclusion !== run.conclusion)
+          )
+            unknown(`Conflicting check attempt for ${name}`)
+          attempts.set(run.id, run)
+          if (!mandatory || run.name !== name) continue
+          verified.add(run.id)
           if (run.id === check.id) continue
           if (!run.conclusion) unknown(`Incomplete attempt for ${name}`)
           else if (run.conclusion !== 'SUCCESS')
@@ -279,6 +275,7 @@ export function observe(page: Page, number: number) {
             )
         }
       }
+      if (!mandatory) continue
       const state = 'name' in check ? check.conclusion : check.state
       if (
         !state ||
@@ -292,8 +289,12 @@ export function observe(page: Page, number: number) {
         block(`Required check ${name}: ${state}`, `${url}/checks`)
     }
     // Why: an attempt seen only under another job cannot establish a successful retry.
-    for (const run of attempts.values()) {
-      if (required.has(run.name) && run.conclusion !== 'SUCCESS')
+    for (const [id, run] of attempts) {
+      if (
+        !verified.has(id) &&
+        required.has(run.name) &&
+        run.conclusion !== 'SUCCESS'
+      )
         unknown(`Unverified attempt for ${run.name} in another suite`)
     }
   }
@@ -327,7 +328,13 @@ export function observe(page: Page, number: number) {
   const identities = new Set(reviews.map((review) => review.url))
   if (
     identities.size !== reviews.length ||
-    reviews.some((review) => !identified(review.url))
+    reviews.some(
+      (review) =>
+        !identified(review.url) ||
+        (review.url !== url &&
+          !review.url.startsWith(`${url}#`) &&
+          !review.url.startsWith(`${url}/reviews/`)),
+    )
   )
     unknown('Missing or duplicate review identity')
   const dismissals = read('dismissal history', {

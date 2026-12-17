@@ -648,6 +648,10 @@ test('offline merge observation needs a distinct review to withdraw an objection
   assert.equal(duplicate.status, 'unknown')
   assert.match(JSON.stringify(duplicate.reasons), /review identity/i)
   assert.equal(report(`${objection.url} `).status, 'unknown')
+  assert.equal(
+    report('https://github.com/acme/api/pull/8#pullrequestreview-2').status,
+    'unknown',
+  )
   const author = { __typename: 'User', id: ' ' }
   const page = proposal({
     reviews: connection(
@@ -727,6 +731,26 @@ test('offline merge observation rejects conflicting conclusions for the same att
   assert.equal(acrossSuites(failed).status, 'unknown')
   assert.equal(
     acrossSuites({ ...failed, id: 'old', url: `${url}/checks/1` }).status,
+    'unknown',
+  )
+})
+
+test('offline merge observation validates optional suites that can report required jobs', () => {
+  const lint = { ...attempt, id: 'lint', name: 'lint', url: `${url}/checks/3` }
+  function report(checkRuns: ReturnType<typeof connection>) {
+    const contexts = connection(check, {
+      ...check,
+      ...lint,
+      isRequired: false,
+      checkSuite: { checkRuns },
+    })
+    return predict(JSON.stringify({ page: proposal({}, contexts), evidence }))
+  }
+  assert.equal(report(connection(lint)).status, 'would-merge')
+  assert.equal(report({ nodes: [lint], totalCount: 101 }).status, 'unknown')
+  assert.equal(
+    report(connection(lint, { ...attempt, id: ' ', conclusion: 'FAILURE' }))
+      .status,
     'unknown',
   )
 })
