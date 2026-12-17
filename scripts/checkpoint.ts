@@ -1,4 +1,8 @@
 const steps = [
+  'blocked.startup',
+  'blocked.firstPrompt',
+  'blocked.lock',
+  'blocked.query',
   'factory.approval',
   'factory.review',
   'factory.deviations',
