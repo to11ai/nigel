@@ -3,7 +3,6 @@ import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from '@effect/vitest'
 import { Context, Effect } from 'effect'
-import { Client } from 'pg'
 import { vi } from 'vitest'
 import { apiClient } from '../../src/api/client.ts'
 import { parseUp } from '../../src/cli/commands.ts'
@@ -18,7 +17,7 @@ import { RunnerApi } from '../../src/runner/api.ts'
 import { ToolListenerError } from '../../src/runner/http-tools.ts'
 import * as runner from '../../src/runner/runner.ts'
 import { ToolServer } from '../../src/runner/tools.ts'
-import { Database } from '../../src/store/database.ts'
+import { Database, type Statements } from '../../src/store/database.ts'
 import * as migrations from '../../src/store/migrate.ts'
 import { driftOf } from '../helpers/fold.ts'
 import { toolCaller } from '../helpers/mcp.ts'
@@ -35,7 +34,7 @@ const startOptions = (data: string, port: number, ...args: string[]) =>
     ...args,
   ])
 
-// Check the final reports before any replacement runner can claim work.
+// Why reopen without a runner: a replacement could claim work before inspection.
 const checkStopped = (data: string, heldTask?: string) =>
   withFolder(data, async (folder) => {
     const db = await startDatabase(folder)
@@ -341,7 +340,12 @@ it('cancels a blocked migration, releases PostgreSQL and starts again immediatel
   expect(ready).toHaveBeenCalledOnce()
 }, 20000)
 
-it.each(['restart snapshot', 'unwanted transcripts', 'protected attempts'])(
+it.each([
+  'restart snapshot',
+  'unwanted transcripts',
+  'first claim',
+  'first claim on ownership loss',
+])(
   'cancels a blocked read: %s',
   async (phase) => {
     await using data = await mkdtempDisposable(
@@ -352,18 +356,34 @@ it.each(['restart snapshot', 'unwanted transcripts', 'protected attempts'])(
     const startup = phase === 'restart snapshot'
     const table =
       phase === 'unwanted transcripts' ? 'transcripts' : 'unresolved_executions'
-    // Only the migration role can take an exclusive lock on transcripts.
+    // Why the migration role: the application cannot lock transcripts exclusively.
     using migration = vi.spyOn(Database, 'layer')
-    let locked: Client | undefined
+    const release = new AbortController()
+    let locked: Statements | undefined
+    let holding: Promise<void> | undefined
     const lock = async () => {
-      const blocker = new Client({
-        connectionString: migration.mock.calls[0]?.[0],
+      const [address] = migration.mock.calls[0] ?? []
+      if (!address) throw new Error('Missing migration connection')
+      const acquired = Promise.withResolvers<void>()
+      holding = Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const db = yield* Database.connect(address)
+            return yield* db.transaction((tx) =>
+              Effect.gen(function* () {
+                yield* tx.query(`lock table ${table} in access exclusive mode`)
+                locked = tx
+                acquired.resolve()
+                return yield* Effect.never
+              }),
+            )
+          }),
+        ),
+        { signal: release.signal },
+      ).catch((error) => {
+        if (!release.signal.aborted) acquired.reject(error)
       })
-      // Fast shutdown disconnects the session that still owns the lock.
-      blocker.on('error', () => {})
-      await blocker.connect()
-      await blocker.query(`begin; lock table ${table} in access exclusive mode`)
-      locked = blocker
+      await acquired.promise
     }
     const open = postgres.startDatabase
     using _db = vi
@@ -378,18 +398,12 @@ it.each(['restart snapshot', 'unwanted transcripts', 'protected attempts'])(
           throw error
         }
       })
-    // Hold the lock after the snapshot but before initialization releases the loop.
+    // Why before initialization: admission and control both read on their first tick.
     const start = runner.startRunner
     using _runner = vi.spyOn(runner, 'startRunner')
-    // Admission would otherwise read the same table during its first claim.
-    const make = RunnerApi.make
-    using _api = vi.spyOn(RunnerApi, 'make')
     if (!startup) {
       _runner.mockImplementationOnce((...args) =>
         Effect.andThen(Effect.promise(lock), start(...args)),
-      )
-      _api.mockImplementationOnce((form) =>
-        make({ ...form, claim: () => Effect.undefined }),
       )
     }
     const ready = vi.fn(async () => new Promise<void>(() => {}))
@@ -403,24 +417,30 @@ it.each(['restart snapshot', 'unwanted transcripts', 'protected attempts'])(
         .poll(
           async () => {
             if (!locked) return
-            await locked.query('select pg_stat_clear_snapshot()')
+            await Effect.runPromise(
+              locked.query('select pg_stat_clear_snapshot()'),
+            )
             return (
-              await locked.query(
-                `select 1 from pg_stat_activity where wait_event_type = 'Lock'
+              await Effect.runPromise(
+                locked.query(
+                  `select 1 from pg_stat_activity where wait_event_type = 'Lock'
                 and pg_backend_pid() = any(pg_blocking_pids(pid))
                 and query like $1`,
-                [
-                  phase === 'unwanted transcripts'
-                    ? '%from transcripts t join runs%'
-                    : '%from unresolved_executions%',
-                ],
+                  [
+                    phase === 'unwanted transcripts'
+                      ? '%from transcripts t join runs%'
+                      : '%from unresolved_executions%',
+                  ],
+                ),
               )
-            ).rowCount
+            ).length
           },
           { timeout: 10000 },
         )
-        .toBe(1)
-      controller.abort('SIGTERM')
+        .toBe(phase.startsWith('first claim') ? 2 : 1)
+      const loss = phase === 'first claim on ownership loss'
+      if (loss && locked) await Effect.runPromise(terminateOwner(locked))
+      else controller.abort('SIGTERM')
       await expect
         .poll(
           async () =>
@@ -431,11 +451,16 @@ it.each(['restart snapshot', 'unwanted transcripts', 'protected attempts'])(
           { timeout: 3000 },
         )
         .toBe('ENOENT')
-      expect(await starting).toBe('SIGTERM')
+      if (loss)
+        expect(await starting).toMatchObject({
+          message: expect.stringMatching(/Lost PostgreSQL ownership/),
+        })
+      else expect(await starting).toBe('SIGTERM')
       expect(ready).toHaveBeenCalledTimes(startup ? 0 : 1)
     } finally {
       controller.abort()
-      await locked?.end()
+      release.abort()
+      await holding
       await starting
     }
     await withLocalApi(up, quiet, async (start) => {
@@ -445,7 +470,7 @@ it.each(['restart snapshot', 'unwanted transcripts', 'protected attempts'])(
   20000,
 )
 
-const terminateOwner = (app: Database['Service']) =>
+const terminateOwner = (app: Statements) =>
   app
     .query(
       `select pg_terminate_backend(pid) from pg_locks where locktype = 'advisory' and granted`,

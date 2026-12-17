@@ -99,7 +99,7 @@ export function withLocalApi<A>(
           }),
       )
       let ready = false
-      // The lock can disappear after the runner stops, before database release.
+      // Why watch until release: the lock can disappear after the runner stops.
       const ownership = db.ownership.then((state) => {
         if (state === 'lost') ownershipLost.abort()
       })
@@ -169,6 +169,21 @@ export function withLocalApi<A>(
             root: join(data, 'workspaces'),
             preserve: new Set(executions.map((e) => `${e.run}-${e.attempt}`)),
           })
+          // Why only standalone claim reads: admission and candidate selection
+          // own no lease. A task transaction may already have committed one.
+          const stopReads = yield* Deferred.make<never>()
+          const claims = yield* Effect.provide(
+            inProcess,
+            Context.add(start.services, Database, {
+              ...app,
+              query: (text, parameters) =>
+                Effect.raceFirst(
+                  control.query(text, parameters),
+                  Deferred.await(stopReads),
+                ),
+            }),
+          )
+          const form = yield* Effect.provide(inProcess, start.services)
           const runner = yield* startRunner(
             'local',
             {
@@ -185,7 +200,7 @@ export function withLocalApi<A>(
             Effect.provideService(Transcripts, transcripts),
             Effect.provideService(
               RunnerApi,
-              RunnerApi.make(yield* Effect.provide(inProcess, start.services)),
+              RunnerApi.make({ ...form, claim: claims.claim }),
             ),
             Effect.provideService(
               HarnessAdapters,
@@ -198,8 +213,9 @@ export function withLocalApi<A>(
             Effect.provideService(ToolServer, tools),
           )
           full = runner.full
-          // The serving race has ended. Keep watching ownership while reports drain.
+          // Why keep watching ownership: the serving race ends before reports drain.
           yield* Effect.addFinalizer(() => {
+            Deferred.doneUnsafe(stopReads, Effect.interrupt)
             if (ownershipLost.signal.aborted) return Effect.void
             pending = 'runner claims and reports'
             return Effect.raceFirst(
