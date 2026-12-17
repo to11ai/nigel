@@ -117,6 +117,7 @@ test('version 2 requires the same complete roles for each declared family', () =
   for (const id of [
     'comment_review',
     'claude:comment_review',
+    'claude:security',
     'standards_review',
   ]) {
     const input = JSON.parse(pair(ids))

@@ -108,9 +108,9 @@ function reviewProblem(
     if (
       families.length &&
       row.status === 'skip' &&
-      (roles.has(source) || ids.has(source))
+      (roles.has(source) || source.includes(':'))
     )
-      return 'selected reviewer cannot be skipped'
+      return 'invalid skipped role'
     return check(row)
   })
 }
