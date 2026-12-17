@@ -1708,8 +1708,30 @@ start: [fetch]`,
         const clock = yield* Clock.Clock
         const firstSleep = new Map<number, number>()
         let flushScheduled = false
+        let reader: Fiber.Fiber<unknown, unknown> | undefined
         const { sandboxes, beats, batches } = yield* runWithFakes([], {
           adapter: null,
+          provider: (fake) => ({
+            ...fake,
+            create: (spec) =>
+              Effect.map(fake.create(spec), (sandbox) => ({
+                ...sandbox,
+                spawn: (...args) =>
+                  Effect.map(sandbox.spawn(...args), (process) => {
+                    if (args[0][2] !== 'npm test') return process
+                    // The reader enqueues the last masked block after stream EOF.
+                    return {
+                      ...process,
+                      stderr: Stream.unwrap(
+                        Effect.map(Effect.fiber, (fiber) => {
+                          reader = fiber
+                          return process.stderr
+                        }),
+                      ),
+                    }
+                  }),
+              })),
+          }),
           secrets: [
             ['INSTALL', 'setup-value'],
             ['ACCESS', 'action-value'],
@@ -1780,7 +1802,8 @@ start: [fetch]`,
           id,
           () =>
             output('setup.output').length === 2 &&
-            (flushScheduled || output('action.output').length > 0),
+            ((flushScheduled && reader?.pollUnsafe() !== undefined) ||
+              output('action.output').length > 0),
           'hold',
         )
         if (output('action.output').length === 0)
