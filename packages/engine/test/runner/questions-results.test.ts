@@ -1,5 +1,5 @@
 import { assert, describe, it } from '@effect/vitest'
-import { Clock, Deferred, Effect, Fiber, Queue, Stream } from 'effect'
+import { Deferred, Effect, Fiber, Queue, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
 import { cancelTask } from '../../src/engine/move.ts'
@@ -268,22 +268,23 @@ for (const path of ['call', 'http'] as const) {
         withStore(() =>
           Effect.gen(function* () {
             const api = yield* inProcess
-            const entered = yield* Deferred.make<number>()
+            const ready = yield* Deferred.make<void>()
+            const deliver = yield* Deferred.make<void>()
+            const entered = yield* Deferred.make<void>()
             const stopped = yield* Deferred.make<void>()
             const interrupt = delay !== 'unsupported'
-            let pendingDelay = interrupt ? delay : 0
             const { task, run, sessions, tools, next } = yield* setup(
               {
                 heartbeat: Effect.fnUntraced(function* (beat) {
                   const replies = yield* api.heartbeat(beat)
                   if (
-                    pendingDelay &&
+                    interrupt &&
                     replies.some(
                       (reply) => reply.alive && reply.steering.length > 0,
                     )
                   ) {
-                    yield* Effect.sleep(pendingDelay)
-                    pendingDelay = 0
+                    yield* Deferred.succeed(ready, undefined)
+                    yield* Deferred.await(deliver)
                   }
                   return replies
                 }),
@@ -291,10 +292,7 @@ for (const path of ['call', 'http'] as const) {
               60000,
               interrupt &&
                 Effect.gen(function* () {
-                  yield* Deferred.succeed(
-                    entered,
-                    yield* Clock.currentTimeMillis,
-                  )
+                  yield* Deferred.succeed(entered, undefined)
                   return yield* Effect.onInterrupt(Effect.never, () =>
                     Deferred.succeed(stopped, undefined),
                   )
@@ -302,12 +300,16 @@ for (const path of ['call', 'http'] as const) {
             )
             yield* redirectTask({ task, run, ...by, text: 'Use HTTPS.' })
             if (interrupt) {
-              yield* untilTask(task, () => Deferred.isDoneUnsafe(entered))
-              assert.strictEqual(pendingDelay, 0)
-              const deadline = (yield* Deferred.await(entered)) + 15000
-              yield* TestClock.adjust(
-                deadline - (yield* Clock.currentTimeMillis) - 1,
+              yield* untilTask(task, () => Deferred.isDoneUnsafe(ready))
+              yield* TestClock.adjust(delay)
+              // The runner sets the deadline before the adapter enters interrupt.
+              yield* Deferred.succeed(deliver, undefined)
+              yield* untilTask(
+                task,
+                () => Deferred.isDoneUnsafe(entered),
+                'hold',
               )
+              yield* TestClock.adjust(14999)
               assert.isFalse(yield* Deferred.isDone(stopped))
               assert.isFalse(sessions[0]?.ended)
               assert.lengthOf(sessions, 1)
