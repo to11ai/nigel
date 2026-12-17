@@ -55,8 +55,16 @@ test.each(['intact', 'missing'])(
     if (records === 'missing')
       for (const name of names) await unlink(join(dir, name))
     let pending = ''
+    // Why one stack: disposing a killed controller reclaims its PostgreSQL
+    // server before the next startup can recover it.
+    await using starts = new AsyncDisposableStack()
     for (const crash of [1, 2]) {
-      await using starts = new AsyncDisposableStack()
+      const record = await readFile(
+        join(home.path, 'data', 'pg', 'postmaster.pid'),
+        'utf8',
+      )
+      expect(record).toMatch(/^[1-9]\d*\n/)
+      process.kill(Number(record.split('\n')[0]), 0)
       const start = performance.now()
       const a = starts.use(await launch(home.path))
       const b = starts.use(await launch(home.path, { exclude: a.port }))
