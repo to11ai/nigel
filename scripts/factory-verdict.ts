@@ -99,14 +99,12 @@ const verdictForBuild = async () => {
   if (!root || !/^[\w-]+$/.test(approval)) return
   const evidence = json(join(root, `${approval}.json`))
   if (!object(evidence?.sessions)) return
-  let riskPaths = riskPathsFor(measured.report.files)
   const input = RETURNING === 'true' ? previous() : undefined
   // Why: removing a triggering path can itself be the proposed correction.
   const specialists = [...measured.report.specialists]
   if (input) {
     const { findings } = review(input)
     if (!findings || !input.current.route) return
-    if (!riskPaths.length) riskPaths = input.current.route.riskPaths
     for (const { source } of findings) {
       const role = source.split(':')[1]
       if (role === 'security' && !securityRequired) return
@@ -123,7 +121,7 @@ const verdictForBuild = async () => {
     {
       builder: evidence.builder,
       reviewer: evidence.reviewer,
-      riskPaths,
+      riskPaths: riskPathsFor(measured.report.files),
     },
     securityRequired,
     retainBoth,

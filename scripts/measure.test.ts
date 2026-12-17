@@ -385,6 +385,8 @@ test('the factory checks the whole revision and returns each answer only to its 
   }
   assert.equal(run().verdict, 'pass')
   const passed = JSON.parse(readFileSync(join(cwd, 'findings.json'), 'utf8'))
+  assert.deepEqual(passed.current.route.riskPaths, [])
+  assert.equal(passed.current.route.reason, 'security required')
   assert.deepEqual(Object.keys(passed.receipts), passed.checklist.reviews)
   assert.deepEqual(passed.checklist, {
     plan: 1,
@@ -599,6 +601,7 @@ test('the factory checks the whole revision and returns each answer only to its 
   assert.equal(run().verdict, 'pass')
   const checked = JSON.parse(readFileSync(join(cwd, 'findings.json'), 'utf8'))
   assert.deepEqual(checked.current.route.riskPaths, [])
+  assert.equal(checked.current.route.reason, 'two-family correction')
   assert.deepEqual(checked.current.route.families, ['claude', 'astra'])
   assert.equal(checked.current.securityRequired, false)
   assert.equal(local('review-verdict', checked).verdict, 'pass')
