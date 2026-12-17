@@ -1706,6 +1706,7 @@ start: [fetch]`,
         const { id } = yield* createTask(newTask(project))
         const run = yield* queuedRun(id)
         const clock = yield* Clock.Clock
+        const firstSleep = new Map<number, number>()
         let flushScheduled = false
         const { sandboxes, beats, batches } = yield* runWithFakes([], {
           adapter: null,
@@ -1724,11 +1725,18 @@ start: [fetch]`,
         }).pipe(
           Effect.provideService(Clock.Clock, {
             ...clock,
-            sleep: (duration) => {
-              // Only the output flush sleeps for a batch interval in this action.
-              if (Duration.toMillis(duration) !== defaults.runner.batchMs)
-                return clock.sleep(duration)
-              return Effect.gen(function* () {
+            sleep: (duration) =>
+              Effect.gen(function* () {
+                // Fixed claim and heartbeat schedules start with a full interval
+                // but can later sleep for the same duration as a flush.
+                const id = yield* Effect.fiberId
+                const ms = Duration.toMillis(duration)
+                if (!firstSleep.has(id)) {
+                  firstSleep.set(id, ms)
+                  return yield* clock.sleep(duration)
+                }
+                if (ms !== defaults.runner.batchMs || firstSleep.get(id) !== ms)
+                  return yield* clock.sleep(duration)
                 const timer = yield* Effect.forkChild(clock.sleep(duration), {
                   startImmediately: true,
                 })
@@ -1738,8 +1746,7 @@ start: [fetch]`,
                 } finally {
                   flushScheduled = false
                 }
-              })
-            },
+              }),
           }),
         )
         yield* untilTask(id, () => sandboxes[0]?.commands.length === 3)
