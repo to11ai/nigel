@@ -687,6 +687,7 @@ test('offline merge observation retains blockers despite four reported passes', 
   for (const [change, reason] of [
     [{ headRepository: { nameWithOwner: 'other/api' } }, /fork/i],
     [{ labels: connection({ name: 'Hold' }) }, /hold/i],
+    [{ labels: connection({ name: 'Hold' }), baseRefName: {} }, /hold/i],
     [
       {
         labels: connection({ name: 'Hold' }),
@@ -774,6 +775,17 @@ test('offline merge observation validates optional suites that can report requir
     return predict(JSON.stringify({ page: proposal({}, contexts), evidence }))
   }
   assert.equal(report(connection(lintJob)).status, 'would-merge')
+  for (const conclusion of [undefined, '', 1]) {
+    const job = { ...lintJob, conclusion }
+    const contexts = connection(check, {
+      ...check,
+      ...job,
+      isRequired: false,
+      checkSuite: { checkRuns: connection(job) },
+    })
+    const page = proposal({}, contexts)
+    assert.equal(predict(JSON.stringify({ page, evidence })).status, 'unknown')
+  }
   assert.equal(report({ nodes: [lintJob], totalCount: 101 }).status, 'unknown')
   for (const name of [' ', {}]) {
     const old = { ...attempt, id: 'old', name, conclusion: 'FAILURE' }

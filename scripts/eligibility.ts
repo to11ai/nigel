@@ -147,7 +147,7 @@ export function observe(page: Page, number: number) {
   const revision = {
     url,
     updatedAt: pr.updatedAt,
-    branch: pr.baseRefName,
+    branch: typeof pr.baseRefName === 'string' ? pr.baseRefName : '',
     base: pr.baseRefOid,
     head: pr.headRefOid,
     merge: merge?.oid ?? '',
@@ -194,9 +194,9 @@ export function observe(page: Page, number: number) {
   }
   if (pr.baseRef?.target?.oid !== revision.base)
     unknown('Missing or stale base branch tip')
-  if (!pr.baseRefName || !repo.defaultBranchRef?.name)
+  if (!revision.branch || !repo.defaultBranchRef?.name)
     unknown('Missing target or default branch')
-  else if (pr.baseRefName !== repo.defaultBranchRef.name)
+  else if (revision.branch !== repo.defaultBranchRef.name)
     block('Target is not the default base')
   const issues = read('closing issues', pr.closingIssuesReferences)
   if (!issues.length) unknown('No closing issue to check for blockers')
@@ -269,6 +269,7 @@ export function observe(page: Page, number: number) {
           if (
             typeof run.name !== 'string' ||
             !run.name.trim() ||
+            (run.conclusion !== null && !identified(run.conclusion)) ||
             !identified(run.id) ||
             suite.has(run.id)
           )
