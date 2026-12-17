@@ -5,7 +5,7 @@ import { stageScript, startCase } from '../../src/cases/agent.ts'
 import { checkSuite, type DefinitionCase } from '../../src/definition/cases.ts'
 import { runAction } from '../../src/engine/background.ts'
 import { createTask } from '../../src/engine/create.ts'
-import { foldTask } from '../../src/engine/fold.ts'
+import { type FoldedTask, foldTask } from '../../src/engine/fold.ts'
 import { moveTask } from '../../src/engine/move.ts'
 import {
   approve,
@@ -18,6 +18,20 @@ import {
 import { runWithFakes, untilTask } from '../helpers/execution.ts'
 import { applyFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
+import { clearCheckpoint, mark, observed } from '../helpers/timing.ts'
+
+const isPaused = (t: FoldedTask) =>
+  t.state === 'waiting' || t.state === 'needs_decision'
+
+function confirmedResult(gate: { subject: unknown }) {
+  const { result, files } = gate.subject as { result: object; files: object[] }
+  assert.lengthOf(files, 1)
+  assert.deepInclude(files[0], {
+    path: 'findings.json',
+    stage: 'review_verdict',
+  })
+  return result
+}
 
 const start = Effect.fnUntraced(function* (name: string) {
   const root = resolve(import.meta.dirname, '../../../..')
@@ -90,10 +104,16 @@ const start = Effect.fnUntraced(function* (name: string) {
   // wait covers a bounded stretch of work on the real database.
   if (name === 'small')
     yield* untilTask(id, (t) => t.visits.standards_review === 1)
-  const paused = untilTask(
-    id,
-    (t) => t.state === 'waiting' || t.state === 'needs_decision',
-  )
+  const paused = untilTask(id, isPaused)
+  if (name === 'small') {
+    const confirmation = yield* paused
+    assert.equal(confirmation.stage, 'confirm_without_plan')
+    assert.isUndefined(confirmation.visits.pull_request)
+    assert.isUndefined(confirmation.visits.conformance)
+    const gate = yield* readOpenGate(id, 'confirm_without_plan')
+    assert.deepStrictEqual(confirmedResult(gate), confirmation.results.check)
+    yield* approve(id, 'confirm_without_plan')
+  }
   return {
     id,
     project,
@@ -352,10 +372,25 @@ it.effect(
 
 const planned = Effect.gen(function* () {
   const run = yield* start('planned')
-  assert.equal((yield* run.paused).stage, 'plan_approval')
+  const approval = yield* untilTask(
+    run.id,
+    observed('factory.approval', isPaused),
+  )
+  mark('factory.approvalStage', approval)
+  assert.equal(approval.stage, 'plan_approval')
+  clearCheckpoint()
   yield* approve(run.id, 'plan_approval')
-  yield* untilTask(run.id, (t) => t.visits.standards_review === 1)
-  assert.equal((yield* run.paused).stage, 'deviations')
+  yield* untilTask(
+    run.id,
+    observed('factory.review', (t) => t.visits.standards_review === 1),
+  )
+  const deviations = yield* untilTask(
+    run.id,
+    observed('factory.deviations', isPaused),
+  )
+  mark('factory.deviationsStage', deviations)
+  assert.equal(deviations.stage, 'deviations')
+  clearCheckpoint()
   return run
 })
 
@@ -398,6 +433,7 @@ const comparisons = [
     step: 'Give an example',
     status: 'deviated',
     evidence: 'Uses a table instead.',
+    justification: 'The table makes both responses directly comparable.',
   },
 ]
 
@@ -519,6 +555,8 @@ it.effect(
           (t) =>
             t.visits.standards_review === 2 || t.state === 'needs_decision',
         )
+        assert.equal((yield* paused).stage, 'confirm_without_plan')
+        yield* approve(id, 'confirm_without_plan')
         const ready = yield* paused
         assert.equal(ready.stage, 'merged')
         assert.deepInclude(ready.visits, {
@@ -609,7 +647,7 @@ it.effect(
           })
           const gate = yield* readOpenGate(id, 'deviations')
           assert.notEqual(gate.digest, previous.digest)
-          assert.deepInclude(gate.subject, {
+          assert.deepInclude(confirmedResult(gate), {
             head,
             base: next,
             entry: 2,
@@ -809,7 +847,7 @@ it.effect.each(['implement', 'approved_plan'])(
   (target) =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, paused, replay } = yield* planned
+        const { id, replay } = yield* planned
         replay(
           {
             ...revision('a'.repeat(40), 1, 2),
@@ -838,19 +876,32 @@ it.effect.each(['implement', 'approved_plan'])(
             comment: 'Revisit the change.',
           })
         yield* move('plan')
-        assert.equal((yield* paused).stage, 'plan_approval')
+        const replacement = yield* untilTask(
+          id,
+          observed('factory.replacement', isPaused),
+        )
+        mark('factory.replacementStage', replacement)
+        assert.equal(replacement.stage, 'plan_approval')
+        clearCheckpoint()
         yield* move(target)
-        const stopped = yield* paused
+        const stopped = yield* untilTask(id, observed('factory.stop', isPaused))
+        mark('factory.state', stopped)
         assert.equal(stopped.state, 'needs_decision')
+        mark('factory.visits', stopped)
         assert.equal(stopped.visits.deviations, 1)
+        mark('factory.stage', stopped)
         if (target === 'approved_plan') {
           assert.equal(stopped.stage, 'approved_plan')
+          mark('factory.reason', stopped)
           assert.equal(stopped.reason, 'file_fault')
+          mark('factory.implementVisits', stopped)
           assert.equal(stopped.visits.implement, 1)
         } else {
           assert.equal(stopped.stage, 'conformance')
+          mark('factory.reason', stopped)
           assert.equal(stopped.reason, 'stopped')
         }
+        clearCheckpoint()
       }),
     ),
   20_000,
@@ -863,7 +914,7 @@ it.effect(
       Effect.gen(function* () {
         const { id, sessions, paused, replay, sandboxes } = yield* planned
         const first = yield* readOpenGate(id, 'deviations')
-        assert.deepInclude(first.subject, {
+        assert.deepInclude(confirmedResult(first), {
           head: 'a'.repeat(40),
           comparisons: [
             {
@@ -896,7 +947,7 @@ it.effect(
         })
         const second = yield* readOpenGate(id, 'deviations')
         assert.notEqual(first.digest, second.digest)
-        assert.deepStrictEqual(second.subject, {
+        assert.deepStrictEqual(confirmedResult(second), {
           base,
           head,
           entry: 1,
@@ -1029,19 +1080,25 @@ it.effect(
         yield* untilTask(id, (t) => t.visits.correct === 1)
         yield* untilTask(id, (t) => t.visits.answer === 1)
         assert.equal((yield* paused).stage, 'deviations')
-        assert.deepInclude((yield* readOpenGate(id, 'deviations')).subject, {
-          entry: 1,
-          round: 3,
-          head: 'c'.repeat(40),
-        })
+        assert.deepInclude(
+          confirmedResult(yield* readOpenGate(id, 'deviations')),
+          {
+            entry: 1,
+            round: 3,
+            head: 'c'.repeat(40),
+          },
+        )
         replay(revision('d'.repeat(40), 4))
         yield* reject(id, 'deviations')
         assert.equal((yield* paused).stage, 'deviations')
-        assert.deepInclude((yield* readOpenGate(id, 'deviations')).subject, {
-          entry: 1,
-          round: 4,
-          head: 'd'.repeat(40),
-        })
+        assert.deepInclude(
+          confirmedResult(yield* readOpenGate(id, 'deviations')),
+          {
+            entry: 1,
+            round: 4,
+            head: 'd'.repeat(40),
+          },
+        )
         yield* reject(id, 'deviations')
         const end = yield* paused
         assert.deepStrictEqual((yield* eventsOf(id)).at(-1), {
@@ -1212,6 +1269,16 @@ it.effect(
 it.effect.each([
   { head: 'a'.repeat(40) },
   { comparisons: [expiry, expiry] },
+  {
+    comparisons: [
+      expiry,
+      {
+        step: 'Give an example',
+        status: 'deviated',
+        evidence: 'Uses a table.',
+      },
+    ],
+  },
   { comparisons: comparisons.map((c) => ({ ...c, status: 'unverified' })) },
 ])(
   'a stale or incomplete comparison stops before another decision: %j',

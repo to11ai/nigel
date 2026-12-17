@@ -23,6 +23,13 @@
         "start": {
           "type": "string",
           "description": "A legal start instead of the process default."
+        },
+        "files": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Initial task paths mapped to inline UTF-8 text."
         }
       },
       "required": [

@@ -1319,7 +1319,10 @@ it.effect(
   - { kind: read, match: '*', decision: deny }
   - { kind: '*', match: 'a.[x]+**b*c', decision: allow }
   - { kind: edit, match: 'a*', decision: ask }
-  - { kind: execute, match: 'x?', decision: deny }`,
+  - { kind: execute, match: 'x?', decision: deny }
+  - { kind: edit, match: 'report.json', decision: deny }
+  - { kind: edit, match: 'report.json', workspace: true, decision: allow }
+  - { kind: edit, match: '*', decision: deny }`,
           ),
         })
         const { id } = yield* createTask(newTask(project))
@@ -1332,6 +1335,9 @@ it.effect(
           ['execute', 'x?', 'deny', 4],
           ['execute', 'xx?', 'allow', undefined],
           ['execute', 'x?\n', 'allow', undefined],
+          ['edit', 'report.json', 'deny', 5],
+          ['edit', `/fake/${run}-1/workspace/report.json`, 'allow', 6],
+          ['edit', `/fake/${run}-2/workspace/report.json`, 'deny', 7],
         ] as const
         const { sessions } = yield* runWithFakes([
           ...cases.map(([kind, subject], i) => ({
@@ -1699,6 +1705,8 @@ start: [fetch]`,
         })
         const { id } = yield* createTask(newTask(project))
         const run = yield* queuedRun(id)
+        const clock = yield* Clock.Clock
+        let flushScheduled = false
         const { sandboxes, beats, batches } = yield* runWithFakes([], {
           adapter: null,
           secrets: [
@@ -1713,7 +1721,27 @@ start: [fetch]`,
                   result: { ok: false, exit_code: 7, note: 'action-value' },
                 }
               : { stdout: [command] },
-        })
+        }).pipe(
+          Effect.provideService(Clock.Clock, {
+            ...clock,
+            sleep: (duration) => {
+              // Only the output flush sleeps for a batch interval in this action.
+              if (Duration.toMillis(duration) !== defaults.runner.batchMs)
+                return clock.sleep(duration)
+              return Effect.gen(function* () {
+                const timer = yield* Effect.forkChild(clock.sleep(duration), {
+                  startImmediately: true,
+                })
+                flushScheduled = true
+                try {
+                  yield* Fiber.join(timer)
+                } finally {
+                  flushScheduled = false
+                }
+              })
+            },
+          }),
+        )
         yield* untilTask(id, () => sandboxes[0]?.commands.length === 3)
         const box = sandboxes[0]
         assert.isDefined(box)
@@ -1738,11 +1766,16 @@ start: [fetch]`,
           },
         })
         yield* TestClock.adjust(defaults.runner.heartbeatMs)
-        // A flush of prepare and fetch can hold the append lock while the
-        // action queues its output. Its next timer starts after the receipt.
+        // The setup receipt can arrive before the next flush timer starts.
         const output = (type: string) =>
           batches.flatMap((b) => b.events.filter((e) => e.type === type))
-        yield* untilTask(id, () => output('setup.output').length === 2, 'hold')
+        yield* untilTask(
+          id,
+          () =>
+            output('setup.output').length === 2 &&
+            (flushScheduled || output('action.output').length > 0),
+          'hold',
+        )
         if (output('action.output').length === 0)
           yield* TestClock.adjust(defaults.runner.batchMs)
         yield* untilTask(

@@ -1,5 +1,5 @@
 import { Context, Effect, Schema, type Scope } from 'effect'
-import { maskerOf, maskText } from '../runner/step.ts'
+import { type Masker, maskerOf, maskText } from '../runner/step.ts'
 import { withHalvesReplaced, zeroCharacterAt } from '../store/canonical.ts'
 
 interface LocalValues {
@@ -18,6 +18,7 @@ const Content = Schema.Struct({
   text: Schema.optional(Schema.String),
   payload: Schema.optional(Schema.Json),
   files: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+  paths: Schema.optional(Schema.Array(Schema.String)),
   labels: Schema.optional(Schema.Array(Schema.String)),
 })
 type Content = typeof Content.Type
@@ -54,7 +55,10 @@ const unavailable = () =>
     message: 'Cannot read masking values.',
   })
 
-function localMasker({ token, stored, declared, environment }: LocalValues) {
+function localMasker(
+  { token, stored, declared, environment }: LocalValues,
+  binary = false,
+) {
   const values = new Set(stored.values())
   values.add(token)
   for (const name of declared) {
@@ -64,7 +68,7 @@ function localMasker({ token, stored, declared, environment }: LocalValues) {
       : undefined
     if (value !== undefined) values.add(value)
   }
-  return maskerOf(values)
+  return maskerOf(values, binary)
 }
 
 export class ContentCheck extends Context.Service<
@@ -74,7 +78,7 @@ export class ContentCheck extends Context.Service<
       input: Content,
       keepPossibleSecrets?: boolean,
     ): Effect.Effect<
-      { content: Content; masking?: { replacements: number } },
+      { content: Content; masking?: { replacements: number }; binary?: Masker },
       ContentError,
       Scope.Scope
     >
@@ -99,7 +103,8 @@ export class ContentCheck extends Context.Service<
           return yield* invalid()
         if (Object.values(input).every((value) => value === undefined))
           return { content: input }
-        const masker = localMasker(yield* Effect.mapError(read, unavailable))
+        const values = yield* Effect.mapError(read, unavailable)
+        const masker = localMasker(values)
         let replacements = 0
         let unsafe: string | undefined
         let possible: string | undefined
@@ -132,7 +137,7 @@ export class ContentCheck extends Context.Service<
         const content = Object.fromEntries(
           Object.entries(repaired as Content).map(([field, value]) => [
             field,
-            visit(value, field),
+            visit(value, field === 'paths' ? 'files' : field),
           ]),
         ) as Content
         if (unsafe !== undefined)
@@ -150,7 +155,11 @@ export class ContentCheck extends Context.Service<
             message:
               'Possible secret. Remove it or repeat with keep_possible_secrets: true.',
           })
-        return { content, ...(replacements && { masking: { replacements } }) }
+        return {
+          content,
+          ...(replacements && { masking: { replacements } }),
+          ...(input.paths && { binary: localMasker(values, true) }),
+        }
       }),
     })
   }

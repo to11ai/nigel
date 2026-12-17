@@ -12,9 +12,138 @@ import {
 import { posix } from 'node:path'
 import { createInterface } from 'node:readline'
 import { stripVTControlCharacters } from 'node:util'
+import { checkpoint } from './checkpoint.ts'
 
 const start = performance.now()
 const args = process.argv.slice(2)
+const actions = args.length === 1 && args[0] === '--actions'
+let checkExit: number | null = null
+let phase = 'check'
+const phases = [
+  '//#lint',
+  '//#test',
+  '@nigel/engine#typecheck',
+  '@nigel/engine#test',
+]
+const timings: object[] = []
+let workers: number | null = null
+let seed: number | null = null
+let omittedCases: number | null = null
+
+function integer(value: unknown) {
+  return typeof value === 'number' && Number.isSafeInteger(value) ? value : null
+}
+
+const waitEvents = new Set([
+  'task.created',
+  'stage.entered',
+  'run.queued',
+  'run.spec',
+  'run.started',
+  'run.tools',
+  'question.asked',
+  'question.answered',
+  'steering.delivered',
+  'run.paused',
+  'run.released',
+  'run.lease_expired',
+  'run.retried',
+  'result.submitted',
+  'result.rejected',
+  'run.ended',
+  'task.finished',
+])
+
+// Why: any test can print a reporter prefix. Rebuild each record from safe fields.
+function collectTiming(text: string) {
+  const match = /^@nigel\/engine:test: nigel-(settings|timing) (.+)$/.exec(text)
+  if (!match?.[2]) return
+  let data: Record<string, unknown>
+  try {
+    data = JSON.parse(match[2])
+  } catch {
+    return
+  }
+  if (!data || typeof data !== 'object') return
+  if (match[1] === 'settings') {
+    workers = integer(data.workers)
+    seed = integer(data.seed)
+    return
+  }
+  if ('omittedCases' in data) {
+    omittedCases = integer(data.omittedCases)
+    return
+  }
+  const { id, state, spans, wait } = data
+  if (
+    timings.length >= 16 ||
+    typeof id !== 'string' ||
+    !/^-?[0-9_]{1,64}$/.test(id) ||
+    (state !== 'passed' && state !== 'failed' && state !== 'pending')
+  )
+    return
+  timings.push({
+    id,
+    state,
+    worker: integer(data.worker),
+    start: integer(data.start),
+    ms: integer(data.ms),
+    omitted: integer(data.omitted),
+    checkpoint: state === 'failed' ? checkpoint(data.checkpoint) : undefined,
+    wait:
+      state === 'failed' &&
+      wait &&
+      typeof wait === 'object' &&
+      'phase' in wait &&
+      (wait.phase === 'initial' || wait.phase === 'completion') &&
+      'events' in wait &&
+      Array.isArray(wait.events)
+        ? {
+            phase: wait.phase,
+            sessions: integer('sessions' in wait && wait.sessions),
+            entered: integer('entered' in wait && wait.entered),
+            returned: integer('returned' in wait && wait.returned),
+            events: wait.events
+              .slice(-16)
+              .filter((type) => waitEvents.has(type)),
+          }
+        : undefined,
+    spans: Array.isArray(spans)
+      ? spans.slice(0, 16).flatMap((span) => {
+          if (
+            ![
+              'setup',
+              'drop',
+              'fold',
+              'scan',
+              'remove',
+              'e2e.review',
+              'e2e.restart',
+              'e2e.plan',
+              'e2e.correction',
+              'e2e.deviations',
+              'e2e.merge',
+              'e2e.outcome',
+            ].includes(span?.phase)
+          )
+            return []
+          return [
+            {
+              phase: span.phase,
+              start: integer(span.start),
+              ms: integer(span.ms),
+              outcome: ['completed', 'interrupted', 'failed'].includes(
+                span.outcome,
+              )
+                ? span.outcome
+                : null,
+            },
+          ]
+        })
+      : null,
+  })
+}
+
 const filter = args.find((arg) => /^--filter=[@a-zA-Z0-9_./*-]+$/.test(arg))
 const optional = args.includes('--optional')
 const reproducer = filter
@@ -251,6 +380,13 @@ function diagnosis(task: Task, log: string) {
 
 async function check() {
   const env = { ...process.env }
+  // Why: the check does not choose what Actions uploads or write runner commands.
+  if (actions) {
+    delete env.GITHUB_OUTPUT
+    delete env.GITHUB_ENV
+    delete env.GITHUB_PATH
+    delete env.GITHUB_STEP_SUMMARY
+  }
   const git = (...args: string[]) =>
     execFileSync('git', args, { env, encoding: 'utf8' }).trim()
   // Why: hooks can export another checkout's index and worktree.
@@ -258,20 +394,21 @@ async function check() {
   for (const key of Object.keys(env))
     if (local.has(key.toUpperCase())) delete env[key]
   revision = git('rev-parse', 'HEAD')
-  if (git('status', '--porcelain')) revision += '-dirty'
+  if (!actions && git('status', '--porcelain')) revision += '-dirty'
   if (
-    (optional && !filter) ||
-    args.some(
-      (arg) => arg !== filter && arg !== '--optional' && arg !== '--json',
-    )
+    !actions &&
+    ((optional && !filter) ||
+      args.some(
+        (arg) => arg !== filter && arg !== '--optional' && arg !== '--json',
+      ))
   )
     throw Error(
       'Usage: node scripts/check-report.ts [--json] [--filter=package [--optional]]',
     )
-  mkdirSync('.turbo', { recursive: true })
+  if (!actions) mkdirSync('.turbo', { recursive: true })
   const path = `.turbo/check-${randomUUID()}.log`
-  const fd = openSync(path, 'wx', 0o600)
-  evidence = path
+  const fd = actions ? null : openSync(path, 'wx', 0o600)
+  if (!actions) evidence = path
   // Why: Windows needs cmd.exe to launch pnpm.cmd. Only the validated filter varies.
   const windows = process.platform === 'win32'
   const child = spawn(
@@ -281,7 +418,7 @@ async function check() {
       'check',
       '--summarize',
       '--log-order=stream',
-      '--continue=dependencies-successful',
+      ...(actions ? [] : ['--continue=dependencies-successful']),
       ...(filter ? [filter] : []),
     ],
     {
@@ -292,8 +429,16 @@ async function check() {
     },
   )
   let reported = false
+  let summaryLine = ''
   for (const input of [child.stdout, child.stderr]) {
     createInterface({ input }).on('line', (line) => {
+      if (fd === null) {
+        if (line.length > 4096) return
+        const text = stripVTControlCharacters(line).trim()
+        if (text.startsWith('Summary:')) summaryLine = text
+        else collectTiming(text)
+        return
+      }
       writeFileSync(fd, `${line}\n`)
       if (reported) return
       const message = compact(line)
@@ -345,15 +490,18 @@ async function check() {
   if (process.channel) process.on('message', cancel)
   const [code, signal] = await once(child, 'close').finally(() => {
     process.off('message', cancel)
-    closeSync(fd)
+    if (fd !== null) closeSync(fd)
   })
+  checkExit = signal || interrupted ? code || 1 : code
   if (interrupted || signal || interruptedExit(code))
     return {
       status: 'incomplete',
       observed: `Check interrupted (${signal ?? code})`,
     }
   if (code === windowsCommandNotFound) throw Error('pnpm command unavailable')
-  const log = stripVTControlCharacters(readFileSync(path, 'utf8'))
+  const log = actions
+    ? summaryLine
+    : stripVTControlCharacters(readFileSync(path, 'utf8'))
   const summary = log
     .replaceAll('\\', '/')
     .match(/^Summary:\s+.*(\.turbo\/runs\/[\w-]+\.json)\s*$/m)?.[1]
@@ -363,6 +511,10 @@ async function check() {
         'Missing Turbo run summary',
     )
   const { tasks }: { tasks: Task[] } = JSON.parse(readFileSync(summary, 'utf8'))
+  if (actions) {
+    const failed = tasks.find((task) => task.execution?.exitCode)
+    if (failed && phases.includes(failed.taskId)) phase = failed.taskId
+  }
   selected = tasks.map((task) => task.taskId).sort()
   let failed: ReturnType<typeof diagnosis> | undefined
   for (const task of tasks) {
@@ -413,9 +565,37 @@ const row = {
     observed === result.observed,
 }
 export type CheckReport = typeof row
-if (args.includes('--json')) console.log(JSON.stringify(row))
+if (actions) {
+  const sha = (value?: string) =>
+    value && /^[a-f0-9]{40}$/.test(value) ? value : null
+  const { CHECK_HEAD, CHECK_BASE, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT } =
+    process.env
+  console.log(
+    JSON.stringify({
+      run:
+        GITHUB_RUN_ID && /^\d{1,20}$/.test(GITHUB_RUN_ID)
+          ? GITHUB_RUN_ID
+          : null,
+      attempt:
+        GITHUB_RUN_ATTEMPT && /^[1-9]\d{0,8}$/.test(GITHUB_RUN_ATTEMPT)
+          ? Number(GITHUB_RUN_ATTEMPT)
+          : null,
+      head: sha(CHECK_HEAD),
+      base: sha(CHECK_BASE),
+      integration: sha(revision),
+      exit: checkExit,
+      phase,
+      durationMs: row.durationMs,
+      status: row.status,
+      workers,
+      seed,
+      omittedCases,
+      timings,
+    }),
+  )
+} else if (args.includes('--json')) console.log(JSON.stringify(row))
 else
   console.log(
     `${row.check} ${row.status}: ${row.rule} at ${row.revision} (${row.durationMs} ms)\n${row.location ? `${row.location}: ` : ''}${row.observed}\nReproduce: ${row.reproducer}\nEvidence: ${row.evidence ?? 'unavailable'}`,
   )
-process.exitCode = row.status === 'passed' ? 0 : 1
+process.exitCode = actions ? (checkExit ?? 1) : row.status === 'passed' ? 0 : 1

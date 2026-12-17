@@ -1,8 +1,12 @@
+import { mkdtempDisposable } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { assert, describe, it } from '@effect/vitest'
-import { Clock, Deferred, Effect, Fiber } from 'effect'
+import { Clock, Deferred, Effect, Fiber, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import {
   armActions,
+  fileActions,
   pauseAfter,
   runAction,
   workStep,
@@ -10,6 +14,7 @@ import {
 import { createTask } from '../../src/engine/create.ts'
 import { TaskRefusedError } from '../../src/engine/errors.ts'
 import { cancelTask } from '../../src/engine/move.ts'
+import { localBlobs } from '../../src/runner/blobs.ts'
 import { Database } from '../../src/store/database.ts'
 import { withTask } from '../../src/store/with-task.ts'
 import { applyProcess, eventsOf, newTask, succeed } from '../helpers/engine.ts'
@@ -70,6 +75,68 @@ const failingUnblock = (owner: Database['Service']) =>
     yield* owner.query('revoke select on definitions from nigel_app')
     return blocked.id
   })
+
+it.effect('cleanup waits for an unseen creation to commit or roll back', () =>
+  withStore(({ app, owner }) =>
+    Effect.gen(function* () {
+      const { project } = yield* applyProcess(solo)
+      const actions = yield* fileActions
+      const root = yield* Effect.acquireDisposable(
+        Effect.promise(() => mkdtempDisposable(join(tmpdir(), 'uploads-'))),
+      )
+      const blobs = localBlobs(root.path)
+      const bytes = Uint8Array.of(0, 255, 19)
+      for (const commit of [true, false]) {
+        const uploadId = commit
+          ? 'tsk_01m904g9m0fparxt416r4hcvva'
+          : 'tsk_01m904g9m0fparxt416r4hcvvb'
+        const digest = yield* blobs.put(uploadId, Stream.succeed(bytes))
+        const ready = yield* Deferred.make<void>()
+        const finish = yield* Deferred.make<void>()
+        const creation = yield* Effect.forkChild(
+          app
+            .transaction((tx) =>
+              Effect.gen(function* () {
+                yield* createTask(
+                  newTask(project, {
+                    files: {
+                      uploadId,
+                      entries: [{ path: 'clip', size: bytes.length, digest }],
+                    },
+                  }),
+                ).pipe(
+                  Effect.provideService(Database, {
+                    ...app,
+                    transaction: (body) => body(tx),
+                  }),
+                )
+                yield* Deferred.succeed(ready, undefined)
+                yield* Deferred.await(finish)
+                if (!commit) return yield* Effect.fail('rollback' as const)
+              }),
+            )
+            .pipe(Effect.result),
+        )
+        yield* Deferred.await(ready)
+        // Recovery cannot tell whether the unseen task will commit.
+        const cleanup = yield* Effect.forkChild(blobs.recover(actions))
+        while (!cleanup.pollUnsafe() && !(yield* waitingForLock(owner)))
+          yield* Effect.yieldNow
+        yield* Deferred.succeed(finish, undefined)
+        assert.equal(
+          (yield* Fiber.join(creation))._tag,
+          commit ? 'Success' : 'Failure',
+        )
+        yield* Fiber.join(cleanup)
+        const retained = yield* blobs.read(uploadId, digest)
+        if (commit) {
+          assert.isDefined(retained)
+          assert.deepStrictEqual(yield* Stream.runCollect(retained), [bytes])
+        } else assert.isUndefined(retained)
+      }
+    }),
+  ),
+)
 
 describe('a background action that fails', () => {
   it('pauses 5 s, doubling with each attempt, 10 min at most', () => {

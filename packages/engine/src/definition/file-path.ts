@@ -1,4 +1,28 @@
 import { eventLimits } from './limits.ts'
+import { quoted } from './words.ts'
+
+/** A file cannot also be a directory for another input. */
+export function validDestinations(files: readonly { path: string }[]) {
+  const paths = new Set(files.map((file) => file.path))
+  if (paths.size !== files.length) return false
+  for (const path of paths) {
+    if (destinationFault(path, paths)) return false
+  }
+  return true
+}
+
+export function destinationFault(path: string, paths: ReadonlySet<string>) {
+  const fault = pathFault(path)
+  if (fault) return fault
+  for (let i = path.indexOf('/'); i >= 0; i = path.indexOf('/', i + 1)) {
+    const parent = path.slice(0, i)
+    if (paths.has(parent))
+      return {
+        message: `${quoted(parent)} is already an input file and cannot be a directory.`,
+      }
+  }
+  return undefined
+}
 
 // The first rule that a path breaks. Why no `.` either: `out/./a` would
 // name the file of `out/a` a second time. Why no `\` or drive letter:

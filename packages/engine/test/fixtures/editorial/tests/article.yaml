@@ -1,6 +1,10 @@
 task:
   title: Prepare an article
   body: Explain how solar panels work.
+  files:
+    input/brief.txt: |
+      Énergie ☀
+    "1": /etc/hosts
 stages:
   write: [{}, {}]
   revise: [{ exit_code: 0 }]

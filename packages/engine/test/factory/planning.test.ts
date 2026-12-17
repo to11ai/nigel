@@ -1,7 +1,7 @@
 import { ok } from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import {
-  copyFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -182,6 +182,9 @@ it.effect(
           HOME: repo,
           GIT_CONFIG_GLOBAL: '/dev/null',
           GIT_ALLOW_PROTOCOL: 'file',
+          GIT_CONFIG_COUNT: '1',
+          GIT_CONFIG_KEY_0: `url.${repo}.insteadOf`,
+          GIT_CONFIG_VALUE_0: 'https://github.com/to11ai/nigel.git',
         }
         const git = (...args: string[]) =>
           execFileSync('git', args, { cwd: repo, env, encoding: 'utf8' }).trim()
@@ -215,11 +218,17 @@ it.effect(
         commit('change.patch', 'existing patch')
         for (const file of [
           'scripts/factory-review.ts',
+          'scripts/review-source.ts',
+          'scripts/review.ts',
+          'scripts/review-prompts',
+          'scripts/verification-inputs.ts',
+          'scripts/affected-graph.ts',
+          'packages/engine/test/guards/source.ts',
           'scripts/measure.ts',
           'scripts/measure.json',
           'scripts/evaluations.ts',
         ]) {
-          copyFileSync(join(root, file), join(repo, file))
+          cpSync(join(root, file), join(repo, file), { recursive: true })
           git('add', file)
         }
         // Stand in for the nested check suite, with a tail beyond the prompt's result preview.
@@ -267,9 +276,6 @@ it.effect(
               ...Object.fromEntries(
                 spec.variables.map(({ name, value }) => [name, value]),
               ),
-              GIT_CONFIG_COUNT: '1',
-              GIT_CONFIG_KEY_0: `url.${repo}.insteadOf`,
-              GIT_CONFIG_VALUE_0: 'https://github.com/to11ai/nigel.git',
               NIGEL_FILES: files,
               NIGEL_RESULT_FILE: result,
             },
@@ -369,6 +375,49 @@ it.effect(
         const small = commit('README.md', 'Correct spelling')
         assert.isTrue((yield* submit(second, { head: small })).ok)
         yield* report(second, { state: 'succeeded' })
+        // Why: definition cases replace setup and start with successful commands.
+        const environment = first.spec.environment
+        for (const role of [
+          'adversarial',
+          'ux',
+          'comment',
+          'ci_security',
+          'integrity',
+        ]) {
+          const stage = `prepare_${role}`
+          const cwd = mkdtempSync(join(repo, 'workspace-'))
+          const options = {
+            cwd,
+            encoding: 'utf8' as const,
+            env: {
+              ...env,
+              NIGEL_STAGE: stage,
+              NIGEL_TASK_ID: task,
+              BASE_COMMIT: revision,
+              HEAD_COMMIT: small,
+            },
+          }
+          const start = spawnSync(
+            'sh',
+            ['-ec', [...environment.setup, ...environment.start].join('\n')],
+            options,
+          )
+          assert.strictEqual(start.status, 0, `${stage}: ${start.stderr}`)
+          assert.equal(
+            execFileSync(
+              'git',
+              ['rev-parse', 'HEAD', 'FETCH_HEAD'],
+              options,
+            ).trim(),
+            `${revision}\n${small}`,
+          )
+          options.env.HEAD_COMMIT = broken
+          assert.notStrictEqual(
+            spawnSync('sh', ['-ec', environment.start.join('\n')], options)
+              .status,
+            0,
+          )
+        }
         yield* action('check', small)
         assert.deepInclude(yield* action('measure', small), {
           small: true,
@@ -396,17 +445,33 @@ it.effect(
           assert.isFalse(existsSync(join(options.cwd, 'base/README.md')))
           assert.equal(read('base/identity.json'), 'existing identity')
           assert.equal(read('base/change.patch'), 'existing patch')
-          const paths = read('paths.txt').split('\n')
+          const brief = JSON.parse(read('brief.json'))
+          assert.equal(brief.promptVersion, revision)
+          assert.equal(brief.settingsVersion, revision)
+          assert.equal(
+            brief.role,
+            read('base/scripts/review-prompts/standards_review.md'),
+          )
+          assert.deepStrictEqual(brief.riskPaths, [])
+          const paths = read('paths.txt')
+            .split('\n')
+            .map((row) => JSON.parse(row))
           const references = read('references/ve.txt').split('\n')
-          for (const path of ['unchanged.ts', unusual]) {
-            const row = JSON.stringify(`base/${path}`)
-            assert.include(paths, row)
-            assert.include(references, `verifyExpiry\t${row}`)
-          }
-          if (process.platform === 'linux') {
-            assert.include(paths, '"source-0.txt"\tff')
-            assert.include(references, 'verifyBytes\t"source-0.txt"')
-            assert.equal(read('source-0.txt'), 'verifyBytes(input)')
+          for (const tree of ['base', 'candidate']) {
+            for (const path of ['unchanged.ts', unusual]) {
+              const row = paths.find((r) => r.tree === tree && r.path === path)
+              assert.isDefined(row)
+              assert.include(references, `verifyExpiry\t${row.file}`)
+              assert.equal(read(row.file), read(`base/${path}`))
+            }
+            if (process.platform === 'linux') {
+              const row = paths.find(
+                (r) => r.tree === tree && r.pathHex === 'ff',
+              )
+              assert.isDefined(row)
+              assert.include(references, `verifyBytes\t${row.file}`)
+              assert.equal(read(row.file), 'verifyBytes(input)')
+            }
           }
           assert.include(read('base/unchanged.ts'), 'verifyExpiry(value)')
           assert.include(read('change.patch'), '+Correct spelling')

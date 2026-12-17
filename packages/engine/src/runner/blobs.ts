@@ -14,6 +14,7 @@ export class BlobError extends Schema.TaggedError<BlobError>()('BlobError', {
 export const Blobs = Context.Service<BlobStore>('@nigel/engine/runner/Blobs')
 
 export interface BlobStore {
+  readonly pruneEmpty: (task: string) => Effect.Effect<void>
   readonly recover: (
     actions: Pick<Effect.Success<typeof fileActions>, 'recover'>,
   ) => Effect.Effect<void>
@@ -71,6 +72,14 @@ export function localBlobs(
   const unlink = (file: string) =>
     Effect.uninterruptible(io(() => fs.rm(file, { force: true })))
   const remove = (task: string, digest: string) => unlink(path(task, digest))
+  const pruneEmpty = (task: string) =>
+    io(() => fs.rmdir(directory(task))).pipe(
+      Effect.catch((error) =>
+        error.code === 'ENOTEMPTY' || error.code === 'ENOENT'
+          ? Effect.void
+          : Effect.logError('Could not prune empty upload folder', { task }),
+      ),
+    )
   const scan = Effect.fnUntraced(function* (task: string) {
     const dir = directory(task)
     const files = yield* io(() => fs.readdir(dir, { withFileTypes: true }))
@@ -88,6 +97,7 @@ export function localBlobs(
     return digests
   })
   return {
+    pruneEmpty,
     recover: (actions) =>
       Effect.gen(function* () {
         const entries = yield* io(() =>
