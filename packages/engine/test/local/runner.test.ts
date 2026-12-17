@@ -17,6 +17,7 @@ import { RunnerApi } from '../../src/runner/api.ts'
 import { ToolListenerError } from '../../src/runner/http-tools.ts'
 import * as runner from '../../src/runner/runner.ts'
 import { ToolServer } from '../../src/runner/tools.ts'
+import { Admission } from '../../src/runs/admission.ts'
 import { Database, type Statements } from '../../src/store/database.ts'
 import * as migrations from '../../src/store/migrate.ts'
 import { driftOf } from '../helpers/fold.ts'
@@ -35,7 +36,7 @@ const startOptions = (data: string, port: number, ...args: string[]) =>
   ])
 
 // Why reopen without a runner: a replacement could claim work before inspection.
-const checkStopped = (data: string, heldTask?: string) =>
+const checkStopped = (data: string, heldTask?: string, returnedTask?: string) =>
   withFolder(data, async (folder) => {
     const db = await startDatabase(folder)
     try {
@@ -48,6 +49,21 @@ const checkStopped = (data: string, heldTask?: string) =>
                 'select task, attempt from runs where holder is not null',
               ),
             ).toEqual(heldTask ? [{ task: heldTask, attempt: 1 }] : [])
+            if (returnedTask) {
+              expect(
+                yield* app.query(
+                  'select state, attempt, give_backs, lost_attempts from runs where task = $1',
+                  [returnedTask],
+                ),
+              ).toEqual([
+                {
+                  state: 'queued',
+                  attempt: 1,
+                  give_backs: 1,
+                  lost_attempts: 0,
+                },
+              ])
+            }
             expect(yield* driftOf(app)).toEqual([])
           }),
         ),
@@ -345,15 +361,18 @@ it.each([
   'unwanted transcripts',
   'first claim',
   'first claim on ownership loss',
+  'next claim with a live attempt',
 ])(
   'cancels a blocked read: %s',
   async (phase) => {
     await using data = await mkdtempDisposable(
       join(tmpdir(), 'nigel-snapshot-'),
     )
-    const up = startOptions(data.path, await freePort())
+    const port = await freePort()
+    const up = startOptions(data.path, port)
     const controller = new AbortController()
     const startup = phase === 'restart snapshot'
+    const live = phase === 'next claim with a live attempt'
     const table =
       phase === 'unwanted transcripts' ? 'transcripts' : 'unresolved_executions'
     // Why the migration role: the application cannot lock transcripts exclusively.
@@ -401,16 +420,48 @@ it.each([
     // Why before initialization: admission and control both read on their first tick.
     const start = runner.startRunner
     using _runner = vi.spyOn(runner, 'startRunner')
-    if (!startup) {
+    if (!startup && !live) {
       _runner.mockImplementationOnce((...args) =>
         Effect.andThen(Effect.promise(lock), start(...args)),
       )
     }
+    const fake = await Effect.runPromise(
+      fakeHarnessAdapter({
+        name: 'claude-code',
+        versions: ['1.2.3'],
+        script: () => [{ type: 'hang' }],
+      }),
+    )
+    using _adapter = vi
+      .spyOn(claude, 'claudeCodeAdapter')
+      .mockReturnValue(Effect.succeed(fake))
+    let task: string | undefined
     const ready = vi.fn(async () => new Promise<void>(() => {}))
     const starting = withLocalApi(
       up,
       { ...quiet, signal: controller.signal },
-      ready,
+      async (start) => {
+        if (live) {
+          if (start.status !== 'ready') throw new Error('Not ready')
+          const api = apiClient(
+            port,
+            await readFile(join(data.path, 'token'), 'utf8'),
+          )
+          await Effect.runPromise(api.apply({ files: definition('news') }))
+          task = (
+            await Effect.runPromise(
+              api.createTask({ project: 'news', title: 'Draft' }),
+            )
+          ).id
+          await expect
+            .poll(() => fake.record[0]?.messages.length, { timeout: 5000 })
+            .toBe(1)
+          await lock()
+          // Why invalidate admission: the next claim must refresh its snapshot.
+          Context.get(start.services, Admission).hold(task)()
+        }
+        return ready()
+      },
     ).catch((error) => error)
     try {
       await expect
@@ -462,6 +513,12 @@ it.each([
       release.abort()
       await holding
       await starting
+    }
+    if (live) {
+      expect(fake.record[0]?.ended).toBe(true)
+      expect(task).toBeDefined()
+      await checkStopped(data.path, undefined, task)
+      return
     }
     await withLocalApi(up, quiet, async (start) => {
       expect(start.status).toBe('ready')

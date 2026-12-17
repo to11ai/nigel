@@ -21,7 +21,7 @@ import { localTranscripts, Transcripts } from '../runner/transcripts.ts'
 import { Admission } from '../runs/admission.ts'
 import { outstandingExecutions } from '../runs/executions.ts'
 import { localSandboxProvider } from '../sandbox/local.ts'
-import { Database } from '../store/database.ts'
+import { Database, DatabaseError } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
 import { TransactionClock } from '../store/transaction-clock.ts'
 import { withLocalStart } from './consent.ts'
@@ -171,7 +171,11 @@ export function withLocalApi<A>(
           })
           // Why only standalone claim reads: admission and candidate selection
           // own no lease. A task transaction may already have committed one.
-          const stopReads = yield* Deferred.make<never>()
+          const cancelled = new DatabaseError({
+            message: 'Claim read cancelled during shutdown',
+            cause: undefined,
+          })
+          const stopReads = yield* Deferred.make<never, DatabaseError>()
           const claims = yield* Effect.provide(
             inProcess,
             Context.add(start.services, Database, {
@@ -200,7 +204,18 @@ export function withLocalApi<A>(
             Effect.provideService(Transcripts, transcripts),
             Effect.provideService(
               RunnerApi,
-              RunnerApi.make({ ...form, claim: claims.claim }),
+              RunnerApi.make({
+                ...form,
+                // Why return no claim: interrupting the claims fiber would
+                // interrupt its active attempts before their reports arrive.
+                claim: (input) =>
+                  claims.claim(input).pipe(
+                    Effect.catchIf(
+                      (error) => error === cancelled,
+                      () => Effect.undefined,
+                    ),
+                  ),
+              }),
             ),
             Effect.provideService(
               HarnessAdapters,
@@ -215,7 +230,7 @@ export function withLocalApi<A>(
           full = runner.full
           // Why keep watching ownership: the serving race ends before reports drain.
           yield* Effect.addFinalizer(() => {
-            Deferred.doneUnsafe(stopReads, Effect.interrupt)
+            Deferred.doneUnsafe(stopReads, Effect.fail(cancelled))
             if (ownershipLost.signal.aborted) return Effect.void
             pending = 'runner claims and reports'
             return Effect.raceFirst(

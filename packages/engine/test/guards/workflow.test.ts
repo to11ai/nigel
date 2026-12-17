@@ -629,6 +629,7 @@ test('the comparison covers both engine projects and root checks without gating 
   expect(jobs.check.needs).toBeUndefined()
   expect(jobs.check['continue-on-error']).toBeUndefined()
   const comparison = jobs.compare
+  expect(comparison.if).toBeUndefined()
   expect(comparison['continue-on-error']).toBe(true)
   expect(comparison['timeout-minutes']).toBe(10)
   expect(comparison.strategy['fail-fast']).toBe(false)
@@ -641,6 +642,7 @@ test('the comparison covers both engine projects and root checks without gating 
     'root',
     'pure',
     'database',
+    'smoke',
   ])
   const video = jobs.check.steps[3]
   expect(video.run).toContain('! command -v ffmpeg || ! command -v ffprobe')
@@ -660,11 +662,25 @@ test('the comparison covers both engine projects and root checks without gating 
       run: `pnpm --filter @nigel/engine test --project "\${{ matrix.part }}"`,
     },
     {
+      name: 'Verify CLI publication',
+      id: 'smoke',
+      if: "matrix.part == 'smoke'",
+      run: expect.stringContaining(
+        '--project database test/cli/journey.test.ts',
+      ),
+    },
+    {
       id: 'record',
       if: 'always()',
+      env: {
+        OUTCOME: expect.stringContaining(
+          "matrix.part == 'smoke' && steps.smoke.outcome",
+        ),
+      },
       run: expect.stringContaining('ci-verdict.ts'),
     },
   ])
+  expect(comparison.outputs.smoke).toBe(`\${{ steps.record.outputs.smoke }}`)
   expect(Object.keys(comparison.outputs)).toEqual(
     comparison.strategy.matrix.part,
   )

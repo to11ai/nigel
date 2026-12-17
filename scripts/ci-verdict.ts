@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 type Pins = { base: string; head: string; tree: string }
 type Result = Pins & { attempt: string; outcome: string }
 
-const parts = ['static', 'root', 'pure', 'database', 'affected']
+const parts = ['static', 'root', 'pure', 'database', 'smoke', 'affected']
 
 export function verdict(
   expected: Pins,
