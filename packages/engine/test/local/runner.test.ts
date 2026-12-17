@@ -36,7 +36,7 @@ const startOptions = (data: string, port: number, ...args: string[]) =>
   ])
 
 // Check the final reports before any replacement runner can claim work.
-const checkStopped = (data: string) =>
+const checkStopped = (data: string, heldTask?: string) =>
   withFolder(data, async (folder) => {
     const db = await startDatabase(folder)
     try {
@@ -45,8 +45,10 @@ const checkStopped = (data: string) =>
           Effect.gen(function* () {
             const app = yield* Database.connect(db.appUrl)
             expect(
-              yield* app.query('select id from runs where holder is not null'),
-            ).toEqual([])
+              yield* app.query(
+                'select task, attempt from runs where holder is not null',
+              ),
+            ).toEqual(heldTask ? [{ task: heldTask, attempt: 1 }] : [])
             expect(yield* driftOf(app)).toEqual([])
           }),
         ),
@@ -339,74 +341,109 @@ it('cancels a blocked migration, releases PostgreSQL and starts again immediatel
   expect(ready).toHaveBeenCalledOnce()
 }, 20000)
 
-it('cancels a restart snapshot while another session still blocks it', async () => {
-  await using data = await mkdtempDisposable(join(tmpdir(), 'nigel-snapshot-'))
-  const up = startOptions(data.path, await freePort())
-  const controller = new AbortController()
-  const open = postgres.startDatabase
-  let blocker: Client | undefined
-  using _db = vi
-    .spyOn(postgres, 'startDatabase')
-    .mockImplementationOnce(async (...args) => {
-      const db = await open(...args)
-      try {
-        blocker = new Client({ connectionString: db.appUrl })
-        // Fast shutdown disconnects the session that still owns the lock.
-        blocker.on('error', () => {})
-        await blocker.connect()
-        await blocker.query(
-          'begin; lock table unresolved_executions in access exclusive mode',
-        )
-        return db
-      } catch (error) {
-        await db.stop()
-        throw error
-      }
-    })
-  const ready = vi.fn(async () => {})
-  const starting = withLocalApi(
-    up,
-    { ...quiet, signal: controller.signal },
-    ready,
-  ).catch((error) => error)
-  try {
-    await expect
-      .poll(
-        async () => {
-          if (!blocker) return
-          await blocker.query('select pg_stat_clear_snapshot()')
-          return (
-            await blocker.query(
-              `select 1 from pg_stat_activity where wait_event_type = 'Lock'
+it.each(['restart snapshot', 'unwanted transcripts', 'protected attempts'])(
+  'cancels a blocked read: %s',
+  async (phase) => {
+    await using data = await mkdtempDisposable(
+      join(tmpdir(), 'nigel-snapshot-'),
+    )
+    const up = startOptions(data.path, await freePort())
+    const controller = new AbortController()
+    const startup = phase === 'restart snapshot'
+    const table =
+      phase === 'unwanted transcripts' ? 'transcripts' : 'unresolved_executions'
+    // Only the migration role can take an exclusive lock on transcripts.
+    using migration = vi.spyOn(Database, 'layer')
+    let locked: Client | undefined
+    const lock = async () => {
+      const blocker = new Client({
+        connectionString: migration.mock.calls[0]?.[0],
+      })
+      // Fast shutdown disconnects the session that still owns the lock.
+      blocker.on('error', () => {})
+      await blocker.connect()
+      await blocker.query(`begin; lock table ${table} in access exclusive mode`)
+      locked = blocker
+    }
+    const open = postgres.startDatabase
+    using _db = vi
+      .spyOn(postgres, 'startDatabase')
+      .mockImplementationOnce(async (...args) => {
+        const db = await open(...args)
+        try {
+          if (startup) await lock()
+          return db
+        } catch (error) {
+          await db.stop()
+          throw error
+        }
+      })
+    // Hold the lock after the snapshot but before initialization releases the loop.
+    const start = runner.startRunner
+    using _runner = vi.spyOn(runner, 'startRunner')
+    // Admission would otherwise read the same table during its first claim.
+    const make = RunnerApi.make
+    using _api = vi.spyOn(RunnerApi, 'make')
+    if (!startup) {
+      _runner.mockImplementationOnce((...args) =>
+        Effect.andThen(Effect.promise(lock), start(...args)),
+      )
+      _api.mockImplementationOnce((form) =>
+        make({ ...form, claim: () => Effect.undefined }),
+      )
+    }
+    const ready = vi.fn(async () => new Promise<void>(() => {}))
+    const starting = withLocalApi(
+      up,
+      { ...quiet, signal: controller.signal },
+      ready,
+    ).catch((error) => error)
+    try {
+      await expect
+        .poll(
+          async () => {
+            if (!locked) return
+            await locked.query('select pg_stat_clear_snapshot()')
+            return (
+              await locked.query(
+                `select 1 from pg_stat_activity where wait_event_type = 'Lock'
                 and pg_backend_pid() = any(pg_blocking_pids(pid))
-                and query like '%unresolved_executions%'`,
-            )
-          ).rowCount
-        },
-        { timeout: 10000 },
-      )
-      .toBe(1)
-    controller.abort('SIGTERM')
-    await expect
-      .poll(
-        async () =>
-          readFile(join(data.path, 'pg', 'postmaster.pid')).then(
-            () => 'running',
-            (error) => error.code,
-          ),
-        { timeout: 3000 },
-      )
-      .toBe('ENOENT')
-    expect(await starting).toBe('SIGTERM')
-    expect(ready).not.toHaveBeenCalled()
-  } finally {
-    controller.abort()
-    await blocker?.end()
-    await starting
-  }
-  await withLocalApi(up, quiet, ready)
-  expect(ready).toHaveBeenCalledOnce()
-}, 20000)
+                and query like $1`,
+                [
+                  phase === 'unwanted transcripts'
+                    ? '%from transcripts t join runs%'
+                    : '%from unresolved_executions%',
+                ],
+              )
+            ).rowCount
+          },
+          { timeout: 10000 },
+        )
+        .toBe(1)
+      controller.abort('SIGTERM')
+      await expect
+        .poll(
+          async () =>
+            readFile(join(data.path, 'pg', 'postmaster.pid')).then(
+              () => 'running',
+              (error) => error.code,
+            ),
+          { timeout: 3000 },
+        )
+        .toBe('ENOENT')
+      expect(await starting).toBe('SIGTERM')
+      expect(ready).toHaveBeenCalledTimes(startup ? 0 : 1)
+    } finally {
+      controller.abort()
+      await locked?.end()
+      await starting
+    }
+    await withLocalApi(up, quiet, async (start) => {
+      expect(start.status).toBe('ready')
+    })
+  },
+  20000,
+)
 
 const terminateOwner = (app: Database['Service']) =>
   app
@@ -479,10 +516,11 @@ it.each(['service', 'give-back'])(
     expect(reachableDuringCleanup).toBe(phase === 'give-back')
     expect(giveBack).toHaveBeenCalledTimes(phase === 'service' ? 0 : 1)
     await expect(fetch(health)).rejects.toThrow()
+    await checkStopped(data.path, id)
     await withLocalApi(up, quiet, async (start) => {
       expect(start.status).toBe('recovery_required')
       expect(start.executions).toMatchObject([
-        { task: id, attempt: 1, terminationPending: true },
+        { task: id, attempt: 1, held: true, terminationPending: true },
       ])
     })
   },
