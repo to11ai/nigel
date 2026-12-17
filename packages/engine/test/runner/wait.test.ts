@@ -4569,7 +4569,7 @@ it.effect(
     withStore(() =>
       Effect.gen(function* () {
         const { id, run } = yield* asking('3s')
-        const { beats } = yield* delayedAsk([
+        const { beats, batches } = yield* delayedAsk([
           ask,
           { type: 'idle', background: ['build'], after: 2000 },
           { type: 'say', text: 'Built.' },
@@ -4579,6 +4579,23 @@ it.effect(
           { type: 'wait', duration: 1 },
           { type: 'idle', background: ['empty'], after: 2000 },
         ])
+        // The runner sends one heartbeat at a time. Don't let a slow reply
+        // hide an idle interval between the samples at 2, 4 and 6 seconds.
+        for (let second = 2; second <= 6; second++) {
+          yield* beats.at(-1)?.settled ?? Effect.void
+          yield* TestClock.adjust(1000)
+          // The reader can't observe the next turn until it finishes
+          // flushing the first message. Hold time before that turn starts.
+          if (second === 4)
+            yield* untilTask(
+              id,
+              () =>
+                batches.some((b) =>
+                  b.events.some((e) => e.type === 'agent.message'),
+                ),
+              'hold',
+            )
+        }
         const end = yield* untilTask(id, (t) => t.runs[run]?.state === 'paused')
         assert.strictEqual(end.runs[run]?.activeMs, 1502)
         assert.strictEqual(end.activeMs, 1502)
