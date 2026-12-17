@@ -4614,7 +4614,7 @@ it.effect.each(['empty', 'instant message'])(
     withStore(() =>
       Effect.gen(function* () {
         const { id, run, waiting } = yield* asking('3s')
-        const { sessions, beats } = yield* delayedAsk([
+        const { sessions, beats, nextBeat } = yield* delayedAsk([
           ask,
           { type: 'idle', background: ['build'], after: 1000 },
           { type: 'idle', background: ['test'], after: 1000 },
@@ -4624,6 +4624,11 @@ it.effect.each(['empty', 'instant message'])(
           { type: 'idle', background: ['check'], after: 2000 },
           submit,
         ])
+        // Why: polling can spend the warm period while the first reply is
+        // pending. Let the next heartbeat sample idle time before polling.
+        yield* nextBeat
+        yield* TestClock.adjust(500)
+        yield* nextBeat
         yield* waiting
         const end = yield* untilTask(
           id,
