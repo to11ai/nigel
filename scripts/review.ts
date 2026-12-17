@@ -126,7 +126,11 @@ export function reviewBuild(current: Record<string, unknown>) {
 
 export type Family = 'claude' | 'astra'
 
-export function reviewRoute(input: unknown, securityRequired = false) {
+export function reviewRoute(
+  input: unknown,
+  securityRequired = false,
+  retainBoth = false,
+) {
   if (!object(input)) return
   const { builder, riskPaths } = input
   if (!Array.isArray(riskPaths) || !riskPaths.every(text)) return
@@ -140,7 +144,9 @@ export function reviewRoute(input: unknown, securityRequired = false) {
           : undefined
   if (reviewer !== 'claude' && reviewer !== 'astra') return
   const families: Family[] =
-    riskPaths.length || securityRequired ? ['claude', 'astra'] : [reviewer]
+    riskPaths.length || securityRequired || retainBoth
+      ? ['claude', 'astra']
+      : [reviewer]
   return {
     builder,
     reviewer,
@@ -149,9 +155,11 @@ export function reviewRoute(input: unknown, securityRequired = false) {
       ? 'high risk'
       : securityRequired
         ? 'security required'
-        : builder === 'unknown'
-          ? 'explicit choice'
-          : 'model inversion',
+        : retainBoth
+          ? 'two-family correction'
+          : builder === 'unknown'
+            ? 'explicit choice'
+            : 'model inversion',
     families,
   } as const
 }
@@ -162,7 +170,11 @@ export function review(input: unknown) {
   const { current, reports } = input
   const roles = selected(current)
   if (!roles) return { verdict: 'ask', reason: 'Invalid current build' }
-  const route = reviewRoute(current.route, current.securityRequired === true)
+  const route = reviewRoute(
+    current.route,
+    current.securityRequired === true,
+    current.retainBoth === true,
+  )
   if (!isDeepStrictEqual(current.route, route))
     return { verdict: 'ask', reason: 'Invalid review route' }
   const sources = []

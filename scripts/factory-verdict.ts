@@ -118,6 +118,7 @@ const verdictForBuild = async () => {
         specialists.push(role)
     }
   }
+  const retainBoth = input?.current.route.families.length === 2
   const route = reviewRoute(
     {
       builder: evidence.builder,
@@ -125,10 +126,12 @@ const verdictForBuild = async () => {
       riskPaths,
     },
     securityRequired,
+    retainBoth,
   )
   if (!route) return
   const current = {
     route,
+    retainBoth,
     approval,
     base,
     head,

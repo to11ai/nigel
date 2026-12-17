@@ -168,6 +168,8 @@ test('the factory checks the whole revision and returns each answer only to its 
   rmSync(join(cwd, 'scripts/example.ts'))
   write('README.md', 'Only owners approve.')
   const answerHead = commit()
+  write('README.md', 'Only the named owner approves.')
+  const corrected = commit()
   const build = {
     entry: 1,
     round: 1,
@@ -544,6 +546,62 @@ test('the factory checks the whole revision and returns each answer only to its 
   Object.assign(env, { FOLLOW_UPS_CONFIRMED: 'true' })
   env.REQUIREMENTS = 'requirements:owner,deadline'
   assert.equal(run().verdict, 'ask')
+
+  // Pending Security clears, but Standards still needs a correction on a routine path.
+  Object.assign(env, {
+    REQUIREMENTS: 'requirements:owner',
+    RETURNING: 'false',
+    SECURITY_REQUIRED: 'true',
+    FOLLOW_UPS_CONFIRMED: 'false',
+  })
+  supply('standards_review', 'standards.json', {
+    ...report('standards_review'),
+    head: answerHead,
+    round: 3,
+    findings: [{ ...finding, evidence: 'The owner is unnamed' }],
+  })
+  const blocked = run()
+  assert.equal(blocked.verdict, 'correct')
+  assert.deepEqual(blocked.sources, ['standards_review'])
+  supply(
+    'review_verdict',
+    'findings.json',
+    JSON.parse(readFileSync(join(cwd, 'findings.json'), 'utf8')),
+  )
+  supply('answer', 'answers.json', {
+    ...answers,
+    head: answerHead,
+    round: 3,
+    answerHead: corrected,
+    items: items.slice(0, 1),
+  })
+  Object.assign(env, {
+    RETURNING: 'true',
+    SECURITY_REQUIRED: 'false',
+    BUILD_ROUND: '4',
+    HEAD_COMMIT: corrected,
+  })
+  for (const role of ['standards_review', 'requirements_review'])
+    supply(role, `${role.replace('_review', '')}.json`, {
+      ...report(role),
+      head: corrected,
+      round: 4,
+    })
+  write(
+    'issue.json',
+    JSON.stringify({
+      builder: 'astra',
+      sessions: { ...sessions, 'astra:standards_review': undefined },
+    }),
+  )
+  assert.equal(run().verdict, 'ask')
+  write('issue.json', JSON.stringify({ builder: 'astra', sessions }))
+  assert.equal(run().verdict, 'pass')
+  const checked = JSON.parse(readFileSync(join(cwd, 'findings.json'), 'utf8'))
+  assert.deepEqual(checked.current.route.riskPaths, [])
+  assert.deepEqual(checked.current.route.families, ['claude', 'astra'])
+  assert.equal(checked.current.securityRequired, false)
+  assert.equal(local('review-verdict', checked).verdict, 'pass')
 })
 
 function evaluationRepository(t: TestContext) {
