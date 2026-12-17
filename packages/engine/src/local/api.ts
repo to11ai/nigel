@@ -131,6 +131,7 @@ export function withLocalApi<A>(
         const content = yield* localContent(data, environment, token, app)
         const root = join(data, 'blobs')
         const blobs = localBlobs(root, new Set(executions.map((e) => e.task)))
+        const actions = yield* Effect.provideService(fileActions, Database, app)
         const initialized = yield* Deferred.make<void>()
         let full: (() => boolean) | undefined
         yield* listenForApi(token, app, {
@@ -139,6 +140,7 @@ export function withLocalApi<A>(
           ready: () => ready && !io.signal?.aborted,
           full: start.status === 'ready' ? () => full?.() ?? false : undefined,
           blobs,
+          ...(start.status === 'ready' && { actions }),
           writes: {
             user: { id: username, name: username },
             content,
@@ -173,10 +175,7 @@ export function withLocalApi<A>(
           ).pipe(
             Effect.provideService(Secrets, localSecrets(data, environment)),
             Effect.provideService(Blobs, blobs),
-            Effect.provideService(
-              FileActions,
-              yield* Effect.provide(fileActions, start.services),
-            ),
+            Effect.provideService(FileActions, actions),
             Effect.provideService(Transcripts, transcripts),
             Effect.provideService(
               RunnerApi,

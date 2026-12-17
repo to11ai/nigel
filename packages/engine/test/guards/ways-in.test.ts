@@ -57,6 +57,7 @@ const noText: Listed = {
     sha256: 'hashes a text without reaching the database',
   },
   'src/store/ids.ts': {
+    newId: 'makes an id from a kind and time without reaching the database',
     decodeId: 'reads an id apart, and asks the database nothing',
     isId: 'checks the kind of an id, and asks the database nothing',
   },

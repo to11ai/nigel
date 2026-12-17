@@ -20,5 +20,137 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
+      - name: Install the video example tools
+        run: &video-tools |
+          if ! command -v ffmpeg || ! command -v ffprobe; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
       - run: pnpm install --frozen-lockfile
-      - run: pnpm check
+      - name: Run pnpm check
+        id: verify
+        env:
+          CHECK_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          CHECK_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          result=0
+          report=$(node scripts/check-report.ts --actions) || result=$?
+          printf '%s\n' "$report"
+          if [ -n "$report" ] && dir=$(mktemp -d "$RUNNER_TEMP/check.XXXXXXXX") &&
+             printf '%s\n' "$report" > "$dir/check.json" &&
+             echo "report=$dir/check.json" >> "$GITHUB_OUTPUT"; then
+            exit "$result"
+          fi
+          echo '::warning::Check report unavailable'
+          exit "$result"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: "!cancelled() && steps.verify.outputs.report != ''"
+        continue-on-error: true
+        with:
+          name: check-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.verify.outputs.report }}
+          if-no-files-found: error
+          retention-days: ${{ steps.verify.outcome == 'success' && 7 || 30 }}
+
+  compare:
+    name: Compare ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    outputs:
+      static: ${{ steps.record.outputs.static }}
+      root: ${{ steps.record.outputs.root }}
+      pure: ${{ steps.record.outputs.pure }}
+      database: ${{ steps.record.outputs.database }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [static, root, pure, database]
+    steps:
+      - &integration
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - &pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - &node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Install the video example tools
+        if: matrix.part == 'database'
+        run: *video-tools
+      - &install
+        run: pnpm install --frozen-lockfile
+      - name: Verify static
+        id: static
+        if: matrix.part == 'static'
+        run: pnpm exec turbo run lint typecheck --continue --force
+      - name: Verify root and definitions
+        id: root
+        if: matrix.part == 'root'
+        run: pnpm test
+      - name: Verify engine project
+        id: engine
+        if: matrix.part == 'pure' || matrix.part == 'database'
+        run: pnpm --filter @nigel/engine test --project "${{ matrix.part }}"
+      - id: record
+        if: always()
+        env:
+          BASE: ${{ github.event.before }}
+          OUTCOME: ${{ matrix.part == 'static' && steps.static.outcome || matrix.part == 'root' && steps.root.outcome || steps.engine.outcome }}
+        run: node scripts/ci-verdict.ts "${{ matrix.part }}" >> "$GITHUB_OUTPUT"
+
+  affected:
+    name: Compare affected
+    if: github.event_name == 'pull_request'
+    outputs:
+      affected: ${{ steps.record.outputs.affected }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - *integration
+      - *pnpm
+      - *node
+      - name: Install the video example tools
+        run: *video-tools
+      - *install
+      - name: Affected engine tests
+        id: early
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        shell: bash
+        run: pnpm --silent test:affected "$BASE" --early | tee -a "$GITHUB_STEP_SUMMARY"
+      - id: record
+        if: always()
+        env:
+          OUTCOME: ${{ steps.early.outcome }}
+        run: node scripts/ci-verdict.ts affected >> "$GITHUB_OUTPUT"
+
+  verdict:
+    name: Compare verdict
+    needs: [check, compare, affected]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - *integration
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Report advisory parallel verdict
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          CHECK: ${{ needs.check.result }}
+          MATRIX: ${{ needs.compare.result }}
+          EARLY: ${{ needs.affected.result }}
+          RESULTS: ${{ toJSON(needs.compare.outputs) }}
+          AFFECTED: ${{ needs.affected.outputs.affected }}
+          EXCLUSION: ${{ github.event_name == 'push' && needs.affected.result == 'skipped' && 'Early feedback runs only on pull requests.' || '' }}
+        shell: bash
+        run: node scripts/ci-verdict.ts | tee -a "$GITHUB_STEP_SUMMARY"

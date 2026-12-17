@@ -2,6 +2,19 @@
 
 Keep the [single job](https://github.com/to11ai/nigel/blob/2dd674b301e4de6e272723034dacdbbb7919019e/.github/workflows/check.yml), fresh embedded PostgreSQL and local-only Turbo cache. The hosted job missed the [provisional three-minute objective](https://github.com/to11ai/nigel/issues/390), but installation alone took six seconds. Sharing test results would also share trust across different runtimes. The strongest case for changing anything is to report independent failures together.
 
+## Hosted feedback and runner use
+
+On 14 December 2026 UTC, **none of 193 observed PR results arrived within 60 seconds**. The first attempt reached a verdict in 330 seconds at the median and 394 at p95, against advisory targets of 180 and 300. The median queue added only three seconds. These step records cannot tell us when a failure first appeared in a live log or when an author saw it.
+
+Run `node scripts/ci-baseline.ts 2026-12-14` from the repository with `gh` signed in while Actions retains the [records](https://api.github.com/repos/to11ai/nigel/actions/workflows/check.yml/runs?created=2026-12-14). Unlike the [three selected PRs](integration-strategies.md#three-prs-spent-half-their-runner-time-checking-updates), this includes every `check.yml` run created that day. Cells give **sample size, median / p95 in seconds** using the [hosted baseline definitions](design/implementation.md#testing).
+
+| Group | Queue | First feedback | Verdict | Runner time per run | Total runner seconds | Retries (seconds included) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ordinary PR | 194, 3 / 4 | 193, 328 / 389 | 193, 330 / 394 | 194, 337 / 400 | 64,909 | 5 (1,645) |
+| Push to `main` | 55, 3 / 4 | 55, 322 / 377 | 55, 325 / 379 | 55, 325 / 379 | 17,609 | 0 (0) |
+
+First attempts failed on 29 PR runs and six pushes. [One cancelled PR attempt](https://github.com/to11ai/nigel/actions/runs/49393432757/attempts/1) used 615 runner seconds without a result. Its successful retry added 410 seconds. No extended job ran, so extended timing and cost are unavailable. Runner seconds measure work, not billing.
+
 ## The check took 168 of 186 seconds
 
 On 12 December 2026, [main at 2dd674b](https://github.com/to11ai/nigel/actions/runs/49031276043) ran the same four tasks as the local trials. Node 24.22.3 downloaded all 73 packages. Turbo missed four times. The eight root tests and 3,051 engine tests in 135 files passed. Vitest took 165.50 s inside `pnpm check`. Even a free install would leave 180 s before any cache transfer.

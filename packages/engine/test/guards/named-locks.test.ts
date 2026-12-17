@@ -12,6 +12,9 @@ const folders = ['src/store', 'src/engine', 'src/runs']
 
 // For each file, one line for each statement in it that names a lock.
 const named: Readonly<Record<string, ReadonlyArray<string>>> = {
+  'src/engine/background.ts': [
+    'cleanup waits for creation under the upload id alone, then checks task visibility without locking another row',
+  ],
   'src/engine/gates.ts': [
     'the row of the refusals of a person that a refused answer counts, after the task: a row of the refusals belongs to one task',
   ],
@@ -45,6 +48,7 @@ const named: Readonly<Record<string, ReadonlyArray<string>>> = {
   'src/store/with-task.ts': [
     'the task of a change, before anything else that the change touches',
     'the project of the creation of a task, before anything else that the creation touches: it takes the next number of the project, and the new task is no lock that another change can hold',
+    'the upload id before insertion, shared between creations: only cleanup takes the exclusive lock and it waits on nothing else once held',
     'a run of that task, after the task: a run belongs to one task',
   ],
 }

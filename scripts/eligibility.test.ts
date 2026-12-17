@@ -156,7 +156,7 @@ test('factory publication recovers one verified request and only presents fresh 
     changesDesign: false,
     entry: 1,
     round: 1,
-    approvals: { noPlan: 0, deviations: 0 },
+    approvals: { noPlan: 0, deviations: 0, withoutPlan: 1 },
     body: '## Summary\nCloses #2. Part of #1.\n## Evidence\nBefore: Error.\nAfter: Success.\n## Merge Danger\nDoor: two-way\nBlast Radius: README',
     head: revision.head,
     base: revision.base,
@@ -164,7 +164,6 @@ test('factory publication recovers one verified request and only presents fresh 
   }
   const save = (data: unknown) => writeFileSync(path, JSON.stringify(data))
   const read = () => JSON.parse(readFileSync(path, 'utf8'))
-  save({ handoff, head: revision.head, pulls: [], number: 7 })
   const build = {
     entry: 1,
     round: 1,
@@ -174,18 +173,55 @@ test('factory publication recovers one verified request and only presents fresh 
     mergeBase: revision.base,
     promptVersion: revision.base,
   }
-  const report = { ...build, version: 2, status: 'complete', findings: [] }
+  const report = {
+    ...build,
+    family: 'astra',
+    version: 2,
+    status: 'complete',
+    findings: [],
+  }
+  const receipt = { model: 'gpt-6.3-astra', durationMs: 100, usage: null }
   const batch = {
+    checklist: {
+      tree: revision.tree,
+      check: 'passed',
+      evaluation: { status: 'skipped', reason: 'No guidance changed' },
+      plan: 0,
+      reviews: ['astra:standards_review', 'astra:requirements_review'],
+      skipped: [
+        'adversarial_review',
+        'ux_review',
+        'comment_review',
+        'ci_security_review',
+        'integrity_review',
+        'security',
+      ].map((source) => ({
+        source,
+        reason: 'No matching change or pending finding',
+      })),
+      outstanding: 0,
+    },
     current: {
       ...build,
+      route: {
+        builder: 'claude',
+        reviewer: 'astra',
+        families: ['astra'],
+        reason: 'model inversion',
+        riskPaths: [],
+      },
       securityRequired: false,
       specialists: [],
       requirements: ['fix'],
       changedLines: [],
     },
+    receipts: {
+      'astra:standards_review': receipt,
+      'astra:requirements_review': receipt,
+    },
     reports: {
-      standards_review: { ...report, source: 'standards_review' },
-      requirements_review: {
+      'astra:standards_review': { ...report, source: 'standards_review' },
+      'astra:requirements_review': {
         ...report,
         source: 'requirements_review',
         coverage: [{ id: 'fix', status: 'met', evidence: 'Fixed' }],
@@ -200,6 +236,15 @@ test('factory publication recovers one verified request and only presents fresh 
     ]),
   )
   writeFileSync(resolve(root, 'findings.json'), JSON.stringify(batch))
+  const confirmed = createHash('sha256')
+    .update(JSON.stringify(batch))
+    .digest('hex')
+  save({
+    handoff: { ...handoff, confirmed },
+    head: revision.head,
+    pulls: [],
+    number: 7,
+  })
   const bin = noHarness(t)
   writeFileSync(
     resolve(bin, 'gh'),
@@ -228,6 +273,13 @@ test('factory publication recovers one verified request and only presents fresh 
           BUILD_ROUND: '1',
           NO_PLAN: '0',
           DEVIATIONS: '0',
+          WITHOUT_PLAN: '1',
+          PLAN: '0',
+          REQUIREMENTS: 'requirements:fix',
+          CHECK: 'passed',
+          EVALUATION: 'skipped',
+          EVALUATION_REASON: 'No guidance changed',
+          EVALUATE_SKILLS: 'false',
           REQUEST: url,
           NUMBER: '7',
           TICKET: '2',
@@ -241,6 +293,13 @@ test('factory publication recovers one verified request and only presents fresh 
   }
   for (const overrides of [
     { READY: 'false' },
+    { EVALUATE_SKILLS: 'true' },
+    { EVALUATION_REASON: 'Different evidence' },
+    { REQUIREMENTS: 'requirements:other' },
+    { WITHOUT_PLAN: '0' },
+    { PLAN: '1' },
+    { HEAD_COMMIT: revision.base },
+    { BASE_COMMIT: revision.tree },
     { DEVIATIONS: '1' },
     { NO_PLAN: '1' },
     { BUILD_ROUND: '2' },
@@ -249,9 +308,43 @@ test('factory publication recovers one verified request and only presents fresh 
     assert.equal(run('pull_request', overrides).status, 'needs_decision')
     assert.deepEqual(read().pulls, [])
   }
+  for (const checklist of [
+    { ...batch.checklist, tree: revision.head },
+    { ...batch.checklist, check: 'incomplete' },
+    { ...batch.checklist, evaluation: { status: 'skipped' } },
+    { ...batch.checklist, outstanding: 1 },
+    { ...batch.checklist, skipped: [] },
+    { ...batch.checklist, reviews: ['requirements_review'] },
+  ]) {
+    const changed = JSON.stringify({ ...batch, checklist })
+    writeFileSync(resolve(root, 'findings.json'), changed)
+    const original = read()
+    save({
+      ...original,
+      handoff: {
+        ...handoff,
+        confirmed: createHash('sha256').update(changed).digest('hex'),
+      },
+    })
+    assert.equal(run('pull_request').status, 'needs_decision')
+    assert.deepEqual(read().pulls, [])
+    save(original)
+  }
+  writeFileSync(
+    resolve(root, 'findings.json'),
+    JSON.stringify({ ...batch, receipts: {} }),
+  )
+  assert.equal(run('pull_request').status, 'needs_decision')
+  assert.deepEqual(read().pulls, [])
+  writeFileSync(resolve(root, 'findings.json'), JSON.stringify(batch, null, 2))
+  assert.equal(run('pull_request').status, 'needs_decision')
+  writeFileSync(resolve(root, 'findings.json'), JSON.stringify(batch))
   assert.equal(run('pull_request').url, url)
   const state = read()
-  assert.match(state.pulls[0].body, /standards_review/)
+  assert.match(
+    state.pulls[0].body,
+    /astra:standards_review, astra:requirements_review/,
+  )
   assert.ok(state.pulls[0].body.includes(revision.tree))
   state.pulls[0].body += '\nHuman notes'
   state.handoff.body += '\nMore context'
@@ -436,13 +529,25 @@ test('factory publication recovers one verified request and only presents fresh 
   assert.equal(check(advanced).status, 'unknown')
   Object.assign(advanced.handoff, { base, tree, entry: 2 })
   save(advanced)
-  const pins = { BASE_COMMIT: base, TREE: tree, BUILD_ENTRY: '2' }
+  const pins = {
+    BASE_COMMIT: base,
+    TREE: tree,
+    BUILD_ENTRY: '2',
+    WITHOUT_PLAN: '2',
+  }
   assert.equal(run('pull_request', pins).status, 'needs_decision')
   assert.deepEqual(read(), advanced)
   for (const identity of [batch.current, ...Object.values(batch.reports)]) {
     Object.assign(identity, { entry: 2, base, promptVersion: base })
   }
+  batch.checklist.tree = tree
   writeFileSync(resolve(root, 'findings.json'), JSON.stringify(batch))
+  assert.equal(run('pull_request', pins).status, 'needs_decision')
+  advanced.handoff.approvals.withoutPlan = 2
+  advanced.handoff.confirmed = createHash('sha256')
+    .update(JSON.stringify(batch))
+    .digest('hex')
+  save(advanced)
   assert.equal(run('pull_request', pins).url, url)
   const recovered = read()
   assert.equal(recovered.pulls.length, 1)
@@ -479,13 +584,11 @@ const eventPR = {
   number: 7,
   base: { ref: 'main', sha: revision.base },
   head: { sha: revision.head, repo: { full_name: 'fork/api' } },
-  draft: false,
-  labels: [] as { name: string }[],
 }
 
 function report(
   input: unknown,
-  pr: Partial<typeof eventPR> | null = {},
+  signal: Record<string, unknown> | null = {},
   trusted = revision.base,
   ghPath = '',
   cwd = process.cwd(),
@@ -494,8 +597,17 @@ function report(
   mkdirSync('.amp/in/orb-backup', { recursive: true })
   const dir = mkdtempSync(resolve('.amp/in/orb-backup/report-'))
   try {
-    const event = pr
-      ? { pull_request: { ...eventPR, ...pr } }
+    const event = signal
+      ? {
+          workflow_run: {
+            event: 'pull_request',
+            path: '.github/workflows/signal.yml',
+            repository: { full_name: 'acme/api' },
+            head_sha: revision.head,
+            pull_requests: [eventPR],
+            ...signal,
+          },
+        }
       : { inputs: { pr: '7' } }
     writeFileSync(`${dir}/event`, JSON.stringify(event))
     const run = spawnSync(
@@ -509,7 +621,7 @@ function report(
           PATH: ghPath,
           GITHUB_REPOSITORY: 'acme/api',
           TRUSTED_SHA: trusted,
-          GITHUB_EVENT_NAME: pr ? 'pull_request_target' : 'workflow_dispatch',
+          GITHUB_EVENT_NAME: signal ? 'workflow_run' : 'workflow_dispatch',
           GITHUB_EVENT_PATH: `${dir}/event`,
           GITHUB_OUTPUT: `${dir}/output`,
           GITHUB_STEP_SUMMARY: `${dir}/summary`,
@@ -807,9 +919,36 @@ test('partial, inconsistent or oversized selections leave the estimate unknown',
   }
 })
 
+test('a signal needs one PR association, never a title or a guessed number', () => {
+  for (const signal of [
+    { pull_requests: [] },
+    { pull_requests: null },
+    { pull_requests: [{ ...eventPR, number: 0 }] },
+    { pull_requests: [{ ...eventPR, head: {} }] },
+    { head_sha: null },
+    { event: 'push' },
+    { path: '.github/workflows/check.yml' },
+    { repository: { full_name: 'other/api' } },
+  ]) {
+    const { result, summary } = report(page(), {
+      ...signal,
+      display_title: 'PR 7 private',
+    })
+    assert.equal(result.observation, 'missing')
+    assert.equal(result.revision, null)
+    assert.doesNotMatch(summary, /private|NaN/)
+  }
+  const ambiguous = report(page(), {
+    pull_requests: [eventPR, { ...eventPR, number: 8 }],
+  })
+  assert.equal(ambiguous.result.observation, 'ambiguous')
+  assert.equal(ambiguous.result.number, null)
+  assert.match(ambiguous.summary, /manual refresh/i)
+})
+
 test('a fork gets the same advisory reasons as eligibility, even after a hold is removed', () => {
   const labels = [{ name: 'Hold' }]
-  const held = report(page({ labels: connection(...labels) }), { labels })
+  const held = report(page({ labels: connection(...labels) }))
   assert.equal(held.result.status, 'blocked')
   assert.match(held.summary, /PR on hold/)
   const { result, summary } = report(page())
@@ -849,12 +988,18 @@ test('refresh reads draft and objections, stale events never report a current de
   assert.equal(refresh.result.status, 'blocked')
   assert.match(refresh.summary, /Draft PR/)
   assert.match(refresh.summary, /Reviewer objection needs withdrawal/)
+  const notified = report(draft, { draft: false, conclusion: 'failure' })
+  assert.deepEqual(notified.result.reasons, refresh.result.reasons)
+  assert.match(notified.summary, /current.*not.*event/i)
   for (const stale of [
-    report(draft),
-    report(page(), { labels: [{ name: 'hold' }] }),
-    report(page(), { head: { ...eventPR.head, sha: revision.base } }),
-    report(page(), { base: { ...eventPR.base, sha: revision.head } }),
-    report(page(), { base: { ...eventPR.base, ref: 'other' } }),
+    report(page(), { head_sha: revision.base }),
+    ...[
+      { head: { ...eventPR.head, sha: revision.base } },
+      { base: { ...eventPR.base, sha: revision.head } },
+      { base: { ...eventPR.base, ref: 'other' } },
+    ].map((fields) =>
+      report(page(), { pull_requests: [{ ...eventPR, ...fields }] }),
+    ),
     report(page(), null, revision.head),
   ]) {
     assert.equal(stale.result.observation, 'stale')
@@ -871,7 +1016,7 @@ test('a refresh cannot update a lagging PR base or clear a hold', () => {
     mergeStateStatus: 'BEHIND',
     labels: connection(...labels),
   })
-  for (const event of [null, { labels, base: { ref: 'main', sha: tip } }]) {
+  for (const event of [null, {}]) {
     const { result, summary } = report(lagging, event, tip)
     assert.equal(result.observation, 'stale')
     assert.equal(result.status, 'blocked')
@@ -913,18 +1058,17 @@ test('a partial parent page hides the tree but preserves independent blockers', 
         parents: { totalCount: 2, nodes: [{ oid: revision.base }] },
       },
     }),
-    { labels },
   )
   assert.equal(held.result.observation, 'incomplete')
   assert.equal(held.result.status, 'blocked')
   assert.equal(held.result.revision.tree, '')
   assert.match(held.summary, /PR on hold/)
-  const complete = report(page({ labels: connection(...labels) }), { labels })
+  const complete = report(page({ labels: connection(...labels) }))
   assert.equal(complete.result.observation, 'observed')
   assert.equal(complete.result.revision.tree, revision.tree)
-  const stale = report(page(), { labels })
-  assert.equal(stale.result.observation, 'stale')
-  assert.equal(stale.result.revision.tree, revision.tree)
+  const released = report(page(), { labels })
+  assert.equal(released.result.observation, 'observed')
+  assert.doesNotMatch(released.summary, /PR on hold/)
 })
 
 for (const [fault, node] of [
@@ -933,12 +1077,7 @@ for (const [fault, node] of [
 ] as const) {
   test(`incomplete labels (${fault}) keep the hold and revision`, () => {
     const hold = { name: 'hold' }
-    const { result, summary } = report(
-      page({ labels: connection(hold, node) }),
-      {
-        labels: [hold, { name: 'other' }],
-      },
-    )
+    const { result, summary } = report(page({ labels: connection(hold, node) }))
     assert.equal(result.observation, 'incomplete')
     assert.equal(result.status, 'blocked')
     assert.deepEqual(result.revision, revision)
@@ -970,7 +1109,7 @@ test('partial pages, missing revisions, unsupported targets and query failures s
     'missing',
   )
   assert.equal(report(undefined).result.observation, 'failed')
-  assert.equal(report(page(), { number: 0 }).result.observation, 'missing')
+  assert.equal(report(page({ number: 8 })).result.observation, 'missing')
 })
 
 test('a nonzero gh exit preserves a hold only with an explicit partial response', () => {
@@ -985,7 +1124,7 @@ test('a nonzero gh exit preserves a hold only with an explicit partial response'
         `#!/bin/sh\nprintf '%s' '${JSON.stringify(input)}'\nexit 1\n`,
         { mode: 0o755 },
       )
-      return report(undefined, { labels }, revision.base, dir)
+      return report(undefined, {}, revision.base, dir)
     }
     const partial = failed({ ...data, errors: [{ message: 'private' }] })
     assert.equal(partial.result.observation, 'incomplete')

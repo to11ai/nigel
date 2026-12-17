@@ -2,15 +2,48 @@
 
 Run `node scripts/attestation.ts < docs/design/attestation.example.json` from the trusted checkout. The [synthetic example](attestation.example.json) needs no publisher, credentials, network or model. Exit 0 and `{"structure":"valid","origin":"unverified"}` mean only that the content matches. Exit 1 gives `structure: invalid` and a `reason` without quoting input. Origin always stays unverified. No example, digest, aggregate result or exit status grants approval or merge authority. See [Verification and merge authority](../roadmap.md#verification-and-merge-authority).
 
+## Derive a record from execution
+
+Run `node scripts/derive-attestation.ts < private.json` in the trusted checkout. Exit 0 writes the record alone, version 2 for family sessions or version 1 for stage-only reviews. Exit 1 writes `{"status":"incomplete"}`. The command stores nothing. It verifies agreement, not origin. Never accept the input bundle from a candidate. See the [scripted example](../../scripts/derive-attestation.test.ts).
+
+Supply one compact `JSON.stringify` object with four inputs. Read them afresh from the control plane. Set `available` to true only while **all** the underlying payloads remain available. After removal, invalidate earlier results. Never substitute a saved copy or a digest for a missing payload.
+
+- `trusted` gives the independently measured [current build](review-verdict.md#the-caller-selects-the-reviews), as `current`, the `evaluateSkills` selection, expected `evaluation` (status and id or skip reason) and `models` keyed by reviewer id. Use only public ids for requirements, approval, models, rules, decision and actor. Obtain the complete ordered `rules` list and its SHA-256 digests from the trusted base.
+- `execution` gives `available`, the request stage's `ready` boolean (including plan conformance or permission to proceed without a plan), `check` classification, `evaluation` and `runs`. Each selected reviewer supplies one available run with `available: true`, `status: complete`, the actual `model` and its original `report`. Run order does not matter.
+- `confirmation` gives `available`, `approved` and `confirmed`, the request handoff's SHA-256 of the exact [confirmed file](review-verdict.md#one-confirmation-before-publication).
+- `file` gives `available`, `stage: review_verdict` and `findings`, the original compact `findings.json` as a string. Keep the reports, skip text and confirmation digest private.
+
+The first three inputs each identify the same `identity` (repository, target, pr, tree and the seven review build fields), `rules`, `plan` visit and `decision` (id, actor, gate and positive visit). Read the current gate independently of the stored approval. Require `deviations` for a plan and `confirm_without_plan` for visit zero.
+
+Emit the integration check as `suite`, then `skills`, then skipped stages in checklist order. Use `not_selected` only after checking the original reasons. Emit reviewers in verdict order. Their final findings must be empty. **Why.** The factory requires a clean final pass even though the reader can represent settled findings. A low finding can still yield a passing verdict. Never copy earlier answers into this round.
+
+## Version 2 keeps each family session separate
+
+Version 2 uses the [version 1 fields](#version-1-describes-a-final-passing-round) with `version: 2` and one additional field, `families`. It lists the required families (`claude`, `astra` or both) in route order without duplicates. Include it in `expected` too. Every reviewer id is `family:role`, for example `astra:standards_review`. Each required family must cover Standards, Requirements and exactly the same selected specialist and Security roles. Each skipped role appears once, without a family prefix. Version 1 still requires the two unqualified mandatory ids and has no `families` field.
+
+Supply `trusted.current.route` from independent builder, reviewer choice and current risk evidence. Include only current risk paths. Set `trusted.current.retainBoth` from the previous verdict: a correction keeps both families if the previous round required both, even after Security clears. Supply `trusted.settings` by role and `trusted.models` by session from the trusted base. The verdict rechecks the route and every selected report. Never infer the required families from submitted reports or fall back to stage-only evidence for a routed build.
+
+For each recorded session, add its original session key as `id` and its `available` flag to the run. Match `report.family` and `report.source` to that key. The confirmed `findings.json` must include both `reports` and `receipts` keyed by session. Compare the full receipt (all run fields except `id`, `available` and `report`) and report separately. Check model, prompt and settings revisions, settings, source trees, confirmed effort and elapsed time against the trusted inputs. Keep receipts, risk paths and report text private.
+
+## Publish and look up a confirmed round offline
+
+Run `node --test scripts/derive-attestation.test.ts` from the trusted checkout. The [service](../../scripts/attestation-service.ts) runs in a disposable worker with its own memory and no builder files as inputs. A trusted host connects the control plane and independent reader directly to that worker. Possession of the private message port authenticates each end. Only the control plane gets a port that can publish. Never accept a port, an address or a result from the candidate. The worker models the protocol, not an isolation boundary for running untrusted code. Live operation requires a separately approved deployment outside the builder workspace and an approved storage choice.
+
+`publish` derives the record locally. Only the public record and its key cross the service boundary. `lookup` takes the independently obtained repository, PR number, build entry and round. **Why.** Changing the tree, rules or confirmation within one round must conflict rather than create a second address. A matching repeat returns `duplicate`.
+
+After a lost reply the publisher sends `reconcile` once with the intended record on its private port. Only the publisher can reconcile. Reconciliation never creates a record. For both publication and reconciliation, the service compares the intended record with any stored record before asking the source. A mismatch permanently blocks that key even during an outage. Only an exact match with both stored and fresh evidence returns `reconciled`. Never infer absence from a timeout or issue a blind second write.
+
+Before accepting or returning a record, the service calls `current(key)` for a fresh public derivation from the trusted control plane. The [fixture](../../scripts/fixtures/attestation.ts) scripts that source separately from both clients. An unavailable source or service gives no record. Supply `removed` when any supporting payload has been removed. Removal or conflicting evidence replaces the stored content with a permanent refusal for that key for the life of the fixture. No saved response substitutes for lookup. The reader still needs to check the whole record against independent expectations.
+
 ## Advisory Actions report
 
 The observer reads the example from the trusted checkout and runs the same reader as the offline command. The `fixtures` section compares each structure verdict, rejection reason and unverified origin with fixed expectations. It reports `matched`, `mismatch` for an unexpected verdict or `incomplete` if the examples could not run. A valid structure in the untrusted origin case still proves nothing about its source.
 
-The separate live `attestation` stays `unverified` until authenticated lookup exists. The observer ignores records supplied by the PR. Fixture results never change the PR observation or eligibility decision.
+The separate live `attestation` stays `unverified` until live authenticated lookup exists. The observer ignores records supplied by the PR. Fixture results never change the PR observation or eligibility decision.
 
 ## The caller supplies two independent inputs
 
-`record` is the producer's version 1 claim about a confirmed build. `expected` is the reader's independently specified context, with the same fields except `version` and `result`. Match every value exactly, including array order. Object member order does not matter. Use stable list order on replay. The fixture spells out both sides by hand. Never copy expectations from a candidate record.
+`record` is the producer's claim about a confirmed build. `expected` is the reader's independently specified context, with the same fields except `version` and `result`. Match every value exactly, including array order. Object member order does not matter. Use stable list order on replay. The fixture spells out both sides by hand. Never copy expectations from a candidate record.
 
 The reader needs the current revision, approved requirements, rules and selected work from trusted sources, and the actual results and confirmation references from independent evidence. If these are unavailable, leave verification incomplete. Matching content cannot establish freshness, authorship, the meaning of a skip or the source of a record. Authenticated lookup remains separate.
 

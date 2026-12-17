@@ -250,10 +250,14 @@ export const buildSpec = Effect.fnUntraced(function* (
       }
     }
   }
+  // Stage selections name only stages. Recovery can also restrict task inputs.
+  const allowInputs = reads === undefined || reads.includes('@input')
   const visible =
     producers === undefined
       ? current
-      : current.filter((entry) => producers.has(entry.stage))
+      : current.filter(({ stage }) =>
+          stage === '@input' ? allowInputs : producers.has(stage),
+        )
   const inputs = selectInputs(
     run.stage,
     stage.files,
