@@ -292,7 +292,7 @@ test('CI reuses only supplemental work across a README edit and rechecks the new
       seen.push(source)
       prompts.push(instructions)
       assert.match(patch, /check.yml/)
-      assert.doesNotMatch(patch, /README/)
+      assert.doesNotMatch(patch, /README|logo.png/)
       return {
         digest,
         model,
@@ -302,7 +302,7 @@ test('CI reuses only supplemental work across a README edit and rechecks the new
         costMicrosUSD: source === roles[0] ? 0 : null,
       }
     },
-    ['README.md', '.github/workflows/check.yml'],
+    ['README.md', 'logo.png', '.github/workflows/check.yml'],
   )
   async function replay(policy: string) {
     const bundle = evidence(0, revision(), event.tree, roles, true)
@@ -376,6 +376,11 @@ test('CI reuses only supplemental work across a README edit and rechecks the new
   assert.equal((await next({}, { steps: snapshot.steps })).status, 'fail')
   assert.equal((await next({ models: snapshot.models })).status, 'fail')
   assert.deepEqual(seen, roles)
+  writeFileSync('logo.png', '\0binary')
+  event.head = commit()
+  event.tree = git('rev-parse', 'HEAD^{tree}')
+  assert.equal((await (await replay('d'))()).status, 'pass')
+  assert.deepEqual(seen, roles)
   assert.equal((await (await replay('e'))()).status, 'pass')
   assert.deepEqual(seen, [...roles, ...roles])
   writeFileSync('.github/workflows/check.yml', 'Next')
@@ -383,6 +388,13 @@ test('CI reuses only supplemental work across a README edit and rechecks the new
   event.tree = git('rev-parse', 'HEAD^{tree}')
   assert.equal((await (await replay('e'))()).status, 'pass')
   assert.deepEqual(seen, [...roles, ...roles, ...roles])
+  for (const binary of ['\0binary', `${'x'.repeat(9000)}\0`]) {
+    writeFileSync('.github/workflows/check.yml', binary)
+    event.head = commit()
+    event.tree = git('rev-parse', 'HEAD^{tree}')
+    assert.equal((await (await replay('e'))()).status, 'unverified')
+  }
+  assert.equal(seen.length, 6)
 })
 
 test('a superseded core session cannot pass or seed reuse even if it finishes late', async (t) => {
