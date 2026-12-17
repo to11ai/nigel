@@ -2327,40 +2327,51 @@ it.effect(
     withStore(() =>
       Effect.gen(function* () {
         const { id, waiting, answer } = yield* asking()
+        const message = 'Comment from alice:\n\nOnce.'
+        const pending = yield* Deferred.make<void>()
         const insert = yield* Deferred.make<'insert' | 'reject' | 'cancel'>()
         const reply = yield* Deferred.make<void>()
         const release = yield* Deferred.make<void>()
         const { sessions } = yield* runWithFakes(
-          (turn) =>
-            turn === 1
-              ? [{ type: 'wait', duration: 3000 }, ask]
-              : turn === 2
-                ? []
-                : [submit],
+          (turn) => (turn === 1 ? [ask] : turn === 2 ? [] : [submit]),
           {
             injectMidTurn: true,
             harness: {
               delivery: (_, text) =>
-                text === 'Comment from alice:\n\nOnce.'
-                  ? { insert, reply }
-                  : {},
+                text === message ? { insert, reply } : {},
             },
             adapter: (fake) => ({
               ...fake,
-              start: (spec) =>
-                Effect.map(fake.start(spec), (session) => ({
-                  ...session,
-                  events: Stream.tap(session.events, (event) =>
-                    event.type === 'turn_end'
-                      ? Deferred.await(release)
-                      : Effect.void,
-                  ),
-                })),
+              start: (spec) => {
+                const tools: EngineTools = {
+                  ...spec.tools,
+                  call: Effect.fnUntraced(function* (name, args) {
+                    if (name === ask.name) yield* Deferred.await(pending)
+                    return yield* spec.tools.call(name, args)
+                  }),
+                }
+                return Effect.map(
+                  fake.start({ ...spec, tools }),
+                  (session) => ({
+                    ...session,
+                    events: Stream.tap(session.events, (event) =>
+                      event.type === 'turn_end'
+                        ? Deferred.await(release)
+                        : Effect.void,
+                    ),
+                  }),
+                )
+              },
             }),
           },
         )
         yield* untilTask(id, () => sessions[0]?.messages.length === 1)
         yield* comment(id, 'Once.')
+        yield* untilTask(
+          id,
+          () => sessions[0]?.attempts[1]?.message === message,
+        )
+        yield* Deferred.succeed(pending, undefined)
         yield* waiting
         yield* TestClock.adjust(500)
         yield* Deferred.succeed(insert, 'insert')
