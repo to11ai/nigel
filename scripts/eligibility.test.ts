@@ -788,6 +788,47 @@ test('offline merge observation retains blockers despite four reported passes', 
 
 const lintJob = { ...attempt, id: 'lint', name: 'lint', url: `${url}/checks/3` }
 
+test('offline merge observation retains a required failure without an attempt ID', () => {
+  const failed = {
+    name: 'check',
+    conclusion: 'FAILURE',
+    url: `${url}/checks/1`,
+  }
+  const checks = connection({
+    ...check,
+    checkSuite: { checkRuns: connection(failed, attempt) },
+  })
+  const report = predict(
+    JSON.stringify({ page: proposal({}, checks), evidence }),
+  )
+  assert.equal(report.status, 'blocked')
+  assert.match(JSON.stringify(report.reasons), /also recorded FAILURE/)
+})
+
+test('offline merge observation reconciles closing issues and shared parents', () => {
+  const parent = { ...issue, url: `${issue.url}1` }
+  const first = { ...issue, parent }
+  const second = { ...first, url: `${issue.url}2` }
+  const dependency = { url: `${issue.url}3`, state: 'CLOSED' }
+  function replay(...issues: unknown[]) {
+    const page = proposal({ closingIssuesReferences: connection(...issues) })
+    return predict(JSON.stringify({ page, evidence })).status
+  }
+  assert.equal(replay(first, second), 'would-merge')
+  assert.equal(replay(first, issue), 'unknown')
+  assert.equal(
+    replay({ ...issue, blockedBy: connection(dependency, dependency) }),
+    'unknown',
+  )
+  for (const state of ['CLOSED', 'OPEN']) {
+    const blockedBy = connection({ ...dependency, state })
+    assert.equal(
+      replay(first, { ...second, parent: { ...parent, blockedBy } }),
+      state === 'OPEN' ? 'blocked' : 'unknown',
+    )
+  }
+})
+
 test('offline merge observation rejects conflicting conclusions for the same attempt', () => {
   const failed = { ...attempt, conclusion: 'FAILURE' }
   const checks = connection({
@@ -930,6 +971,47 @@ test('offline merge observation retains required failures without usable rollup 
       const report = predict(JSON.stringify({ page, evidence }))
       assert.equal(report.status, 'blocked')
       assert.match(JSON.stringify(report.reasons), /FAILURE/)
+    }
+  }
+})
+
+test('offline merge observation treats a recovered check name as mandatory', () => {
+  const failed = { ...attempt, conclusion: 'FAILURE' }
+  for (const isRequired of [false, undefined]) {
+    for (const runs of [
+      [failed],
+      [attempt, { ...failed, id: 'old' }],
+    ] as const) {
+      const job = {
+        ...check,
+        name: undefined,
+        isRequired,
+        conclusion: runs[0].conclusion,
+        checkSuite: { checkRuns: connection(...runs) },
+      }
+      const page = proposal({}, connection(job))
+      assert.equal(
+        predict(JSON.stringify({ page, evidence })).status,
+        'blocked',
+      )
+      const optional = {
+        ...job,
+        id: 'lint',
+        checkSuite: {
+          checkRuns: connection(
+            ...runs.map((run) => ({
+              ...run,
+              name: 'lint',
+              id: run.id === attempt.id ? 'lint' : run.id,
+            })),
+          ),
+        },
+      }
+      const control = proposal({}, connection(check, optional))
+      assert.equal(
+        predict(JSON.stringify({ page: control, evidence })).status,
+        'unknown',
+      )
     }
   }
 })
@@ -1993,6 +2075,13 @@ exec /bin/cat "$PATH/response"
   )
   assert.equal(retry.status, 'blocked')
   assert.equal(retry.reasons[0].url, first.url)
+  const missingId = connection(attempt, { ...first, id: undefined })
+  assert.equal(
+    live(
+      page({}, connection({ ...check, checkSuite: { checkRuns: missingId } })),
+    ).status,
+    'blocked',
+  )
   assert.equal(
     live(page({}, connection({ ...check, checkSuite: null }))).status,
     'unknown',

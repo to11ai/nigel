@@ -253,10 +253,15 @@ export function observe(page: Page, number: number) {
     block('Target is not the default base')
   const issues = read('closing issues', pr.closingIssuesReferences)
   if (!issues.length) unknown('No closing issue to check for blockers')
-  function dependencies(issue: Issue) {
+  const closing = new Set<string>()
+  const observed = new Map<string, string>()
+  function dependencies(issue: Issue, parent: string | undefined) {
     if (!identified(issue.url)) unknown('Missing issue identity')
+    const blockers = new Set<string>()
     for (const dependency of read('dependencies', issue.blockedBy)) {
       if (!identified(dependency.url)) unknown('Missing blocker identity')
+      else if (blockers.has(dependency.url)) unknown('Duplicate blocker')
+      else blockers.add(dependency.url)
       if (dependency.state === 'OPEN')
         block(
           `Open blocker of ${identified(issue.url) ? issue.url : url}`,
@@ -265,10 +270,17 @@ export function observe(page: Page, number: number) {
       else if (dependency.state !== 'CLOSED')
         unknown('Incomplete blocker state')
     }
+    // Siblings can repeat a parent, but must report the same prerequisites.
+    const snapshot = JSON.stringify([parent, [...blockers].sort()])
+    if (observed.has(issue.url) && observed.get(issue.url) !== snapshot)
+      unknown('Conflicting issue ancestry or blockers')
+    observed.set(issue.url, snapshot)
   }
   for (const issue of issues) {
-    dependencies(issue)
-    if (issue.parent) dependencies(issue.parent)
+    if (closing.has(issue.url)) unknown('Duplicate closing issue')
+    closing.add(issue.url)
+    dependencies(issue, issue.parent?.url)
+    if (issue.parent) dependencies(issue.parent, issue.parent.parent?.url)
     if (issue.parent !== null && issue.parent?.parent !== null)
       unknown('Incomplete issue ancestry')
   }
@@ -283,13 +295,7 @@ export function observe(page: Page, number: number) {
       unknown('Missing required check job')
     // Why: each job in a suite can report the same attempts independently.
     const rollup = new Set<string>()
-    const optional = new Set(
-      checks.flatMap((check) =>
-        isJob(check) && check.isRequired === false && check.name !== 'check'
-          ? [check.id]
-          : [],
-      ),
-    )
+    const optional = new Set<string>()
     const contexts = new Set<string>()
     const matchedRequiredAttempts = new Set<string>()
     const required = new Set<string>(['check'])
@@ -297,32 +303,40 @@ export function observe(page: Page, number: number) {
       string,
       { name: string; conclusion: string | null; suite: Set<string> }
     >()
-    for (const check of checks) {
+    // Resolve every job before deciding which attempts belong to optional jobs.
+    const entries = checks.map((check) => {
       const job = isJob(check)
       const raw = job ? check.name : check.context
       let name = typeof raw === 'string' && raw.trim() ? raw : ''
       if (!name || typeof check.isRequired !== 'boolean')
         unknown('Incomplete check identity or requirement')
+      if (!job) return { check, name, runs: [], current: [] }
+      const runs = read(
+        `attempts for ${name || 'unnamed job'}`,
+        check.checkSuite?.checkRuns,
+      )
+      const current = runs.filter((run) => run.id === check.id)
+      // Why: a missing rollup name cannot erase a failed retry in the same suite.
+      const matched = current[0]?.name
+      if (
+        !name &&
+        identified(check.id) &&
+        current.length === 1 &&
+        typeof matched === 'string' &&
+        matched.trim()
+      )
+        name = matched
+      if (check.isRequired === false && name && name !== 'check')
+        optional.add(check.id)
+      return { check, name, runs, current }
+    })
+    for (const { check, name, runs, current } of entries) {
       const mandatory = check.isRequired === true || name === 'check'
+      const job = isJob(check)
       // Why: the rollup can show only the retry even when the suite retains a failure.
       if (job) {
         if ('context' in check || 'state' in check)
           unknown('Mixed job and status context')
-        const runs = read(
-          `attempts for ${name || 'unnamed job'}`,
-          check.checkSuite?.checkRuns,
-        )
-        const current = runs.filter((run) => run.id === check.id)
-        // Why: a missing rollup name cannot erase a failed retry in the same suite.
-        const matched = current[0]?.name
-        if (
-          !name &&
-          identified(check.id) &&
-          current.length === 1 &&
-          typeof matched === 'string' &&
-          matched.trim()
-        )
-          name = matched
         if (
           !jobStates.has(check.status) ||
           (check.conclusion !== null && !conclusions.has(check.conclusion)) ||
@@ -348,9 +362,28 @@ export function observe(page: Page, number: number) {
           if (
             typeof run.name !== 'string' ||
             !run.name.trim() ||
-            (run.conclusion !== null && !conclusions.has(run.conclusion)) ||
-            !identified(run.id)
+            (run.conclusion !== null && !conclusions.has(run.conclusion))
           ) {
+            unknown(`Incomplete attempt for ${name}`)
+            continue
+          }
+          const known = identified(run.id)
+          if (
+            mandatory &&
+            run.name === name &&
+            !(known && optional.has(run.id))
+          ) {
+            if (known) matchedRequiredAttempts.add(run.id)
+            if (!known || run.id !== check.id) {
+              if (!run.conclusion) unknown(`Incomplete attempt for ${name}`)
+              else if (run.conclusion !== 'SUCCESS')
+                block(
+                  `Required check ${name} also recorded ${run.conclusion}`,
+                  run.url,
+                )
+            }
+          }
+          if (!known) {
             unknown(`Incomplete attempt for ${name}`)
             continue
           }
@@ -370,15 +403,6 @@ export function observe(page: Page, number: number) {
             conclusion: run.conclusion,
             suite,
           })
-          if (optional.has(run.id) || !mandatory || run.name !== name) continue
-          matchedRequiredAttempts.add(run.id)
-          if (run.id === check.id) continue
-          if (!run.conclusion) unknown(`Incomplete attempt for ${name}`)
-          else if (run.conclusion !== 'SUCCESS')
-            block(
-              `Required check ${name} also recorded ${run.conclusion}`,
-              run.url,
-            )
         }
       } else {
         if (!statusStates.has(check.state))
