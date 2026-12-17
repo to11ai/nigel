@@ -25,11 +25,21 @@ Supply `trusted.current.route` from independent builder, reviewer choice and cur
 
 For each recorded session, add its original session key as `id` and its `available` flag to the run. Match `report.family` and `report.source` to that key. The confirmed `findings.json` must include both `reports` and `receipts` keyed by session. Compare the full receipt (all run fields except `id`, `available` and `report`) and report separately. Check model, prompt and settings revisions, settings, source trees, confirmed effort and elapsed time against the trusted inputs. Keep receipts, risk paths and report text private.
 
+## Publish and look up a confirmed round offline
+
+Run `node --test scripts/derive-attestation.test.ts` from the trusted checkout. The [service](../../scripts/attestation-service.ts) runs in a disposable worker with its own memory and no builder files as inputs. A trusted host connects the control plane and independent reader directly to that worker. Possession of the private message port authenticates each end. Only the control plane gets a port that can publish. Never accept a port, an address or a result from the candidate. The worker models the protocol, not an isolation boundary for running untrusted code. Live operation requires a separately approved deployment outside the builder workspace and an approved storage choice.
+
+`publish` derives the record locally. Only the public record and its key cross the service boundary. `lookup` takes the independently obtained repository, PR number, build entry and round. **Why.** Changing the tree, rules or confirmation within one round must conflict rather than create a second address. A matching repeat returns `duplicate`.
+
+After a lost reply the publisher sends `reconcile` once with the intended record on its private port. Only the publisher can reconcile. Reconciliation never creates a record. For both publication and reconciliation, the service compares the intended record with any stored record before asking the source. A mismatch permanently blocks that key even during an outage. Only an exact match with both stored and fresh evidence returns `reconciled`. Never infer absence from a timeout or issue a blind second write.
+
+Before accepting or returning a record, the service calls `current(key)` for a fresh public derivation from the trusted control plane. The [fixture](../../scripts/fixtures/attestation.ts) scripts that source separately from both clients. An unavailable source or service gives no record. Supply `removed` when any supporting payload has been removed. Removal or conflicting evidence replaces the stored content with a permanent refusal for that key for the life of the fixture. No saved response substitutes for lookup. The reader still needs to check the whole record against independent expectations.
+
 ## Advisory Actions report
 
 The observer reads the example from the trusted checkout and runs the same reader as the offline command. The `fixtures` section compares each structure verdict, rejection reason and unverified origin with fixed expectations. It reports `matched`, `mismatch` for an unexpected verdict or `incomplete` if the examples could not run. A valid structure in the untrusted origin case still proves nothing about its source.
 
-The separate live `attestation` stays `unverified` until authenticated lookup exists. The observer ignores records supplied by the PR. Fixture results never change the PR observation or eligibility decision.
+The separate live `attestation` stays `unverified` until live authenticated lookup exists. The observer ignores records supplied by the PR. Fixture results never change the PR observation or eligibility decision.
 
 ## The caller supplies two independent inputs
 

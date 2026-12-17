@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { once } from 'node:events'
 import test from 'node:test'
+import { MessageChannel, Worker } from 'node:worker_threads'
 import { readAttestation } from './attestation.ts'
+import { lookup, publish } from './attestation-service.ts'
 import { deriveAttestation } from './derive-attestation.ts'
 
 const base = 'a'.repeat(40)
@@ -122,6 +125,146 @@ function run(input: string) {
   assert.doesNotMatch(stdout, /private/)
   return { status, stdout }
 }
+
+const key = { repository: 'acme/api', pr: 17, entry: 2, round: 3 }
+
+async function service(t: test.TestContext) {
+  const { port1: writer, port2: publishPort } = new MessageChannel()
+  const { port1: reader, port2: lookupPort } = new MessageChannel()
+  const worker = new Worker(
+    new URL('./fixtures/attestation.ts', import.meta.url),
+    {
+      workerData: { publishPort, lookupPort },
+      transferList: [publishPort, lookupPort],
+      env: {},
+    },
+  )
+  t.after(async () => {
+    await worker.terminate()
+  })
+  async function current(record: unknown) {
+    worker.postMessage(record)
+    await once(worker, 'message')
+  }
+  const input = JSON.stringify(evidence())
+  const record = deriveAttestation(input)
+  assert.ok(record)
+  await current(record)
+  return { writer, reader, input, record, current, worker }
+}
+
+test('only the publisher can create a record and a reader gets an independent copy', async (t) => {
+  const { writer, reader, input, record } = await service(t)
+  assert.equal(await publish(reader, input), 'forbidden')
+  assert.equal(await lookup(reader, key), 'missing')
+  assert.equal(await publish(writer, input), 'published')
+  const copy = await lookup(reader, key)
+  assert.deepEqual(copy, record)
+  copy.result = 'changed'
+  assert.equal(await publish(writer, input), 'duplicate')
+  assert.deepEqual(await lookup(reader, key), record)
+  assert.equal(await lookup(reader, { ...key, round: 4 }), 'missing')
+})
+
+test('conflicting confirmations for a round block both versions permanently', async (t) => {
+  const { writer, reader, input, current } = await service(t)
+  assert.equal(await publish(writer, input), 'published')
+  const changed = JSON.stringify(evidence(1))
+  await current(deriveAttestation(changed))
+  assert.equal(await publish(writer, changed), 'conflict')
+  assert.equal(await lookup(reader, key), 'conflict')
+  await current(deriveAttestation(input))
+  assert.equal(await publish(writer, input), 'conflict')
+})
+
+for (const outage of [undefined, 'throw']) {
+  test(`a conflicting delivery remains blocked after a source outage (${outage})`, async (t) => {
+    const { writer, reader, input, record, current } = await service(t)
+    assert.equal(await publish(writer, input), 'published')
+    await current(outage)
+    const changed = JSON.stringify(evidence(1))
+    const result = await publish(writer, changed)
+    await current(record)
+    assert.equal(await lookup(reader, key), 'conflict')
+    assert.equal(result, 'conflict')
+    assert.equal(await publish(writer, input), 'conflict')
+    assert.equal(await publish(writer, changed), 'conflict')
+  })
+}
+
+test('a lost reply triggers an exact read before any further write', async (t) => {
+  const { writer, reader, input, record } = await service(t)
+  const { port1, port2 } = new MessageChannel()
+  t.after(() => port1.close())
+  const actions: string[] = []
+  port2.on('message', ({ action, reply, ...body }) => {
+    actions.push(action)
+    assert.deepEqual(body, { key, record })
+    if (action === 'reconcile') {
+      writer.postMessage({ action, reply, ...body }, [reply])
+      return
+    }
+    assert.equal(action, 'publish')
+    const receipt = new MessageChannel()
+    receipt.port1.once('message', (result) => {
+      assert.equal(result, 'published')
+      reply.close()
+    })
+    writer.postMessage({ action, reply: receipt.port2, ...body }, [
+      receipt.port2,
+    ])
+  })
+  assert.equal(await publish(port1, input), 'reconciled')
+  assert.deepEqual(actions, ['publish', 'reconcile'])
+  assert.deepEqual(await lookup(reader, key), record)
+})
+
+test('reconciliation cannot create a missing record and blocks a mismatched delivery for everyone', async (t) => {
+  const { writer, reader, input, record } = await service(t)
+  const { port1, port2 } = new MessageChannel()
+  t.after(() => port1.close())
+  port2.on('message', ({ action, reply, ...body }) => {
+    if (action === 'publish') reply.close()
+    else writer.postMessage({ action, reply, ...body }, [reply])
+  })
+  assert.equal(await publish(port1, input), 'unavailable')
+  assert.equal(await lookup(reader, key), 'missing')
+  assert.equal(await publish(writer, input), 'published')
+  const changed = JSON.stringify(evidence(1))
+  const probe = new MessageChannel()
+  reader.postMessage(
+    {
+      action: 'reconcile',
+      key,
+      record: deriveAttestation(changed),
+      reply: probe.port2,
+    },
+    [probe.port2],
+  )
+  assert.deepEqual(await once(probe.port1, 'message'), ['forbidden'])
+  assert.deepEqual(await lookup(reader, key), record)
+  assert.equal(await publish(port1, changed), 'conflict')
+  assert.equal(await lookup(reader, key), 'conflict')
+  assert.equal(await publish(writer, input), 'conflict')
+  assert.equal(await publish(writer, changed), 'conflict')
+})
+
+test('outages fail closed and removal invalidates even an exact replay', async (t) => {
+  const { writer, reader, input, current, record, worker } = await service(t)
+  assert.equal(await publish(writer, JSON.stringify(record)), 'incomplete')
+  assert.equal(await publish(writer, input), 'published')
+  await current(undefined)
+  assert.equal(await lookup(reader, key), 'unavailable')
+  assert.equal(await publish(writer, input), 'unavailable')
+  await current(record)
+  assert.deepEqual(await lookup(reader, key), record)
+  await current('removed')
+  assert.equal(await lookup(reader, key), 'removed')
+  await current(record)
+  assert.equal(await publish(writer, input), 'removed')
+  await worker.terminate()
+  assert.equal(await lookup(reader, key), 'unavailable')
+})
 
 function sessions(highRisk = true) {
   const input = JSON.parse(JSON.stringify(evidence()))
