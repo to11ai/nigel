@@ -2327,40 +2327,51 @@ it.effect(
     withStore(() =>
       Effect.gen(function* () {
         const { id, waiting, answer } = yield* asking()
+        const message = 'Comment from alice:\n\nOnce.'
+        const pending = yield* Deferred.make<void>()
         const insert = yield* Deferred.make<'insert' | 'reject' | 'cancel'>()
         const reply = yield* Deferred.make<void>()
         const release = yield* Deferred.make<void>()
         const { sessions } = yield* runWithFakes(
-          (turn) =>
-            turn === 1
-              ? [{ type: 'wait', duration: 3000 }, ask]
-              : turn === 2
-                ? []
-                : [submit],
+          (turn) => (turn === 1 ? [ask] : turn === 2 ? [] : [submit]),
           {
             injectMidTurn: true,
             harness: {
               delivery: (_, text) =>
-                text === 'Comment from alice:\n\nOnce.'
-                  ? { insert, reply }
-                  : {},
+                text === message ? { insert, reply } : {},
             },
             adapter: (fake) => ({
               ...fake,
-              start: (spec) =>
-                Effect.map(fake.start(spec), (session) => ({
-                  ...session,
-                  events: Stream.tap(session.events, (event) =>
-                    event.type === 'turn_end'
-                      ? Deferred.await(release)
-                      : Effect.void,
-                  ),
-                })),
+              start: (spec) => {
+                const tools: EngineTools = {
+                  ...spec.tools,
+                  call: Effect.fnUntraced(function* (name, args) {
+                    if (name === ask.name) yield* Deferred.await(pending)
+                    return yield* spec.tools.call(name, args)
+                  }),
+                }
+                return Effect.map(
+                  fake.start({ ...spec, tools }),
+                  (session) => ({
+                    ...session,
+                    events: Stream.tap(session.events, (event) =>
+                      event.type === 'turn_end'
+                        ? Deferred.await(release)
+                        : Effect.void,
+                    ),
+                  }),
+                )
+              },
             }),
           },
         )
         yield* untilTask(id, () => sessions[0]?.messages.length === 1)
         yield* comment(id, 'Once.')
+        yield* untilTask(
+          id,
+          () => sessions[0]?.attempts[1]?.message === message,
+        )
+        yield* Deferred.succeed(pending, undefined)
         yield* waiting
         yield* TestClock.adjust(500)
         yield* Deferred.succeed(insert, 'insert')
@@ -4613,8 +4624,8 @@ it.effect.each(['empty', 'instant message'])(
   (kind) =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, run, waiting } = yield* asking('3s')
-        const { sessions, beats, nextBeat } = yield* delayedAsk([
+        const { id, run } = yield* asking('3s')
+        const { sessions, beats, batches, nextBeat } = yield* delayedAsk([
           ask,
           { type: 'idle', background: ['build'], after: 1000 },
           { type: 'idle', background: ['test'], after: 1000 },
@@ -4629,7 +4640,20 @@ it.effect.each(['empty', 'instant message'])(
         yield* nextBeat
         yield* TestClock.adjust(500)
         yield* nextBeat
-        yield* waiting
+        yield* untilTask(id, (t) => t.runs[run]?.state === 'waiting', 'hold')
+        if (kind === 'instant message') {
+          // Why: the reader must finish the append before it can report idle.
+          // Advancing time during that write would charge the instant turn.
+          yield* TestClock.adjust(1500)
+          yield* untilTask(
+            id,
+            () =>
+              batches.some((b) =>
+                b.events.some((e) => e.type === 'agent.message'),
+              ),
+            'hold',
+          )
+        }
         const end = yield* untilTask(
           id,
           (t) => t.runs[run]?.state === 'paused' || t.state === 'finished',
