@@ -903,19 +903,34 @@ test('offline merge observation needs an identified user on the current head', (
   }
 })
 
+test('offline merge observation keeps only current failures despite extra evidence or revision keys', () => {
+  const page = proposal()
+  for (const extra of [
+    { ...evidence, unexpected: true },
+    { ...evidence, revision: { ...revision, unexpected: true } },
+  ]) {
+    assert.equal(
+      predict(JSON.stringify({ page, evidence: extra })).status,
+      'unknown',
+    )
+    const failed = { ...extra, checks: 'failed' }
+    const report = predict(JSON.stringify({ page, evidence: failed }))
+    assert.equal(report.status, 'blocked')
+    assert.match(JSON.stringify(report.reasons), /checks: failed/)
+    const stale = {
+      ...failed,
+      revision: { ...extra.revision, head: 'e'.repeat(40) },
+    }
+    assert.equal(
+      predict(JSON.stringify({ page, evidence: stale })).status,
+      'unknown',
+    )
+  }
+})
+
 test('offline merge observation keeps a current failure despite a missing review result', () => {
   const partial = { ...evidence, checks: 'failed', reviews: undefined }
   const page = proposal()
-  const extra = { ...evidence, unexpected: true }
-  assert.equal(
-    predict(JSON.stringify({ page, evidence: extra })).status,
-    'unknown',
-  )
-  assert.equal(
-    predict(JSON.stringify({ page, evidence: { ...extra, checks: 'failed' } }))
-      .status,
-    'blocked',
-  )
   for (const reviews of [undefined, null, 'invalid', {}]) {
     const report = predict(
       JSON.stringify({ page, evidence: { ...partial, reviews } }),
