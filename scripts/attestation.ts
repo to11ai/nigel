@@ -72,7 +72,11 @@ function reviewer(row: Row): string | undefined {
   )
 }
 
-function reviewProblem(reviewers: unknown, families: string[]) {
+function reviewProblem(
+  reviewers: unknown,
+  families: string[],
+  checks: unknown,
+) {
   const ids = new Set<string>()
   const roles = new Set(requiredReviews([], false))
   const known = requiredReviews(specialistSources, true)
@@ -100,6 +104,15 @@ function reviewProblem(reviewers: unknown, families: string[]) {
   for (const family of families)
     for (const role of roles)
       if (!ids.has(`${family}:${role}`)) return 'missing family reviewers'
+  return rows('checks', checks, (row, source) => {
+    if (
+      families.length &&
+      row.status === 'skip' &&
+      (roles.has(source) || ids.has(source))
+    )
+      return 'selected reviewer cannot be skipped'
+    return check(row)
+  })
 }
 
 export function recordProblem(record: Row) {
@@ -168,8 +181,7 @@ export function recordProblem(record: Row) {
     return 'invalid or stale decision'
   return (
     rows('rules', rules, rule) ??
-    rows('checks', checks, check) ??
-    reviewProblem(reviewers, Array.isArray(families) ? families : [])
+    reviewProblem(reviewers, Array.isArray(families) ? families : [], checks)
   )
 }
 

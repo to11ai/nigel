@@ -114,6 +114,16 @@ test('version 2 requires the same complete roles for each declared family', () =
   reject(pair(ids, ['claude']), /reviewers/)
   reject(pair(ids, ['claude', 'astra', 'astra']), /families/)
   reject(example.replace('"version": 1', '"version": 2'), /families/)
+  for (const id of [
+    'comment_review',
+    'claude:comment_review',
+    'standards_review',
+  ]) {
+    const input = JSON.parse(pair(ids))
+    for (const side of [input.expected, input.record])
+      side.checks.push({ id, status: 'skip', reason: 'not_selected' })
+    reject(JSON.stringify(input), /skip/)
+  }
 })
 
 test('reject ambiguous input without echoing payloads', () => {
