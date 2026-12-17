@@ -12,6 +12,7 @@ import {
   writeFile,
 } from 'node:fs/promises'
 import { get } from 'node:http'
+import { Server } from 'node:net'
 import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
@@ -20,7 +21,7 @@ import { Context, Effect } from 'effect'
 import { vi } from 'vitest'
 import { apiClient } from '../../src/api/client.ts'
 import * as server from '../../src/api/server.ts'
-import { parseUp } from '../../src/cli/commands.ts'
+import { parse } from '../../src/cli/commands.ts'
 import { AskablePeople } from '../../src/engine/people.ts'
 import { withLocalApi } from '../../src/local/api.ts'
 import { freePort } from '../../src/local/postgres.ts'
@@ -38,7 +39,7 @@ const quiet = { stdout: () => {}, stderr: () => {} }
 
 it('serves authenticated inspection on the default port with one private token across starts', async () => {
   await using data = await mkdtempDisposable(join(tmpdir(), 'nigel-api-'))
-  const up = parseUp(['up', '--data', data.path, '--trusted-local'])
+  const up = parse(['up', '--data', data.path, '--trusted-local'])
   const file = join(data.path, 'token')
   const token = await withLocalApi(up, quiet, async () => {
     const value = await readFile(file, 'utf8')
@@ -65,7 +66,7 @@ it('serves authenticated inspection on the default port with one private token a
 }, 20000)
 
 const start = (data: string, port: number) =>
-  parseUp(['up', '--data', data, '--port', String(port), '--trusted-local'])
+  parse(['up', '--data', data, '--port', String(port), '--trusted-local'])
 
 it('settles a cancelled dependency without a separate worker only while ready', async () => {
   await using data = await mkdtempDisposable(join(tmpdir(), 'nigel-api-'))
@@ -416,15 +417,53 @@ it.each(['held', 'cancelled', 'termination', 'cleanup'] as const)(
   20000,
 )
 
+it('keeps PostgreSQL off the requested API port on first start and restart', async () => {
+  await using data = await mkdtempDisposable(join(tmpdir(), 'nigel-api-'))
+  const port = await freePort()
+  const up = start(data.path, port)
+  const listen = Server.prototype.listen
+  for (const _ of ['first', 'restart']) {
+    let forced = false
+    using _probe = vi
+      .spyOn(Server.prototype, 'listen')
+      .mockImplementation(function (this: Server, ...args: unknown[]) {
+        if (!forced && args[0] === 0 && args[1] === '127.0.0.1') {
+          forced = true
+          args[0] = port
+        }
+        return Reflect.apply(listen, this, args)
+      })
+    const database = await withLocalApi(up, quiet, async () => {
+      expect(forced).toBe(true)
+      const token = await readFile(join(data.path, 'token'), 'utf8')
+      expect(await Effect.runPromise(apiClient(port, token).health)).toEqual({
+        ok: true,
+      })
+      const pid = await readFile(
+        join(data.path, 'pg', 'postmaster.pid'),
+        'utf8',
+      )
+      const database = Number(pid.split('\n')[3])
+      expect(database).toBeGreaterThan(0)
+      expect(database).not.toBe(port)
+      return database
+    })
+    expect(await freePort(port)).toBe(port)
+    expect(await freePort(database)).toBe(database)
+  }
+}, 30000)
+
 it('refuses an occupied port and immediately starts a separate deployment on another port', async () => {
   await using home = await mkdtempDisposable(join(tmpdir(), 'nigel-api-'))
   const a = join(home.path, 'a')
   const b = join(home.path, 'b')
   const port = await freePort()
   await withLocalApi(start(a, port), quiet, async () => {
-    await expect(
-      withLocalApi(start(b, port), quiet, async () => {}),
-    ).rejects.toThrow(/--port.*NIGEL_URL/)
+    const ready = vi.fn(async () => {})
+    await expect(withLocalApi(start(b, port), quiet, ready)).rejects.toThrow(
+      /--port.*NIGEL_URL/,
+    )
+    expect(ready).not.toHaveBeenCalled()
     const other = await freePort()
     await withLocalApi(start(b, other), quiet, async () => {
       const first = await readFile(join(a, 'token'), 'utf8')
