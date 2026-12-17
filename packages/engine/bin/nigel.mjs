@@ -68,15 +68,17 @@ process.exitCode = await runCli(args, {
   foreground: async () => {
     // Redirection does not change the foreground group. A background job
     // must leave the shell's terminal alone even if it inherited a TTY.
+    // Keep Ctrl+C from killing the probe before the CLI handles the signal.
     const ps = startProcess(
       ['/bin/ps', '-p', String(process.pid), '-o', 'pgid=', '-o', 'tpgid='],
       {},
-      { stdio: ['ignore', 'pipe', 'ignore'] },
+      { detached: true, stdio: ['ignore', 'pipe', 'ignore'] },
     )
     const [[code], output] = await Promise.all([
       once(ps, 'close'),
       text(ps.stdout),
     ])
+    stop.signal.throwIfAborted()
     const [group, foreground] = output.trim().split(/\s+/)
     if (code !== 0 || !foreground) throw new Error('Cannot inspect terminal')
     if (group !== foreground) return
