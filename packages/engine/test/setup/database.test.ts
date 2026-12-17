@@ -1,6 +1,6 @@
 // Tests of the test server itself: what a run leaves behind and what it shows.
 
-import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
+import { ChildProcess, spawn, spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import {
   chmod,
@@ -15,7 +15,7 @@ import {
 import { type AddressInfo, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, assert, beforeEach, describe, it } from 'vitest'
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest'
 import { removeDeadFolders, startServer } from './database.ts'
 
 let directory: string
@@ -304,13 +304,21 @@ async function startRun(env: Record<string, string> = {}): Promise<ChildRun> {
   return { child, server, ended, output: () => output }
 }
 
-function isRunning(pid: number): boolean {
+function signalIfPresent(
+  pid: number,
+  signal: 0 | 'SIGINT' | 'SIGKILL',
+): boolean {
   try {
-    process.kill(pid, 0)
+    process.kill(pid, signal)
     return true
-  } catch {
-    return false
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false
+    throw error
   }
+}
+
+function isRunning(pid: number): boolean {
+  return signalIfPresent(pid, 0)
 }
 
 /** Waits up to `ms` for the process to end. */
@@ -325,21 +333,107 @@ async function hasEnded(pid: number, ms: number): Promise<boolean> {
 /** Stops what a run that failed its test left behind. */
 async function cleanUp(run: ChildRun | undefined): Promise<void> {
   if (run === undefined) return
-  if (isRunning(run.server.pid)) {
-    process.kill(run.server.pid, 'SIGINT')
-    await hasEnded(run.server.pid, 10_000)
+  let stopped = true
+  if (isRunning(run.server.pid) && signalIfPresent(run.server.pid, 'SIGINT')) {
+    stopped = await hasEnded(run.server.pid, 10_000)
   }
   // What is left of its process group, such as the workers of a run whose
   // own process alone was killed.
   if (run.child.pid !== undefined) {
-    try {
-      process.kill(-run.child.pid, 'SIGKILL')
-    } catch {
-      // The group has ended.
-    }
+    signalIfPresent(-run.child.pid, 'SIGKILL')
   }
+  if (!stopped)
+    throw new Error(
+      `Server ${run.server.pid} still runs after the shutdown wait`,
+    )
   await rm(run.server.folder, { recursive: true, force: true })
 }
+
+describe('cleanup after an interrupted run', () => {
+  function run(): ChildRun {
+    return {
+      child: Object.assign(new ChildProcess(), { pid: 123 }),
+      server: { pid: 456, folder: directory },
+      ended: Promise.resolve(),
+      output: () => '',
+    }
+  }
+
+  it('cleans up the group and folder when the server exits between probe and SIGINT', async () => {
+    using kill = vi.spyOn(process, 'kill').mockImplementation((_, signal) => {
+      if (signal === 'SIGINT')
+        throw Object.assign(new Error(), { code: 'ESRCH' })
+      return true
+    })
+
+    await cleanUp(run())
+
+    assert.deepStrictEqual(kill.mock.calls, [
+      [456, 0],
+      [456, 'SIGINT'],
+      [-123, 'SIGKILL'],
+    ])
+    assert.isFalse(existsSync(directory))
+  })
+
+  it('removes the folder when the server and group are already gone', async () => {
+    using kill = vi.spyOn(process, 'kill').mockImplementation(() => {
+      throw Object.assign(new Error(), { code: 'ESRCH' })
+    })
+    await cleanUp(run())
+    assert.deepStrictEqual(kill.mock.calls, [
+      [456, 0],
+      [-123, 'SIGKILL'],
+    ])
+    assert.isFalse(existsSync(directory))
+  })
+
+  it('waits for a live server to exit before removing its folder', async () => {
+    let interrupted = false
+    using kill = vi.spyOn(process, 'kill').mockImplementation((_, signal) => {
+      if (signal === 'SIGINT') interrupted = true
+      if (interrupted && signal === 0)
+        throw Object.assign(new Error(), { code: 'ESRCH' })
+      return true
+    })
+    await cleanUp(run())
+    assert.isTrue(interrupted)
+    assert.isTrue(kill.mock.calls.slice(2).some(([, signal]) => signal === 0))
+    assert.isFalse(existsSync(directory))
+  })
+
+  it('keeps the folder if the server outlives the shutdown wait', async () => {
+    using _kill = vi.spyOn(process, 'kill').mockReturnValue(true)
+    vi.useFakeTimers()
+    try {
+      const stopped = expect(cleanUp(run())).rejects.toThrow('still runs')
+      await vi.advanceTimersByTimeAsync(10_000)
+      await stopped
+      assert.isTrue(existsSync(directory))
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  describe.each(['EPERM', 'EINVAL'])('%s', (code) => {
+    it.each([0, 'SIGINT', 'SIGKILL'])(
+      'propagates the error from signal %s and keeps the folder',
+      async (failed) => {
+        const error = Object.assign(new Error(), { code })
+        using _kill = vi
+          .spyOn(process, 'kill')
+          .mockImplementation((_, signal) => {
+            if (signal === failed) throw error
+            if (failed === 'SIGKILL')
+              throw Object.assign(new Error(), { code: 'ESRCH' })
+            return true
+          })
+        await expect(cleanUp(run())).rejects.toBe(error)
+        assert.isTrue(existsSync(directory))
+      },
+    )
+  })
+})
 
 const serverIsReady = 'database system is ready to accept connections'
 
