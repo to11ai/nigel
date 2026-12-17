@@ -4624,8 +4624,8 @@ it.effect.each(['empty', 'instant message'])(
   (kind) =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, run, waiting } = yield* asking('3s')
-        const { sessions, beats, nextBeat } = yield* delayedAsk([
+        const { id, run } = yield* asking('3s')
+        const { sessions, beats, batches, nextBeat } = yield* delayedAsk([
           ask,
           { type: 'idle', background: ['build'], after: 1000 },
           { type: 'idle', background: ['test'], after: 1000 },
@@ -4640,7 +4640,20 @@ it.effect.each(['empty', 'instant message'])(
         yield* nextBeat
         yield* TestClock.adjust(500)
         yield* nextBeat
-        yield* waiting
+        yield* untilTask(id, (t) => t.runs[run]?.state === 'waiting', 'hold')
+        if (kind === 'instant message') {
+          // Why: the reader must finish the append before it can report idle.
+          // Advancing time during that write would charge the instant turn.
+          yield* TestClock.adjust(1500)
+          yield* untilTask(
+            id,
+            () =>
+              batches.some((b) =>
+                b.events.some((e) => e.type === 'agent.message'),
+              ),
+            'hold',
+          )
+        }
         const end = yield* untilTask(
           id,
           (t) => t.runs[run]?.state === 'paused' || t.state === 'finished',
