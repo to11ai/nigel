@@ -687,6 +687,29 @@ test('offline merge observation needs a distinct review to withdraw an objection
   const duplicate = report(objection.url)
   assert.equal(duplicate.status, 'unknown')
   assert.match(JSON.stringify(duplicate.reasons), /review identity/i)
+  assert.equal(report(objection.url, objection.submittedAt).status, 'unknown')
+  const other = { ...approved, author: { __typename: 'User', id: 'bob' } }
+  for (const pair of [
+    [objection, other],
+    [other, objection],
+    [objection, approved],
+  ]) {
+    const conflicting = proposal({ reviews: connection(...pair) })
+    assert.equal(
+      predict(JSON.stringify({ page: conflicting, evidence })).status,
+      'unknown',
+    )
+    const independent = proposal({
+      reviews: connection(...pair, {
+        ...objection,
+        url: `${url}#pullrequestreview-2`,
+      }),
+    })
+    assert.equal(
+      predict(JSON.stringify({ page: independent, evidence })).status,
+      'blocked',
+    )
+  }
   assert.equal(report(`${objection.url} `).status, 'unknown')
   assert.equal(
     report('https://github.com/acme/api/pull/8#pullrequestreview-2').status,
@@ -2269,6 +2292,12 @@ exec /bin/cat "$PATH/response"
     live(page({ reviews: connection(objection, approval) })).status,
     'eligible',
   )
+  const conflicting = connection(objection, {
+    ...approval,
+    url: objection.url,
+    submittedAt: objection.submittedAt,
+  })
+  assert.equal(live(page({ reviews: conflicting })).status, 'blocked')
   const bot = { __typename: 'Bot', id: 'alice' }
   assert.equal(
     live(

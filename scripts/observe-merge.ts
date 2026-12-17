@@ -22,7 +22,7 @@ function replay() {
   )
     throw Error('Invalid replay')
   const page: Page = input.page
-  const current = observe(page, number)
+  const current = observe(page, number, 'prediction')
   const {
     reasons,
     revision: { url, branch, base, head, merge, tree },

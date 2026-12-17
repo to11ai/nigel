@@ -179,7 +179,11 @@ export function repositoryName(value: unknown) {
   return typeof value === 'string' && /^[\w.-]+\/[\w.-]+$/.test(value)
 }
 
-export function observe(page: Page, number: number) {
+export function observe(
+  page: Page,
+  number: number,
+  mode: 'eligibility' | 'prediction' = 'eligibility',
+) {
   if (!page.data?.repository?.pullRequest)
     throw Error('Incomplete GitHub response')
   const repo = page.data.repository
@@ -488,10 +492,16 @@ export function observe(page: Page, number: number) {
   )
     unknown('Missing review decision')
   const reviews = read('reviews', pr.reviews)
-  const identities = new Set(reviews.map((review) => review.url))
+  const states = new Map<string, string>()
+  const conflicting = new Set<string>()
+  for (const review of reviews) {
+    if (states.has(review.url) && states.get(review.url) !== review.state)
+      conflicting.add(review.url)
+    states.set(review.url, review.state)
+  }
   const prefix = `${url}#pullrequestreview-`
   if (
-    identities.size !== reviews.length ||
+    states.size !== reviews.length ||
     reviews.some(
       (review) =>
         !identified(review.url) ||
@@ -529,7 +539,12 @@ export function observe(page: Page, number: number) {
     !page.errors &&
     reviews.length === pr.reviews?.totalCount &&
     reviews.length === pr.reviews?.nodes?.length
-  for (const review of reviews) {
+  // Why: only the offline prediction discounts a disputed objection. Live eligibility keeps it visible.
+  const history =
+    mode === 'prediction'
+      ? reviews.filter((review) => !conflicting.has(review.url))
+      : reviews
+  for (const review of history) {
     if (review.state === 'CHANGES_REQUESTED' || review.state === 'DISMISSED') {
       let state = review.state
       let since = review.submittedAt
@@ -556,7 +571,7 @@ export function observe(page: Page, number: number) {
         review.author &&
         identified(review.author.id) &&
         ['User', 'Bot'].includes(review.author.__typename) &&
-        reviews.some(
+        history.some(
           (later) =>
             later.state === 'APPROVED' &&
             later.author?.__typename === review.author?.__typename &&
@@ -623,7 +638,7 @@ export function observe(page: Page, number: number) {
         r.url.startsWith(prefix) &&
         /^[1-9]\d*$/.test(r.url.slice(prefix.length)),
     ),
-    humanApproval: reviews.some(
+    humanApproval: history.some(
       (r) =>
         r.state === 'APPROVED' &&
         r.author?.__typename === 'User' &&
