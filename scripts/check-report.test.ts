@@ -231,6 +231,36 @@ test('Actions masks timing records and preserves the exit without a Turbo report
   }
 })
 
+test('Actions keeps only the six fixed conflict waits', (t) => {
+  const { cwd, run } = checkout(t)
+  const path = join(cwd, 'package.json')
+  const manifest = JSON.parse(readFileSync(path, 'utf8'))
+  manifest.scripts.check = 'node lint.js'
+  writeFileSync(path, JSON.stringify(manifest))
+  const steps = [
+    'conflict.pullRequest',
+    'conflict.round1Deviations',
+    'conflict.round2Deviations',
+    'conflict.round3Deviations',
+    'conflict.round4Deviations',
+    'conflict.exhaustion',
+  ]
+  writeFileSync(
+    join(cwd, 'lint.js'),
+    `for (const step of [...${JSON.stringify(steps)}, 'conflict.round5Deviations', 'conflict.pullRequest.fake-secret']) {
+      console.log('@nigel/engine:test: nigel-timing', JSON.stringify({id:'-1_2', state:'failed', checkpoint:{step, payload:'fake-secret'}}))
+    }`,
+  )
+  const result = run('--actions')
+  assert.doesNotMatch(result.stdout + result.stderr, /fake-secret/)
+  assert.deepEqual(
+    JSON.parse(result.stdout).timings.map(
+      (row: { checkpoint?: { step: string } }) => row.checkpoint?.step,
+    ),
+    [...steps, undefined, undefined],
+  )
+})
+
 function proposal(t: TestContext) {
   const { cwd, env, git, revision, commit } = checkout(t)
   const check = (base: string, head: string, ...args: string[]) =>
