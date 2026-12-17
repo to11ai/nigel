@@ -150,8 +150,8 @@ test('Actions masks timing records and preserves the exit without a Turbo report
       console.log('@nigel/engine:test: nigel-timing {malformed')
       for(let i=0;i<100;i++) console.log('@nigel/engine:test: nigel-timing', JSON.stringify({
         file:'fake-secret', id:'-1_2', worker:2, state:i===4?'passed':'failed', start:101, ms:12,
-        checkpoint: {step:['factory.review','expiry.end','redirect.reminder','fake-secret','expiry.id'][i],
-          stage:i ? 'fake-secret' : 'implement', run:i ? 'fake-secret' : 'running',
+        checkpoint: {step:['factory.review','expiry.end','redirect.reminder','fake-secret','expiry.id','factory.stage'][i],
+          stage:i===5 ? 'no_plan' : i ? 'fake-secret' : 'implement', run:i ? 'fake-secret' : 'running',
           attempt:i ? 'fake-secret' : 2, payload:'fake-secret'},
         wait: {phase:['initial','completion','fake-secret'][i] ?? 'initial', sessions:1,
           entered:i ? 2300 : 'fake-secret', returned:i ? 6300 : null, text:'fake-secret',
@@ -187,6 +187,7 @@ test('Actions masks timing records and preserves the exit without a Turbo report
     assert.equal(row.timings[2].checkpoint.step, 'redirect.reminder')
     assert.equal(row.timings[3].checkpoint, undefined)
     assert.equal(row.timings[4].checkpoint, undefined)
+    assert.equal(row.timings[5].checkpoint.stage, 'no_plan')
     assert.deepEqual(row.timings[0].wait, {
       phase: 'initial',
       sessions: 1,
