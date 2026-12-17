@@ -20,16 +20,22 @@ import { removeDeadFolders, startServer } from './database.ts'
 
 let directory: string
 let servers: ChildProcess[]
+let nestedRun: ChildRun | undefined
 
 beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), 'nigel-setup-test-'))
   servers = []
+  nestedRun = undefined
 })
 
-afterEach(async () => {
+async function tearDown(run: ChildRun | undefined) {
   for (const server of servers) server.kill('SIGKILL')
+  // Why first: deleting the parent would also delete a live server's data.
+  await cleanUp(run)
   await rm(directory, { recursive: true, force: true })
-})
+}
+
+afterEach(() => tearDown(nestedRun))
 
 /**
  * A folder as a run and its server leave it: its name holds the process id of
@@ -402,6 +408,17 @@ describe('cleanup after an interrupted run', () => {
     assert.isFalse(existsSync(directory))
   })
 
+  it('does not delete the parent of a server it cannot stop', async () => {
+    const nested = await folder('server')
+    const error = Object.assign(new Error(), { code: 'EPERM' })
+    using _kill = vi.spyOn(process, 'kill').mockImplementation(() => {
+      throw error
+    })
+    const child = { ...run(), server: { pid: 456, folder: nested } }
+    await expect(tearDown(child)).rejects.toBe(error)
+    assert.isTrue(existsSync(nested))
+  })
+
   it('keeps the folder if the server outlives the shutdown wait', async () => {
     using _kill = vi.spyOn(process, 'kill').mockReturnValue(true)
     vi.useFakeTimers()
@@ -481,32 +498,27 @@ describe('a run that is interrupted', () => {
 
 describe('a run that is killed with SIGKILL', () => {
   it('leaves its server, which the sweep of the next run stops and removes', async () => {
-    let run: ChildRun | undefined
-    try {
-      // The run makes its folder in `directory`, where the sweep below looks.
-      run = await startRun({ TMPDIR: directory })
-      // Only the process of Vitest, as `kill -9 <pid>` does. Its server is in
-      // the same process group and would die with it.
-      const killed = new Promise((resolve) => run?.child.once('exit', resolve))
-      run.child.kill('SIGKILL')
-      await killed
-      // Nothing can run in a process that is killed so.
-      assert.isTrue(isRunning(run.server.pid), 'the server has ended')
-      assert.isTrue(existsSync(run.server.folder), 'the folder is gone')
+    const run = await startRun({ TMPDIR: directory })
+    nestedRun = run
+    // Only the process of Vitest, as `kill -9 <pid>` does. Its server is in
+    // the same process group and would die with it.
+    const killed = new Promise((resolve) => run.child.once('exit', resolve))
+    run.child.kill('SIGKILL')
+    await killed
+    // Nothing can run in a process that is killed so.
+    assert.isTrue(isRunning(run.server.pid), 'the server has ended')
+    assert.isTrue(existsSync(run.server.folder), 'the folder is gone')
 
-      await removeDeadFolders(directory)
+    await removeDeadFolders(directory)
 
-      assert.isTrue(
-        await hasEnded(run.server.pid, 5000),
-        `the server still runs\n${run.output()}`,
-      )
-      assert.isFalse(
-        existsSync(run.server.folder),
-        `the folder is still there\n${run.output()}`,
-      )
-    } finally {
-      await cleanUp(run)
-    }
+    assert.isTrue(
+      await hasEnded(run.server.pid, 5000),
+      `the server still runs\n${run.output()}`,
+    )
+    assert.isFalse(
+      existsSync(run.server.folder),
+      `the folder is still there\n${run.output()}`,
+    )
   }, 60_000)
 })
 
