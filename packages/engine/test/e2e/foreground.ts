@@ -177,7 +177,7 @@ export async function launch(
       )
     },
     task,
-    history: (id: string) => command(['task', 'tail', id]),
+    history: (id: string) => command(['task', 'tail', id, '-n', '100']),
     draft() {
       command(['apply', 'notes'])
       const { id } = task('create', '--project', 'notes', '--title', 'Publish')

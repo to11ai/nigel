@@ -1,4 +1,10 @@
-import { mkdtempDisposable, readdir, readFile } from 'node:fs/promises'
+import {
+  mkdir,
+  mkdtempDisposable,
+  readdir,
+  readFile,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from '@effect/vitest'
@@ -632,11 +638,35 @@ it.each(['service', 'give-back'])(
     expect(giveBack).toHaveBeenCalledTimes(phase === 'service' ? 0 : 1)
     await expect(fetch(health)).rejects.toThrow()
     await checkStopped(data.path, id)
-    await withLocalApi(up, quiet, async (start) => {
+    const workspace = await withLocalApi(up, quiet, async (start) => {
       expect(start.status).toBe('recovery_required')
       expect(start.executions).toMatchObject([
-        { task: id, attempt: 1, held: true, terminationPending: true },
+        { task: id, attempt: 1, held: false, terminationPending: true },
       ])
+      const api = apiClient(
+        port,
+        await readFile(join(data.path, 'token'), 'utf8'),
+      )
+      const [execution] = (await Effect.runPromise(api.recovery(id))).executions
+      if (!execution?.inspection) throw new Error('Missing inspection')
+      await Effect.runPromise(api.cancel(id))
+      await Effect.runPromise(
+        api.acceptRisk(id, {
+          inspection: execution.inspection.cursor,
+          note: 'Checked the machine.',
+        }),
+      )
+      return join(data.path, 'workspaces', `${execution.run}-1`)
+    })
+    await mkdir(workspace, { recursive: true })
+    const mark = join(workspace, '.nigel-sandbox')
+    await writeFile(mark, '')
+    await withLocalApi(up, quiet, async (start) => {
+      expect(start.status).toBe('ready')
+      expect(start.executions).toMatchObject([
+        { task: id, terminationPending: false, cleanupPending: true },
+      ])
+      expect(await readFile(mark, 'utf8')).toBe('')
     })
   },
   20000,

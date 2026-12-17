@@ -1,4 +1,10 @@
-import { mkdtempDisposable, readFile, realpath } from 'node:fs/promises'
+import {
+  mkdir,
+  mkdtempDisposable,
+  readFile,
+  realpath,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
@@ -43,7 +49,23 @@ test('one owner preserves a review on restart and holds work across two starts a
   const token = await readFile(join(home.path, 'data', 'token'), 'utf8')
   owner.child.kill('SIGINT')
   expect(await owner.exit()).toEqual([0, null])
+  const draft = history
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line))
+    .find((event) => event.type === 'run.started')
+  const root = join(home.path, 'data', 'workspaces')
+  const disposable = join(root, `${draft.run}-1`)
+  const unrelated = join(root, `${draft.run}-2`)
+  for (const dir of [disposable, unrelated]) {
+    await mkdir(dir)
+    await writeFile(join(dir, '.nigel-sandbox'), '')
+  }
   const restart = await race(starts, home.path, false)
+  await expect(
+    readFile(join(disposable, '.nigel-sandbox')),
+  ).rejects.toMatchObject({ code: 'ENOENT' })
+  expect(await readFile(join(unrelated, '.nigel-sandbox'), 'utf8')).toBe('')
   expect(
     (await readFile(join(home.path, 'data', 'token'), 'utf8')) === token,
   ).toBe(true)
@@ -93,7 +115,19 @@ test('one owner preserves a review on restart and holds work across two starts a
       queuedRun: { id: expect.any(String) },
     })
     expect(held.history(pending)).not.toContain('run.started')
-    expect(held.history(id)).toBe(interrupted)
+    const recovered = held.history(id)
+    expect(recovered.startsWith(interrupted)).toBe(true)
+    expect(recovered.match(/run\.lease_expired/g)).toHaveLength(1)
+    expect(recovered).toContain('outcome_unknown')
+    expect(held.task('recovery', id).executions).toMatchObject([
+      {
+        run: run.id,
+        inspection: {
+          evidence: expect.stringMatching(/^(groups_absent|occupied)$/),
+          outcome: 'needs_person',
+        },
+      },
+    ])
     await held.checkFold()
     expect(await readFile(published, 'utf8')).toBe(receipt)
     expect(await readFile(join(receipt.trimEnd(), 'evidence'), 'utf8')).toBe(
