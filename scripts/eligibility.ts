@@ -132,6 +132,10 @@ function identified(id: unknown) {
   return typeof id === 'string' && id.length > 0 && !/\s/.test(id)
 }
 
+function timestamp(value: unknown) {
+  return typeof value === 'string' ? Date.parse(value) : Number.NaN
+}
+
 export function observe(page: Page, number: number) {
   if (!page.data?.repository?.pullRequest)
     throw Error('Incomplete GitHub response')
@@ -140,18 +144,19 @@ export function observe(page: Page, number: number) {
   const { url, potentialMergeCommit: merge } = pr
   if (
     pr.number !== number ||
+    typeof repo.nameWithOwner !== 'string' ||
     !/^[\w.-]+\/[\w.-]+$/.test(repo.nameWithOwner) ||
     url !== `https://github.com/${repo.nameWithOwner}/pull/${number}`
   )
     throw Error('Unexpected GitHub pull request')
   const revision = {
     url,
-    updatedAt: pr.updatedAt,
+    updatedAt: typeof pr.updatedAt === 'string' ? pr.updatedAt : '',
     branch: typeof pr.baseRefName === 'string' ? pr.baseRefName : '',
-    base: pr.baseRefOid,
-    head: pr.headRefOid,
-    merge: merge?.oid ?? '',
-    tree: merge?.tree?.oid ?? '',
+    base: typeof pr.baseRefOid === 'string' ? pr.baseRefOid : '',
+    head: typeof pr.headRefOid === 'string' ? pr.headRefOid : '',
+    merge: typeof merge?.oid === 'string' ? merge.oid : '',
+    tree: typeof merge?.tree?.oid === 'string' ? merge.tree.oid : '',
   }
   const work: Reason[] = []
   const verification: Reason[] = []
@@ -201,11 +206,14 @@ export function observe(page: Page, number: number) {
   const issues = read('closing issues', pr.closingIssuesReferences)
   if (!issues.length) unknown('No closing issue to check for blockers')
   function dependencies(issue: Issue) {
-    if (!issue.url) unknown('Missing issue identity')
+    if (!identified(issue.url)) unknown('Missing issue identity')
     for (const dependency of read('dependencies', issue.blockedBy)) {
-      if (!dependency.url) unknown('Missing blocker identity')
+      if (!identified(dependency.url)) unknown('Missing blocker identity')
       if (dependency.state === 'OPEN')
-        block(`Open blocker of ${issue.url}`, dependency.url)
+        block(
+          `Open blocker of ${identified(issue.url) ? issue.url : url}`,
+          dependency.url,
+        )
       else if (dependency.state !== 'CLOSED')
         unknown('Incomplete blocker state')
     }
@@ -235,7 +243,7 @@ export function observe(page: Page, number: number) {
       ),
     )
     const contexts = new Set<string>()
-    const verified = new Set<string>()
+    const matchedRequiredAttempts = new Set<string>()
     const required = new Set<string>(['check'])
     const attempts = new Map<
       string,
@@ -296,7 +304,7 @@ export function observe(page: Page, number: number) {
             suite,
           })
           if (optional.has(run.id) || !mandatory || run.name !== name) continue
-          verified.add(run.id)
+          matchedRequiredAttempts.add(run.id)
           if (run.id === check.id) continue
           if (!run.conclusion) unknown(`Incomplete attempt for ${name}`)
           else if (run.conclusion !== 'SUCCESS')
@@ -327,7 +335,7 @@ export function observe(page: Page, number: number) {
     for (const [id, run] of attempts) {
       if (
         !optional.has(id) &&
-        !verified.has(id) &&
+        !matchedRequiredAttempts.has(id) &&
         required.has(run.name) &&
         run.conclusion !== 'SUCCESS'
       )
@@ -417,7 +425,7 @@ export function observe(page: Page, number: number) {
           !['CHANGES_REQUESTED', 'APPROVED'].includes(
             event.previousReviewState,
           ) ||
-          !(Date.parse(event.createdAt) >= Date.parse(review.submittedAt))
+          !(timestamp(event.createdAt) >= timestamp(review.submittedAt))
         ) {
           unknown('Cannot verify dismissed review')
           continue
@@ -435,7 +443,7 @@ export function observe(page: Page, number: number) {
             later.author?.__typename === review.author?.__typename &&
             later.author?.id === review.author?.id &&
             later.commit?.oid === revision.head &&
-            Date.parse(later.submittedAt) > Date.parse(since),
+            timestamp(later.submittedAt) > timestamp(since),
         )
       if (reapproved) continue
       if (state === 'APPROVED')

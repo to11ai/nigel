@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { observe, type Page, readEvidence } from './eligibility.ts'
-import { decide, requirements } from './merge-decision.ts'
+import { decide } from './merge-decision.ts'
 
 function replay() {
   const number = Number(process.argv[2])
@@ -12,8 +12,7 @@ function replay() {
     process.argv.length !== 3 ||
     !Number.isSafeInteger(number) ||
     number < 1 ||
-    JSON.stringify(input) !== text ||
-    Object.keys(input).some((key) => key !== 'page' && key !== 'evidence')
+    JSON.stringify(input) !== text
   )
     throw Error('Invalid replay')
   const page: Page = input.page
@@ -62,12 +61,16 @@ function replay() {
       reason: 'Missing human approval of the reviewed head',
       url,
     })
-  const evidence = { ...input.evidence }
-  for (const key of requirements) {
-    if (evidence[key] !== 'passed' && evidence[key] !== 'failed')
-      evidence[key] = 'unknown'
-  }
-  const result = decide(current, readEvidence(evidence))
+  if (Object.keys(input).some((key) => key !== 'page' && key !== 'evidence'))
+    reasons.push({ status: 'unknown', reason: 'Unexpected replay fields', url })
+  // Why: decide checks each outcome against the exact revision even if another field is invalid.
+  if (!readEvidence(input.evidence))
+    reasons.push({
+      status: 'unknown',
+      reason: 'Invalid integration evidence',
+      url,
+    })
+  const result = decide(current, input.evidence)
   return {
     ...result,
     status: result.status === 'eligible' ? 'would-merge' : result.status,

@@ -699,6 +699,20 @@ test('offline merge observation retains blockers despite four reported passes', 
     [
       {
         labels: connection({ name: 'Hold' }),
+        reviews: connection(
+          { ...approved, state: 'CHANGES_REQUESTED' },
+          {
+            ...approved,
+            url: `${url}#pullrequestreview-2`,
+            submittedAt: { toString: null },
+          },
+        ),
+      },
+      /hold/i,
+    ],
+    [
+      {
+        labels: connection({ name: 'Hold' }),
         reviews: { totalCount: 1, nodes: {} },
       },
       /hold/i,
@@ -892,6 +906,16 @@ test('offline merge observation needs an identified user on the current head', (
 test('offline merge observation keeps a current failure despite a missing review result', () => {
   const partial = { ...evidence, checks: 'failed', reviews: undefined }
   const page = proposal()
+  const extra = { ...evidence, unexpected: true }
+  assert.equal(
+    predict(JSON.stringify({ page, evidence: extra })).status,
+    'unknown',
+  )
+  assert.equal(
+    predict(JSON.stringify({ page, evidence: { ...extra, checks: 'failed' } }))
+      .status,
+    'blocked',
+  )
   for (const reviews of [undefined, null, 'invalid', {}]) {
     const report = predict(
       JSON.stringify({ page, evidence: { ...partial, reviews } }),
