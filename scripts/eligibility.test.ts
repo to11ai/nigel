@@ -173,14 +173,21 @@ test('factory publication recovers one verified request and only presents fresh 
     mergeBase: revision.base,
     promptVersion: revision.base,
   }
-  const report = { ...build, version: 2, status: 'complete', findings: [] }
+  const report = {
+    ...build,
+    family: 'astra',
+    version: 2,
+    status: 'complete',
+    findings: [],
+  }
+  const receipt = { model: 'gpt-6.3-astra', durationMs: 100, usage: null }
   const batch = {
     checklist: {
       tree: revision.tree,
       check: 'passed',
       evaluation: { status: 'skipped', reason: 'No guidance changed' },
       plan: 0,
-      reviews: ['standards_review', 'requirements_review'],
+      reviews: ['astra:standards_review', 'astra:requirements_review'],
       skipped: [
         'adversarial_review',
         'ux_review',
@@ -196,14 +203,25 @@ test('factory publication recovers one verified request and only presents fresh 
     },
     current: {
       ...build,
+      route: {
+        builder: 'claude',
+        reviewer: 'astra',
+        families: ['astra'],
+        reason: 'model inversion',
+        riskPaths: [],
+      },
       securityRequired: false,
       specialists: [],
       requirements: ['fix'],
       changedLines: [],
     },
+    receipts: {
+      'astra:standards_review': receipt,
+      'astra:requirements_review': receipt,
+    },
     reports: {
-      standards_review: { ...report, source: 'standards_review' },
-      requirements_review: {
+      'astra:standards_review': { ...report, source: 'standards_review' },
+      'astra:requirements_review': {
         ...report,
         source: 'requirements_review',
         coverage: [{ id: 'fix', status: 'met', evidence: 'Fixed' }],
@@ -312,12 +330,21 @@ test('factory publication recovers one verified request and only presents fresh 
     assert.deepEqual(read().pulls, [])
     save(original)
   }
+  writeFileSync(
+    resolve(root, 'findings.json'),
+    JSON.stringify({ ...batch, receipts: {} }),
+  )
+  assert.equal(run('pull_request').status, 'needs_decision')
+  assert.deepEqual(read().pulls, [])
   writeFileSync(resolve(root, 'findings.json'), JSON.stringify(batch, null, 2))
   assert.equal(run('pull_request').status, 'needs_decision')
   writeFileSync(resolve(root, 'findings.json'), JSON.stringify(batch))
   assert.equal(run('pull_request').url, url)
   const state = read()
-  assert.match(state.pulls[0].body, /standards_review/)
+  assert.match(
+    state.pulls[0].body,
+    /astra:standards_review, astra:requirements_review/,
+  )
   assert.ok(state.pulls[0].body.includes(revision.tree))
   state.pulls[0].body += '\nHuman notes'
   state.handoff.body += '\nMore context'

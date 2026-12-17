@@ -152,9 +152,9 @@ outputs:
     - integrity.json: '{"findings":[{"id":"policy"}]}'
     - integrity.json: '{"findings":[]}'
   prepare_ux:
-    - ux-handoff.json: '{"id":"command","answer":"command removed"}'
+    - ux-handoff.json: '{"source":"claude:ux_review","id":"command","answer":"command removed"}'
   prepare_integrity:
-    - integrity-handoff.json: '{"id":"policy","answer":"policy restored"}'
+    - integrity-handoff.json: '{"source":"claude:integrity_review","id":"policy","answer":"policy restored"}'
   standards_review:
     - standards.json: '{"findings":[{"id":"rule"}]}'
     - standards.json: '{"findings":[]}'
@@ -170,11 +170,11 @@ outputs:
   answer:
     - answers.json: '{"version":2,"items":["rule","criterion","command","policy","concern"]}'
   prepare_standards:
-    - standards-handoff.json: '{"id":"rule","answer":"rule correction"}'
+    - standards-handoff.json: '{"source":"claude:standards_review","id":"rule","answer":"rule correction"}'
   prepare_requirements:
-    - requirements-handoff.json: '{"id":"criterion","answer":"criterion correction"}'
+    - requirements-handoff.json: '{"source":"claude:requirements_review","id":"criterion","answer":"criterion correction"}'
   prepare_security:
-    - security-handoff.json: '{"id":"concern","answer":"concern disputed"}'
+    - security-handoff.json: '{"source":"claude:security","id":"concern","answer":"concern disputed"}'
 expect:
   path:
     [

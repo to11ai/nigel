@@ -25,7 +25,12 @@ import { runWithFakes, untilTask } from '../helpers/execution.ts'
 import { claimed, passing, report } from '../helpers/runner.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
-import { currentTiming } from '../helpers/timing.ts'
+import {
+  clearCheckpoint,
+  currentTiming,
+  mark,
+  observed,
+} from '../helpers/timing.ts'
 
 const asking = Effect.fnUntraced(function* (warm?: string) {
   const files = yield* fixtureFiles
@@ -779,20 +784,40 @@ it.effect.each(['same heartbeat', 'held', 'pending'])(
             },
           },
         )
-        yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+        yield* untilTask(
+          id,
+          observed('redirect.prompt', () => sessions[0]?.messages.length === 1),
+        )
         if (timing === 'pending') {
           yield* comment(id, 'Keep it small.')
-          yield* untilTask(id, () => sessions[0]?.attempts.length === 2)
+          yield* untilTask(
+            id,
+            observed(
+              'redirect.pending',
+              () => sessions[0]?.attempts.length === 2,
+            ),
+          )
         }
         yield* Effect.forkChild(
           (yield* Deferred.await(tools)).call(submit.name, submit.args),
         )
-        yield* untilTask(id, (t) => t.runs[run]?.result != null)
+        yield* untilTask(
+          id,
+          observed('redirect.result', (t) => t.runs[run]?.result != null),
+        )
         if (timing !== 'pending') yield* comment(id, 'Keep it small.')
         if (timing === 'same heartbeat')
-          yield* untilTask(id, () => beats.length > 0)
+          yield* untilTask(
+            id,
+            observed('redirect.heartbeat', () => beats.length > 0),
+          )
         if (timing === 'held')
-          yield* untilTask(id, () => beats.some((b) => b.steering.length === 1))
+          yield* untilTask(
+            id,
+            observed('redirect.held', () =>
+              beats.some((b) => b.steering.length === 1),
+            ),
+          )
         yield* redirectTask({
           run,
           task: id,
@@ -801,24 +826,39 @@ it.effect.each(['same heartbeat', 'held', 'pending'])(
           text: 'Try again.',
         })
         yield* Deferred.succeed(redirected, undefined)
-        yield* untilTask(id, () => sessions[0]?.interrupts === 1)
+        const interrupted = yield* untilTask(
+          id,
+          observed('redirect.interrupt', () => sessions[0]?.interrupts === 1),
+        )
+        mark('redirect.steering', interrupted)
         assert.deepStrictEqual(
           beats.find((b) => b.steering.length)?.steering.map((m) => m.kind),
           timing === 'same heartbeat' ? ['comment', 'redirect'] : ['comment'],
         )
+        mark('redirect.attempts', interrupted)
         assert.lengthOf(
           sessions[0]?.attempts ?? [],
           timing === 'pending' ? 2 : 1,
         )
+        clearCheckpoint()
         yield* Deferred.succeed(insert, 'cancel')
         // The foreground stopped in time. Only the engine reply is late.
         yield* TestClock.adjust(16000)
+        mark('redirect.ended', interrupted)
         assert.isFalse(sessions[0]?.ended)
+        mark('redirect.earlyInterrupts', interrupted)
         assert.strictEqual(sessions[0]?.interrupts, 1)
+        mark('redirect.earlyMessages', interrupted)
         assert.lengthOf(sessions[0]?.messages ?? [], 1)
+        clearCheckpoint()
         yield* Deferred.succeed(release, undefined)
-        const done = yield* untilTask(id, (t) => t.state === 'finished')
+        const done = yield* untilTask(
+          id,
+          observed('redirect.finished', (t) => t.state === 'finished'),
+        )
+        mark('redirect.run', done)
         assert.strictEqual(done.runs[run]?.state, 'succeeded')
+        mark('redirect.delivered', done)
         assert.deepStrictEqual(
           (yield* eventsOf(id))
             .filter((e) => e.type === 'steering.delivered')
@@ -832,15 +872,19 @@ it.effect.each(['same heartbeat', 'held', 'pending'])(
             },
           ],
         )
+        mark('redirect.interrupts', done)
         assert.strictEqual(sessions[0]?.interrupts, 1)
+        mark('redirect.message', done)
         assert.strictEqual(
           sessions[0]?.messages[1],
           'Comment from alice:\n\nKeep it small.\n\nRedirect from alice:\n\nTry again.',
         )
+        mark('redirect.reminder', done)
         assert.include(
           sessions[0]?.messages[2],
           'You ended your turn without handing in a result.',
         )
+        clearCheckpoint()
       }),
     ),
 )
