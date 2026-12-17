@@ -971,6 +971,66 @@ test('an optional failure is not a retry of a required status or job with the sa
   }
   const page = proposal({}, connection(check, retry))
   assert.equal(predict(JSON.stringify({ page, evidence })).status, 'blocked')
+  const shared = { ...optional, checkSuite: retry.checkSuite }
+  const sibling = { ...passed, id: 'sibling', name: 'preview' }
+  for (const other of [
+    { ...sibling, id: 'different' },
+    { ...sibling, conclusion: 'FAILURE' },
+  ]) {
+    const first = {
+      ...retry,
+      checkSuite: { checkRuns: connection(passed, failed, sibling) },
+    }
+    const second = {
+      ...shared,
+      checkSuite: { checkRuns: connection(passed, failed, other) },
+    }
+    for (const jobs of [
+      [first, second],
+      [second, first],
+    ]) {
+      const page = proposal({}, connection(check, ...jobs))
+      assert.equal(
+        predict(JSON.stringify({ page, evidence })).status,
+        'blocked',
+      )
+    }
+  }
+  const reversed = {
+    ...shared,
+    checkSuite: { checkRuns: connection(failed, passed) },
+  }
+  for (const jobs of [
+    [retry, reversed],
+    [reversed, retry],
+  ]) {
+    const page = proposal({}, connection(check, ...jobs))
+    assert.equal(
+      predict(JSON.stringify({ page, evidence })).status,
+      'would-merge',
+    )
+  }
+  for (const conflict of [
+    { ...shared, name: 'other' },
+    { ...shared, conclusion: 'SUCCESS' },
+    { ...shared, status: 'IN_PROGRESS' },
+    { ...shared, checkSuite: null },
+    optional,
+    {
+      ...shared,
+      checkSuite: { checkRuns: connection(failed, { ...passed, id: 'other' }) },
+    },
+  ]) {
+    for (const jobs of [
+      [retry, conflict],
+      [conflict, retry],
+    ]) {
+      const page = proposal({}, connection(check, ...jobs))
+      const report = predict(JSON.stringify({ page, evidence }))
+      assert.equal(report.status, 'blocked')
+      assert.match(JSON.stringify(report.reasons), /also recorded FAILURE/)
+    }
+  }
 })
 
 test('offline merge observation retains required failures without usable rollup names', () => {
