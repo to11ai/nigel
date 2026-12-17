@@ -21,7 +21,8 @@ import { localTranscripts, Transcripts } from '../runner/transcripts.ts'
 import { Admission } from '../runs/admission.ts'
 import { outstandingExecutions } from '../runs/executions.ts'
 import { localSandboxProvider } from '../sandbox/local.ts'
-import { Database } from '../store/database.ts'
+import { Database, DatabaseError } from '../store/database.ts'
+import { defaults } from '../store/defaults.ts'
 import { TransactionClock } from '../store/transaction-clock.ts'
 import { withLocalStart } from './consent.ts'
 import { startControl } from './control.ts'
@@ -68,22 +69,52 @@ export function withLocalApi<A>(
   io: CliIo,
   use: (start: LocalStart) => Promise<A>,
 ) {
+  let pending = 'startup cleanup'
+  let timer: NodeJS.Timeout | undefined
+  const stopping = () => {
+    if (timer) return
+    const since = performance.now()
+    timer = setInterval(() => {
+      const seconds = Math.floor((performance.now() - since) / 1000)
+      io.stderr(`Stopping (${seconds} s): waiting for ${pending}.`)
+      if (!io.errorTty) clearInterval(timer)
+    }, defaults.stopNoticeMs)
+  }
+  io.signal?.addEventListener('abort', stopping, { once: true })
   return withLocalStart(parsed, io, async (options, folder) => {
     const { data, port, capacity } = options
     const { username } = userInfo()
     const environment = io.env ?? {}
     const token = await localToken(folder)
+    io.signal?.throwIfAborted()
+    const ownershipLost = new AbortController()
     const run = Effect.gen(function* () {
       const db = yield* Effect.acquireRelease(
-        Effect.promise(() => startDatabase(folder)),
-        (db) => Effect.promise(db.stop),
+        Effect.promise(() => startDatabase(folder, io.signal)),
+        (db) =>
+          Effect.promise(async () => {
+            pending = 'PostgreSQL shutdown'
+            await db.stop()
+            pending = 'folder release'
+          }),
       )
       let ready = false
-      let ownershipLost = false
+      // Why watch until release: the lock can disappear after the runner stops.
+      const ownership = db.ownership.then((state) => {
+        if (state === 'lost') ownershipLost.abort()
+      })
+      const lost = Effect.promise(() => ownership)
       const serve = Effect.gen(function* () {
         if (folder.state === 'interrupted')
           yield* Effect.uninterruptible(Effect.promise(() => folder.finish()))
-        const app = yield* Database.connect(db.appUrl)
+        const pool = yield* Database.connect(db.appUrl)
+        // Why one transaction per standalone read: interruption must cancel
+        // lock waits before pool shutdown, without holding locks over file I/O.
+        const app = Database.of({
+          ...pool,
+          query: (text, parameters) =>
+            pool.transaction((tx) => tx.query(text, parameters)),
+        })
         const executions = yield* Effect.provideService(
           outstandingExecutions,
           Database,
@@ -110,7 +141,8 @@ export function withLocalApi<A>(
         let full: (() => boolean) | undefined
         yield* listenForApi(token, app, {
           port,
-          ready: () => ready,
+          closeOn: ownershipLost.signal,
+          ready: () => ready && !io.signal?.aborted,
           full: start.status === 'ready' ? () => full?.() ?? false : undefined,
           blobs,
           ...(start.status === 'ready' && { actions }),
@@ -136,6 +168,25 @@ export function withLocalApi<A>(
             root: join(data, 'workspaces'),
             preserve: new Set(executions.map((e) => `${e.run}-${e.attempt}`)),
           })
+          // Why only standalone claim reads: admission and candidate selection
+          // own no lease. A task transaction may already have committed one.
+          const cancelled = new DatabaseError({
+            message: 'Claim read cancelled during shutdown',
+            cause: undefined,
+          })
+          const stopReads = yield* Deferred.make<never, DatabaseError>()
+          const claims = yield* Effect.provide(
+            inProcess,
+            Context.add(start.services, Database, {
+              ...app,
+              query: (text, parameters) =>
+                Effect.raceFirst(
+                  app.query(text, parameters),
+                  Deferred.await(stopReads),
+                ),
+            }),
+          )
+          const form = yield* Effect.provide(inProcess, start.services)
           const runner = yield* startRunner(
             'local',
             {
@@ -152,7 +203,18 @@ export function withLocalApi<A>(
             Effect.provideService(Transcripts, transcripts),
             Effect.provideService(
               RunnerApi,
-              RunnerApi.make(yield* Effect.provide(inProcess, start.services)),
+              RunnerApi.make({
+                ...form,
+                // Why return no claim: interrupting the claims fiber would
+                // interrupt its active attempts before their reports arrive.
+                claim: (input) =>
+                  claims.claim(input).pipe(
+                    Effect.catchIf(
+                      (error) => error === cancelled,
+                      () => Effect.undefined,
+                    ),
+                  ),
+              }),
             ),
             Effect.provideService(
               HarnessAdapters,
@@ -165,15 +227,22 @@ export function withLocalApi<A>(
             Effect.provideService(ToolServer, tools),
           )
           full = runner.full
-          // The serving race has ended. Keep watching ownership while reports drain.
-          yield* Effect.addFinalizer(() =>
-            ownershipLost
-              ? Effect.void
-              : Effect.raceFirst(
-                  Effect.interruptible(runner.stop),
-                  Effect.interruptible(Effect.orDie(lost)),
-                ),
-          )
+          // Why keep watching ownership: the serving race ends before reports drain.
+          yield* Effect.addFinalizer(() => {
+            Deferred.doneUnsafe(stopReads, Effect.fail(cancelled))
+            if (ownershipLost.signal.aborted) return Effect.void
+            pending = 'runner claims and reports'
+            return Effect.raceFirst(
+              Effect.interruptible(runner.stop),
+              Effect.interruptible(lost),
+            ).pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  pending = 'local services to close'
+                }),
+              ),
+            )
+          })
         }
         folder.running()
         ready = true
@@ -187,25 +256,15 @@ export function withLocalApi<A>(
         ]),
         Effect.provideService(Logger.LogToStderr, true),
       )
-      const lost = Effect.promise(() => db.ownership).pipe(
-        Effect.tap(() =>
-          Effect.sync(() => {
-            ownershipLost = true
-          }),
-        ),
-        Effect.andThen(
-          Effect.fail(
-            new ApiListenerError({
-              message: 'Lost PostgreSQL ownership. Restart nigel.',
-              cause: 'lost',
-            }),
-          ),
-        ),
-      )
-      return yield* Effect.raceFirst(serve, lost).pipe(
+      return yield* Effect.raceFirst(
+        serve,
+        Effect.andThen(lost, Effect.interrupt),
+      ).pipe(
         Effect.ensuring(
           Effect.sync(() => {
             ready = false
+            pending = 'local services to close'
+            stopping()
           }),
         ),
       )
@@ -213,7 +272,13 @@ export function withLocalApi<A>(
     const result = await Effect.runPromiseExit(Effect.scoped(run), {
       signal: io.signal,
     })
+    if (ownershipLost.signal.aborted) {
+      throw new Error('Lost PostgreSQL ownership. Restart nigel.', {
+        cause: Exit.isFailure(result) ? result.cause : undefined,
+      })
+    }
     if (Exit.isSuccess(result)) return result.value
+    if (Cause.hasInterruptsOnly(result.cause)) io.signal?.throwIfAborted()
     const primary = Cause.squash(result.cause)
     const error =
       primary instanceof ApiListenerError && primary.code === 'EADDRINUSE'
@@ -231,5 +296,8 @@ export function withLocalApi<A>(
       )
     }
     throw error
+  }).finally(() => {
+    io.signal?.removeEventListener('abort', stopping)
+    clearInterval(timer)
   })
 }
