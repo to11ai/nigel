@@ -15,8 +15,15 @@ import test from 'node:test'
 import { MessageChannel, Worker } from 'node:worker_threads'
 import { readAttestation } from './attestation.ts'
 import { lookup, publish } from './attestation-service.ts'
-import { checkAttestation } from './check-attestation.ts'
 import { deriveAttestation } from './derive-attestation.ts'
+
+// Why: measurement captures the environment at import. Neither it nor the
+// fixture commits may follow a hook's repository or index overrides.
+for (const key of Object.keys(process.env))
+  if (/^GIT_/i.test(key)) delete process.env[key]
+process.env.GIT_CONFIG_GLOBAL = '/dev/null'
+process.env.GIT_CONFIG_NOSYSTEM = '1'
+const { checkAttestation } = await import('./check-attestation.ts')
 
 const base = 'a'.repeat(40)
 const head = 'b'.repeat(40)
