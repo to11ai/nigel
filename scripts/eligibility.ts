@@ -298,6 +298,7 @@ export function observe(page: Page, number: number) {
     const rollup = new Set<string>()
     const optional = new Set<string>()
     const disputed = new Set<string>()
+    const memberships = new Map<string, Set<string>[]>()
     const retained: CheckAttempt[] = []
     const contexts = new Set<string>()
     const matchedRequiredAttempts = new Set<string>()
@@ -358,6 +359,12 @@ export function observe(page: Page, number: number) {
         const suite = new Set(runs.map((run) => run.id))
         if (suite.size !== runs.length)
           unknown(`Incomplete attempt for ${name}`)
+        for (const id of suite) {
+          if (!identified(id)) continue
+          const lists = memberships.get(id)
+          if (lists) lists.push(suite)
+          else memberships.set(id, [suite])
+        }
         // Each run belongs to one suite. A repeated list must match the whole prior set.
         const previous = attempts.get(check.id)?.suite
         for (const run of runs) {
@@ -422,6 +429,16 @@ export function observe(page: Page, number: number) {
           `Required check ${name || '(unnamed)'}: ${state}`,
           `${url}/checks`,
         )
+    }
+    // A disputed run invalidates every overlapping list, including earlier reports.
+    // Set iteration visits newly disputed IDs. Expand each list only once.
+    const visited = new Set<Set<string>>()
+    for (const id of disputed) {
+      for (const suite of memberships.get(id) ?? []) {
+        if (visited.has(suite)) continue
+        visited.add(suite)
+        for (const member of suite) disputed.add(member)
+      }
     }
     // Why: a colliding optional ID cannot excuse a failure until both suites agree.
     for (const run of retained) {

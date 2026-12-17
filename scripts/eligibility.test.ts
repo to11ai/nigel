@@ -974,6 +974,25 @@ test('an optional failure is not a retry of a required status or job with the sa
   const shared = { ...optional, checkSuite: retry.checkSuite }
   const sibling = { ...passed, id: 'sibling', name: 'preview' }
   const complete = connection(passed, failed, sibling)
+  const requiredJob = { ...retry, checkSuite: { checkRuns: complete } }
+  const optionalJob = { ...shared, checkSuite: { checkRuns: complete } }
+  for (const checkRuns of [connection(sibling), complete]) {
+    const preview = { ...optional, ...sibling, checkSuite: { checkRuns } }
+    for (const jobs of [
+      [requiredJob, optionalJob, preview],
+      [requiredJob, preview, optionalJob],
+      [optionalJob, requiredJob, preview],
+      [optionalJob, preview, requiredJob],
+      [preview, requiredJob, optionalJob],
+      [preview, optionalJob, requiredJob],
+    ]) {
+      const page = proposal({}, connection(check, ...jobs))
+      assert.equal(
+        predict(JSON.stringify({ page, evidence })).status,
+        checkRuns === complete ? 'would-merge' : 'blocked',
+      )
+    }
+  }
   for (const checkRuns of [
     connection(passed, failed, { ...sibling, conclusion: undefined }),
     connection(passed, failed, { ...sibling, conclusion: 'BOGUS' }),
