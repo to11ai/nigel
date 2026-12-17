@@ -659,11 +659,34 @@ test('the comparison covers both engine projects and root checks without gating 
       if: "matrix.part == 'pure' || matrix.part == 'database'",
       run: `pnpm --filter @nigel/engine test --project "\${{ matrix.part }}"`,
     },
+    {
+      id: 'record',
+      if: 'always()',
+      run: expect.stringContaining('ci-verdict.ts'),
+    },
   ])
+  expect(Object.keys(comparison.outputs)).toEqual(
+    comparison.strategy.matrix.part,
+  )
   expect(jobs.affected.if).toBe("github.event_name == 'pull_request'")
   expect(jobs.affected['continue-on-error']).toBe(true)
-  expect(jobs.affected.steps.at(-1).run).toContain(
+  expect(jobs.affected.steps.at(-2).run).toContain(
     'test:affected "$BASE" --early',
+  )
+  expect(jobs.affected.steps.at(-1)).toMatchObject({
+    if: 'always()',
+    env: { OUTCOME: `\${{ steps.early.outcome }}` },
+  })
+  expect(jobs.verdict.permissions).toBeUndefined()
+  expect(jobs.verdict).toMatchObject({
+    name: 'Compare verdict',
+    needs: ['check', 'compare', 'affected'],
+    if: 'always()',
+    'continue-on-error': true,
+    'timeout-minutes': 10,
+  })
+  expect(jobs.verdict.steps.at(-1).run).toContain(
+    'ci-verdict.ts | tee -a "$GITHUB_STEP_SUMMARY"',
   )
 })
 
