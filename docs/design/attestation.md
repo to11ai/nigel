@@ -35,6 +35,20 @@ After a lost reply the publisher sends `reconcile` once with the intended record
 
 Before accepting or returning a record, the service calls `current(key)` for a fresh public derivation from the trusted control plane. The [fixture](../../scripts/fixtures/attestation.ts) scripts that source separately from both clients. An unavailable source or service gives no record. Supply `removed` when any supporting payload has been removed. Removal or conflicting evidence replaces the stored content with a permanent refusal for that key for the life of the fixture. No saved response substitutes for lookup. The reader still needs to check the whole record against independent expectations.
 
+## Replay the independent CI check
+
+Run `node --test scripts/derive-attestation.test.ts` to replay [recorded PR events](../../scripts/derive-attestation.test.ts) against the disposable service. The root CI tests run these cases too. A replay checks the protocol only. It neither reports a live status nor gives the candidate credentials or merge rights.
+
+In a clean checkout of the trusted base with both commits available, the host calls [checkAttestation](../../scripts/check-attestation.ts) with the private reader port, the event revision and a function that reads the current snapshot. The revision names the repository, PR, target, base, head, integration tree, build entry and round. Never take a record, port, checkout or snapshot from PR code. The check repeats [measurement](implementation.md#measuring-a-pushed-change-01) and authenticated lookup, then reads the snapshot. **Why.** A new head can replace the event head during either operation.
+
+Supply these facts independently of the publication:
+
+- `revision` from the open PR and current build, `approval`, `requirements`, the full `decision` and ordered `rules` with hashes from the trusted base. If any evidence is unavailable, return no snapshot.
+- `returning` specialist roles in previous finding order and `securityRequired` from triage and pending verification. Measurement can add requirements. For stage-only reviews supply `route: null` and `models` by role. Otherwise give `route` with builder, reviewer choice and `retainBoth` from the previous verdict. CI recomputes risk paths, families and models.
+- `conclusion` and original `steps` outcomes for this exact revision. Include `suite`, `skills` and each selected reviewer id once. Require `success` throughout except `skipped` for an unselected skills evaluation. Reject duplicate steps before building the map. CI derives skipped roles itself.
+
+Only `pass` means that every outcome and the entire record matched the current expectations. A mismatch gives `fail`. A missing or refused lookup, unavailable snapshot or measurement error gives `unverified`. Neither permits a pass. Discard the result when the revision or supporting evidence changes.
+
 ## Advisory Actions report
 
 The observer reads the example from the trusted checkout and runs the same reader as the offline command. The `fixtures` section compares each structure verdict, rejection reason and unverified origin with fixed expectations. It reports `matched`, `mismatch` for an unexpected verdict or `incomplete` if the examples could not run. A valid structure in the untrusted origin case still proves nothing about its source.
