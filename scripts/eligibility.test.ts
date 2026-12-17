@@ -651,13 +651,17 @@ test('offline merge observation needs a distinct review to withdraw an objection
     state: 'CHANGES_REQUESTED',
     submittedAt: '2026-12-12T23:59:59Z',
   }
-  function report(url: string) {
+  function report(url: string, submittedAt = approved.submittedAt) {
     const page = proposal({
-      reviews: connection(objection, { ...approved, url }),
+      reviews: connection(objection, { ...approved, url, submittedAt }),
     })
     return predict(JSON.stringify({ page, evidence }))
   }
   assert.equal(report(`${url}#pullrequestreview-2`).status, 'would-merge')
+  assert.equal(
+    report(`${url}#pullrequestreview-2`, '2026-12-13T00:00:01Z').status,
+    'unknown',
+  )
   assert.equal(report(url).status, 'unknown')
   assert.equal(report(`${url}#`).status, 'unknown')
   const duplicate = report(objection.url)
@@ -730,6 +734,8 @@ test('offline merge observation retains blockers despite four reported passes', 
   assert.match(JSON.stringify(report.reasons), /also recorded FAILURE/)
 })
 
+const lintJob = { ...attempt, id: 'lint', name: 'lint', url: `${url}/checks/3` }
+
 test('offline merge observation rejects conflicting conclusions for the same attempt', () => {
   const failed = { ...attempt, conclusion: 'FAILURE' }
   const checks = connection({
@@ -741,12 +747,11 @@ test('offline merge observation rejects conflicting conclusions for the same att
   )
   assert.equal(report.status, 'unknown')
   assert.match(JSON.stringify(report.reasons), /current attempt/)
-  const lint = { ...attempt, id: 'lint', name: 'lint', url: `${url}/checks/3` }
   function acrossSuites(other: typeof attempt) {
     const contexts = connection(check, {
       ...check,
-      ...lint,
-      checkSuite: { checkRuns: connection(lint, other) },
+      ...lintJob,
+      checkSuite: { checkRuns: connection(lintJob, other) },
     })
     return predict(JSON.stringify({ page: proposal({}, contexts), evidence }))
   }
@@ -759,20 +764,23 @@ test('offline merge observation rejects conflicting conclusions for the same att
 })
 
 test('offline merge observation validates optional suites that can report required jobs', () => {
-  const lint = { ...attempt, id: 'lint', name: 'lint', url: `${url}/checks/3` }
   function report(checkRuns: ReturnType<typeof connection>) {
     const contexts = connection(check, {
       ...check,
-      ...lint,
+      ...lintJob,
       isRequired: false,
       checkSuite: { checkRuns },
     })
     return predict(JSON.stringify({ page: proposal({}, contexts), evidence }))
   }
-  assert.equal(report(connection(lint)).status, 'would-merge')
-  assert.equal(report({ nodes: [lint], totalCount: 101 }).status, 'unknown')
+  assert.equal(report(connection(lintJob)).status, 'would-merge')
+  assert.equal(report({ nodes: [lintJob], totalCount: 101 }).status, 'unknown')
+  for (const name of [' ', {}]) {
+    const old = { ...attempt, id: 'old', name, conclusion: 'FAILURE' }
+    assert.equal(report(connection(lintJob, old)).status, 'unknown')
+  }
   assert.equal(
-    report(connection(lint, { ...attempt, id: ' ', conclusion: 'FAILURE' }))
+    report(connection(lintJob, { ...attempt, id: ' ', conclusion: 'FAILURE' }))
       .status,
     'unknown',
   )
@@ -840,6 +848,8 @@ test('offline merge observation rejects contradictory requirements on one rollup
 
 test('offline merge observation needs an identified user on the current head', () => {
   for (const review of [
+    { ...approved, submittedAt: '2026-02-30T00:00:00Z' },
+    { ...approved, submittedAt: '' },
     { ...approved, author: { __typename: 'User', id: {} } },
     { ...approved, author: { __typename: 'Bot', id: 'agent' } },
     { ...approved, commit: { oid: revision.base } },
@@ -847,6 +857,19 @@ test('offline merge observation needs an identified user on the current head', (
     const page = proposal({ reviews: connection(review) })
     assert.equal(predict(JSON.stringify({ page, evidence })).status, 'unknown')
   }
+})
+
+test('offline merge observation keeps a current failure despite a missing review result', () => {
+  const partial = { ...evidence, checks: 'failed', reviews: undefined }
+  const page = proposal()
+  const report = predict(JSON.stringify({ page, evidence: partial }))
+  assert.equal(report.status, 'blocked')
+  assert.match(JSON.stringify(report.reasons), /checks: failed/)
+  const stale = { ...partial, revision: { ...revision, head: 'e'.repeat(40) } }
+  assert.equal(
+    predict(JSON.stringify({ page, evidence: stale })).status,
+    'unknown',
+  )
 })
 
 test('offline merge observation requires independent, current evidence and a read-only observer', () => {

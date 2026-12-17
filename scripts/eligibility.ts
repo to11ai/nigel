@@ -266,7 +266,12 @@ export function observe(page: Page, number: number) {
           unknown(`Cannot verify current attempt for ${name}`)
         const suite = new Set<string>()
         for (const run of runs) {
-          if (!run.name || !identified(run.id) || suite.has(run.id))
+          if (
+            typeof run.name !== 'string' ||
+            !run.name.trim() ||
+            !identified(run.id) ||
+            suite.has(run.id)
+          )
             unknown(`Incomplete attempt for ${name}`)
           suite.add(run.id)
           const prior = attempts.get(run.id)
@@ -359,6 +364,14 @@ export function observe(page: Page, number: number) {
     totalCount: pr.dismissals?.filteredCount,
     nodes: pr.dismissals?.nodes,
   })
+  function recorded(time: string) {
+    return (
+      typeof time === 'string' &&
+      time <= revision.updatedAt &&
+      Number.isFinite(Date.parse(time)) &&
+      new Date(time).toISOString() === time.replace(/Z$/, '.000Z')
+    )
+  }
   if (
     dismissals.some(
       (event) =>
@@ -447,6 +460,10 @@ export function observe(page: Page, number: number) {
     groups: { work, verification, review },
     authority,
     reviewRequests: pr.reviewRequests?.totalCount,
+    reviewChronology:
+      recorded(revision.updatedAt) &&
+      reviews.every((r) => recorded(r.submittedAt)) &&
+      dismissals.every((event) => recorded(event.createdAt)),
     canonicalReviews: reviews.every(
       (r) =>
         identified(r.url) &&

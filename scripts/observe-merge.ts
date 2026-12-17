@@ -50,13 +50,28 @@ function replay() {
       reason: 'Unverified PR review identity',
       url,
     })
+  if (!current.reviewChronology)
+    reasons.push({
+      status: 'unknown',
+      reason: 'Inconsistent review chronology',
+      url,
+    })
   if (!current.humanApproval)
     reasons.push({
       status: 'unknown',
       reason: 'Missing human approval of the reviewed head',
       url,
     })
-  const result = decide(current, readEvidence(input.evidence))
+  const result = decide(
+    current,
+    readEvidence({
+      checks: 'unknown',
+      dependencies: 'unknown',
+      confirmations: 'unknown',
+      reviews: 'unknown',
+      ...input.evidence,
+    }),
+  )
   return {
     ...result,
     status: result.status === 'eligible' ? 'would-merge' : result.status,
