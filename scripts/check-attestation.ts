@@ -1,14 +1,16 @@
+import { createHash } from 'node:crypto'
 import { isDeepStrictEqual as same } from 'node:util'
 import type { MessagePort } from 'node:worker_threads'
 import { readAttestation } from './attestation.ts'
 import { lookup } from './attestation-service.ts'
-import { measure } from './measure.ts'
+import { baseText, measure, patch } from './measure.ts'
 import {
   type Family,
   object,
   requiredReviews,
   reviewRoute,
   specialistSources,
+  text,
 } from './review.ts'
 import { modelFor, riskPathsFor } from './review-source.ts'
 
@@ -24,7 +26,7 @@ type Revision = {
 }
 
 // The host supplies the read capability and current evidence separately from the event.
-export async function checkAttestation(
+async function verify(
   reader: MessagePort,
   event: Revision,
   current: () => Promise<unknown>,
@@ -32,7 +34,8 @@ export async function checkAttestation(
   const { repository, pr, entry, round, target, base, head, tree } = event
   const revision = { repository, pr, entry, round, target, base, head, tree }
   try {
-    const { report } = await measure(base, head)
+    const measured = await measure(base, head)
+    const { report } = measured
     const record = await lookup(reader, { repository, pr, entry, round })
     if (!object(record)) return 'unverified'
     // Why: the head can move while measurement or lookup is in flight.
@@ -114,8 +117,160 @@ export async function checkAttestation(
       ],
     }
     const result = readAttestation(JSON.stringify({ record, expected }))
-    return result.structure === 'valid' ? 'pass' : 'fail'
+    return result.structure === 'valid' ? { measured, roles, expected } : 'fail'
   } catch {
     return 'unverified'
+  }
+}
+
+export async function checkAttestation(...args: Parameters<typeof verify>) {
+  const result = await verify(...args)
+  return typeof result === 'string' ? result : 'pass'
+}
+
+const sources = ['adversarial_review', 'ci_security_review', 'integrity_review']
+type Request = {
+  source: string
+  model: string
+  instructions: string
+  patch: string
+  digest: string
+}
+type Review = {
+  source: string
+  digest?: string
+  reusedFrom?: string
+  action: 'ran' | 'reused' | 'not_selected' | 'failed'
+  paidCalls: number | null
+  costMicrosUSD: number | null
+}
+
+function amount(value: unknown) {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+    ? value
+    : null
+}
+
+export function independentCI(
+  model: string,
+  session: (request: Request, signal: AbortSignal) => Promise<unknown>,
+  irrelevant: string[] = [],
+) {
+  const passes = new Map<string, { digest: string; head: string }>()
+  const active = new Map<string, AbortController>()
+  return async (
+    reader: MessagePort,
+    revision: Revision,
+    current: () => Promise<unknown>,
+  ) => {
+    const event = { ...revision }
+    const key = JSON.stringify([event.repository, event.pr])
+    const controller = new AbortController()
+    const previous = active.get(key)
+    active.set(key, controller)
+    previous?.abort()
+    const { signal } = controller
+    const reviews: Review[] = []
+    const cancelled = { status: 'cancelled', reviews }
+    try {
+      const checked = await verify(reader, event, current)
+      if (signal.aborted) return cancelled
+      if (typeof checked === 'string') return { status: checked, reviews }
+      const { measured, roles, expected } = checked
+      const { repository, pr, target, base, rules, approval, requirements } =
+        expected
+      const { mergeBase, files } = measured.report
+      // Why: a literal Git exclusion also drops children when a file becomes a directory.
+      const protectedPaths = new Set(
+        Object.values(measured.matches)
+          .flat()
+          .map((hit) => hit.path),
+      )
+      const exclude = files
+        .filter(
+          ({ path, pathHex }) =>
+            !pathHex &&
+            irrelevant.includes(path) &&
+            !protectedPaths.has(path) &&
+            !files.some((file) => file.path.startsWith(`${path}/`)),
+        )
+        .map((file) => file.path)
+      const change = sources.some((source) => roles.includes(source))
+        ? await patch(measured, { exclude })
+        : ''
+      if (signal.aborted) return cancelled
+      const results = await Promise.allSettled(
+        sources.map(async (source) => {
+          const review: Review = {
+            source,
+            action: 'not_selected',
+            paidCalls: 0,
+            costMicrosUSD: 0,
+          }
+          reviews.push(review)
+          if (!roles.includes(source)) return
+          review.action = 'failed'
+          const instructions = baseText(
+            base,
+            `scripts/review-prompts/${source}.md`,
+          )
+          if (!text(model) || !text(instructions)) return
+          const input = { source, model, instructions, patch: change }
+          const digest = createHash('sha256')
+            .update(
+              JSON.stringify({
+                repository,
+                pr,
+                target,
+                base,
+                mergeBase,
+                rules,
+                approval,
+                requirements,
+                irrelevant,
+                input,
+              }),
+            )
+            .digest('hex')
+          review.digest = digest
+          const previous = passes.get(source)
+          if (previous?.digest === digest) {
+            review.action = 'reused'
+            review.reusedFrom = previous.head
+            return
+          }
+          review.paidCalls = review.costMicrosUSD = null
+          signal.throwIfAborted()
+          const receipt = await session({ ...input, digest }, signal)
+          if (!object(receipt)) return
+          review.paidCalls = amount(receipt.paidCalls)
+          review.costMicrosUSD = amount(receipt.costMicrosUSD)
+          if (
+            receipt.digest === digest &&
+            receipt.model === model &&
+            receipt.status === 'complete' &&
+            same(receipt.findings, [])
+          )
+            review.action = 'ran'
+        }),
+      )
+      if (signal.aborted) return cancelled
+      if (results.some((result) => result.status === 'rejected'))
+        return { status: 'unverified', reviews }
+      if (reviews.some((review) => review.action === 'failed'))
+        return { status: 'fail', reviews }
+      const fresh = await verify(reader, event, current)
+      if (signal.aborted) return cancelled
+      if (typeof fresh === 'string') return { status: fresh, reviews }
+      if (!same(fresh.expected, expected)) return { status: 'fail', reviews }
+      for (const { source, digest, action } of reviews)
+        if (digest && action === 'ran')
+          passes.set(source, { digest, head: event.head })
+      return { status: 'pass', reviews }
+    } catch {
+      return signal.aborted ? cancelled : { status: 'unverified', reviews }
+    } finally {
+      if (active.get(key) === controller) active.delete(key)
+    }
   }
 }

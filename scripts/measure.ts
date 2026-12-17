@@ -90,10 +90,10 @@ function diff(mergeBase: string) {
   ]
 }
 
-export async function patch({
-  report,
-  blobs,
-}: Awaited<ReturnType<typeof measure>>) {
+export async function patch(
+  { report, blobs }: Awaited<ReturnType<typeof measure>>,
+  supplemental?: { exclude: string[] },
+) {
   const { mergeBase, head, small } = report
   if (
     report.files.some((file) => file.additions === null) ||
@@ -105,11 +105,15 @@ export async function patch({
     [
       ...diff(mergeBase),
       '--patch',
+      ...(supplemental ? ['--full-index'] : []),
       '--no-color',
       '--submodule=short',
       mergeBase,
       head,
       '--',
+      ...(supplemental?.exclude ?? []).map(
+        (path) => `:(top,exclude,literal)${path}`,
+      ),
     ],
     { env, maxBuffer: 16 * 1024 * 1024 },
   )
