@@ -180,7 +180,10 @@ it('stops PostgreSQL when the ownership session drops during a blocked migration
           { timeout: 3000 },
         )
         .toBe('ENOENT')
-      assert.equal(await starting, 'Lost PostgreSQL ownership during startup')
+      assert.equal(
+        await starting,
+        'Lost PostgreSQL ownership during startup. Restart nigel.',
+      )
     } finally {
       await starting
     }

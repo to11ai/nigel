@@ -2,10 +2,11 @@ import { once } from 'node:events'
 import { constants, lstat, open, readFile } from 'node:fs/promises'
 import { homedir, userInfo } from 'node:os'
 import { join, resolve } from 'node:path'
-import type { parseUp } from '../cli/commands.ts'
+import type { parse } from '../cli/commands.ts'
 import type { CliIo } from '../cli/run.ts'
 import { startProcess } from '../sandbox/process-guard.mjs'
 import { sha256 } from '../store/hash.ts'
+import { LocalError } from './error.ts'
 import { type Folder, withFolder } from './folder.ts'
 
 function inspect(path: string) {
@@ -47,18 +48,19 @@ async function localContext() {
 
 async function confirm(io: CliIo, json: boolean) {
   if (io.ci || json || !io.tty || !io.readLine)
-    throw new Error('Local execution requires --trusted-local.')
+    throw new LocalError('Local execution requires --trusted-local.')
   io.stdout(
     'All projects in this deployment run as your OS user. They can access your files and credentials, request named environment values from startup when stored secrets are missing, and leave detached work running after a crash.',
   )
   io.stdout('? Trust local execution for this deployment? (y/N)')
   const answer = await io.readLine(io.signal ?? new AbortController().signal)
+  io.signal?.throwIfAborted()
   if (!/^(y|yes)$/iu.test(answer?.trim() ?? ''))
-    throw new Error('Local execution declined.')
+    throw new LocalError('Local execution declined.')
 }
 
 export async function withLocalStart<A>(
-  parsed: ReturnType<typeof parseUp>,
+  parsed: ReturnType<typeof parse>,
   io: CliIo,
   start: (
     options: { data: string; port: number; capacity: number },
@@ -66,14 +68,15 @@ export async function withLocalStart<A>(
   ) => Promise<A>,
   context = localContext,
 ) {
-  if (!parsed.local) throw new Error(parsed.error ?? 'Expected a local start.')
+  if (!parsed.local)
+    throw new LocalError(parsed.error ?? 'Expected a local start.')
   if (process.getuid?.() === 0 || process.geteuid?.() === 0)
-    throw new Error(
+    throw new LocalError(
       'PostgreSQL cannot run as root. Start nigel as another user.',
     )
   for (const name of ['NIGEL_DATABASE_URL', 'NIGEL_DATABASE_OWNER_URL'])
     if (io.env?.[name] !== undefined)
-      throw new Error(`Unset ${name} before starting nigel.`)
+      throw new LocalError(`Unset ${name} before starting nigel.`)
   const { port, capacity } = parsed.local
   const path =
     parsed.local.data ??
@@ -81,7 +84,7 @@ export async function withLocalStart<A>(
     io.dataDir?.() ??
     join(homedir(), '.nigel')
   if (!path.trim() || path.includes('\0'))
-    throw new Error('Expected a directory in NIGEL_DATA.')
+    throw new LocalError('Expected a directory in NIGEL_DATA.')
   const data = resolve(path)
   io.signal?.throwIfAborted()
   const explicit = parsed.flags.has('--trusted-local')
@@ -90,7 +93,9 @@ export async function withLocalStart<A>(
   if (missing && !explicit) await confirm(io, json)
   return withFolder(data, async (folder) => {
     if (missing && !explicit && folder.state !== 'new')
-      throw new Error('Deployment changed during confirmation. Start again.')
+      throw new LocalError(
+        'Deployment changed during confirmation. Start again.',
+      )
     const identity = await context()
     const root = await lstat(data, { bigint: true })
     const file = join(data, 'trusted_local')
