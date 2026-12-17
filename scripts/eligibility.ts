@@ -230,13 +230,20 @@ export function observe(page: Page, number: number) {
     parents[0]?.oid === revision.base &&
     parents[1]?.oid === revision.head
   if (!matchingParents) unknown('Missing or stale merge parents')
-  if (pr.state !== 'OPEN') block('PR is not open')
-  if (pr.isDraft) block('Draft PR')
+  if (pr.state === 'MERGED' || pr.state === 'CLOSED') block('PR is not open')
+  else if (pr.state !== 'OPEN') unknown('Missing or invalid PR state')
+  if (pr.isDraft === true) block('Draft PR')
   else if (pr.isDraft !== false) unknown('Missing draft state')
+  const labels = new Set<string>()
   for (const label of read('labels', pr.labels)) {
-    if (typeof label.name !== 'string' || !label.name)
+    if (typeof label.name !== 'string' || !label.name.trim()) {
       unknown('Missing label name')
-    else if (label.name.toLowerCase() === 'hold') block('PR on hold')
+      continue
+    }
+    const name = label.name.toLowerCase()
+    if (labels.has(name)) unknown('Duplicate label')
+    labels.add(name)
+    if (name === 'hold') block('PR on hold')
   }
   if (pr.baseRef?.target?.oid !== revision.base)
     unknown('Missing or stale base branch tip')

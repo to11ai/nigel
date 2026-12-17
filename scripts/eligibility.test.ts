@@ -683,6 +683,35 @@ test('offline merge observation needs a distinct review to withdraw an objection
   assert.equal(predict(JSON.stringify({ page, evidence })).status, 'blocked')
 })
 
+test('offline merge observation distinguishes an unknown PR state from closure', () => {
+  for (const [change, expected] of [
+    [{ state: undefined }, 'unknown'],
+    [{ state: 'OTHER' }, 'unknown'],
+    [{ isDraft: 'false' }, 'unknown'],
+    [{ state: 'CLOSED' }, 'blocked'],
+    [{ state: 'MERGED' }, 'blocked'],
+    [{ state: null, labels: connection({ name: 'hold' }) }, 'blocked'],
+  ] as const) {
+    const page = proposal(change)
+    assert.equal(predict(JSON.stringify({ page, evidence })).status, expected)
+  }
+})
+
+test('offline merge observation needs distinct labels to rule out a hold', () => {
+  for (const [names, expected] of [
+    [['bug', 'docs'], 'would-merge'],
+    [['bug', 'bug'], 'unknown'],
+    [['bug', 'BUG'], 'unknown'],
+    [['bug', ' '], 'unknown'],
+    [['hold', 'HOLD'], 'blocked'],
+  ] as const) {
+    const page = proposal({
+      labels: connection(...names.map((name) => ({ name }))),
+    })
+    assert.equal(predict(JSON.stringify({ page, evidence })).status, expected)
+  }
+})
+
 test('offline merge observation retains blockers despite four reported passes', () => {
   const held = proposal(
     { labels: connection({ name: 'hold' }) },
