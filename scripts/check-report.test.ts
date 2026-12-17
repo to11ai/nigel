@@ -141,6 +141,15 @@ test('Actions masks timing records and preserves the exit without a Turbo report
   env.CHECK_BASE = 'fake-secret'
   env.GITHUB_OUTPUT = join(cwd, 'outputs')
   writeFileSync(env.GITHUB_OUTPUT, '')
+  const reviews = [
+    'reviews.initialGate',
+    'reviews.initialStop',
+    'reviews.entry2Stop',
+    'reviews.entry3Gate',
+    'reviews.entry3Stop',
+    'reviews.entry4Gate',
+    'reviews.entry4Stop',
+  ]
   for (const exit of [0, 23]) {
     writeFileSync(
       join(cwd, 'lint.js'),
@@ -150,7 +159,8 @@ test('Actions masks timing records and preserves the exit without a Turbo report
       console.log('@nigel/engine:test: nigel-timing {malformed')
       for(let i=0;i<100;i++) console.log('@nigel/engine:test: nigel-timing', JSON.stringify({
         file:'fake-secret', id:'-1_2', worker:2, state:i===4?'passed':'failed', start:101, ms:12,
-        checkpoint: {step:['factory.review','expiry.end','redirect.reminder','fake-secret','expiry.id','factory.stage'][i],
+        checkpoint: {step:['factory.review','expiry.end','redirect.reminder','fake-secret','expiry.id','factory.stage',
+          ...${JSON.stringify(reviews)},'reviews.entry4Stop.fake-secret',['reviews.initialGate']][i],
           stage:i===5 ? 'no_plan' : i ? 'fake-secret' : 'implement', run:i ? 'fake-secret' : 'running',
           attempt:i ? 'fake-secret' : 2, payload:'fake-secret'},
         wait: {phase:['initial','completion','fake-secret'][i] ?? 'initial', sessions:1,
@@ -188,6 +198,16 @@ test('Actions masks timing records and preserves the exit without a Turbo report
     assert.equal(row.timings[3].checkpoint, undefined)
     assert.equal(row.timings[4].checkpoint, undefined)
     assert.equal(row.timings[5].checkpoint.stage, 'no_plan')
+    for (const [index, step] of reviews.entries()) {
+      assert.deepEqual(row.timings[6 + index].checkpoint, {
+        step,
+        stage: null,
+        run: null,
+        attempt: null,
+      })
+    }
+    assert.equal(row.timings[13].checkpoint, undefined)
+    assert.equal(row.timings[14].checkpoint, undefined)
     assert.deepEqual(row.timings[0].wait, {
       phase: 'initial',
       sessions: 1,
