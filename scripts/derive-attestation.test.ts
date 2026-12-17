@@ -1,11 +1,21 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import { MessageChannel, Worker } from 'node:worker_threads'
 import { readAttestation } from './attestation.ts'
 import { lookup, publish } from './attestation-service.ts'
+import { checkAttestation } from './check-attestation.ts'
 import { deriveAttestation } from './derive-attestation.ts'
 
 const base = 'a'.repeat(40)
@@ -43,15 +53,15 @@ const evaluation = {
   reason: 'No guidance or skill evaluation inputs changed',
 }
 
-function evidence(plan = 0) {
+function evidence(plan = 0, revision = build, integration = tree) {
   const current = {
-    ...build,
+    ...revision,
     requirements,
     securityRequired: false,
     specialists: [],
     changedLines: [],
   }
-  const report = { ...build, version: 2, status: 'complete', findings: [] }
+  const report = { ...revision, version: 2, status: 'complete', findings: [] }
   const reports = {
     standards_review: { ...report, source: 'standards_review' },
     requirements_review: {
@@ -63,7 +73,7 @@ function evidence(plan = 0) {
     },
   }
   const checklist = {
-    tree,
+    tree: integration,
     check: 'passed',
     plan,
     evaluation,
@@ -81,7 +91,12 @@ function evidence(plan = 0) {
     gate: plan ? 'deviations' : 'confirm_without_plan',
     visit: 4,
   }
-  const scope = { identity, rules, plan, decision }
+  const scope = {
+    identity: { ...identity, ...revision, tree: integration },
+    rules,
+    plan,
+    decision,
+  }
   return {
     trusted: {
       ...scope,
@@ -128,7 +143,10 @@ function run(input: string) {
 
 const key = { repository: 'acme/api', pr: 17, entry: 2, round: 3 }
 
-async function service(t: test.TestContext) {
+async function service(
+  t: test.TestContext,
+  input = JSON.stringify(evidence()),
+) {
   const { port1: writer, port2: publishPort } = new MessageChannel()
   const { port1: reader, port2: lookupPort } = new MessageChannel()
   const worker = new Worker(
@@ -146,12 +164,170 @@ async function service(t: test.TestContext) {
     worker.postMessage(record)
     await once(worker, 'message')
   }
-  const input = JSON.stringify(evidence())
   const record = deriveAttestation(input)
   assert.ok(record)
   await current(record)
   return { writer, reader, input, record, current, worker }
 }
+
+function recordedChange(t: test.TestContext, path: string) {
+  const cwd = process.cwd()
+  const dir = mkdtempSync(join(tmpdir(), 'ci-attestation-'))
+  t.after(() => {
+    process.chdir(cwd)
+    rmSync(dir, { recursive: true, force: true })
+  })
+  process.chdir(dir)
+  mkdirSync('scripts')
+  for (const file of ['scripts/measure.ts', 'scripts/measure.json'])
+    copyFileSync(join(cwd, file), file)
+  function git(...args: string[]) {
+    return execFileSync('git', args, { encoding: 'utf8' }).trim()
+  }
+  function commit() {
+    git('add', '.')
+    git(
+      '-c',
+      'user.name=Alice',
+      '-c',
+      'user.email=alice@example.org',
+      'commit',
+      '-qm',
+      'change',
+    )
+    return git('rev-parse', 'HEAD')
+  }
+  git('init', '-q')
+  const base = commit()
+  mkdirSync(join(dir, path, '..'), { recursive: true })
+  writeFileSync(path, 'Text')
+  const head = commit()
+  const tree = git('rev-parse', 'HEAD^{tree}')
+  const event = { ...key, target: 'main', base, head, tree }
+  const bundle = evidence(
+    0,
+    { ...build, base, head, mergeBase: base, promptVersion: base },
+    tree,
+  )
+  const snapshot = {
+    revision: event,
+    rules: [{ id: 'policy', sha256: 'd'.repeat(64) }],
+    approval: build.approval,
+    requirements: ['constraint-2'],
+    decision: {
+      id: 'confirmation-8',
+      actor: 'actor-7',
+      plan: 'confirmed_without_plan',
+      head,
+      entry: 2,
+      round: 3,
+    },
+    models: { standards_review: model, requirements_review: model },
+    returning: [],
+    securityRequired: false,
+    route: null,
+    conclusion: 'success',
+    steps: {
+      suite: 'success',
+      skills: 'skipped',
+      standards_review: 'success',
+      requirements_review: 'success',
+    },
+  }
+  return { event, bundle, snapshot }
+}
+
+test('CI checks a recorded PR against fresh evidence even when the aggregate passed', async (t) => {
+  const { event, bundle, snapshot } = recordedChange(t, 'README.md')
+  const { base, head } = event
+  const { reader, writer, input, current } = await service(
+    t,
+    JSON.stringify(bundle),
+  )
+  const replay = (changes = {}) =>
+    checkAttestation(reader, event, async () => ({ ...snapshot, ...changes }))
+  assert.equal(await replay(), 'unverified')
+  assert.equal(await publish(writer, input), 'published')
+  assert.equal(await replay(), 'pass')
+  const retargeted = { ...event, target: 'release' }
+  assert.equal(
+    await checkAttestation(reader, retargeted, async () => ({
+      ...snapshot,
+      revision: retargeted,
+    })),
+    'fail',
+  )
+  for (const change of [
+    { rules: [] },
+    { rules: [{ id: 'policy', sha256: 'e'.repeat(64) }] },
+    { decision: { ...snapshot.decision, id: 'replaced' } },
+    { decision: { ...snapshot.decision, head: base } },
+    { returning: ['ux_review'] },
+    { securityRequired: true },
+    { steps: { ...snapshot.steps, suite: 'failure' } },
+    { steps: { ...snapshot.steps, requirements_review: 'skipped' } },
+    { steps: { suite: 'success' } },
+    ...[
+      { target: 'other' },
+      { head: 'e'.repeat(40) },
+      { base: head },
+      { tree: head },
+    ].map((pins) => ({ revision: { ...event, ...pins } })),
+  ])
+    assert.equal(await replay(change), 'fail', JSON.stringify(change))
+  await current('removed')
+  assert.equal(await replay(), 'unverified')
+})
+
+test('a candidate replacing measurement rules cannot excuse skipped integrity and Security reviews', async (t) => {
+  const { event, bundle, snapshot } = recordedChange(t, 'scripts/measure.json')
+  const { reader, writer, input } = await service(t, JSON.stringify(bundle))
+  assert.equal(await publish(writer, input), 'published')
+  assert.equal(
+    await checkAttestation(reader, event, async () => snapshot),
+    'fail',
+  )
+})
+
+test('CI selects both families and the comment specialist from the actual change', async (t) => {
+  const path = 'packages/engine/test/example.ts'
+  const { event, bundle, snapshot } = recordedChange(t, path)
+  const round = sessions(true, bundle, path)
+  assert.ok(round.derive())
+  const { reader, writer, input } = await service(
+    t,
+    JSON.stringify(round.input),
+  )
+  assert.equal(await publish(writer, input), 'published')
+  const steps = {
+    suite: 'success',
+    skills: 'skipped',
+    'claude:standards_review': 'success',
+    'astra:standards_review': 'success',
+    'claude:requirements_review': 'success',
+    'astra:requirements_review': 'success',
+    'claude:comment_review': 'success',
+    'astra:comment_review': 'success',
+  }
+  const route = { builder: 'astra', retainBoth: false }
+  assert.equal(
+    await checkAttestation(reader, event, async () => ({
+      ...snapshot,
+      route,
+      steps,
+    })),
+    'pass',
+  )
+  steps['astra:comment_review'] = 'failure'
+  assert.equal(
+    await checkAttestation(reader, event, async () => ({
+      ...snapshot,
+      route,
+      steps,
+    })),
+    'fail',
+  )
+})
 
 test('only the publisher can create a record and a reader gets an independent copy', async (t) => {
   const { writer, reader, input, record } = await service(t)
@@ -266,14 +442,19 @@ test('outages fail closed and removal invalidates even an exact replay', async (
   assert.equal(await lookup(reader, key), 'unavailable')
 })
 
-function sessions(highRisk = true) {
-  const input = JSON.parse(JSON.stringify(evidence()))
+function sessions(
+  highRisk = true,
+  bundle = evidence(),
+  path = 'scripts/example.ts',
+) {
+  const { base, head } = bundle.trusted.identity
+  const input = JSON.parse(JSON.stringify(bundle))
   const batch = JSON.parse(input.file.findings)
   const families = highRisk ? ['claude', 'astra'] : ['claude']
   batch.current.route = {
     builder: 'astra',
     reviewer: 'claude',
-    riskPaths: highRisk ? ['scripts/example.ts'] : [],
+    riskPaths: highRisk ? [path] : [],
     reason: highRisk ? 'high risk' : 'model inversion',
     families,
   }
