@@ -1,7 +1,8 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { checklistFor } from './factory-checklist.ts'
 import { changedLines, measure, patch, requireBaseScript } from './measure.ts'
-import { object, requiredReviews, review } from './review.ts'
+import { object, requiredReviews, review, specialistSources } from './review.ts'
 import { checkAnswers } from './review-answers.ts'
 
 const {
@@ -67,6 +68,16 @@ const verdictForBuild = async () => {
   if (measured.report.mergeBase !== MERGE_BASE)
     throw Error('Merge base changed')
   const securityRequired = SECURITY_REQUIRED === 'true'
+  const input = RETURNING === 'true' ? previous() : undefined
+  // Why: removing a triggering path can itself be the proposed correction.
+  const specialists = [...measured.report.specialists]
+  if (input) {
+    const { findings } = review(input)
+    if (!findings) return
+    for (const { source } of findings)
+      if (specialistSources.includes(source) && !specialists.includes(source))
+        specialists.push(source)
+  }
   const current = {
     approval,
     base,
@@ -77,14 +88,14 @@ const verdictForBuild = async () => {
     round: Number(BUILD_ROUND),
     changedLines: changedLines(await patch(measured), measured.report.files),
     securityRequired,
-    specialists: [],
+    specialists,
     requirements: REQUIREMENTS?.startsWith('requirements:')
       ? REQUIREMENTS.slice('requirements:'.length).split(',')
       : [],
   }
   const reports: Record<string, unknown> = {}
   const replies = []
-  for (const source of requiredReviews([], securityRequired)) {
+  for (const source of requiredReviews(specialists, securityRequired)) {
     const report = read(source, `${source.replace('_review', '')}.json`)
     reports[source] = report
     if (report?.replies !== undefined) {
@@ -96,7 +107,6 @@ const verdictForBuild = async () => {
     }
   }
   if (RETURNING === 'true') {
-    const input = previous()
     if (!input || checkAnswers({ ...input, replies })?.status !== 'complete')
       return
     if (
@@ -107,7 +117,13 @@ const verdictForBuild = async () => {
     )
       return
   } else if (replies.length) return
-  const { verdict, counts, findings, reason } = review({ current, reports })
+  const {
+    verdict,
+    counts,
+    findings,
+    reason,
+    sources: reviews,
+  } = review({ current, reports })
   if (!findings) return { verdict, reason, sources: [] }
   const sources = [...new Set(findings.map((f) => f.source))]
   const proposed = findings
@@ -117,7 +133,16 @@ const verdictForBuild = async () => {
       id,
       reference: `${approval}/${BUILD_ENTRY}/${BUILD_ROUND}/${source}/${id}`,
     }))
-  writeFileSync('findings.json', JSON.stringify({ current, reports, proposed }))
+  const checklist = checklistFor(
+    reviews,
+    findings.length,
+    measured.report.evaluateSkills,
+  )
+  if (!checklist) return
+  writeFileSync(
+    'findings.json',
+    JSON.stringify({ checklist, current, reports, proposed }),
+  )
   return { verdict, counts, sources }
 }
 

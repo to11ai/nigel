@@ -539,6 +539,36 @@ it.effect(
     ),
 )
 
+it.effect(
+  'a withdrawn breakdown needs fresh approval before another claim',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const task = yield* ticketing()
+        const { cursor } = yield* split('Return 200.')
+        assert.isDefined(cursor)
+        yield* approve(task, 'tickets_approval')
+        yield* removePayload(task, cursor, 'Withdraw the split.', alice)
+        assert.isUndefined(yield* claim({ providers: ['local'] }))
+        yield* moveTask({
+          task,
+          stage: 'tickets',
+          actor: alice,
+          writer: 'person',
+        })
+        const revised = yield* split('Return 204.')
+        assert.isUndefined(yield* claim({ providers: ['local'] }))
+        yield* approve(task, 'tickets_approval')
+        const publication = yield* next('publish')
+        assert.deepStrictEqual(publication.spec.files, [revised.input])
+        assert.equal(
+          publication.spec.variables.find((v) => v.name === 'APPROVAL')?.value,
+          '2',
+        )
+      }).pipe(Effect.scoped),
+    ),
+)
+
 it.effect('a move cannot use an earlier publication for a new approval', () =>
   withStore(() =>
     Effect.gen(function* () {
@@ -577,7 +607,8 @@ it.effect('a move cannot use an earlier publication for a new approval', () =>
 
 it.effect.each([
   'removed before publication',
-  'removed',
+  'removed after claim',
+  'removed before recovery',
   'mixed',
   'README.md',
   'GLOSSARY.md',
@@ -655,6 +686,7 @@ Blast Radius: documents`,
       const run = yield* queuedRun(task)
       if (change === 'removed before publication')
         yield* removePayload(task, cursor, 'Withdraw the split.', alice)
+      const inFlight = change === 'removed after claim'
       let workspace = ''
       const { sandboxes, sessions } = yield* runWithFakes([], {
         blobs,
@@ -671,6 +703,7 @@ Blast Radius: documents`,
               cwd,
               workspace,
             ])
+            if (inFlight) return { takes: 1000 }
           }
           if (command.includes('case "$NIGEL_STAGE"')) {
             execFileSync('sh', ['-ec', command], {
@@ -697,7 +730,8 @@ Blast Radius: documents`,
               PATH: process.env.PATH,
               NIGEL_FILES: workspace,
               NIGEL_RESULT_FILE: result,
-              LOSE: delivered.length === 1 ? 'create Add route' : '',
+              LOSE:
+                !inFlight && delivered.length === 1 ? 'create Add route' : '',
             },
           })
           ok(run.status !== null)
@@ -722,15 +756,36 @@ Blast Radius: documents`,
         assert.isEmpty(read(github).calls)
         return
       }
+      if (inFlight) {
+        yield* untilTask(task, () => workspace !== '', 'hold')
+        assert.isEmpty(read(github).calls)
+        yield* removePayload(task, cursor, 'Withdraw the split.', alice)
+        assert.equal((yield* stopped).state, 'needs_decision')
+        assert.deepInclude((yield* eventsOf(task)).at(-1)?.payload, {
+          stage: 'documents',
+          reason: 'file_fault',
+        })
+        assert.deepStrictEqual(delivered, [text])
+        assert.deepStrictEqual(read(github).calls, [
+          'read',
+          'create Add route',
+          'create Add probe',
+          'parent i11 i10',
+          'parent i12 i10',
+          'block i12 i11',
+        ])
+        assert.isEmpty(read(path).pulls)
+        return
+      }
       yield* untilTask(task, () => delivered.length === 1)
       assert.deepStrictEqual(delivered, [text])
       assert.deepStrictEqual(read(github).calls, ['read', 'create Add route'])
-      if (change === 'removed')
+      if (change === 'removed before recovery')
         yield* removePayload(task, cursor, 'Withdraw the split.', alice)
       yield* runnerGone('runner-1')
       yield* verifyStopped({ run, attempt: 1 })
       const recovered = yield* stopped
-      if (change === 'removed') {
+      if (change === 'removed before recovery') {
         assert.equal(recovered.state, 'needs_decision')
         assert.deepInclude((yield* eventsOf(task)).at(-1)?.payload, {
           stage: 'publish',

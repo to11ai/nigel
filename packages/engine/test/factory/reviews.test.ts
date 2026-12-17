@@ -1,5 +1,5 @@
 import { ok } from 'node:assert/strict'
-import { resolve } from 'node:path'
+import { dirname, resolve } from 'node:path'
 import { assert, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import { stageScript, startCase } from '../../src/cases/agent.ts'
@@ -8,6 +8,7 @@ import { moveTask } from '../../src/engine/move.ts'
 import { Database } from '../../src/store/database.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
+import { approve } from '../helpers/engine.ts'
 import { runWithFakes, untilTask } from '../helpers/execution.ts'
 import { applyFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
@@ -27,11 +28,54 @@ it.effect(
         const { project } = yield* applyFiles(suite.files)
         const run = yield* startCase(project, example)
         const replies = new Map<string, string>()
+        const returning = new Set<string>()
+        const specialists = [
+          'adversarial',
+          'ux',
+          'comment',
+          'ci_security',
+          'integrity',
+        ]
+        const reports = [
+          'standards',
+          'requirements',
+          ...specialists,
+          'security',
+        ]
         const { sessions, sandboxes } = yield* runWithFakes(
           (turn, message, session) => {
             const steps = run.script(turn, message, session)
-            if (session.env.HANDOFF === 'true')
+            if (session.env.HANDOFF === 'true') {
+              returning.add(String(session.env.NIGEL_RUN_ID))
               return [{ type: 'call', name: 'get_task', args: {} }, ...steps]
+            }
+            if (session.env.HANDOFF === 'false') {
+              const subjects = reports.map((name) => `${name}.json`)
+              const role = session.env.NIGEL_STAGE?.replace(/_review$/, '')
+              if (role && specialists.includes(role)) {
+                const workspace = dirname(String(session.env.NIGEL_FILES))
+                subjects.push(
+                  ...reports.map((name) => `${workspace}/${name}.json`),
+                  `${workspace}/identity.json`,
+                  `${workspace}/nested/${role}.json`,
+                  `${workspace}/nested/../${role}.json`,
+                  `/other/workspace/${role}.json`,
+                )
+              }
+              return [
+                { type: 'call', name: 'get_task', args: {} },
+                ...subjects.map((subject) => ({
+                  type: 'permission' as const,
+                  id: subject,
+                  kind: 'edit' as const,
+                  subject,
+                  title: 'Write',
+                  allow: [],
+                  deny: [],
+                })),
+                ...steps,
+              ]
+            }
             if (session.env.NIGEL_STAGE === 'implement')
               return [
                 {
@@ -63,7 +107,7 @@ it.effect(
                       `${input.run}:${input.attempt}`,
                       JSON.stringify(reply),
                     )
-                    if (input.attempt === 1)
+                    if (returning.has(input.run) && input.attempt === 1)
                       yield* run.form.giveBack({
                         run: input.run,
                         attempt: input.attempt,
@@ -74,21 +118,83 @@ it.effect(
             },
           },
         )
+        yield* untilTask(run.id, (t) => t.state === 'waiting')
+        yield* run.observe()
         yield* untilTask(run.id, (t) => t.visits.standards_review === 1)
+        yield* untilTask(run.id, (t) => t.visits.ux_review === 1)
+        yield* untilTask(run.id, (t) => t.visits.integrity_review === 1)
         yield* untilTask(run.id, (t) => t.visits.correct === 1)
         yield* untilTask(run.id, (t) => t.visits.answer === 1)
         yield* untilTask(run.id, (t) => t.visits.standards_review === 2)
+        yield* untilTask(run.id, (t) => t.visits.ux_review === 2)
         yield* untilTask(run.id, (t) => t.state === 'needs_decision')
         assert.deepStrictEqual((yield* run.observe())?.problems, [])
         const db = yield* Database
-        const events = yield* readThread(db, run.id)
+        const history = Effect.gen(function* () {
+          const events = yield* readThread(db, run.id)
+          while (events.length) {
+            const page = yield* readThread(db, run.id, {
+              after: events.at(-1)?.cursor,
+            })
+            if (!page.length) break
+            events.push(...page)
+          }
+          return events
+        })
+        const events = yield* history
         assert.lengthOf(
           events.filter((e) => e.type === 'follow_up.added'),
           1,
         )
+        const first = sessions.filter((s) => s.env.HANDOFF === 'false')
+        assert.lengthOf(first, reports.length)
+        for (const [index, { env, messages }] of first.entries()) {
+          const name = reports[index]
+          const stage = name === 'security' ? name : `${name}_review`
+          assert.equal(env.NIGEL_STAGE, stage)
+          const reply = replies.get(`${env.NIGEL_RUN_ID}:1`)
+          assert.isDefined(reply)
+          assert.notMatch(messages.join('') + reply, /Private |Other example/)
+          const box = sandboxes.find((b) =>
+            b.commands.some((c) => c.env.NIGEL_RUN_ID === env.NIGEL_RUN_ID),
+          )
+          assert.isDefined(box)
+          assert.equal(
+            new TextDecoder().decode(
+              box.files.get(String(env.NIGEL_FILE_CATALOGUE)),
+            ),
+            '[]',
+          )
+          const expected = reports.map((role) =>
+            role === name ? 'allow' : 'deny',
+          )
+          if (name && specialists.includes(name)) {
+            assert.include(
+              messages.join(''),
+              `base/scripts/review-prompts/${stage}.md`,
+            )
+            expected.push(...expected, 'deny', 'deny', 'deny', 'deny')
+          }
+          assert.deepStrictEqual(
+            events
+              .filter(
+                (e) =>
+                  e.run === env.NIGEL_RUN_ID && e.type === 'permission.decided',
+              )
+              .map((e) => (e.payload as { decision: string }).decision),
+            expected,
+            stage,
+          )
+        }
         const reviewers = sessions.filter((s) => s.env.HANDOFF === 'true')
-        assert.lengthOf(reviewers, 6)
-        const roles = ['standards', 'requirements', 'security']
+        const roles = [
+          'standards',
+          'requirements',
+          'ux',
+          'integrity',
+          'security',
+        ]
+        assert.lengthOf(reviewers, 2 * roles.length)
         for (const name of roles) {
           const stage = name === 'security' ? name : `${name}_review`
           const attempts = reviewers.filter((s) => s.env.NIGEL_STAGE === stage)
@@ -166,7 +272,7 @@ it.effect(
               'Private handoff',
               alice,
             )
-            const after = yield* readThread(db, run.id)
+            const after = yield* history
             const removal = after.findLast((e) => e.type === 'payload.removed')
             assert.isDefined(removal)
             const { prompts } = removal.payload as {
@@ -318,6 +424,8 @@ it.effect(
             writer: 'person',
             actor: alice,
           })
+          yield* untilTask(run.id, (t) => t.stage === 'confirm_without_plan')
+          yield* approve(run.id, 'confirm_without_plan')
           yield* stopped
         }
         const events = yield* readThread(yield* Database, run.id)

@@ -29,7 +29,9 @@ start:
           fi
         fi
         pnpm install --frozen-lockfile --ignore-scripts ;;
-      check|measure|evaluate|check_security|prepare_standards|prepare_requirements|prepare_security|review_verdict|pull_request|eligibility)
+      check|measure|evaluate|check_security|review_verdict|pull_request|eligibility|\
+      prepare_standards|prepare_requirements|prepare_security|\
+      prepare_adversarial|prepare_ux|prepare_comment|prepare_ci_security|prepare_integrity)
         set -eu
         case "$NIGEL_STAGE" in
           pull_request|eligibility) test "$(git rev-parse origin/main)" = "${BASE_COMMIT:?}" ;;

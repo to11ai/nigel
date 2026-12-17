@@ -1,0 +1,118 @@
+schema: v1
+name: content-factory
+process:
+  start: script
+  stages:
+    script:
+      environment: media
+      files: [brief.txt]
+      run: |
+        case "$(cat "$NIGEL_FILES/brief.txt")" in
+          sunset) printf 'orange 440\nnavy 330\n' ;;
+          sunrise) printf 'navy 330\norange 440\n' ;;
+          *) echo 'Choose sunrise or sunset.' >&2; exit 1 ;;
+        esac > script.txt
+      repeatable: true
+      artifacts: [{ file: script.txt }]
+    clips:
+      needs: script
+      environment: media
+      files: [script.txt]
+      run: |
+        set -e
+        for scene in first second; do
+          read -r color tone
+          ffmpeg -nostdin -v error -f lavfi -i "color=c=$color:s=640x480:r=20:d=1" \
+            -c:v rawvideo "$scene.avi"
+        done < "$NIGEL_FILES/script.txt"
+      repeatable: true
+      artifacts: [{ file: first.avi }, { file: second.avi }]
+    narration:
+      needs: clips
+      environment: media
+      files: [script.txt]
+      run: |
+        { read -r color first && read -r color second; } < "$NIGEL_FILES/script.txt" &&
+        ffmpeg -nostdin -v error -f lavfi -i "sine=f=$first:d=1" -f lavfi -i "sine=f=$second:d=1" \
+          -filter_complex 'concat=n=2:v=0:a=1' -c:a pcm_s16le narration.wav
+      repeatable: true
+      artifacts: [{ file: narration.wav }]
+    edit:
+      needs: narration
+      loop:
+        max: 3
+        stages:
+          assemble:
+            environment: media
+            files: [first.avi, second.avi, narration.wav]
+            with: { ROUND: string(task.visits.assemble) }
+            run: |
+              case "$ROUND" in
+                1) effect=null ;;
+                2) effect='fade=in:d=0.5' ;;
+                3) effect='fade=in:d=0.5,fade=out:st=1.5:d=0.5' ;;
+                *) exit 1 ;;
+              esac
+              ffmpeg -nostdin -v error -xerror -i "$NIGEL_FILES/first.avi" -i "$NIGEL_FILES/second.avi" \
+                -i "$NIGEL_FILES/narration.wav" -filter_complex "[0:v][1:v]concat=n=2:v=1:a=0,$effect[v]" \
+                -map '[v]' -map 2:a -c:v libx264 -pix_fmt yuv420p -c:a aac -movflags +faststart temporary.mp4 &&
+              mv temporary.mp4 cut.mp4
+            repeatable: true
+            artifacts: [{ file: cut.mp4 }]
+          preview:
+            needs: assemble
+            environment: media
+            files: [cut.mp4]
+            run: |
+              ffmpeg -nostdin -v error -xerror -i "$NIGEL_FILES/cut.mp4" \
+                -vf scale=160:120 -c:v libx264 -c:a copy temporary.mp4 &&
+              mv temporary.mp4 preview.mp4
+            repeatable: true
+            artifacts: [{ file: preview.mp4 }]
+          technical:
+            needs: preview
+            environment: media
+            files: [cut.mp4, preview.mp4]
+            run: |
+              set -e
+              for file in cut preview; do
+                ffmpeg -nostdin -v error -xerror -i "$NIGEL_FILES/$file.mp4" -map 0:v -map 0:a -f null -
+                ffprobe -v error -count_frames -show_format -show_streams -of json "$NIGEL_FILES/$file.mp4" > probe.json
+                node -e '
+                  const { streams, format } = require("./probe.json")
+                  const [video, audio] = streams
+                  const width = process.argv[1] === "cut" ? 640 : 160
+                  const end = s => Number(s.start_time) + Number(s.duration)
+                  if (!format.format_name.split(",").includes("mp4") || format.tags.major_brand !== "isom" ||
+                      streams.length !== 2 || !(Math.abs(format.duration - 2) <= 0.05) ||
+                      video.codec_name !== "h264" || audio.codec_name !== "aac" ||
+                      video.width !== width || video.height !== width * 3 / 4 ||
+                      video.nb_read_frames !== "40" || !(audio.nb_read_frames > 0) ||
+                      !streams.every(s => Math.abs(s.start_time) <= 0.05 && Math.abs(s.duration - 2) <= 0.05) ||
+                      !(Math.abs(video.start_time - audio.start_time) <= 0.05) ||
+                      !(Math.abs(end(video) - end(audio)) <= 0.05))
+                    throw Error(`Unexpected media in ${process.argv[1]}`)
+                ' "$file"
+              done
+            repeatable: true
+          review:
+            needs: technical
+            environment: media
+            files: [brief.txt, preview.mp4]
+            run: cp "$NIGEL_FILE_CATALOGUE" catalogue.json
+            repeatable: true
+            artifacts: [{ file: catalogue.json }]
+          creative:
+            needs: review
+            approval:
+              { who: approver, files: [brief.txt, catalogue.json, preview.mp4] }
+          release:
+            needs: creative
+            approval: { who: approver, files: [cut.mp4, preview.mp4] }
+    deliver:
+      needs: edit
+      environment: media
+      files: [{ approved_by: release }]
+      run: mkdir delivery && cp "$NIGEL_FILES/cut.mp4" "$NIGEL_FILES/preview.mp4" delivery/
+      repeatable: true
+      artifacts: [{ file: delivery/cut.mp4 }, { file: delivery/preview.mp4 }]

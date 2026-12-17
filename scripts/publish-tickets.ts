@@ -25,9 +25,10 @@ type Page = Ref & {
 }
 
 const factory = process.argv[2] === '--factory'
+const root = process.argv[3] ?? ''
 
 function github(query: string, variables: object) {
-  const command = factory ? join(process.argv[3] as string, 'gh') : 'gh'
+  const command = factory ? join(root, 'gh') : 'gh'
   const reply = JSON.parse(
     execFileSync(command, ['api', 'graphql', '--input', '-'], {
       input: JSON.stringify({ query, variables }),
@@ -130,11 +131,9 @@ function dependencyOrder({ tickets, existing }: Proposal) {
 }
 
 function factoryArguments() {
-  const root = process.argv[3]
   const { NIGEL_TASK_ID: task, BASE_COMMIT, READY } = process.env
   assert(
-    root &&
-      root.startsWith('/') &&
+    root.startsWith('/') &&
       process.argv.length === 4 &&
       task &&
       /^tsk_[0-7][0-9a-hjkmnp-tv-z]{25}$/.test(task) &&

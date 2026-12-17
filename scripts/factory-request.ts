@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import {
   mkdirSync,
   readFileSync,
@@ -9,6 +10,7 @@ import {
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { observe, type Page } from './eligibility.ts'
+import { checklistFor } from './factory-checklist.ts'
 import { decide, type Evidence } from './merge-decision.ts'
 import { intactSummary, type Pull, pullRequest } from './pull-request.ts'
 import { review } from './review.ts'
@@ -39,7 +41,8 @@ type Destination = {
     tree: string
     entry: number
     round: number
-    approvals: { noPlan: number; deviations: number }
+    confirmed: string
+    approvals: { noPlan: number; deviations: number; withoutPlan: number }
   }
   head: string
   number: number
@@ -66,7 +69,11 @@ function current(handoff: Destination['handoff']) {
     handoff.entry === Number(process.env.BUILD_ENTRY) &&
     handoff.round === Number(process.env.BUILD_ROUND) &&
     handoff.approvals?.noPlan === Number(process.env.NO_PLAN) &&
-    handoff.approvals.deviations === Number(process.env.DEVIATIONS)
+    handoff.approvals.deviations === Number(process.env.DEVIATIONS) &&
+    handoff.approvals.withoutPlan === Number(process.env.WITHOUT_PLAN) &&
+    (Number(process.env.PLAN) > 0
+      ? handoff.approvals.deviations
+      : handoff.approvals.withoutPlan) > 0
   )
 }
 
@@ -80,12 +87,24 @@ function publish() {
   const file = catalogue.find((f) => f.path === 'findings.json')
   if (!file?.available || file.stage !== 'review_verdict')
     throw Error('Missing review verdict')
-  const batch = JSON.parse(readFileSync(join(NIGEL_FILES, file.path), 'utf8'))
+  const bytes = readFileSync(join(NIGEL_FILES, file.path))
+  const batch = JSON.parse(bytes.toString('utf8'))
   const { build, findings, sources, verdict } = review(batch)
   if (
     verdict !== 'pass' ||
     findings?.length !== 0 ||
     !build ||
+    !batch.checklist ||
+    !['true', 'false'].includes(process.env.EVALUATE_SKILLS ?? '') ||
+    !isDeepStrictEqual(
+      batch.checklist,
+      checklistFor(sources, 0, process.env.EVALUATE_SKILLS === 'true'),
+    ) ||
+    !process.env.REQUIREMENTS?.startsWith('requirements:') ||
+    !isDeepStrictEqual(
+      batch.current.requirements,
+      process.env.REQUIREMENTS.slice('requirements:'.length).split(','),
+    ) ||
     build.approval !== task ||
     build.head !== head ||
     build.base !== base ||
@@ -95,7 +114,11 @@ function publish() {
     throw Error('Missing or stale review')
   const state = read()
   const { handoff } = state
-  if (!current(handoff)) throw Error('Invalid request handoff')
+  if (
+    !current(handoff) ||
+    handoff.confirmed !== createHash('sha256').update(bytes).digest('hex')
+  )
+    throw Error('Invalid request handoff')
   const body = `${handoff.body}\n\nChecked ${head} against ${base}. Integration tree: ${tree}.\nReviews: ${sources?.join(', ')}. No outstanding findings.`
   return {
     ...reconcile(state, body),
