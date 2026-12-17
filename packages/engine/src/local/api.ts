@@ -2,9 +2,9 @@ import { randomBytes } from 'node:crypto'
 import { mkdir, open, readdir, rename } from 'node:fs/promises'
 import { userInfo } from 'node:os'
 import { join } from 'node:path'
-import { Cause, Context, Deferred, Effect, Exit, Logger } from 'effect'
+import { Cause, Context, Deferred, Effect, Exit, Layer, Logger } from 'effect'
 import { ApiListenerError, listenForApi } from '../api/server.ts'
-import type { parseUp } from '../cli/commands.ts'
+import type { parse } from '../cli/commands.ts'
 import type { CliIo } from '../cli/run.ts'
 import { fileActions } from '../engine/background.ts'
 import { AskablePeople } from '../engine/people.ts'
@@ -14,18 +14,21 @@ import { inProcess, RunnerApi } from '../runner/api.ts'
 import { Blobs, localBlobs } from '../runner/blobs.ts'
 import { HarnessAdapters, SandboxProviders } from '../runner/plugins.ts'
 import { FileActions } from '../runner/publication.ts'
+import { reinspectExecution } from '../runner/recovery.ts'
 import { startRunner } from '../runner/runner.ts'
 import { Secrets } from '../runner/secrets.ts'
 import { ToolServer } from '../runner/tools.ts'
 import { localTranscripts, Transcripts } from '../runner/transcripts.ts'
 import { Admission } from '../runs/admission.ts'
 import { outstandingExecutions } from '../runs/executions.ts'
-import { localSandboxProvider } from '../sandbox/local.ts'
+import { runnerGone } from '../runs/leases.ts'
+import { inspectLocalWork, localSandboxProvider } from '../sandbox/local.ts'
 import { Database, DatabaseError } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
 import { TransactionClock } from '../store/transaction-clock.ts'
 import { withLocalStart } from './consent.ts'
 import { startControl } from './control.ts'
+import { LocalError } from './error.ts'
 import type { Folder } from './folder.ts'
 import { startDatabase } from './postgres.ts'
 import { localContent, localSecrets } from './secrets.ts'
@@ -49,8 +52,32 @@ async function localToken(folder: Folder) {
     const token = await handle.readFile('utf8')
     if (/^[0-9a-f]{64}$/.test(token)) return token
   }
-  throw new Error('Malformed local API token.')
+  throw new LocalError('Malformed local API token.')
 }
+
+// Why: folder ownership excludes the old controller, not its commands. End each
+// claim with its hold before inspecting any of the resulting obligations.
+const rebuild = Effect.fnUntraced(function* (workspaces: string) {
+  const holders = yield* (yield* Database).query(
+    'select distinct holder from runs where holder is not null',
+  )
+  for (const { holder } of holders) yield* runnerGone(String(holder))
+  const executions = yield* outstandingExecutions
+  const pending = executions.filter((e) => e.terminationPending)
+  if (!pending.length) return executions
+  yield* Effect.forEach(
+    pending,
+    ({ run, attempt, provider }) =>
+      reinspectExecution(
+        { run, attempt },
+        provider === 'local'
+          ? inspectLocalWork(workspaces, `${run}-${attempt}`)
+          : Effect.succeed({ groups: 'unknown', coverage: 'group_only' }),
+      ),
+    { concurrency: 'unbounded', discard: true },
+  )
+  return yield* outstandingExecutions
+})
 
 type LocalStart = {
   readonly executions: Effect.Success<typeof outstandingExecutions>
@@ -65,9 +92,19 @@ type LocalStart = {
 )
 
 export function withLocalApi<A>(
-  parsed: ReturnType<typeof parseUp>,
+  parsed: ReturnType<typeof parse>,
   io: CliIo,
-  use: (start: LocalStart) => Promise<A>,
+  use: (
+    start: LocalStart,
+    facts: {
+      data: string
+      url: string
+      capacity: number
+      database: Awaited<ReturnType<typeof startDatabase>>['database']
+      notes: string[]
+      empty: boolean
+    },
+  ) => Promise<A>,
 ) {
   let pending = 'startup cleanup'
   let timer: NodeJS.Timeout | undefined
@@ -75,7 +112,7 @@ export function withLocalApi<A>(
     if (timer) return
     const since = performance.now()
     timer = setInterval(() => {
-      const seconds = Math.floor((performance.now() - since) / 1000)
+      const seconds = Math.round((performance.now() - since) / 1000)
       io.stderr(`Stopping (${seconds} s): waiting for ${pending}.`)
       if (!io.errorTty) clearInterval(timer)
     }, defaults.stopNoticeMs)
@@ -87,10 +124,12 @@ export function withLocalApi<A>(
     const environment = io.env ?? {}
     const token = await localToken(folder)
     io.signal?.throwIfAborted()
+    await io.foreground?.()
+    io.signal?.throwIfAborted()
     const ownershipLost = new AbortController()
     const run = Effect.gen(function* () {
       const db = yield* Effect.acquireRelease(
-        Effect.promise(() => startDatabase(folder, io.signal)),
+        Effect.promise(() => startDatabase(folder, io.signal, port)),
         (db) =>
           Effect.promise(async () => {
             pending = 'PostgreSQL shutdown'
@@ -98,6 +137,7 @@ export function withLocalApi<A>(
             pending = 'folder release'
           }),
       )
+      const notes = [...db.notes]
       let ready = false
       // Why watch until release: the lock can disappear after the runner stops.
       const ownership = db.ownership.then((state) => {
@@ -115,14 +155,19 @@ export function withLocalApi<A>(
           query: (text, parameters) =>
             pool.transaction((tx) => tx.query(text, parameters)),
         })
+        const workspaces = join(data, 'workspaces')
         const executions = yield* Effect.provideService(
-          outstandingExecutions,
+          rebuild(workspaces),
           Database,
           app,
         )
+        const held = executions.some((e) => e.terminationPending)
+        const empty =
+          !held &&
+          (yield* app.query('select 1 from projects limit 1')).length === 0
         const clock = yield* TransactionClock
         const admission = yield* Admission
-        const start: LocalStart = executions.some((e) => e.terminationPending)
+        const start: LocalStart = held
           ? { status: 'recovery_required', executions }
           : {
               status: 'ready',
@@ -165,8 +210,21 @@ export function withLocalApi<A>(
           const tools = yield* ToolServer.httpWithLimit()
           const adapter = yield* claudeCodeAdapter(startAcpSession)
           const provider = yield* localSandboxProvider({
-            root: join(data, 'workspaces'),
-            preserve: new Set(executions.map((e) => `${e.run}-${e.attempt}`)),
+            root: workspaces,
+            sweep: Effect.fnUntraced(function* (folders: readonly string[]) {
+              // Why: a mark alone cannot tie a folder to this deployment. The claim
+              // keeps one transcript row per attempt even after object deletion.
+              const known = yield* app.query(
+                `select folder from unnest($1::text[]) as names(folder)
+                   join runs r on r.id = split_part(folder, '-', 1)
+                   join transcripts t on t.run = r.id
+                  where r.provider = 'local' and folder = t.run || '-' || t.attempt`,
+                [folders],
+              )
+              const sweep = new Set(known.map((row) => String(row.folder)))
+              for (const e of executions) sweep.delete(`${e.run}-${e.attempt}`)
+              return sweep
+            }),
           })
           // Why only standalone claim reads: admission and candidate selection
           // own no lease. A task transaction may already have committed one.
@@ -244,15 +302,31 @@ export function withLocalApi<A>(
             )
           })
         }
+        io.signal?.throwIfAborted()
         folder.running()
         ready = true
         yield* Deferred.succeed(initialized, undefined)
-        return yield* Effect.promise(() => use(start))
+        return yield* Effect.promise(() =>
+          use(start, {
+            data,
+            url: `http://127.0.0.1:${port}`,
+            capacity,
+            database: db.database,
+            notes,
+            empty,
+          }),
+        )
       }).pipe(
         Effect.provide([
           AskablePeople.layer([username]),
           TransactionClock.layer,
-          Admission.trustedLocal,
+          Admission.trustedLocal.pipe(
+            Layer.provide(
+              Logger.layer([
+                Logger.make(({ message }) => notes.push(String(message))),
+              ]),
+            ),
+          ),
         ]),
         Effect.provideService(Logger.LogToStderr, true),
       )
@@ -273,7 +347,7 @@ export function withLocalApi<A>(
       signal: io.signal,
     })
     if (ownershipLost.signal.aborted) {
-      throw new Error('Lost PostgreSQL ownership. Restart nigel.', {
+      throw new LocalError('Lost PostgreSQL ownership. Restart nigel.', {
         cause: Exit.isFailure(result) ? result.cause : undefined,
       })
     }
@@ -282,7 +356,7 @@ export function withLocalApi<A>(
     const primary = Cause.squash(result.cause)
     const error =
       primary instanceof ApiListenerError && primary.code === 'EADDRINUSE'
-        ? new Error(
+        ? new LocalError(
             `Port ${port} is busy. Choose another --port and set NIGEL_URL to http://127.0.0.1:<port>.`,
           )
         : primary

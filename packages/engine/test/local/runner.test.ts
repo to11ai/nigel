@@ -1,11 +1,17 @@
-import { mkdtempDisposable, readdir, readFile } from 'node:fs/promises'
+import {
+  mkdir,
+  mkdtempDisposable,
+  readdir,
+  readFile,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from '@effect/vitest'
 import { Context, Effect } from 'effect'
 import { vi } from 'vitest'
 import { apiClient } from '../../src/api/client.ts'
-import { parseUp } from '../../src/cli/commands.ts'
+import { parse } from '../../src/cli/commands.ts'
 import * as claude from '../../src/harness/claude-code.ts'
 import { fakeHarnessAdapter } from '../../src/harness/fake.ts'
 import type { EngineTools } from '../../src/harness/types.ts'
@@ -22,10 +28,15 @@ import { Database, type Statements } from '../../src/store/database.ts'
 import * as migrations from '../../src/store/migrate.ts'
 import { driftOf } from '../helpers/fold.ts'
 import { toolCaller } from '../helpers/mcp.ts'
+import {
+  clearCheckpoint,
+  currentTiming,
+  type Timing,
+} from '../helpers/timing.ts'
 
 const quiet = { stdout: () => {}, stderr: () => {} }
 const startOptions = (data: string, port: number, ...args: string[]) =>
-  parseUp([
+  parse([
     'up',
     '--data',
     data,
@@ -383,9 +394,18 @@ it.each([
     // Why the migration role: the application cannot lock transcripts exclusively.
     using migration = vi.spyOn(Database, 'layer')
     const release = new AbortController()
+    const checkpoint: NonNullable<Timing['checkpoint']> = {
+      step: 'blocked.startup',
+      stage: null,
+      run: null,
+      attempt: null,
+    }
+    const timing = currentTiming.getStore()
+    if (timing) timing.checkpoint = checkpoint
     let locked: Statements | undefined
     let holding: Promise<void> | undefined
     const lock = async () => {
+      checkpoint.step = 'blocked.lock'
       const [address] = migration.mock.calls[0] ?? []
       if (!address) throw new Error('Missing migration connection')
       const acquired = Promise.withResolvers<void>()
@@ -397,6 +417,7 @@ it.each([
               Effect.gen(function* () {
                 yield* tx.query(`lock table ${table} in access exclusive mode`)
                 locked = tx
+                checkpoint.step = 'blocked.query'
                 acquired.resolve()
                 return yield* Effect.never
               }),
@@ -442,11 +463,13 @@ it.each([
       .mockReturnValue(Effect.succeed(fake))
     let task: string | undefined
     const ready = vi.fn(async () => new Promise<void>(() => {}))
+    let rejected = false
     const starting = withLocalApi(
       up,
       { ...quiet, signal: controller.signal },
       async (start) => {
         if (live) {
+          checkpoint.step = 'blocked.firstPrompt'
           if (start.status !== 'ready') throw new Error('Not ready')
           const api = apiClient(
             port,
@@ -467,11 +490,17 @@ it.each([
         }
         return ready()
       },
-    ).catch((error) => error)
+    ).catch((error) => {
+      rejected = true
+      return error
+    })
     try {
+      const expected = phase.startsWith('first claim') ? 2 : 1
       await expect
         .poll(
           async () => {
+            // Why return a sentinel: poll retries thrown errors until timeout.
+            if (rejected) return 'rejected'
             if (!locked) return
             await Effect.runPromise(
               locked.query('select pg_stat_clear_snapshot()'),
@@ -495,7 +524,9 @@ it.each([
           },
           { timeout: 10000 },
         )
-        .toBe(phase.startsWith('first claim') ? 2 : 1)
+        .toBeOneOf([expected, 'rejected'])
+      if (rejected) throw new Error(`Local API rejected at ${checkpoint.step}`)
+      clearCheckpoint()
       const loss = heartbeat || phase === 'first claim on ownership loss'
       if (loss && locked) await Effect.runPromise(terminateOwner(locked))
       else controller.abort('SIGTERM')
@@ -607,11 +638,35 @@ it.each(['service', 'give-back'])(
     expect(giveBack).toHaveBeenCalledTimes(phase === 'service' ? 0 : 1)
     await expect(fetch(health)).rejects.toThrow()
     await checkStopped(data.path, id)
-    await withLocalApi(up, quiet, async (start) => {
+    const workspace = await withLocalApi(up, quiet, async (start) => {
       expect(start.status).toBe('recovery_required')
       expect(start.executions).toMatchObject([
-        { task: id, attempt: 1, held: true, terminationPending: true },
+        { task: id, attempt: 1, held: false, terminationPending: true },
       ])
+      const api = apiClient(
+        port,
+        await readFile(join(data.path, 'token'), 'utf8'),
+      )
+      const [execution] = (await Effect.runPromise(api.recovery(id))).executions
+      if (!execution?.inspection) throw new Error('Missing inspection')
+      await Effect.runPromise(api.cancel(id))
+      await Effect.runPromise(
+        api.acceptRisk(id, {
+          inspection: execution.inspection.cursor,
+          note: 'Checked the machine.',
+        }),
+      )
+      return join(data.path, 'workspaces', `${execution.run}-1`)
+    })
+    await mkdir(workspace, { recursive: true })
+    const mark = join(workspace, '.nigel-sandbox')
+    await writeFile(mark, '')
+    await withLocalApi(up, quiet, async (start) => {
+      expect(start.status).toBe('ready')
+      expect(start.executions).toMatchObject([
+        { task: id, terminationPending: false, cleanupPending: true },
+      ])
+      expect(await readFile(mark, 'utf8')).toBe('')
     })
   },
   20000,

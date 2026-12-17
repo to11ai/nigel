@@ -1,12 +1,14 @@
 import { resolve } from 'node:path'
 import { assert, it } from '@effect/vitest'
-import { Effect } from 'effect'
+import { Effect, Latch, Option } from 'effect'
+import { TestClock } from 'effect/testing'
 import { stageScript, startCase } from '../../src/cases/agent.ts'
 import { checkSuite, type DefinitionCase } from '../../src/definition/cases.ts'
 import { runAction } from '../../src/engine/background.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { type FoldedTask, foldTask } from '../../src/engine/fold.ts'
 import { moveTask } from '../../src/engine/move.ts'
+import { inProcess, type RunnerForm } from '../../src/runner/api.ts'
 import {
   approve,
   eventsOf,
@@ -33,7 +35,10 @@ function confirmedResult(gate: { subject: unknown }) {
   return result
 }
 
-const start = Effect.fnUntraced(function* (name: string) {
+const start = Effect.fnUntraced(function* (
+  name: string,
+  overrides: Partial<RunnerForm> = {},
+) {
   const root = resolve(import.meta.dirname, '../../../..')
   const { suite, problems } = yield* checkSuite(resolve(root, '.nigel'), {
     root,
@@ -91,6 +96,7 @@ const start = Effect.fnUntraced(function* (name: string) {
       ]
     },
     {
+      overrides,
       provider: (fake) => ({ ...fake, name: 'local' }),
       secrets: [
         ['ANTHROPIC_API_KEY', 'auth-value'],
@@ -613,13 +619,17 @@ it.effect(
   () =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, paused, replay, sessions } = yield* planned
+        const { id, replay, sessions } = yield* planned
         const next = 'f'.repeat(40)
         const previous = yield* readOpenGate(id, 'deviations')
         replay({ pull_request: [{ exit_code: 1 }] })
         yield* approve(id, 'deviations')
-        assert.equal((yield* paused).stage, 'pull_request')
-        for (let round = 1; round <= 4; round++) {
+        const stopped = yield* untilTask(
+          id,
+          observed('conflict.pullRequest', isPaused),
+        )
+        assert.equal(stopped.stage, 'pull_request')
+        for (const round of [1, 2, 3, 4] as const) {
           const head = String(round).repeat(40)
           replay(revision(head, round, 2, next))
           if (round === 1)
@@ -631,7 +641,10 @@ it.effect(
               comment: 'Resolve the conflict without changing the approach.',
             })
           else yield* reject(id, 'deviations', 'Correct the example.')
-          const waiting = yield* paused
+          const waiting = yield* untilTask(
+            id,
+            observed(`conflict.round${round}Deviations`, isPaused),
+          )
           assert.equal(waiting.stage, 'deviations')
           assert.equal(waiting.rounds.build, round)
           assert.deepInclude(waiting.visits, {
@@ -661,7 +674,10 @@ it.effect(
           [base, 'origin/main', next, next, next],
         )
         yield* reject(id, 'deviations')
-        const exhausted = yield* paused
+        const exhausted = yield* untilTask(
+          id,
+          observed('conflict.exhaustion', isPaused),
+        )
         assert.deepInclude(exhausted, {
           state: 'needs_decision',
           reason: 'not_passed',
@@ -751,8 +767,39 @@ it.effect.each(['prepare_standards', 'review_verdict', 'approved_follow_ups'])(
   (stage) =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, paused, replay, sandboxes } = yield* start('feedback')
-        assert.equal((yield* paused).stage, 'confirm_follow_ups')
+        const form = yield* inProcess
+        const settled = yield* Latch.make(true)
+        const { id, replay, sandboxes } = yield* start('feedback', {
+          claim: (input) =>
+            Effect.andThen(settled.close, form.claim(input)).pipe(
+              Effect.ensuring(settled.open),
+            ),
+        })
+        const first = yield* untilTask(
+          id,
+          (task) => {
+            mark(
+              task.visits.standards_review
+                ? 'followUps.firstGate'
+                : 'followUps.firstReview',
+              task,
+            )
+            return isPaused(task)
+          },
+          Effect.gen(function* () {
+            // Why wait at most one tick: a pending claim can itself need
+            // virtual time. A real reply lets the next poll run immediately.
+            if (!settled.isOpen()) {
+              const reply = yield* TestClock.withLive(
+                Effect.timeoutOption(settled.await, 100),
+              )
+              if (Option.isSome(reply)) return
+            }
+            yield* TestClock.adjust(100)
+          }),
+        )
+        assert.equal(first.stage, 'confirm_follow_ups')
+        clearCheckpoint()
         replay(
           {
             ...revision('d'.repeat(40), 2),
@@ -779,8 +826,15 @@ it.effect.each(['prepare_standards', 'review_verdict', 'approved_follow_ups'])(
           },
         )
         yield* approve(id, 'confirm_follow_ups')
-        yield* untilTask(id, (t) => t.visits.correct === 1)
-        const second = yield* paused
+        yield* untilTask(
+          id,
+          observed('followUps.correction', (t) => t.visits.correct === 1),
+        )
+        const second = yield* untilTask(
+          id,
+          observed('followUps.secondGate', isPaused),
+        )
+        mark('followUps.secondGate', second)
         assert.equal(second.stage, 'confirm_follow_ups')
         assert.deepInclude(second.visits, {
           confirm_follow_ups: 2,
@@ -802,6 +856,7 @@ it.effect.each(['prepare_standards', 'review_verdict', 'approved_follow_ups'])(
           'false',
           'true',
         ])
+        clearCheckpoint()
         replay(
           {
             prepare_standards: [
@@ -823,7 +878,8 @@ it.effect.each(['prepare_standards', 'review_verdict', 'approved_follow_ups'])(
           actor: alice,
           comment: 'Skip the unanswered gate.',
         })
-        const end = yield* paused
+        const end = yield* untilTask(id, observed('followUps.stop', isPaused))
+        mark('followUps.stop', end)
         if (stage === 'approved_follow_ups') {
           assert.equal(end.reason, 'file_fault')
         } else {
@@ -837,6 +893,7 @@ it.effect.each(['prepare_standards', 'review_verdict', 'approved_follow_ups'])(
         }
         assert.equal(end.stage, stage)
         assert.equal(end.state, 'needs_decision')
+        clearCheckpoint()
       }),
     ),
   30_000,
