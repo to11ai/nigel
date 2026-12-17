@@ -136,6 +136,44 @@ function timestamp(value: unknown) {
   return typeof value === 'string' ? Date.parse(value) : Number.NaN
 }
 
+// GitHub's CheckStatusState, CheckConclusionState and StatusState.
+const jobStates = new Set([
+  'REQUESTED',
+  'QUEUED',
+  'IN_PROGRESS',
+  'COMPLETED',
+  'WAITING',
+  'PENDING',
+])
+const conclusions = new Set([
+  'ACTION_REQUIRED',
+  'TIMED_OUT',
+  'CANCELLED',
+  'FAILURE',
+  'SUCCESS',
+  'NEUTRAL',
+  'SKIPPED',
+  'STARTUP_FAILURE',
+  'STALE',
+])
+const statusStates = new Set([
+  'EXPECTED',
+  'ERROR',
+  'FAILURE',
+  'PENDING',
+  'SUCCESS',
+])
+
+function isJob(check: Check): check is Extract<Check, { name: string }> {
+  return (
+    'name' in check ||
+    'checkSuite' in check ||
+    'conclusion' in check ||
+    'status' in check ||
+    'id' in check
+  )
+}
+
 export function repositoryName(value: unknown) {
   return typeof value === 'string' && /^[\w.-]+\/[\w.-]+$/.test(value)
 }
@@ -240,7 +278,7 @@ export function observe(page: Page, number: number) {
     const rollup = new Set<string>()
     const optional = new Set(
       checks.flatMap((check) =>
-        'name' in check && !check.isRequired && check.name !== 'check'
+        isJob(check) && check.isRequired === false && check.name !== 'check'
           ? [check.id]
           : [],
       ),
@@ -253,26 +291,40 @@ export function observe(page: Page, number: number) {
       { name: string; conclusion: string | null; suite: Set<string> }
     >()
     for (const check of checks) {
-      const name = 'name' in check ? check.name : check.context
-      if (typeof name !== 'string' || !name.trim()) {
+      const job = isJob(check)
+      const raw = job ? check.name : check.context
+      let name = typeof raw === 'string' && raw.trim() ? raw : ''
+      if (!name || typeof check.isRequired !== 'boolean')
         unknown('Incomplete check identity or requirement')
-        continue
-      }
-      if (typeof check.isRequired !== 'boolean')
-        unknown('Incomplete check identity or requirement')
-      const mandatory = check.isRequired || name === 'check'
+      const mandatory = check.isRequired === true || name === 'check'
       // Why: the rollup can show only the retry even when the suite retains a failure.
-      if ('name' in check) {
+      if (job) {
+        if ('context' in check || 'state' in check)
+          unknown('Mixed job and status context')
+        const runs = read(
+          `attempts for ${name || 'unnamed job'}`,
+          check.checkSuite?.checkRuns,
+        )
+        const current = runs.filter((run) => run.id === check.id)
+        // Why: a missing rollup name cannot erase a failed retry in the same suite.
+        const matched = current[0]?.name
         if (
-          !identified(check.status) ||
+          !name &&
+          identified(check.id) &&
+          current.length === 1 &&
+          typeof matched === 'string' &&
+          matched.trim()
+        )
+          name = matched
+        if (
+          !jobStates.has(check.status) ||
+          (check.conclusion !== null && !conclusions.has(check.conclusion)) ||
           (check.status === 'COMPLETED') !== (check.conclusion !== null)
         )
           unknown(`Inconsistent completion for ${name}`)
         if (mandatory) required.add(name)
         if (rollup.has(check.id)) unknown(`Duplicate rollup job ${name}`)
         rollup.add(check.id)
-        const runs = read(`attempts for ${name}`, check.checkSuite?.checkRuns)
-        const current = runs.filter((run) => run.id === check.id)
         if (
           !identified(check.id) ||
           current.length !== 1 ||
@@ -289,7 +341,7 @@ export function observe(page: Page, number: number) {
           if (
             typeof run.name !== 'string' ||
             !run.name.trim() ||
-            (run.conclusion !== null && !identified(run.conclusion)) ||
+            (run.conclusion !== null && !conclusions.has(run.conclusion)) ||
             !identified(run.id)
           ) {
             unknown(`Incomplete attempt for ${name}`)
@@ -322,22 +374,28 @@ export function observe(page: Page, number: number) {
             )
         }
       } else {
+        if (!statusStates.has(check.state))
+          unknown('Invalid status context state')
         const key = name.trim().toLowerCase()
         if (contexts.has(key)) unknown(`Duplicate status context ${name}`)
         contexts.add(key)
       }
       if (!mandatory) continue
-      const state = 'name' in check ? check.conclusion : check.state
+      const state = job ? check.conclusion : check.state
       if (
-        !identified(state) ||
+        !state ||
+        !(job ? conclusions : statusStates).has(state) ||
         state === 'PENDING' ||
         state === 'EXPECTED' ||
-        ('name' in check && check.status !== 'COMPLETED')
+        (job && check.status !== 'COMPLETED')
       ) {
         pending = true
         unknown(`Incomplete check ${name}`)
       } else if (state !== 'SUCCESS')
-        block(`Required check ${name}: ${state}`, `${url}/checks`)
+        block(
+          `Required check ${name || '(unnamed)'}: ${state}`,
+          `${url}/checks`,
+        )
     }
     // Why: an attempt seen only under another job cannot establish a successful retry.
     for (const [id, run] of attempts) {

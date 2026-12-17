@@ -807,6 +807,8 @@ test('offline merge observation validates optional suites that can report requir
     ['COMPLETED', undefined, 'unknown'],
     ['COMPLETED', '', 'unknown'],
     ['COMPLETED', 1, 'unknown'],
+    ['COMPLETED', 'BOGUS', 'unknown'],
+    ['BOGUS', null, 'unknown'],
     ['IN_PROGRESS', 'SUCCESS', 'unknown'],
     ['IN_PROGRESS', null, 'would-merge'],
   ] as const) {
@@ -880,6 +882,33 @@ test('an optional failure is not a retry of a required status or job with the sa
   }
   const page = proposal({}, connection(check, retry))
   assert.equal(predict(JSON.stringify({ page, evidence })).status, 'blocked')
+})
+
+test('offline merge observation retains required failures without usable rollup names', () => {
+  const old = { ...lintJob, id: 'old', conclusion: 'FAILURE' }
+  const retry = {
+    ...check,
+    id: lintJob.id,
+    checkSuite: { checkRuns: connection(old, lintJob) },
+  }
+  for (const name of [undefined, ' ', { toString: null }]) {
+    for (const item of [
+      { ...retry, name, checkSuite: null, conclusion: 'FAILURE' },
+      { ...retry, name },
+      { context: name, state: 'FAILURE', isRequired: true },
+    ]) {
+      const page = proposal({}, connection(check, item))
+      const report = predict(JSON.stringify({ page, evidence }))
+      assert.equal(report.status, 'blocked')
+      assert.match(JSON.stringify(report.reasons), /FAILURE/)
+    }
+  }
+})
+
+test('offline merge observation rejects a job mixed with a status context', () => {
+  const mixed = { ...check, context: 'lint', state: 'FAILURE' }
+  const page = proposal({}, connection(mixed))
+  assert.equal(predict(JSON.stringify({ page, evidence })).status, 'unknown')
 })
 
 test('offline merge observation rejects contradictory requirements on one rollup job', () => {
