@@ -10,9 +10,12 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { Effect } from 'effect'
 import { expect, test } from 'vitest'
 import { withFolder } from '../../src/local/folder.ts'
 import { freePort } from '../../src/local/postgres.ts'
+import { Database } from '../../src/store/database.ts'
+import { driftOf } from '../helpers/fold.ts'
 
 async function install(home: string) {
   const engine = fileURLToPath(new URL('../../', import.meta.url))
@@ -98,7 +101,7 @@ async function stopOrphan(data: string, group: number) {
 async function launch(
   home: string,
   folder = 'data',
-  first = false,
+  grantConsent = false,
   exclude?: number,
 ) {
   const port = await freePort(0, exclude)
@@ -109,7 +112,7 @@ async function launch(
     NIGEL_URL: `http://127.0.0.1:${port}`,
   }
   const args = ['up', '--port', String(port), '--json']
-  if (first) args.push('--trusted-local')
+  if (grantConsent) args.push('--trusted-local')
   const child = spawn('nigel', args, { cwd: home, env, detached: true })
   await once(child, 'spawn')
   const closed = once(child, 'close')
@@ -137,7 +140,28 @@ async function launch(
   return {
     port,
     child,
-    closed,
+    async exit() {
+      const force = setTimeout(() => child.kill('SIGKILL'), 15000)
+      try {
+        return await closed
+      } finally {
+        clearTimeout(force)
+      }
+    },
+    async checkFold() {
+      const { database } = JSON.parse(output)
+      const { app } = JSON.parse(
+        await readFile(join(env.NIGEL_DATA, 'db.json'), 'utf8'),
+      )
+      const connect = Database.connect(
+        `postgres://${app.user}:${app.password}@127.0.0.1:${database.port}/postgres`,
+      )
+      expect(
+        await Effect.runPromise(
+          Effect.scoped(Effect.flatMap(connect, driftOf)),
+        ),
+      ).toEqual([])
+    },
     task,
     history: (id: string) => command(['task', 'tail', id]),
     draft() {
@@ -154,19 +178,15 @@ async function launch(
       return JSON.parse(output)
     },
     async [Symbol.asyncDispose]() {
-      if (child.exitCode === null && child.signalCode === null)
-        child.kill('SIGTERM')
-      const force = setTimeout(() => child.kill('SIGKILL'), 15000)
-      try {
-        await closed
-      } finally {
-        clearTimeout(force)
-        const group = child.pid
-        if (child.signalCode && group)
-          await withFolder(env.NIGEL_DATA, () =>
-            stopOrphan(env.NIGEL_DATA, group),
-          )
-      }
+      const stopping = child.exitCode === null && child.signalCode === null
+      if (stopping) child.kill('SIGTERM')
+      const result = await this.exit()
+      const group = child.pid
+      if (child.signalCode && group)
+        await withFolder(env.NIGEL_DATA, () =>
+          stopOrphan(env.NIGEL_DATA, group),
+        )
+      if (stopping) expect(result).toEqual([0, null])
     },
   }
 }
@@ -174,10 +194,10 @@ async function launch(
 async function race(
   starts: AsyncDisposableStack,
   home: string,
-  first: boolean,
+  grantConsent: boolean,
 ) {
-  const a = starts.use(await launch(home, 'data', first))
-  const b = starts.use(await launch(home, 'data', first, a.port))
+  const a = starts.use(await launch(home, 'data', grantConsent))
+  const b = starts.use(await launch(home, 'data', grantConsent, a.port))
   const [one, two] = await Promise.all([a.snapshot(), b.snapshot()])
   const [owner, loser] = one.status === 'ready' ? [a, b] : [b, a]
   expect([one, two]).toContainEqual(
@@ -191,7 +211,7 @@ async function race(
       ),
     },
   })
-  expect(await loser.closed).toEqual([1, null])
+  expect(await loser.exit()).toEqual([1, null])
   return owner
 }
 
@@ -208,7 +228,7 @@ test('one owner preserves a review on restart and holds work across two starts a
   expect(history).toContain('gate.opened')
   const token = await readFile(join(home.path, 'data', 'token'), 'utf8')
   owner.child.kill('SIGINT')
-  expect(await owner.closed).toEqual([0, null])
+  expect(await owner.exit()).toEqual([0, null])
   const restart = await race(starts, home.path, false)
   expect(
     (await readFile(join(home.path, 'data', 'token'), 'utf8')) === token,
@@ -225,7 +245,7 @@ test('one owner preserves a review on restart and holds work across two starts a
   expect(run).toMatchObject({ stage: 'publish', attempt: 1 })
   const interrupted = restart.history(id)
   restart.child.kill('SIGKILL')
-  expect(await restart.closed).toEqual([null, 'SIGKILL'])
+  expect(await restart.exit()).toEqual([null, 'SIGKILL'])
   let pending = ''
   for (let start = 1; start <= 2; start++) {
     await using held = await launch(home.path)
@@ -250,12 +270,14 @@ test('one owner preserves a review on restart and holds work across two starts a
         executions: [],
       })
       expect(independent.draft()).not.toBe(id)
+      await independent.checkFold()
     }
     expect(held.task('show', pending)).toMatchObject({
       queuedRun: { id: expect.any(String) },
     })
     expect(held.history(pending)).not.toContain('run.started')
     expect(held.history(id)).toBe(interrupted)
+    await held.checkFold()
     expect(await readFile(published, 'utf8')).toBe(receipt)
     expect(await readFile(join(receipt.trimEnd(), 'evidence'), 'utf8')).toBe(
       'receipt\n',
