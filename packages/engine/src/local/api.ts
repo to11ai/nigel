@@ -90,7 +90,7 @@ export function withLocalApi<A>(
     const ownershipLost = new AbortController()
     const run = Effect.gen(function* () {
       const db = yield* Effect.acquireRelease(
-        Effect.promise(() => startDatabase(folder, io.signal)),
+        Effect.promise(() => startDatabase(folder, io.signal, port)),
         (db) =>
           Effect.promise(async () => {
             pending = 'PostgreSQL shutdown'
