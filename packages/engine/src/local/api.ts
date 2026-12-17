@@ -107,18 +107,18 @@ export function withLocalApi<A>(
       const serve = Effect.gen(function* () {
         if (folder.state === 'interrupted')
           yield* Effect.uninterruptible(Effect.promise(() => folder.finish()))
-        const app = yield* Database.connect(db.appUrl)
+        const pool = yield* Database.connect(db.appUrl)
         // Why one transaction per standalone read: interruption must cancel
         // lock waits before pool shutdown, without holding locks over file I/O.
-        const control = Database.of({
-          ...app,
+        const app = Database.of({
+          ...pool,
           query: (text, parameters) =>
-            app.transaction((tx) => tx.query(text, parameters)),
+            pool.transaction((tx) => tx.query(text, parameters)),
         })
         const executions = yield* Effect.provideService(
           outstandingExecutions,
           Database,
-          control,
+          app,
         )
         const clock = yield* TransactionClock
         const admission = yield* Admission
@@ -156,7 +156,6 @@ export function withLocalApi<A>(
         if (start.status === 'ready') {
           const transcripts = localTranscripts(join(data, 'transcripts'))
           yield* startControl(initialized, io.stderr).pipe(
-            Effect.provideService(Database, control),
             Effect.provideService(Transcripts, transcripts),
             Effect.provide(start.services),
           )
@@ -182,7 +181,7 @@ export function withLocalApi<A>(
               ...app,
               query: (text, parameters) =>
                 Effect.raceFirst(
-                  control.query(text, parameters),
+                  app.query(text, parameters),
                   Deferred.await(stopReads),
                 ),
             }),

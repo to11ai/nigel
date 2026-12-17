@@ -362,6 +362,7 @@ it.each([
   'first claim',
   'first claim on ownership loss',
   'next claim with a live attempt',
+  'heartbeat on ownership loss',
 ])(
   'cancels a blocked read: %s',
   async (phase) => {
@@ -372,9 +373,13 @@ it.each([
     const up = startOptions(data.path, port)
     const controller = new AbortController()
     const startup = phase === 'restart snapshot'
-    const live = phase === 'next claim with a live attempt'
-    const table =
-      phase === 'unwanted transcripts' ? 'transcripts' : 'unresolved_executions'
+    const heartbeat = phase === 'heartbeat on ownership loss'
+    const live = heartbeat || phase === 'next claim with a live attempt'
+    const table = heartbeat
+      ? 'runs'
+      : phase === 'unwanted transcripts'
+        ? 'transcripts'
+        : 'unresolved_executions'
     // Why the migration role: the application cannot lock transcripts exclusively.
     using migration = vi.spyOn(Database, 'layer')
     const release = new AbortController()
@@ -458,7 +463,7 @@ it.each([
             .toBe(1)
           await lock()
           // Why invalidate admission: the next claim must refresh its snapshot.
-          Context.get(start.services, Admission).hold(task)()
+          if (!heartbeat) Context.get(start.services, Admission).hold(task)()
         }
         return ready()
       },
@@ -478,9 +483,11 @@ it.each([
                 and pg_backend_pid() = any(pg_blocking_pids(pid))
                 and query like $1`,
                   [
-                    phase === 'unwanted transcripts'
-                      ? '%from transcripts t join runs%'
-                      : '%from unresolved_executions%',
+                    heartbeat
+                      ? 'select id, task, attempt from runs where id = any%'
+                      : phase === 'unwanted transcripts'
+                        ? '%from transcripts t join runs%'
+                        : '%from unresolved_executions%',
                   ],
                 ),
               )
@@ -489,7 +496,7 @@ it.each([
           { timeout: 10000 },
         )
         .toBe(phase.startsWith('first claim') ? 2 : 1)
-      const loss = phase === 'first claim on ownership loss'
+      const loss = heartbeat || phase === 'first claim on ownership loss'
       if (loss && locked) await Effect.runPromise(terminateOwner(locked))
       else controller.abort('SIGTERM')
       await expect
@@ -517,7 +524,8 @@ it.each([
     if (live) {
       expect(fake.record[0]?.ended).toBe(true)
       expect(task).toBeDefined()
-      await checkStopped(data.path, undefined, task)
+      if (heartbeat) await checkStopped(data.path, task)
+      else await checkStopped(data.path, undefined, task)
       return
     }
     await withLocalApi(up, quiet, async (start) => {
