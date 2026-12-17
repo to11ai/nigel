@@ -1,0 +1,118 @@
+schema: v1
+name: reel
+process:
+  start: sources
+  stages:
+    sources:
+      environment: media
+      files: [brief.json, frame.ppm]
+      result:
+        type: object
+        required: [repair]
+        properties:
+          repair: { type: boolean }
+      run: |
+        set -e
+        node <<'NODE'
+        const fs = require('node:fs')
+        const { script, breakdown, profile, style, pipeline, mode, rules, brand, history, expected, repair } =
+          JSON.parse(fs.readFileSync(`${process.env.NIGEL_FILES}/brief.json`, 'utf8'))
+        const text = value => typeof value === 'string' && value.trim().length > 0
+        const list = value => Array.isArray(value) && value.every(text)
+        const entry = item => text(item.id) && typeof item.approved === 'boolean' && text(item.closing)
+        if (script === undefined ? !text(breakdown) : !text(script) || breakdown !== undefined)
+          throw Error('Supply either a script or a breakdown of the reference frame')
+        if (![profile, style, mode, rules].every(text) || pipeline !== 'local' || !list(brand))
+          throw Error('Supply profile, style, claims mode and rules, local pipeline and outstanding brand inputs')
+        if (!list(expected) || !Array.isArray(history) || !history.every(entry))
+          throw Error('Supply expected ids and recent history')
+        const ids = new Set(history.map(item => item.id))
+        if (ids.size !== history.length || new Set(expected).size !== expected.length)
+          throw Error('Ambiguous history')
+        if (repair !== undefined && (!entry(repair) || !expected.includes(repair.id) || ids.has(repair.id)))
+          throw Error('Only propose a missing entry')
+        fs.writeFileSync(process.env.NIGEL_RESULT_FILE, JSON.stringify({ repair: repair !== undefined }))
+        NODE
+        ffprobe -v error -f ppm_pipe -show_streams "$NIGEL_FILES/frame.ppm" > /dev/null
+        ffmpeg -nostdin -v error -xerror -f ppm_pipe -i "$NIGEL_FILES/frame.ppm" -f null -
+        ffmpeg -version > renderer.txt
+      repeatable: true
+      artifacts: [{ file: renderer.txt }]
+    repair:
+      needs: sources
+      when: task.results.sources.repair
+      description: Allow the proposed missing history entry for this revision only.
+      approval: { who: approver, files: [brief.json] }
+    draft:
+      needs: repair
+      agent: editor
+      files: [brief.json, frame.ppm]
+      prompt: Prepare the reel script for human review.
+      result:
+        type: object
+        required: [script, screen, hooks, closing, changes, claims]
+        properties:
+          script: { type: string, maxLength: 1000, pattern: '\S' }
+          screen: { type: string, maxLength: 1000, pattern: '\S' }
+          hooks: { type: string, maxLength: 1000, pattern: '\S' }
+          closing: { type: string, maxLength: 1000, pattern: '\S' }
+          changes: { type: string, maxLength: 1000, pattern: '\S' }
+          claims: { type: string, maxLength: 1000, pattern: '\S' }
+    prepare:
+      needs: draft
+      environment: media
+      files: [brief.json, renderer.txt]
+      with:
+        CONSENT: string(has(task.results.repair) && task.results.repair.approved)
+        DRAFT: task.results.draft.script
+        SCREEN: task.results.draft.screen
+        HOOKS: task.results.draft.hooks
+        CLOSING: task.results.draft.closing
+        CHANGES: task.results.draft.changes
+        CLAIMS: task.results.draft.claims
+      run: |
+        node <<'NODE'
+        const fs = require('node:fs')
+        const { NIGEL_FILES, DRAFT, SCREEN, HOOKS, CLOSING, CHANGES, CLAIMS } = process.env
+        const read = name => fs.readFileSync(`${NIGEL_FILES}/${name}`, 'utf8')
+        const catalogue = JSON.parse(fs.readFileSync(process.env.NIGEL_FILE_CATALOGUE, 'utf8'))
+        for (const path of ['brief.json', 'frame.ppm', 'renderer.txt']) {
+          const producer = path === 'renderer.txt' ? 'sources' : '@input'
+          if (catalogue.find(file => file.path === path)?.stage !== producer)
+            throw Error(`Replaced source: ${path}`)
+        }
+        const brief = JSON.parse(read('brief.json'))
+        const { style, mode, rules, brand, history, expected } = brief
+        const script = brief.script ?? DRAFT
+        if (!script.trimEnd().endsWith(CLOSING)) throw Error('Closing differs from script')
+        const [header, ...rows] = CLAIMS.trim().split(/\r?\n/)
+        if (header !== 'Claim | Source' || !rows.length || rows.some(row => {
+          const cells = row.split('|')
+          return cells.length !== 2 || cells.some(cell => !cell.trim())
+        })) throw Error('Expected a claim and source in each row')
+        if (brief.repair && process.env.CONSENT !== 'true') throw Error('Missing repair consent')
+        const entries = brief.repair ? [...history, brief.repair] : history
+        const ids = new Set(history.map(item => item.id))
+        const words = script.trim().split(/\s+/).length
+        const review = {
+          renderer: read('renderer.txt').split('\n')[0], style, mode, rules, brand,
+          script, words, seconds: words / 2.5, screen: SCREEN, hooks: HOOKS,
+          closing: CLOSING, changes: brief.script ? 'As given' : CHANGES, claims: CLAIMS,
+          missing: expected.filter(id => !ids.has(id)), repaired: brief.repair?.id,
+          unapproved: entries.filter(item => !item.approved).map(item => item.id),
+          recent: entries.filter(item => item.approved).map(item => item.closing)
+        }
+        fs.writeFileSync('review.json', JSON.stringify(review, null, 2))
+        NODE
+      repeatable: true
+      artifacts: [{ file: review.json }]
+    script:
+      needs: prepare
+      approval: { who: approver, files: [brief.json, frame.ppm, review.json] }
+    voice:
+      needs: script
+      environment: media
+      files: [{ approved_by: script }]
+      run: cp "$NIGEL_FILES/review.json" voice-input.json
+      repeatable: true
+      artifacts: [{ file: voice-input.json }]
