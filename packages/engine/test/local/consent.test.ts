@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from '@effect/vitest'
 import { vi } from 'vitest'
-import { parse, parseUp } from '../../src/cli/commands.ts'
+import { parse } from '../../src/cli/commands.ts'
 import type { CliIo } from '../../src/cli/run.ts'
 import { withLocalStart } from '../../src/local/consent.ts'
 
@@ -20,7 +20,7 @@ const local = { username: 'alice', uid: 1001, machine: 'first' }
 it('refuses root before prompting or touching a folder', async () => {
   using _uid = vi.spyOn(process, 'getuid').mockReturnValue(0)
   await expect(
-    withLocalStart(parseUp(['up']), quiet, async () => {}),
+    withLocalStart(parse(['up']), quiet, async () => {}),
   ).rejects.toThrow(/root.*another user/)
 })
 
@@ -29,7 +29,7 @@ it('requires fresh consent for another account, machine or unknown context', asy
   const data = join(home.path, 'data')
   const run = (context: typeof local | undefined, ...args: string[]) =>
     withLocalStart(
-      parseUp(['up', '--data', data, ...args]),
+      parse(['up', '--data', data, ...args]),
       quiet,
       async () => {},
       async () => context,
@@ -58,7 +58,7 @@ it('keeps consent through a later failure but never transfers it to a copy', asy
   await using home = await mkdtempDisposable(join(tmpdir(), 'nigel-up-'))
   const data = join(home.path, 'data')
   const copy = join(home.path, 'copy')
-  const up = parseUp(['up', '--data', data])
+  const up = parse(['up', '--data', data])
   const context = async () => local
   await mkdir(join(data, '.nigel-prepared'), { recursive: true })
   const yes = { ...quiet, tty: true, readLine: async () => 'yes' }
@@ -73,7 +73,7 @@ it('keeps consent through a later failure but never transfers it to a copy', asy
     ).rejects.toThrow('--trusted-local')
   await expect(
     withLocalStart(
-      parseUp(['--json', 'up', '--data', data]),
+      parse(['--json', 'up', '--data', data]),
       yes,
       async () => {},
       context,
@@ -105,7 +105,7 @@ it('keeps consent through a later failure but never transfers it to a copy', asy
   await cp(data, copy, { recursive: true })
   await expect(
     withLocalStart(
-      parseUp(['up', '--data', copy]),
+      parse(['up', '--data', copy]),
       quiet,
       async () => {},
       context,
@@ -114,13 +114,13 @@ it('keeps consent through a later failure but never transfers it to a copy', asy
 })
 
 it('checks configuration before touching data and shares the selected capacity', async () => {
-  expect(parseUp(['--data', 'up', '--trusted-local']).error).toContain('--data')
+  expect(parse(['--data', 'up', '--trusted-local']).error).toContain('--data')
   await using home = await mkdtempDisposable(join(tmpdir(), 'nigel-home-'))
   const data = join(home.path, 'chosen')
   const other = join(home.path, 'other')
   const up = (args: string[], env: NodeJS.ProcessEnv = {}) =>
     withLocalStart(
-      parseUp(['up', '--trusted-local', ...args]),
+      parse(['up', '--trusted-local', ...args]),
       { ...quiet, env, dataDir: () => join(home.path, '.nigel') },
       async (options) => options,
     )
@@ -155,8 +155,8 @@ it('checks configuration before touching data and shares the selected capacity',
   })
 })
 
-it('keeps up internal and defaults to no before creating a deployment', async () => {
-  expect(parse(['up']).error).toMatch(/Unknown command/)
+it('defaults to no before creating a deployment', async () => {
+  expect(parse(['up']).local).toMatchObject({ port: 4646, capacity: 4 })
   await using parent = await mkdtempDisposable(join(tmpdir(), 'nigel-up-'))
   const data = join(parent.path, 'data')
   const lines: string[] = []
@@ -167,7 +167,7 @@ it('keeps up internal and defaults to no before creating a deployment', async ()
     readLine: async () => '',
   }
   await expect(
-    withLocalStart(parseUp(['up', '--data', data]), io, async () => {}),
+    withLocalStart(parse(['up', '--data', data]), io, async () => {}),
   ).rejects.toThrow(/declined/i)
   expect(await readdir(parent.path)).toEqual([])
   const warning = lines.join('\n')

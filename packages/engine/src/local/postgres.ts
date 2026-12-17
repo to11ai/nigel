@@ -15,8 +15,13 @@ import { Cause, Effect, Exit, Schema, Semaphore } from 'effect'
 import EmbeddedPostgres from 'embedded-postgres'
 import { startProcess } from '../sandbox/process-guard.mjs'
 import { Database } from '../store/database.ts'
-import { migrate, readMigrations } from '../store/migrate.ts'
+import {
+  MigrationChangedError,
+  migrate,
+  readMigrations,
+} from '../store/migrate.ts'
 import { unreadableTasks } from '../store/unreadable-tasks.ts'
+import { LocalError } from './error.ts'
 import type { Folder } from './folder.ts'
 
 const host = '127.0.0.1'
@@ -32,7 +37,7 @@ export function freePort(port = 0): Promise<number> {
         if (address !== null && typeof address === 'object') {
           resolve(address.port)
         } else {
-          reject(new Error('the probe for a free port got no address'))
+          reject(new LocalError('the probe for a free port got no address'))
         }
       })
     })
@@ -90,7 +95,7 @@ async function readCredentials(file: string) {
   } catch {
     // Schema and JSON diagnostics can contain the passwords.
   }
-  throw new Error('Missing or invalid PostgreSQL credentials in db.json')
+  throw new LocalError('Missing or invalid PostgreSQL credentials in db.json')
 }
 
 function ps(pid: number, field: 'command' | 'ppid') {
@@ -158,7 +163,7 @@ async function publishLaunch(
   const record = await readFile(file, 'utf8')
   const [id, path, started, service] = record.split('\n')
   const lock = await Database.claim(ownerUrl)
-  if (!lock) throw new Error('Another control plane owns this database')
+  if (!lock) throw new LocalError('Another control plane owns this database')
   try {
     if (
       !child?.pid ||
@@ -176,7 +181,7 @@ async function publishLaunch(
       (await readFile(file, 'utf8')) !== record ||
       lock.lost
     )
-      throw new Error('Cannot verify PostgreSQL launch')
+      throw new LocalError('Cannot verify PostgreSQL launch')
     await using dir = await open(directory, 'r')
     const pending = join(directory, '.nigel-launch-new')
     await using handle = await open(pending, 'w', 0o600)
@@ -203,7 +208,7 @@ async function recover(
   const [id, path, started, service] = record.split('\n')
   const pid = Number(id)
   const port = Number(service)
-  const ambiguous = new Error(
+  const ambiguous = new LocalError(
     'Cannot prove PostgreSQL ownership. Check postmaster.pid.',
   )
   if (
@@ -234,7 +239,7 @@ async function recover(
   const lock = await Database.claim(
     `postgres://${owner.user}:${owner.password}@${host}:${port}/${name}`,
   )
-  if (!lock) throw new Error('Another control plane owns this database')
+  if (!lock) throw new LocalError('Another control plane owns this database')
   try {
     if (lock.launch !== launch || lock.directory !== path) throw ambiguous
     if (launch === null) {
@@ -246,7 +251,7 @@ async function recover(
         () => undefined,
       )
       if (saved !== launchRecord(launch, record, lock.started))
-        throw new Error(
+        throw new LocalError(
           'Cannot prove PostgreSQL ownership. Check nigel-launch.json and postmaster.pid before stopping the server manually.',
         )
     }
@@ -280,13 +285,13 @@ async function recover(
 /** Pass the owned deployment, or a private temporary directory for tests. */
 export async function startPostgres(folder: Folder | string) {
   if (process.getuid?.() === 0)
-    throw new Error(
+    throw new LocalError(
       'PostgreSQL cannot run as root. Start nigel as another user.',
     )
   const dataDir = typeof folder === 'string' ? folder : folder.path
   const state = typeof folder === 'string' ? 'temporary' : folder.state
   if (state === 'prepared' || state === 'new')
-    throw new Error('Begin initialization before starting PostgreSQL')
+    throw new LocalError('Begin initialization before starting PostgreSQL')
   const entries = await readdir(dataDir)
   const databaseDir = join(dataDir, 'pg')
   const file = join(dataDir, 'db.json')
@@ -296,9 +301,9 @@ export async function startPostgres(folder: Folder | string) {
     state !== 'interrupted' &&
     !(state === 'temporary' && entries.length === 0)
   )
-    throw new Error('Missing PostgreSQL database')
+    throw new LocalError('Missing PostgreSQL database')
   if (!fresh && !(await readdir(databaseDir)).includes('PG_VERSION'))
-    throw new Error('Incomplete PostgreSQL database')
+    throw new LocalError('Incomplete PostgreSQL database')
   await using directory = await open(dataDir, 'r')
   if (fresh && !entries.includes('db.json')) {
     const pending = join(dataDir, '.db-new')
@@ -345,7 +350,7 @@ export async function startPostgres(folder: Folder | string) {
       ),
     )
   await pg.start().catch((cause) => {
-    throw new Error(`PostgreSQL did not start on ${host}:${port}`, { cause })
+    throw new LocalError('PostgreSQL did not start.', { cause })
   })
   const url = ({ user, password }: typeof owner | typeof app) =>
     `postgres://${user}:${password}@${host}:${port}/${name}`
@@ -368,7 +373,9 @@ export async function startPostgres(folder: Folder | string) {
     )
   } catch {
     await stop()
-    throw new Error('Cannot verify PostgreSQL roles and logins. Check db.json.')
+    throw new LocalError(
+      'Cannot verify PostgreSQL roles and logins. Check db.json.',
+    )
   }
   if (launch !== null) {
     try {
@@ -407,7 +414,7 @@ export async function startDatabase(folder: Folder, signal?: AbortSignal) {
   try {
     signal?.throwIfAborted()
     lock = await Database.claim(pg.appUrl)
-    if (!lock) throw new Error('Another control plane owns this database')
+    if (!lock) throw new LocalError('Another control plane owns this database')
     const session = lock
     const prepare = Effect.gen(function* () {
       yield* readMigrations.pipe(
@@ -432,16 +439,26 @@ export async function startDatabase(folder: Folder, signal?: AbortSignal) {
       ),
       { signal },
     )
-    if (lock.lost) throw new Error('Lost PostgreSQL ownership during startup')
+    if (lock.lost)
+      throw new LocalError(
+        'Lost PostgreSQL ownership during startup. Restart nigel.',
+      )
     if (Exit.isFailure(result)) {
       if (Cause.hasInterruptsOnly(result.cause)) signal?.throwIfAborted()
-      throw Cause.squash(result.cause)
+      const failure = Cause.squash(result.cause)
+      if (
+        failure instanceof MigrationFailed ||
+        failure instanceof MigrationChangedError
+      )
+        throw new LocalError(failure.message, { cause: failure })
+      throw failure
     }
     const faults = result.value
     if (faults.length)
-      throw new Error(`Unreadable tasks: ${JSON.stringify(faults)}`)
+      throw new LocalError(`Unreadable tasks: ${JSON.stringify(faults)}`)
     return {
       appUrl: pg.appUrl,
+      database: { host: pg.host, port: pg.port, name: pg.name },
       notes: pg.notes,
       ownership: lock.ownership,
       stop,

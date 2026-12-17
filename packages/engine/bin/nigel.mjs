@@ -1,17 +1,26 @@
 #!/usr/bin/env node
+import { openSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
+import { ReadStream } from 'node:tty'
 
 // The database library installs signal handlers that call process.exit.
-// Only the CLI owns termination here: let the suite close and report first.
+// Only the CLI owns termination: close the deployment or suite first.
 const stop = new AbortController()
 const signals = ['SIGINT', 'SIGTERM']
-for (const signal of signals) process.on(signal, () => stop.abort(signal))
-const keep = new Set(signals.flatMap((signal) => process.listeners(signal)))
+const args = process.argv.slice(2)
+const up = args.find((arg) => !arg.startsWith('-')) === 'up'
+function interrupt(signal) {
+  if (up && stop.signal.aborted) process.exit(signal === 'SIGINT' ? 130 : 143)
+  stop.abort(signal)
+}
+for (const signal of signals) process.on(signal, () => interrupt(signal))
+const hooks = up ? [...signals, 'exit'] : signals
+const keep = new Set(hooks.flatMap((signal) => process.listeners(signal)))
 const shutdown = new Map()
 await import('embedded-postgres')
-for (const signal of signals) {
+for (const signal of hooks) {
   for (const listener of process.listeners(signal)) {
     if (keep.has(listener)) continue
     process.off(signal, listener)
@@ -21,7 +30,17 @@ for (const signal of signals) {
 const { runCli } = await import('../src/cli/run.ts')
 const { CI, NO_COLOR, TERM, LC_ALL, LC_CTYPE, LANG } = process.env
 let writingBytes = false
-process.exitCode = await runCli(process.argv.slice(2), {
+let terminal
+function keys(chunk) {
+  for (const byte of chunk) if (byte === 3) interrupt('SIGINT')
+}
+function restore() {
+  if (!terminal) return
+  terminal.off('data', keys).pause().setRawMode(false)
+  if (terminal !== process.stdin) terminal.destroy()
+  terminal = undefined
+}
+process.exitCode = await runCli(args, {
   env: process.env,
   stdin: process.stdin,
   dataDir: () => process.env.NIGEL_DATA || join(homedir(), '.nigel'),
@@ -41,6 +60,22 @@ process.exitCode = await runCli(process.argv.slice(2), {
       })
     }),
   progress: (line) => process.stdout.write(`\r\x1b[2K${line}`),
+  // Why after consent: readline owns the terminal during confirmation. Once
+  // PostgreSQL starts, a terminal SIGINT would shut it down before the runner.
+  foreground: () => {
+    if (process.stdin.isTTY) terminal = process.stdin
+    else if (process.stdout.isTTY || process.stderr.isTTY) {
+      // Redirected input disables prompts, but Ctrl+C still targets the group.
+      try {
+        terminal = new ReadStream(openSync('/dev/tty', 'r'))
+      } catch (error) {
+        if (error.code === 'ENXIO') return
+        throw error
+      }
+    } else return
+    process.once('exit', restore)
+    terminal.setRawMode(true).on('data', keys).resume()
+  },
   readLine: process.stdin.isTTY
     ? async (signal) => {
         const input = createInterface({
@@ -48,7 +83,7 @@ process.exitCode = await runCli(process.argv.slice(2), {
           output: process.stdout,
           signal,
         })
-        input.on('SIGINT', () => stop.abort('SIGINT'))
+        input.on('SIGINT', () => interrupt('SIGINT'))
         try {
           for await (const line of input) return line
         } finally {
@@ -66,6 +101,7 @@ process.exitCode = await runCli(process.argv.slice(2), {
     TERM === 'dumb' || /^(C|POSIX)$/i.test(LC_ALL || LC_CTYPE || LANG || ''),
   signal: stop.signal,
 })
+restore()
 // Why hand the signal back after CLI cleanup: a blocked stdout write keeps
 // Node alive. The database exit hook bounds the wait for stdio to drain.
 if (stop.signal.aborted && writingBytes) {

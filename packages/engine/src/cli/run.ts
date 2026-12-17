@@ -29,6 +29,7 @@ import { retryTask } from './retry.ts'
 import { showTask } from './show.ts'
 import { signalTask } from './signal.ts'
 import { tailTask } from './tail.ts'
+import { up } from './up.ts'
 import { checkLocal, reportValidation, SecretListingError } from './validate.ts'
 import { verifyTask } from './verify.ts'
 import { waitForTask } from './wait.ts'
@@ -44,6 +45,7 @@ export interface CliIo extends Terminal {
   readLine?: (signal: AbortSignal) => Promise<string | undefined>
   writeBytes?: (chunk: Uint8Array) => Promise<void>
   progress?: (line: string) => void
+  foreground?: () => void
   errorTty?: boolean
   errorColumns?: number
   signal?: AbortSignal
@@ -108,6 +110,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     io.stdout(json ? jsonLine(release) : `${release.name} ${release.version}`)
     return 0
   }
+  if (parsed.local) return up(parsed, io, out, err)
   if (!showHelp && parsed.creation)
     return createTask(parsed.creation, parsed, io, out, err, usage)
   if (!showHelp && id !== undefined && name === 'tail')
