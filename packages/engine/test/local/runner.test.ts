@@ -22,6 +22,11 @@ import { Database, type Statements } from '../../src/store/database.ts'
 import * as migrations from '../../src/store/migrate.ts'
 import { driftOf } from '../helpers/fold.ts'
 import { toolCaller } from '../helpers/mcp.ts'
+import {
+  clearCheckpoint,
+  currentTiming,
+  type Timing,
+} from '../helpers/timing.ts'
 
 const quiet = { stdout: () => {}, stderr: () => {} }
 const startOptions = (data: string, port: number, ...args: string[]) =>
@@ -383,9 +388,18 @@ it.each([
     // Why the migration role: the application cannot lock transcripts exclusively.
     using migration = vi.spyOn(Database, 'layer')
     const release = new AbortController()
+    const checkpoint: NonNullable<Timing['checkpoint']> = {
+      step: 'blocked.startup',
+      stage: null,
+      run: null,
+      attempt: null,
+    }
+    const timing = currentTiming.getStore()
+    if (timing) timing.checkpoint = checkpoint
     let locked: Statements | undefined
     let holding: Promise<void> | undefined
     const lock = async () => {
+      checkpoint.step = 'blocked.lock'
       const [address] = migration.mock.calls[0] ?? []
       if (!address) throw new Error('Missing migration connection')
       const acquired = Promise.withResolvers<void>()
@@ -397,6 +411,7 @@ it.each([
               Effect.gen(function* () {
                 yield* tx.query(`lock table ${table} in access exclusive mode`)
                 locked = tx
+                checkpoint.step = 'blocked.query'
                 acquired.resolve()
                 return yield* Effect.never
               }),
@@ -442,11 +457,13 @@ it.each([
       .mockReturnValue(Effect.succeed(fake))
     let task: string | undefined
     const ready = vi.fn(async () => new Promise<void>(() => {}))
+    let rejected = false
     const starting = withLocalApi(
       up,
       { ...quiet, signal: controller.signal },
       async (start) => {
         if (live) {
+          checkpoint.step = 'blocked.firstPrompt'
           if (start.status !== 'ready') throw new Error('Not ready')
           const api = apiClient(
             port,
@@ -467,11 +484,17 @@ it.each([
         }
         return ready()
       },
-    ).catch((error) => error)
+    ).catch((error) => {
+      rejected = true
+      return error
+    })
     try {
+      const expected = phase.startsWith('first claim') ? 2 : 1
       await expect
         .poll(
           async () => {
+            // Why return a sentinel: poll retries thrown errors until timeout.
+            if (rejected) return 'rejected'
             if (!locked) return
             await Effect.runPromise(
               locked.query('select pg_stat_clear_snapshot()'),
@@ -495,7 +518,9 @@ it.each([
           },
           { timeout: 10000 },
         )
-        .toBe(phase.startsWith('first claim') ? 2 : 1)
+        .toBeOneOf([expected, 'rejected'])
+      if (rejected) throw new Error(`Local API rejected at ${checkpoint.step}`)
+      clearCheckpoint()
       const loss = heartbeat || phase === 'first claim on ownership loss'
       if (loss && locked) await Effect.runPromise(terminateOwner(locked))
       else controller.abort('SIGTERM')
