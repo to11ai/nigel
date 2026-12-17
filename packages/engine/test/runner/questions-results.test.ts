@@ -1,5 +1,5 @@
 import { assert, describe, it } from '@effect/vitest'
-import { Deferred, Effect, Fiber, Queue, Stream } from 'effect'
+import { Clock, Deferred, Effect, Fiber, Queue, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
 import { cancelTask } from '../../src/engine/move.ts'
@@ -262,18 +262,62 @@ for (const path of ['call', 'http'] as const) {
       ),
     )
 
-    it.effect.each([false, true])(
-      'gives the redirect to a fresh handle when stopping fails (interrupt: %s)',
-      (interrupt) =>
+    it.effect.each(['unsupported', 0, 3000, 5000] as const)(
+      'gives the redirect to a fresh handle when stopping fails (heartbeat delay: %s)',
+      (delay) =>
         withStore(() =>
           Effect.gen(function* () {
+            const api = yield* inProcess
+            const entered = yield* Deferred.make<number>()
+            const stopped = yield* Deferred.make<void>()
+            const interrupt = delay !== 'unsupported'
+            let pendingDelay = interrupt ? delay : 0
             const { task, run, sessions, tools, next } = yield* setup(
-              {},
+              {
+                heartbeat: Effect.fnUntraced(function* (beat) {
+                  const replies = yield* api.heartbeat(beat)
+                  if (
+                    pendingDelay &&
+                    replies.some(
+                      (reply) => reply.alive && reply.steering.length > 0,
+                    )
+                  ) {
+                    yield* Effect.sleep(pendingDelay)
+                    pendingDelay = 0
+                  }
+                  return replies
+                }),
+              },
               60000,
-              interrupt && Effect.never,
+              interrupt &&
+                Effect.gen(function* () {
+                  yield* Deferred.succeed(
+                    entered,
+                    yield* Clock.currentTimeMillis,
+                  )
+                  return yield* Effect.onInterrupt(Effect.never, () =>
+                    Deferred.succeed(stopped, undefined),
+                  )
+                }),
             )
             yield* redirectTask({ task, run, ...by, text: 'Use HTTPS.' })
-            yield* untilTask(task, () => sessions[0]?.ended === true)
+            if (interrupt) {
+              yield* untilTask(task, () => Deferred.isDoneUnsafe(entered))
+              assert.strictEqual(pendingDelay, 0)
+              const deadline = (yield* Deferred.await(entered)) + 15000
+              yield* TestClock.adjust(
+                deadline - (yield* Clock.currentTimeMillis) - 1,
+              )
+              assert.isFalse(yield* Deferred.isDone(stopped))
+              assert.isFalse(sessions[0]?.ended)
+              assert.lengthOf(sessions, 1)
+              yield* TestClock.adjust(1)
+            }
+            yield* untilTask(
+              task,
+              () => sessions[0]?.ended === true,
+              interrupt ? 'hold' : 'advance',
+            )
             yield* untilTask(task, () => sessions.length === 2)
             const replacement = yield* next
             yield* untilTask(task, () => sessions[1]?.messages.length === 1)
@@ -292,6 +336,7 @@ for (const path of ['call', 'http'] as const) {
               assert.strictEqual((yield* Fiber.await(old))._tag, 'Failure')
             }
             assert.isTrue((yield* replacement.call('get_task', {})).ok)
+            assert.lengthOf(sessions, 2)
           }),
         ),
     )
