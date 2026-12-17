@@ -1,4 +1,5 @@
 import type { Reporter, TestCase } from 'vitest/node'
+import { checkpoint } from '../../../../scripts/checkpoint.ts'
 
 function record(test: TestCase) {
   const diagnostic = test.diagnostic()
@@ -18,6 +19,7 @@ function record(test: TestCase) {
         ? Math.round(diagnostic.duration)
         : null,
     omitted: timing?.omitted ?? null,
+    checkpoint: state === 'failed' ? checkpoint(timing?.checkpoint) : undefined,
     wait: state === 'failed' ? timing?.wait : undefined,
     spans:
       timing?.spans.map(({ phase, start, ms, outcome }) => ({
