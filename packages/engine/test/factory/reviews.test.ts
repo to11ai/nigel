@@ -4,6 +4,7 @@ import { assert, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import { stageScript, startCase } from '../../src/cases/agent.ts'
 import { checkSuite } from '../../src/definition/cases.ts'
+import type { FoldedTask } from '../../src/engine/fold.ts'
 import { moveTask } from '../../src/engine/move.ts'
 import { Database } from '../../src/store/database.ts'
 import { removePayload } from '../../src/store/removal.ts'
@@ -12,6 +13,7 @@ import { approve } from '../helpers/engine.ts'
 import { runWithFakes, untilTask } from '../helpers/execution.ts'
 import { applyFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
+import { observed } from '../helpers/timing.ts'
 
 const reviewHistory = Effect.fnUntraced(function* (task: string) {
   const db = yield* Database
@@ -397,10 +399,13 @@ it.effect(
             },
           },
         )
-        const stopped = untilTask(run.id, (t) => t.state === 'needs_decision')
-        yield* untilTask(run.id, (t) => t.state === 'waiting')
+        const stopped = (t: FoldedTask) => t.state === 'needs_decision'
+        yield* untilTask(
+          run.id,
+          observed('reviews.initialGate', (t) => t.state === 'waiting'),
+        )
         yield* run.observe()
-        yield* stopped
+        yield* untilTask(run.id, observed('reviews.initialStop', stopped))
         assert.deepStrictEqual((yield* run.observe())?.problems, [])
         const original = sensitive.outputs?.security?.[0]?.[0]?.[1]
         assert.isDefined(original)
@@ -411,7 +416,7 @@ it.effect(
         })
         const check = small.stages.check?.[0]
         ok(typeof check === 'object' && typeof check.result === 'object')
-        for (const entry of [2, 3, 4]) {
+        for (const entry of [2, 3, 4] as const) {
           script = stageScript(
             {
               ...small.stages,
@@ -447,10 +452,19 @@ it.effect(
             actor: alice,
           })
           if (entry !== 2) {
-            yield* untilTask(run.id, (t) => t.stage === 'confirm_without_plan')
+            yield* untilTask(
+              run.id,
+              observed(
+                `reviews.entry${entry}Gate`,
+                (t) => t.stage === 'confirm_without_plan',
+              ),
+            )
             yield* approve(run.id, 'confirm_without_plan')
           }
-          yield* stopped
+          yield* untilTask(
+            run.id,
+            observed(`reviews.entry${entry}Stop`, stopped),
+          )
         }
         const events = yield* reviewHistory(run.id)
         for (const marker of [
