@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto'
+import { once } from 'node:events'
 import {
   mkdir,
   open,
@@ -27,21 +28,16 @@ import type { Folder } from './folder.ts'
 const host = '127.0.0.1'
 const name = 'postgres'
 
-export function freePort(port = 0): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const probe = createServer()
-    probe.once('error', reject)
-    probe.listen(port, host, () => {
-      const address = probe.address()
-      probe.close(() => {
-        if (address !== null && typeof address === 'object') {
-          resolve(address.port)
-        } else {
-          reject(new LocalError('the probe for a free port got no address'))
-        }
-      })
-    })
-  })
+export async function freePort(port = 0, exclude?: number): Promise<number> {
+  await using probe = createServer()
+  probe.listen(port, host)
+  await once(probe, 'listening')
+  const address = probe.address()
+  if (address === null || typeof address === 'string')
+    throw new LocalError('the probe for a free port got no address')
+  // Keep the excluded port bound until the OS assigns a different one.
+  if (address.port === exclude) return await freePort()
+  return address.port
 }
 
 const password = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u))
@@ -283,7 +279,7 @@ async function recover(
 }
 
 /** Pass the owned deployment, or a private temporary directory for tests. */
-export async function startPostgres(folder: Folder | string) {
+export async function startPostgres(folder: Folder | string, apiPort?: number) {
   if (process.getuid?.() === 0)
     throw new LocalError(
       'PostgreSQL cannot run as root. Start nigel as another user.',
@@ -323,7 +319,7 @@ export async function startPostgres(folder: Folder | string) {
   }
   const { owner, app } = await readCredentials(file)
   if (!fresh && state !== 'temporary') await recover(databaseDir, owner)
-  const port = await freePort()
+  const port = await freePort(0, apiPort)
   const launch = state === 'temporary' ? null : randomBytes(16).toString('hex')
   const pg = new LocalPostgres({
     databaseDir,
@@ -401,8 +397,12 @@ class MigrationFailed extends Schema.TaggedError<MigrationFailed>()(
 ) {}
 
 /** Keep the folder until stop completes. A lost session ends service. */
-export async function startDatabase(folder: Folder, signal?: AbortSignal) {
-  const pg = await startPostgres(folder)
+export async function startDatabase(
+  folder: Folder,
+  signal?: AbortSignal,
+  apiPort?: number,
+) {
+  const pg = await startPostgres(folder, apiPort)
   let lock: Awaited<ReturnType<typeof Database.claim>>
   const stop = async () => {
     try {
