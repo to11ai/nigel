@@ -21,6 +21,12 @@ Times are seconds. Queue runs from creation to job start (check / range across p
 
 The [targets](https://github.com/to11ai/nigel/issues/936) are feedback within 60 s and a required verdict at 180 s median, 300 s p95. The first parallel checks met 60 s, but neither database failure surfaced that early. PR median / nearest-rank p95 was 589 / 600 s for `check` and 428 / 437 s even just for parallel inputs. The actual advisory verdict (614 / 620 s) waits for `check` too. It started 3, 3 and 8 s after `check` finished. This does not measure a standalone replacement. Parallel jobs added 2,381 runner seconds to 1,703 for `check` (4,084 together). Three revisions of one PR cannot establish typical latency or tail reliability. The ten-minute job limit is unchanged.
 
+### A separate PR failed only in the required job
+
+On [#1058, attempt 1](https://github.com/to11ai/nigel/actions/runs/50053931184), the [required check](https://github.com/to11ai/nigel/actions/runs/50053931184/job/154307168940) exited 1 in the engine tests. Its report recorded one failed case, `-362434757_19` in factory conformance (9,557 ms). The [parallel verdict](https://github.com/to11ai/nigel/actions/runs/50053931184/job/154312962218) passed on the same merge `9b7312d0` (base `ad985971`, head `e83cf3d6`, tree `dc1b7d16`). All expected jobs reported. Affected deferred all 212 files to the full projects. The eligibility reader blocked the PR. The report does not identify the failing assertion. [#1056](https://github.com/to11ai/nigel/issues/1056) investigates the failure.
+
+Keep this observation outside the #1052 sample. The required job queued for 4 s and ran for 554 s. Parallel inputs queued for 3–8 s and finished in 361 s from first start. The advisory verdict took 565 s from that start, including the wait for `check`. Parallel jobs consumed another 712 runner seconds.
+
 ### Failure and rollback controls
 
 - On the first PR revision the [four-round conflict case](https://github.com/to11ai/nigel/actions/runs/50019239070/job/154188174282) did not reach the expected state. On the second the [one-millisecond renewal case](https://github.com/to11ai/nigel/actions/runs/50028488709/job/154219814389) saw 1000, 1501, 1502, missing 1500. Both database failures reached the aggregate despite green workflow conclusions. The third revision clears neither observation.
