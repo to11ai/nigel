@@ -4569,7 +4569,7 @@ it.effect(
     withStore(() =>
       Effect.gen(function* () {
         const { id, run } = yield* asking('3s')
-        const { beats } = yield* delayedAsk([
+        const { beats, batches } = yield* delayedAsk([
           ask,
           { type: 'idle', background: ['build'], after: 2000 },
           { type: 'say', text: 'Built.' },
@@ -4579,6 +4579,24 @@ it.effect(
           { type: 'wait', duration: 1 },
           { type: 'idle', background: ['empty'], after: 2000 },
         ])
+        // Why: the runner sends one heartbeat at a time. A slow reply can
+        // hide an idle interval. The clock steps from 1.5 to 6.5 seconds,
+        // crossing the heartbeat samples at 2, 4 and 6 seconds.
+        for (let second = 2; second <= 6; second++) {
+          yield* beats.at(-1)?.settled ?? Effect.void
+          yield* TestClock.adjust(1000)
+          // Why: at 4.5 seconds the reader may still be flushing the first
+          // message. It can't observe the next turn until the append returns.
+          if (second === 4)
+            yield* untilTask(
+              id,
+              () =>
+                batches.some((b) =>
+                  b.events.some((e) => e.type === 'agent.message'),
+                ),
+              'hold',
+            )
+        }
         const end = yield* untilTask(id, (t) => t.runs[run]?.state === 'paused')
         assert.strictEqual(end.runs[run]?.activeMs, 1502)
         assert.strictEqual(end.activeMs, 1502)
@@ -4596,7 +4614,7 @@ it.effect.each(['empty', 'instant message'])(
     withStore(() =>
       Effect.gen(function* () {
         const { id, run, waiting } = yield* asking('3s')
-        const { sessions, beats } = yield* delayedAsk([
+        const { sessions, beats, nextBeat } = yield* delayedAsk([
           ask,
           { type: 'idle', background: ['build'], after: 1000 },
           { type: 'idle', background: ['test'], after: 1000 },
@@ -4606,6 +4624,11 @@ it.effect.each(['empty', 'instant message'])(
           { type: 'idle', background: ['check'], after: 2000 },
           submit,
         ])
+        // Why: polling can spend the warm period while the first reply is
+        // pending. Let the next heartbeat sample idle time before polling.
+        yield* nextBeat
+        yield* TestClock.adjust(500)
+        yield* nextBeat
         yield* waiting
         const end = yield* untilTask(
           id,

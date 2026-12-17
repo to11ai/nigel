@@ -619,13 +619,17 @@ it.effect(
   () =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, paused, replay, sessions } = yield* planned
+        const { id, replay, sessions } = yield* planned
         const next = 'f'.repeat(40)
         const previous = yield* readOpenGate(id, 'deviations')
         replay({ pull_request: [{ exit_code: 1 }] })
         yield* approve(id, 'deviations')
-        assert.equal((yield* paused).stage, 'pull_request')
-        for (let round = 1; round <= 4; round++) {
+        const stopped = yield* untilTask(
+          id,
+          observed('conflict.pullRequest', isPaused),
+        )
+        assert.equal(stopped.stage, 'pull_request')
+        for (const round of [1, 2, 3, 4] as const) {
           const head = String(round).repeat(40)
           replay(revision(head, round, 2, next))
           if (round === 1)
@@ -637,7 +641,10 @@ it.effect(
               comment: 'Resolve the conflict without changing the approach.',
             })
           else yield* reject(id, 'deviations', 'Correct the example.')
-          const waiting = yield* paused
+          const waiting = yield* untilTask(
+            id,
+            observed(`conflict.round${round}Deviations`, isPaused),
+          )
           assert.equal(waiting.stage, 'deviations')
           assert.equal(waiting.rounds.build, round)
           assert.deepInclude(waiting.visits, {
@@ -667,7 +674,10 @@ it.effect(
           [base, 'origin/main', next, next, next],
         )
         yield* reject(id, 'deviations')
-        const exhausted = yield* paused
+        const exhausted = yield* untilTask(
+          id,
+          observed('conflict.exhaustion', isPaused),
+        )
         assert.deepInclude(exhausted, {
           state: 'needs_decision',
           reason: 'not_passed',
