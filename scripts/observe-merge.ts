@@ -38,6 +38,20 @@ function replay() {
     })
   if (current.reviewRequests)
     reasons.push({ status: 'unknown', reason: 'Open review invitation', url })
+  const prefix = `${url}#pullrequestreview-`
+  if (
+    pullRequest.reviews?.nodes?.some(
+      (review) =>
+        typeof review?.url !== 'string' ||
+        !review.url.startsWith(prefix) ||
+        !/^[1-9]\d*$/.test(review.url.slice(prefix.length)),
+    )
+  )
+    reasons.push({
+      status: 'unknown',
+      reason: 'Unverified PR review identity',
+      url,
+    })
   if (!current.humanApproval)
     reasons.push({
       status: 'unknown',

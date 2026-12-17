@@ -227,6 +227,14 @@ export function observe(page: Page, number: number) {
       unknown('Missing required check job')
     // Why: each job in a suite can report the same attempts independently.
     const rollup = new Set<string>()
+    const optional = new Set(
+      checks.flatMap((check) =>
+        'name' in check && !check.isRequired && check.name !== 'check'
+          ? [check.id]
+          : [],
+      ),
+    )
+    const contexts = new Set<string>()
     const verified = new Set<string>()
     const required = new Set<string>(['check'])
     const attempts = new Map<
@@ -235,12 +243,16 @@ export function observe(page: Page, number: number) {
     >()
     for (const check of checks) {
       const name = 'name' in check ? check.name : check.context
-      if (!name || typeof check.isRequired !== 'boolean')
+      if (
+        typeof name !== 'string' ||
+        !name.trim() ||
+        typeof check.isRequired !== 'boolean'
+      )
         unknown('Incomplete check identity or requirement')
       const mandatory = check.isRequired || name === 'check'
-      if (mandatory) required.add(name)
       // Why: the rollup can show only the retry even when the suite retains a failure.
       if ('name' in check) {
+        if (mandatory) required.add(name)
         if (rollup.has(check.id)) unknown(`Duplicate rollup job ${name}`)
         rollup.add(check.id)
         const runs = read(`attempts for ${name}`, check.checkSuite?.checkRuns)
@@ -264,7 +276,7 @@ export function observe(page: Page, number: number) {
           )
             unknown(`Conflicting check attempt for ${name}`)
           attempts.set(run.id, run)
-          if (!mandatory || run.name !== name) continue
+          if (optional.has(run.id) || !mandatory || run.name !== name) continue
           verified.add(run.id)
           if (run.id === check.id) continue
           if (!run.conclusion) unknown(`Incomplete attempt for ${name}`)
@@ -274,6 +286,10 @@ export function observe(page: Page, number: number) {
               run.url,
             )
         }
+      } else if (typeof name === 'string') {
+        const key = name.trim().toLowerCase()
+        if (contexts.has(key)) unknown(`Duplicate status context ${name}`)
+        contexts.add(key)
       }
       if (!mandatory) continue
       const state = 'name' in check ? check.conclusion : check.state
@@ -291,6 +307,7 @@ export function observe(page: Page, number: number) {
     // Why: an attempt seen only under another job cannot establish a successful retry.
     for (const [id, run] of attempts) {
       if (
+        !optional.has(id) &&
         !verified.has(id) &&
         required.has(run.name) &&
         run.conclusion !== 'SUCCESS'

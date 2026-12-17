@@ -573,7 +573,7 @@ test('factory publication recovers one verified request and only presents fresh 
 })
 
 const approved = {
-  url: `${url}#review-1`,
+  url: `${url}#pullrequestreview-1`,
   author: { __typename: 'User', id: 'alice' },
   state: 'APPROVED',
   submittedAt: revision.updatedAt,
@@ -643,7 +643,9 @@ test('offline merge observation needs a distinct review to withdraw an objection
     })
     return predict(JSON.stringify({ page, evidence }))
   }
-  assert.equal(report(`${url}#review-2`).status, 'would-merge')
+  assert.equal(report(`${url}#pullrequestreview-2`).status, 'would-merge')
+  assert.equal(report(url).status, 'unknown')
+  assert.equal(report(`${url}#`).status, 'unknown')
   const duplicate = report(objection.url)
   assert.equal(duplicate.status, 'unknown')
   assert.match(JSON.stringify(duplicate.reasons), /review identity/i)
@@ -656,8 +658,8 @@ test('offline merge observation needs a distinct review to withdraw an objection
   const page = proposal({
     reviews: connection(
       approved,
-      { ...objection, author, url: `${url}#review-2` },
-      { ...approved, author, url: `${url}#review-3` },
+      { ...objection, author, url: `${url}#pullrequestreview-2` },
+      { ...approved, author, url: `${url}#pullrequestreview-3` },
     ),
   })
   assert.equal(predict(JSON.stringify({ page, evidence })).status, 'blocked')
@@ -672,7 +674,7 @@ test('offline merge observation retains blockers despite four reported passes', 
       {
         reviews: connection(approved, {
           ...approved,
-          url: `${url}#review-2`,
+          url: `${url}#pullrequestreview-2`,
           state: 'CHANGES_REQUESTED',
         }),
       },
@@ -755,10 +757,64 @@ test('offline merge observation validates optional suites that can report requir
   )
 })
 
+test('an optional failure is not a retry of a required status or job with the same name', () => {
+  const failed = {
+    ...attempt,
+    id: 'optional',
+    name: 'lint',
+    conclusion: 'FAILURE',
+    url: `${url}/checks/3`,
+  }
+  const optional = {
+    ...check,
+    ...failed,
+    isRequired: false,
+    checkSuite: { checkRuns: connection(failed) },
+  }
+  const passed = {
+    ...attempt,
+    id: 'required',
+    name: 'lint',
+    url: `${url}/checks/4`,
+  }
+  for (const required of [
+    { context: 'lint', isRequired: true, state: 'SUCCESS' },
+    { ...check, ...passed, checkSuite: { checkRuns: connection(passed) } },
+    {
+      ...check,
+      ...passed,
+      checkSuite: { checkRuns: connection(passed, failed) },
+    },
+  ]) {
+    const page = proposal({}, connection(check, required, optional))
+    assert.equal(
+      predict(JSON.stringify({ page, evidence })).status,
+      'would-merge',
+    )
+  }
+  const retry = {
+    ...check,
+    ...passed,
+    checkSuite: { checkRuns: connection(passed, failed) },
+  }
+  const page = proposal({}, connection(check, retry))
+  assert.equal(predict(JSON.stringify({ page, evidence })).status, 'blocked')
+})
+
 test('offline merge observation rejects contradictory requirements on one rollup job', () => {
   const contexts = connection(check, { ...check, isRequired: false })
   const page = proposal({}, contexts)
   assert.equal(predict(JSON.stringify({ page, evidence })).status, 'unknown')
+  const lint = { context: 'lint', isRequired: true, state: 'SUCCESS' }
+  const conflict = { context: 'lint', isRequired: false, state: 'FAILURE' }
+  for (const [statuses, expected] of [
+    [[lint], 'would-merge'],
+    [[lint, conflict], 'unknown'],
+    [[conflict, lint], 'unknown'],
+  ] as const) {
+    const page = proposal({}, connection(check, ...statuses))
+    assert.equal(predict(JSON.stringify({ page, evidence })).status, expected)
+  }
 })
 
 test('offline merge observation needs an identified user on the current head', () => {
