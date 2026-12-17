@@ -15,6 +15,7 @@ const query = `query($owner:String!, $name:String!, $number:Int!) {
     nameWithOwner defaultBranchRef { name } viewerPermission
     pullRequest(number:$number) {
       number url updatedAt state isDraft mergeStateStatus baseRefName baseRefOid headRefOid changedFiles
+      headRepository { nameWithOwner }
       labels(first:100) { totalCount nodes { name } }
       baseRef { target { oid } }
       potentialMergeCommit { oid tree { oid } parents(first:2) { totalCount nodes { oid } } }
@@ -75,6 +76,7 @@ export type Page = {
       pullRequest: {
         number: number
         updatedAt: string
+        headRepository?: { nameWithOwner: string } | null
         headRef: {
           target:
             | (Commit & {
@@ -377,6 +379,13 @@ export function observe(page: Page, number: number) {
     groups: { work, verification, review },
     authority,
     reviewRequests: pr.reviewRequests?.totalCount,
+    humanApproval: reviews.some(
+      (r) =>
+        r.state === 'APPROVED' &&
+        r.author?.__typename === 'User' &&
+        r.author.id &&
+        r.commit?.oid === revision.head,
+    ),
   }
 }
 
@@ -391,7 +400,12 @@ function supplement(
   const data = JSON.parse(text)
   // Why: JSON.parse silently keeps only the last of two contradictory fields.
   if (JSON.stringify(data) !== text) return
+  return readEvidence(data)
+}
+
+export function readEvidence(data: Evidence): Evidence | undefined {
   if (
+    !data?.revision ||
     Object.keys(data).length !== requirements.length + 1 ||
     !requirements.every((key) =>
       ['passed', 'failed', 'unknown'].includes(data[key]),

@@ -1,0 +1,67 @@
+import { readFileSync } from 'node:fs'
+import { observe, type Page, readEvidence } from './eligibility.ts'
+import { decide } from './merge-decision.ts'
+
+function replay() {
+  const number = Number(process.argv[2])
+  const text = new TextDecoder('utf-8', { fatal: true })
+    .decode(readFileSync(0))
+    .trim()
+  const input = JSON.parse(text)
+  if (
+    process.argv.length !== 3 ||
+    !Number.isSafeInteger(number) ||
+    number < 1 ||
+    JSON.stringify(input) !== text ||
+    Object.keys(input).some((key) => key !== 'page' && key !== 'evidence')
+  )
+    throw Error('Invalid replay')
+  const page: Page = input.page
+  const current = observe(page, number)
+  const {
+    reasons,
+    revision: { url, branch },
+  } = current
+  const { nameWithOwner, pullRequest } = page.data.repository
+  const source = pullRequest.headRepository?.nameWithOwner
+  if (!source)
+    reasons.push({ status: 'unknown', reason: 'Missing head repository', url })
+  else if (source !== nameWithOwner)
+    reasons.push({ status: 'blocked', reason: 'PR from a fork', url })
+  if (branch !== 'main')
+    reasons.push({ status: 'blocked', reason: 'Target is not main', url })
+  if (current.authority !== 'denied')
+    reasons.push({
+      status: 'unknown',
+      reason: 'Cannot rule out observer merge authority',
+      url,
+    })
+  if (current.reviewRequests)
+    reasons.push({ status: 'unknown', reason: 'Open review invitation', url })
+  if (!current.humanApproval)
+    reasons.push({
+      status: 'unknown',
+      reason: 'Missing human approval of the reviewed head',
+      url,
+    })
+  const result = decide(current, readEvidence(input.evidence))
+  return {
+    ...result,
+    status: result.status === 'eligible' ? 'would-merge' : result.status,
+  }
+}
+
+try {
+  console.log(JSON.stringify(replay()))
+} catch {
+  console.log(
+    JSON.stringify({
+      status: 'unknown',
+      authority: 'unknown',
+      revision: null,
+      reasons: [
+        { status: 'unknown', reason: 'Invalid PR number or replay input' },
+      ],
+    }),
+  )
+}

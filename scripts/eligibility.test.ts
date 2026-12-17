@@ -572,6 +572,129 @@ test('factory publication recovers one verified request and only presents fresh 
   assert.equal(renewed.authority, 'denied')
 })
 
+const approved = {
+  url: `${url}#review-1`,
+  author: { __typename: 'User', id: 'alice' },
+  state: 'APPROVED',
+  submittedAt: revision.updatedAt,
+  commit: { oid: revision.head },
+}
+
+function proposal(overrides = {}, contexts = connection(check)) {
+  const snapshot = page(
+    {
+      headRepository: { nameWithOwner: 'acme/api' },
+      reviews: connection(approved),
+      ...overrides,
+    },
+    contexts,
+  )
+  snapshot.data.repository.viewerPermission = 'READ'
+  return snapshot
+}
+
+function predict(input: string) {
+  const run = spawnSync(
+    process.execPath,
+    [
+      '--permission',
+      '--allow-fs-read=scripts',
+      'scripts/observe-merge.ts',
+      '7',
+    ],
+    { input, encoding: 'utf8', env: { PATH: '' } },
+  )
+  assert.equal(run.status, 0, run.stderr)
+  return JSON.parse(run.stdout)
+}
+
+test('offline merge observation names the exact integration without granting authority', () => {
+  const report = predict(JSON.stringify({ page: proposal(), evidence }))
+  assert.deepEqual(report, {
+    status: 'would-merge',
+    authority: 'denied',
+    revision,
+    reasons: [],
+  })
+})
+
+test('offline merge observation retains blockers despite four reported passes', () => {
+  for (const [change, reason] of [
+    [{ headRepository: { nameWithOwner: 'other/api' } }, /fork/i],
+    [{ labels: connection({ name: 'Hold' }) }, /hold/i],
+    [{ isDraft: true }, /Draft/],
+    [
+      {
+        reviews: connection(approved, {
+          ...approved,
+          url: `${url}#review-2`,
+          state: 'CHANGES_REQUESTED',
+        }),
+      },
+      /objection/,
+    ],
+    [
+      {
+        closingIssuesReferences: connection({
+          ...issue,
+          blockedBy: connection({
+            url: 'https://github.com/acme/api/issues/1',
+            state: 'OPEN',
+          }),
+        }),
+      },
+      /Open blocker/,
+    ],
+  ] as const) {
+    const report = predict(JSON.stringify({ page: proposal(change), evidence }))
+    assert.equal(report.status, 'blocked')
+    assert.match(JSON.stringify(report.reasons), reason)
+  }
+  const failed = { ...attempt, id: 'old', conclusion: 'FAILURE' }
+  const checks = connection({
+    ...check,
+    checkSuite: { checkRuns: connection(failed, attempt) },
+  })
+  const report = predict(
+    JSON.stringify({ page: proposal({}, checks), evidence }),
+  )
+  assert.equal(report.status, 'blocked')
+  assert.match(JSON.stringify(report.reasons), /also recorded FAILURE/)
+})
+
+test('offline merge observation requires independent, current evidence and a read-only observer', () => {
+  const admin = proposal()
+  admin.data.repository.viewerPermission = 'ADMIN'
+  for (const [snapshot, reason] of [
+    [admin, /authority/],
+    [proposal({ headRepository: null }), /repository/],
+    [proposal({ reviews: connection() }), /approval/],
+    [proposal({ reviewRequests: connection({}) }), /invitation/],
+    [proposal({}, connection()), /Missing required check/],
+  ] as const) {
+    const report = predict(JSON.stringify({ page: snapshot, evidence }))
+    assert.equal(report.status, 'unknown')
+    assert.match(JSON.stringify(report.reasons), reason)
+  }
+  for (const field of ['head', 'base', 'tree', 'url', 'updatedAt']) {
+    const stale = {
+      ...evidence,
+      revision: { ...revision, [field]: 'e'.repeat(40) },
+    }
+    const report = predict(
+      JSON.stringify({ page: proposal(), evidence: stale }),
+    )
+    assert.equal(report.status, 'unknown')
+    assert.match(JSON.stringify(report.reasons), new RegExp(field))
+  }
+  const raw = JSON.stringify({ page: proposal(), evidence })
+  assert.equal(
+    predict(raw.replace('"checks":', '"checks":"failed","checks":')).status,
+    'unknown',
+  )
+  assert.equal(predict(JSON.stringify({ page: proposal() })).status, 'unknown')
+})
+
 function replay(input: unknown, ...args: string[]) {
   return spawnSync(
     process.execPath,
