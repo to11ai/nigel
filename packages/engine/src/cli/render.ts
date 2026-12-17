@@ -73,7 +73,7 @@ export function renderHelp(
     style.heading(
       help.options.some((o) => o.repeatable)
         ? 'Options (once unless marked repeatable, before --)'
-        : 'Options (each at most once, before --; all off by default)',
+        : 'Options (each at most once, before --)',
     ),
     ...help.options.map(
       (o) => `  ${[...o.aliases, o.name].join(', ')}  ${o.description}`,

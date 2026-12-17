@@ -75,6 +75,49 @@ function checkout(t: TestContext) {
   return { cwd, env, git, run, commit, revision: git('rev-parse', 'HEAD') }
 }
 
+test('Actions distinguishes same-head failures at the same stage without payloads', (t) => {
+  const { cwd, run } = checkout(t)
+  const path = join(cwd, 'package.json')
+  const manifest = JSON.parse(readFileSync(path, 'utf8'))
+  manifest.scripts.check = 'node lint.js'
+  writeFileSync(path, JSON.stringify(manifest))
+  const steps = [
+    'sameHead.firstAnswer',
+    'sameHead.secondGate',
+    'sameHead.secondStage',
+    'sameHead.thirdGate',
+    'sameHead.thirdStage',
+    'sameHead.fifthVerdict',
+    'sameHead.stop',
+    'sameHead.state',
+    'sameHead.visits',
+  ]
+  writeFileSync(
+    join(cwd, 'lint.js'),
+    `for (const step of [...${JSON.stringify(steps)}, 'sameHead.fake-secret']) {
+      console.log('@nigel/engine:test: nigel-timing', JSON.stringify({
+        id:'-362434757_19', worker:1, state:'failed', start:101, ms:12,
+        checkpoint:{step, stage:'standards_review', run:'queued', attempt:1, payload:'fake-secret'}
+      }))
+    }
+    process.exitCode = 1`,
+  )
+  const result = run('--actions')
+  assert.equal(result.status, 1)
+  assert.doesNotMatch(result.stdout + result.stderr, /fake-secret/)
+  const { timings } = JSON.parse(result.stdout)
+  assert.equal(timings.length, steps.length + 1)
+  for (const [index, step] of steps.entries()) {
+    assert.deepEqual(timings[index].checkpoint, {
+      step,
+      stage: 'standards_review',
+      run: 'queued',
+      attempt: 1,
+    })
+  }
+  assert.equal(timings.at(-1).checkpoint, undefined)
+})
+
 test('Actions keeps the check exit and only publishes bounded facts per attempt', (t) => {
   const { cwd, env, run, revision, commit } = checkout(t)
   const head = commit(
@@ -229,6 +272,82 @@ test('Actions masks timing records and preserves the exit without a Turbo report
       { phase: 'drop', start: 110, outcome: 'interrupted', ms: 3 },
     ])
   }
+})
+
+test('Actions keeps only the fixed conflict and blocked read waits', (t) => {
+  const { cwd, run } = checkout(t)
+  const path = join(cwd, 'package.json')
+  const manifest = JSON.parse(readFileSync(path, 'utf8'))
+  manifest.scripts.check = 'node lint.js'
+  writeFileSync(path, JSON.stringify(manifest))
+  const steps = [
+    'conflict.pullRequest',
+    'conflict.round1Deviations',
+    'conflict.round2Deviations',
+    'conflict.round3Deviations',
+    'conflict.round4Deviations',
+    'conflict.exhaustion',
+    'blocked.startup',
+    'blocked.firstPrompt',
+    'blocked.lock',
+    'blocked.query',
+  ]
+  writeFileSync(
+    join(cwd, 'lint.js'),
+    `for (const step of [...${JSON.stringify(steps)}, 'conflict.round5Deviations', 'conflict.pullRequest.fake-secret', 'blocked.query.fake-secret']) {
+      console.log('@nigel/engine:test: nigel-timing', JSON.stringify({id:'-1_2', state:'failed', checkpoint:{step, payload:'fake-secret'}}))
+    }`,
+  )
+  const result = run('--actions')
+  assert.doesNotMatch(result.stdout + result.stderr, /fake-secret/)
+  assert.deepEqual(
+    JSON.parse(result.stdout).timings.map(
+      (row: { checkpoint?: { step: string } }) => row.checkpoint?.step,
+    ),
+    [...steps, undefined, undefined, undefined],
+  )
+})
+
+test('Actions keeps only the nine fixed replacement correction waits', (t) => {
+  const { cwd, run } = checkout(t)
+  const path = join(cwd, 'package.json')
+  const manifest = JSON.parse(readFileSync(path, 'utf8'))
+  manifest.scripts.check = 'node lint.js'
+  writeFileSync(path, JSON.stringify(manifest))
+  const steps = [
+    'correction.initialGate',
+    'correction.firstStandards',
+    'correction.firstUx',
+    'correction.integrity',
+    'correction.correct',
+    'correction.answer',
+    'correction.secondStandards',
+    'correction.secondUx',
+    'correction.finalDecision',
+  ]
+  writeFileSync(
+    join(cwd, 'lint.js'),
+    `for (const step of [...${JSON.stringify(steps)}, 'correction.thirdUx', 'correction.firstUx.fake-secret']) {
+      console.log('@nigel/engine:test: nigel-timing', JSON.stringify({id:'-1_2', state:'failed', checkpoint:{step, stage:'requirements_review', run:'queued', attempt:2, payload:'fake-secret'}}))
+    }`,
+  )
+  const result = run('--actions')
+  assert.doesNotMatch(result.stdout + result.stderr, /fake-secret/)
+  assert.deepEqual(
+    JSON.parse(result.stdout).timings.map(
+      (row: { checkpoint?: unknown }) => row.checkpoint,
+    ),
+    [
+      ...steps.map((step) => ({
+        step,
+        stage: 'requirements_review',
+        run: 'queued',
+        attempt: 2,
+      })),
+      undefined,
+      undefined,
+    ],
+  )
 })
 
 function proposal(t: TestContext) {

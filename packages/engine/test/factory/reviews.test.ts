@@ -131,16 +131,55 @@ it.effect(
             },
           },
         )
-        yield* untilTask(run.id, (t) => t.state === 'waiting')
+        yield* untilTask(
+          run.id,
+          observed('correction.initialGate', (t) => t.state === 'waiting'),
+        )
         yield* run.observe()
-        yield* untilTask(run.id, (t) => t.visits.standards_review === 1)
-        yield* untilTask(run.id, (t) => t.visits.ux_review === 1)
-        yield* untilTask(run.id, (t) => t.visits.integrity_review === 1)
-        yield* untilTask(run.id, (t) => t.visits.correct === 1)
-        yield* untilTask(run.id, (t) => t.visits.answer === 1)
-        yield* untilTask(run.id, (t) => t.visits.standards_review === 2)
-        yield* untilTask(run.id, (t) => t.visits.ux_review === 2)
-        yield* untilTask(run.id, (t) => t.state === 'needs_decision')
+        yield* untilTask(
+          run.id,
+          observed(
+            'correction.firstStandards',
+            (t) => t.visits.standards_review === 1,
+          ),
+        )
+        yield* untilTask(
+          run.id,
+          observed('correction.firstUx', (t) => t.visits.ux_review === 1),
+        )
+        yield* untilTask(
+          run.id,
+          observed(
+            'correction.integrity',
+            (t) => t.visits.integrity_review === 1,
+          ),
+        )
+        yield* untilTask(
+          run.id,
+          observed('correction.correct', (t) => t.visits.correct === 1),
+        )
+        yield* untilTask(
+          run.id,
+          observed('correction.answer', (t) => t.visits.answer === 1),
+        )
+        yield* untilTask(
+          run.id,
+          observed(
+            'correction.secondStandards',
+            (t) => t.visits.standards_review === 2,
+          ),
+        )
+        yield* untilTask(
+          run.id,
+          observed('correction.secondUx', (t) => t.visits.ux_review === 2),
+        )
+        yield* untilTask(
+          run.id,
+          observed(
+            'correction.finalDecision',
+            (t) => t.state === 'needs_decision',
+          ),
+        )
         assert.deepStrictEqual((yield* run.observe())?.problems, [])
         const history = reviewHistory(run.id)
         const events = yield* history

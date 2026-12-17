@@ -26,10 +26,17 @@ function matchingRule(path: string, rules: string[]) {
 
 // Why: Git samples only the beginning of a blob for zero bytes. Scan both sides
 // before accepting a small change or sending a patch. The batch headers and separators contain no zero bytes.
-async function containsZero(blobs: Set<string>) {
+async function containsZero(
+  blobs: { path: string | undefined; id: string }[],
+  exclude = new Set<string>(),
+) {
+  const ids = new Set<string>()
+  for (const { path, id } of blobs)
+    if (path === undefined || !exclude.has(path)) ids.add(id)
+  if (!ids.size) return false
   const child = spawn('git', ['--no-replace-objects', 'cat-file', '--batch'])
   const closed = once(child, 'close')
-  child.stdin.end(`${[...blobs].join('\n')}\n`)
+  child.stdin.end(`${[...ids].join('\n')}\n`)
   let found = false
   for await (const chunk of child.stdout) {
     if (chunk.includes(0)) found = true
@@ -90,14 +97,18 @@ function diff(mergeBase: string) {
   ]
 }
 
-export async function patch({
-  report,
-  blobs,
-}: Awaited<ReturnType<typeof measure>>) {
+export async function patch(
+  { report, blobs }: Awaited<ReturnType<typeof measure>>,
+  supplemental?: { exclude: string[] },
+) {
   const { mergeBase, head, small } = report
+  const exclude = new Set(supplemental?.exclude)
   if (
-    report.files.some((file) => file.additions === null) ||
-    (!small && (await containsZero(blobs)))
+    report.files.some(
+      (file) =>
+        file.additions === null && (file.pathHex || !exclude.has(file.path)),
+    ) ||
+    (!small && (await containsZero(blobs, exclude)))
   )
     throw new Error('Binary change')
   const bytes = execFileSync(
@@ -105,11 +116,13 @@ export async function patch({
     [
       ...diff(mergeBase),
       '--patch',
+      ...(supplemental ? ['--full-index'] : []),
       '--no-color',
       '--submodule=short',
       mergeBase,
       head,
       '--',
+      ...[...exclude].map((path) => `:(top,exclude,literal)${path}`),
     ],
     { env, maxBuffer: 16 * 1024 * 1024 },
   )
@@ -203,7 +216,7 @@ async function changes(
   },
 ) {
   let regular = true
-  const blobs = new Set<string>()
+  const blobs = []
   let additions = 0
   let deletions = 0
   const files = []
@@ -215,10 +228,13 @@ async function changes(
       const record = row.toString('ascii')
       if (!/^:(000000|100644|100755) (000000|100644|100755) /.test(record))
         regular = false
+      const name = await records.next()
+      if (name.done) throw new Error('Missing raw diff path')
+      const path = isUtf8(name.value) ? name.value.toString('utf8') : undefined
+      // Why: an excluded file and a reviewed file can share the same blob.
       for (const id of record.split(' ').slice(2, 4)) {
-        if (!/^0+$/.test(id)) blobs.add(id)
+        if (!/^0+$/.test(id)) blobs.push({ path, id })
       }
-      if ((await records.next()).done) throw new Error('Missing raw diff path')
       continue
     }
     const first = row.indexOf('\t')
