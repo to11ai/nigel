@@ -1,6 +1,8 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { performance } from 'node:perf_hooks'
 import { Effect, Exit } from 'effect'
+import type { Step } from '../../../../scripts/checkpoint.ts'
+import type { FoldedTask } from '../../src/engine/fold.ts'
 
 type Phase =
   | 'setup'
@@ -25,6 +27,12 @@ interface Span {
 export interface Timing {
   spans: Span[]
   omitted: number
+  checkpoint?: {
+    step: Step
+    stage: string | null
+    run: string | null
+    attempt: number | null
+  }
   wait?: {
     phase: 'initial' | 'completion'
     sessions: number
@@ -42,6 +50,33 @@ declare module 'vitest' {
 
 // Why per async context: a timed-out effect can outlive its test.
 export const currentTiming = new AsyncLocalStorage<Timing>()
+
+// Use the existing poll, never a later read after the runner has moved on.
+export function mark(step: Step, task: FoldedTask) {
+  const timing = currentTiming.getStore()
+  if (!timing) return
+  const run = Object.values(task.runs).at(-1)
+  timing.checkpoint = {
+    step,
+    stage: task.stage,
+    run: run?.stage === task.stage ? run.state : null,
+    attempt: run?.stage === task.stage ? run.attempt : null,
+  }
+}
+
+export function observed(step: Step, ready: (task: FoldedTask) => boolean) {
+  return (task: FoldedTask) => {
+    mark(step, task)
+    const reached = ready(task)
+    if (reached) clearCheckpoint()
+    return reached
+  }
+}
+
+export function clearCheckpoint() {
+  const timing = currentTiming.getStore()
+  if (timing) delete timing.checkpoint
+}
 
 export const timed =
   (phase: Phase) =>
