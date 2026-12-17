@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import {
   copyFileSync,
+  cpSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -23,7 +24,9 @@ for (const key of Object.keys(process.env))
   if (/^GIT_/i.test(key)) delete process.env[key]
 process.env.GIT_CONFIG_GLOBAL = '/dev/null'
 process.env.GIT_CONFIG_NOSYSTEM = '1'
-const { checkAttestation } = await import('./check-attestation.ts')
+const { checkAttestation, independentCI } = await import(
+  './check-attestation.ts'
+)
 
 const base = 'a'.repeat(40)
 const head = 'b'.repeat(40)
@@ -60,12 +63,18 @@ const evaluation = {
   reason: 'No guidance or skill evaluation inputs changed',
 }
 
-function evidence(plan = 0, revision = build, integration = tree) {
+function evidence(
+  plan = 0,
+  revision = build,
+  integration = tree,
+  specialists: string[] = [],
+  securityRequired = false,
+) {
   const current = {
     ...revision,
     requirements,
-    securityRequired: false,
-    specialists: [],
+    securityRequired,
+    specialists,
     changedLines: [],
   }
   const report = { ...revision, version: 2, status: 'complete', findings: [] }
@@ -85,11 +94,24 @@ function evidence(plan = 0, revision = build, integration = tree) {
     plan,
     evaluation,
     reviews: Object.keys(reports),
-    skipped: skipped.map((source) => ({
-      source,
-      reason: 'No matching change or pending finding',
-    })),
+    skipped: skipped
+      .filter(
+        (source) =>
+          !specialists.includes(source) &&
+          !(securityRequired && source === 'security'),
+      )
+      .map((source) => ({
+        source,
+        reason: 'No matching change or pending finding',
+      })),
     outstanding: 0,
+  }
+  for (const source of [
+    ...specialists,
+    ...(securityRequired ? ['security'] : []),
+  ]) {
+    Object.assign(reports, { [source]: { ...report, source } })
+    checklist.reviews.push(source)
   }
   const findings = JSON.stringify({ checklist, current, reports, proposed: [] })
   const decision = {
@@ -110,7 +132,7 @@ function evidence(plan = 0, revision = build, integration = tree) {
       current,
       evaluateSkills: false,
       evaluation,
-      models: { standards_review: model, requirements_review: model },
+      models: Object.fromEntries(checklist.reviews.map((id) => [id, model])),
     },
     execution: {
       ...scope,
@@ -186,6 +208,9 @@ function recordedChange(t: test.TestContext, path: string) {
   })
   process.chdir(dir)
   mkdirSync('scripts')
+  cpSync(join(cwd, 'scripts/review-prompts'), 'scripts/review-prompts', {
+    recursive: true,
+  })
   for (const file of ['scripts/measure.ts', 'scripts/measure.json'])
     copyFileSync(join(cwd, file), file)
   function git(...args: string[]) {
@@ -241,8 +266,180 @@ function recordedChange(t: test.TestContext, path: string) {
       requirements_review: 'success',
     },
   }
-  return { event, bundle, snapshot }
+  function revision() {
+    return {
+      ...build,
+      base,
+      mergeBase: base,
+      promptVersion: base,
+      head: event.head,
+    }
+  }
+  return { event, bundle, snapshot, git, commit, revision }
 }
+
+test('CI reuses only supplemental work across a README edit and rechecks the new local round', async (t) => {
+  const { event, snapshot, commit, git, revision } = recordedChange(
+    t,
+    '.github/workflows/check.yml',
+  )
+  const roles = ['ci_security_review', 'integrity_review']
+  const seen: string[] = []
+  const prompts: string[] = []
+  const run = independentCI(
+    model,
+    async ({ source, patch, digest, instructions }) => {
+      seen.push(source)
+      prompts.push(instructions)
+      assert.match(patch, /check.yml/)
+      assert.doesNotMatch(patch, /README|logo.png/)
+      return {
+        digest,
+        model,
+        status: 'complete',
+        findings: [],
+        paidCalls: 2,
+        costMicrosUSD: source === roles[0] ? 0 : null,
+      }
+    },
+    ['README.md', 'logo.png', '.github/workflows/check.yml'],
+  )
+  async function replay(policy: string) {
+    const bundle = evidence(0, revision(), event.tree, roles, true)
+    for (const part of [bundle.trusted, bundle.execution, bundle.confirmation])
+      part.rules = [{ id: 'policy', sha256: policy.repeat(64) }]
+    const { reader, writer, input } = await service(t, JSON.stringify(bundle))
+    assert.equal(await publish(writer, input), 'published')
+    const current = {
+      ...snapshot,
+      revision: { ...event },
+      rules: [{ id: 'policy', sha256: policy.repeat(64) }],
+      models: {
+        ...snapshot.models,
+        ci_security_review: model,
+        integrity_review: model,
+        security: model,
+      },
+      decision: { ...snapshot.decision, head: event.head },
+      steps: {
+        ...snapshot.steps,
+        ci_security_review: 'success',
+        integrity_review: 'success',
+        security: 'success',
+      },
+    }
+    return (changes = {}, later = changes) => {
+      let reads = 0
+      return run(reader, event, async () => ({
+        ...current,
+        ...(reads++ ? later : changes),
+      }))
+    }
+  }
+  const first = await replay('d')
+  writeFileSync('scripts/review-prompts/shared.md', 'untrusted working copy')
+  const result = await first()
+  git('restore', 'scripts/review-prompts/shared.md')
+  assert.equal(result.status, 'pass')
+  assert.deepEqual(seen, roles)
+  const shared = git('show', `${event.base}:scripts/review-prompts/shared.md`)
+  for (const [index, role] of roles.entries()) {
+    const specialist = git(
+      'show',
+      `${event.base}:scripts/review-prompts/${role}.md`,
+    )
+    assert.equal(prompts[index]?.trim(), `${shared}\n\n${specialist}`)
+  }
+  assert.deepEqual(
+    result.reviews.map((r) => [r.action, r.paidCalls, r.costMicrosUSD]),
+    [
+      ['not_selected', 0, 0],
+      ['ran', 2, 0],
+      ['ran', 2, null],
+    ],
+  )
+  writeFileSync('README.md', 'irrelevant')
+  event.head = commit()
+  event.tree = git('rev-parse', 'HEAD^{tree}')
+  assert.equal((await first()).status, 'fail')
+  const next = await replay('d')
+  const reused = await next()
+  assert.equal(reused.status, 'pass')
+  assert.deepEqual(
+    reused.reviews.slice(1).map((r) => [r.action, r.paidCalls]),
+    [
+      ['reused', 0],
+      ['reused', 0],
+    ],
+  )
+  assert.equal((await next({ steps: snapshot.steps })).status, 'fail')
+  assert.equal((await next({}, { steps: snapshot.steps })).status, 'fail')
+  assert.equal((await next({ models: snapshot.models })).status, 'fail')
+  assert.deepEqual(seen, roles)
+  writeFileSync('logo.png', '\0binary')
+  event.head = commit()
+  event.tree = git('rev-parse', 'HEAD^{tree}')
+  assert.equal((await (await replay('d'))()).status, 'pass')
+  assert.deepEqual(seen, roles)
+  assert.equal((await (await replay('e'))()).status, 'pass')
+  assert.deepEqual(seen, [...roles, ...roles])
+  writeFileSync('.github/workflows/check.yml', 'Next')
+  event.head = commit()
+  event.tree = git('rev-parse', 'HEAD^{tree}')
+  assert.equal((await (await replay('e'))()).status, 'pass')
+  assert.deepEqual(seen, [...roles, ...roles, ...roles])
+  for (const binary of ['\0binary', `${'x'.repeat(9000)}\0`]) {
+    writeFileSync('.github/workflows/check.yml', binary)
+    event.head = commit()
+    event.tree = git('rev-parse', 'HEAD^{tree}')
+    assert.equal((await (await replay('e'))()).status, 'unverified')
+  }
+  assert.equal(seen.length, 6)
+})
+
+test('a superseded core session cannot pass or seed reuse even if it finishes late', async (t) => {
+  const { event, snapshot, revision } = recordedChange(
+    t,
+    'packages/engine/src/store/example.sql',
+  )
+  const bundle = evidence(0, revision(), event.tree, ['adversarial_review'])
+  const { reader, writer, input } = await service(t, JSON.stringify(bundle))
+  assert.equal(await publish(writer, input), 'published')
+  const current = async () => ({
+    ...snapshot,
+    models: { ...snapshot.models, adversarial_review: model },
+    steps: { ...snapshot.steps, adversarial_review: 'success' },
+  })
+  const started = Promise.withResolvers<AbortSignal>()
+  const finish = Promise.withResolvers<void>()
+  let calls = 0
+  const run = independentCI(model, async ({ digest, source }, signal) => {
+    assert.equal(source, 'adversarial_review')
+    if (++calls === 1) {
+      started.resolve(signal)
+      await finish.promise
+    }
+    return {
+      digest,
+      model,
+      status: 'complete',
+      findings: calls === 2 && !signal.aborted ? ['fault'] : [],
+      paidCalls: 1,
+      costMicrosUSD: 30,
+    }
+  })
+  const old = run(reader, event, current)
+  const signal = await started.promise
+  const next = run(reader, event, current)
+  assert.equal(signal.aborted, true)
+  assert.equal((await next).status, 'fail')
+  finish.resolve()
+  const late = await old
+  assert.equal(late.status, 'cancelled')
+  assert.equal(late.reviews[0]?.costMicrosUSD, 30)
+  assert.equal((await run(reader, event, current)).status, 'pass')
+  assert.equal(calls, 3)
+})
 
 test('CI checks a recorded PR against fresh evidence even when the aggregate passed', async (t) => {
   const { event, bundle, snapshot } = recordedChange(t, 'README.md')
