@@ -769,7 +769,8 @@ it.effect(
           (i) => createTask(newTask(project, { title: `planted-${i}` })),
         )
         yield* runWithFakes([{ type: 'stop', reason: 'quota' }], { places: 4 })
-        for (const { id } of tasks)
+        // Claims pick the lowest task id first. Give each claim its own wait.
+        for (const id of tasks.map((task) => task.id).sort())
           yield* untilTask(id, (task) => task.reason === 'run_failed:quota')
         const metrics = yield* Metric.snapshot
         const operations = [
