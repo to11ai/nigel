@@ -288,6 +288,14 @@ export function observe(page: Page, number: number) {
   )
     unknown('Missing review decision')
   const reviews = read('reviews', pr.reviews)
+  const identities = new Set(reviews.map((review) => review.url))
+  if (
+    identities.size !== reviews.length ||
+    reviews.some(
+      (review) => typeof review.url !== 'string' || !review.url.trim(),
+    )
+  )
+    unknown('Missing or duplicate review identity')
   const dismissals = read('dismissal history', {
     totalCount: pr.dismissals?.filteredCount,
     nodes: pr.dismissals?.nodes,

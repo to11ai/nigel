@@ -618,10 +618,40 @@ test('offline merge observation names the exact integration without granting aut
   })
 })
 
+test('offline merge observation requires main even when another branch is the default', () => {
+  const page = proposal({ baseRefName: 'release' })
+  page.data.repository.defaultBranchRef.name = 'release'
+  const result = predict(
+    JSON.stringify({
+      page,
+      evidence: { ...evidence, revision: { ...revision, branch: 'release' } },
+    }),
+  )
+  assert.equal(result.status, 'blocked')
+  assert.match(JSON.stringify(result.reasons), /Target is not main/)
+})
+
+test('offline merge observation needs a distinct review to withdraw an objection', () => {
+  const objection = {
+    ...approved,
+    state: 'CHANGES_REQUESTED',
+    submittedAt: '2026-12-12T23:59:59Z',
+  }
+  function report(url: string) {
+    const page = proposal({
+      reviews: connection(objection, { ...approved, url }),
+    })
+    return predict(JSON.stringify({ page, evidence }))
+  }
+  assert.equal(report(`${url}#review-2`).status, 'would-merge')
+  const duplicate = report(objection.url)
+  assert.equal(duplicate.status, 'unknown')
+  assert.match(JSON.stringify(duplicate.reasons), /review identity/i)
+})
+
 test('offline merge observation retains blockers despite four reported passes', () => {
   for (const [change, reason] of [
     [{ headRepository: { nameWithOwner: 'other/api' } }, /fork/i],
-    [{ baseRefName: 'release' }, /Target/],
     [{ labels: connection({ name: 'Hold' }) }, /hold/i],
     [{ isDraft: true }, /Draft/],
     [
