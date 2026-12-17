@@ -231,7 +231,7 @@ test('Actions masks timing records and preserves the exit without a Turbo report
   }
 })
 
-test('Actions keeps only the six fixed conflict waits', (t) => {
+test('Actions keeps only the fixed conflict and blocked read waits', (t) => {
   const { cwd, run } = checkout(t)
   const path = join(cwd, 'package.json')
   const manifest = JSON.parse(readFileSync(path, 'utf8'))
@@ -244,10 +244,14 @@ test('Actions keeps only the six fixed conflict waits', (t) => {
     'conflict.round3Deviations',
     'conflict.round4Deviations',
     'conflict.exhaustion',
+    'blocked.startup',
+    'blocked.firstPrompt',
+    'blocked.lock',
+    'blocked.query',
   ]
   writeFileSync(
     join(cwd, 'lint.js'),
-    `for (const step of [...${JSON.stringify(steps)}, 'conflict.round5Deviations', 'conflict.pullRequest.fake-secret']) {
+    `for (const step of [...${JSON.stringify(steps)}, 'conflict.round5Deviations', 'conflict.pullRequest.fake-secret', 'blocked.query.fake-secret']) {
       console.log('@nigel/engine:test: nigel-timing', JSON.stringify({id:'-1_2', state:'failed', checkpoint:{step, payload:'fake-secret'}}))
     }`,
   )
@@ -257,7 +261,49 @@ test('Actions keeps only the six fixed conflict waits', (t) => {
     JSON.parse(result.stdout).timings.map(
       (row: { checkpoint?: { step: string } }) => row.checkpoint?.step,
     ),
-    [...steps, undefined, undefined],
+    [...steps, undefined, undefined, undefined],
+  )
+})
+
+test('Actions keeps only the nine fixed replacement correction waits', (t) => {
+  const { cwd, run } = checkout(t)
+  const path = join(cwd, 'package.json')
+  const manifest = JSON.parse(readFileSync(path, 'utf8'))
+  manifest.scripts.check = 'node lint.js'
+  writeFileSync(path, JSON.stringify(manifest))
+  const steps = [
+    'correction.initialGate',
+    'correction.firstStandards',
+    'correction.firstUx',
+    'correction.integrity',
+    'correction.correct',
+    'correction.answer',
+    'correction.secondStandards',
+    'correction.secondUx',
+    'correction.finalDecision',
+  ]
+  writeFileSync(
+    join(cwd, 'lint.js'),
+    `for (const step of [...${JSON.stringify(steps)}, 'correction.thirdUx', 'correction.firstUx.fake-secret']) {
+      console.log('@nigel/engine:test: nigel-timing', JSON.stringify({id:'-1_2', state:'failed', checkpoint:{step, stage:'requirements_review', run:'queued', attempt:2, payload:'fake-secret'}}))
+    }`,
+  )
+  const result = run('--actions')
+  assert.doesNotMatch(result.stdout + result.stderr, /fake-secret/)
+  assert.deepEqual(
+    JSON.parse(result.stdout).timings.map(
+      (row: { checkpoint?: unknown }) => row.checkpoint,
+    ),
+    [
+      ...steps.map((step) => ({
+        step,
+        stage: 'requirements_review',
+        run: 'queued',
+        attempt: 2,
+      })),
+      undefined,
+      undefined,
+    ],
   )
 })
 
