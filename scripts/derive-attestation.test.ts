@@ -266,11 +266,20 @@ function recordedChange(t: test.TestContext, path: string) {
       requirements_review: 'success',
     },
   }
-  return { event, bundle, snapshot, git, commit }
+  function revision() {
+    return {
+      ...build,
+      base,
+      mergeBase: base,
+      promptVersion: base,
+      head: event.head,
+    }
+  }
+  return { event, bundle, snapshot, git, commit, revision }
 }
 
 test('CI reuses only supplemental work across a README edit and rechecks the new local round', async (t) => {
-  const { event, snapshot, commit, git } = recordedChange(
+  const { event, snapshot, commit, git, revision } = recordedChange(
     t,
     '.github/workflows/check.yml',
   )
@@ -294,14 +303,7 @@ test('CI reuses only supplemental work across a README edit and rechecks the new
     ['README.md', '.github/workflows/check.yml'],
   )
   async function replay(policy: string) {
-    const revision = {
-      ...build,
-      base: event.base,
-      mergeBase: event.base,
-      promptVersion: event.base,
-      head: event.head,
-    }
-    const bundle = evidence(0, revision, event.tree, roles, true)
+    const bundle = evidence(0, revision(), event.tree, roles, true)
     for (const part of [bundle.trusted, bundle.execution, bundle.confirmation])
       part.rules = [{ id: 'policy', sha256: policy.repeat(64) }]
     const { reader, writer, input } = await service(t, JSON.stringify(bundle))
@@ -309,8 +311,13 @@ test('CI reuses only supplemental work across a README edit and rechecks the new
     const current = {
       ...snapshot,
       revision: { ...event },
-      rules: bundle.trusted.rules,
-      models: bundle.trusted.models,
+      rules: [{ id: 'policy', sha256: policy.repeat(64) }],
+      models: {
+        ...snapshot.models,
+        ci_security_review: model,
+        integrity_review: model,
+        security: model,
+      },
       decision: { ...snapshot.decision, head: event.head },
       steps: {
         ...snapshot.steps,
@@ -319,8 +326,13 @@ test('CI reuses only supplemental work across a README edit and rechecks the new
         security: 'success',
       },
     }
-    return (changes = {}) =>
-      run(reader, event, async () => ({ ...current, ...changes }))
+    return (changes = {}, later = changes) => {
+      let reads = 0
+      return run(reader, event, async () => ({
+        ...current,
+        ...(reads++ ? later : changes),
+      }))
+    }
   }
   const first = await replay('d')
   const result = await first()
@@ -349,6 +361,8 @@ test('CI reuses only supplemental work across a README edit and rechecks the new
     ],
   )
   assert.equal((await next({ steps: snapshot.steps })).status, 'fail')
+  assert.equal((await next({}, { steps: snapshot.steps })).status, 'fail')
+  assert.equal((await next({ models: snapshot.models })).status, 'fail')
   assert.deepEqual(seen, roles)
   assert.equal((await (await replay('e'))()).status, 'pass')
   assert.deepEqual(seen, [...roles, ...roles])
@@ -360,23 +374,16 @@ test('CI reuses only supplemental work across a README edit and rechecks the new
 })
 
 test('a superseded core session cannot pass or seed reuse even if it finishes late', async (t) => {
-  const { event, snapshot } = recordedChange(
+  const { event, snapshot, revision } = recordedChange(
     t,
     'packages/engine/src/store/example.sql',
   )
-  const revision = {
-    ...build,
-    base: event.base,
-    mergeBase: event.base,
-    promptVersion: event.base,
-    head: event.head,
-  }
-  const bundle = evidence(0, revision, event.tree, ['adversarial_review'])
+  const bundle = evidence(0, revision(), event.tree, ['adversarial_review'])
   const { reader, writer, input } = await service(t, JSON.stringify(bundle))
   assert.equal(await publish(writer, input), 'published')
   const current = async () => ({
     ...snapshot,
-    models: bundle.trusted.models,
+    models: { ...snapshot.models, adversarial_review: model },
     steps: { ...snapshot.steps, adversarial_review: 'success' },
   })
   const started = Promise.withResolvers<AbortSignal>()
