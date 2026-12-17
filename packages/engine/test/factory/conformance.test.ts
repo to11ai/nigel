@@ -1141,7 +1141,7 @@ it.effect(
   () =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, paused, replay } = yield* planned
+        const { id, replay } = yield* planned
         const feedback = (head: string, round: number, visit: number) => {
           const clean = { status: 'complete', summary: 'Expiry documented' }
           replay(
@@ -1192,20 +1192,43 @@ it.effect(
         }
         feedback('b'.repeat(40), 2, 3)
         yield* reject(id, 'deviations')
-        yield* untilTask(id, (t) => t.visits.answer === 1)
-        assert.equal((yield* paused).stage, 'deviations')
+        yield* untilTask(
+          id,
+          observed('sameHead.firstAnswer', (t) => t.visits.answer === 1),
+        )
+        const second = yield* untilTask(
+          id,
+          observed('sameHead.secondGate', isPaused),
+        )
+        mark('sameHead.secondStage', second)
+        assert.equal(second.stage, 'deviations')
+        clearCheckpoint()
         replay(revision('c'.repeat(40), 3))
         yield* reject(id, 'deviations')
-        assert.equal((yield* paused).stage, 'deviations')
+        const third = yield* untilTask(
+          id,
+          observed('sameHead.thirdGate', isPaused),
+        )
+        mark('sameHead.thirdStage', third)
+        assert.equal(third.stage, 'deviations')
+        clearCheckpoint()
         feedback('d'.repeat(40), 4, 6)
         yield* reject(id, 'deviations')
-        yield* untilTask(id, (t) => t.visits.review_verdict === 5)
-        const end = yield* paused
+        yield* untilTask(
+          id,
+          observed(
+            'sameHead.fifthVerdict',
+            (t) => t.visits.review_verdict === 5,
+          ),
+        )
+        const end = yield* untilTask(id, observed('sameHead.stop', isPaused))
+        mark('sameHead.state', end)
         assert.deepInclude(end, {
           reason: 'stopped',
           stage: 'review_verdict',
           state: 'needs_decision',
         })
+        mark('sameHead.visits', end)
         assert.deepInclude(end.visits, {
           implement: 4,
           standards_review: 5,
@@ -1213,6 +1236,7 @@ it.effect(
           answer: 1,
           deviations: 3,
         })
+        clearCheckpoint()
       }),
     ),
   30_000,

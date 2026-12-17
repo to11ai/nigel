@@ -75,6 +75,49 @@ function checkout(t: TestContext) {
   return { cwd, env, git, run, commit, revision: git('rev-parse', 'HEAD') }
 }
 
+test('Actions distinguishes same-head failures at the same stage without payloads', (t) => {
+  const { cwd, run } = checkout(t)
+  const path = join(cwd, 'package.json')
+  const manifest = JSON.parse(readFileSync(path, 'utf8'))
+  manifest.scripts.check = 'node lint.js'
+  writeFileSync(path, JSON.stringify(manifest))
+  const steps = [
+    'sameHead.firstAnswer',
+    'sameHead.secondGate',
+    'sameHead.secondStage',
+    'sameHead.thirdGate',
+    'sameHead.thirdStage',
+    'sameHead.fifthVerdict',
+    'sameHead.stop',
+    'sameHead.state',
+    'sameHead.visits',
+  ]
+  writeFileSync(
+    join(cwd, 'lint.js'),
+    `for (const step of [...${JSON.stringify(steps)}, 'sameHead.fake-secret']) {
+      console.log('@nigel/engine:test: nigel-timing', JSON.stringify({
+        id:'-362434757_19', worker:1, state:'failed', start:101, ms:12,
+        checkpoint:{step, stage:'standards_review', run:'queued', attempt:1, payload:'fake-secret'}
+      }))
+    }
+    process.exitCode = 1`,
+  )
+  const result = run('--actions')
+  assert.equal(result.status, 1)
+  assert.doesNotMatch(result.stdout + result.stderr, /fake-secret/)
+  const { timings } = JSON.parse(result.stdout)
+  assert.equal(timings.length, steps.length + 1)
+  for (const [index, step] of steps.entries()) {
+    assert.deepEqual(timings[index].checkpoint, {
+      step,
+      stage: 'standards_review',
+      run: 'queued',
+      attempt: 1,
+    })
+  }
+  assert.equal(timings.at(-1).checkpoint, undefined)
+})
+
 test('Actions keeps the check exit and only publishes bounded facts per attempt', (t) => {
   const { cwd, env, run, revision, commit } = checkout(t)
   const head = commit(

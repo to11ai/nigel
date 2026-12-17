@@ -41,6 +41,15 @@ const steps = [
   'redirect.interrupts',
   'redirect.message',
   'redirect.reminder',
+  'sameHead.firstAnswer',
+  'sameHead.secondGate',
+  'sameHead.secondStage',
+  'sameHead.thirdGate',
+  'sameHead.thirdStage',
+  'sameHead.fifthVerdict',
+  'sameHead.stop',
+  'sameHead.state',
+  'sameHead.visits',
 ] as const
 
 export type Step = (typeof steps)[number]
