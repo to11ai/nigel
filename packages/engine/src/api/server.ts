@@ -71,6 +71,7 @@ import { trackCommit, type WriteOptions } from './writes.ts'
 
 interface ApiOptions {
   readonly port?: number
+  readonly closeOn?: AbortSignal
   readonly ready?: () => boolean
   readonly full?: (() => boolean) | undefined
   readonly blobs?: BlobStore
@@ -93,6 +94,14 @@ export const listenForApi = Effect.fnUntraced(function* (
   options?: ApiOptions,
 ) {
   const listener = createServer()
+  let closed: Promise<unknown[]> | undefined
+  const close = () => {
+    if (closed) return closed
+    closed = once(listener, 'close')
+    listener.close()
+    listener.closeAllConnections()
+    return closed
+  }
   yield* Effect.acquireRelease(
     Effect.tryPromise({
       try: () =>
@@ -106,10 +115,8 @@ export const listenForApi = Effect.fnUntraced(function* (
     }),
     () =>
       Effect.promise(() => {
-        const closed = once(listener, 'close')
-        listener.close()
-        listener.closeAllConnections()
-        return closed
+        options?.closeOn?.removeEventListener('abort', close)
+        return close()
       }),
   )
   const bound = listener.address()
@@ -122,6 +129,8 @@ export const listenForApi = Effect.fnUntraced(function* (
   )
   listener.on('request', handle)
   listener.on('checkContinue', handle)
+  if (options?.closeOn?.aborted) close()
+  else options?.closeOn?.addEventListener('abort', close, { once: true })
   return bound.port
 })
 

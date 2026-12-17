@@ -2,9 +2,9 @@ import { randomBytes } from 'node:crypto'
 import { mkdir, open, readdir, rename } from 'node:fs/promises'
 import { userInfo } from 'node:os'
 import { join } from 'node:path'
-import { Cause, Context, Deferred, Effect, Exit, Logger } from 'effect'
+import { Cause, Context, Deferred, Effect, Exit, Layer, Logger } from 'effect'
 import { ApiListenerError, listenForApi } from '../api/server.ts'
-import type { parseUp } from '../cli/commands.ts'
+import type { parse } from '../cli/commands.ts'
 import type { CliIo } from '../cli/run.ts'
 import { fileActions } from '../engine/background.ts'
 import { AskablePeople } from '../engine/people.ts'
@@ -21,10 +21,12 @@ import { localTranscripts, Transcripts } from '../runner/transcripts.ts'
 import { Admission } from '../runs/admission.ts'
 import { outstandingExecutions } from '../runs/executions.ts'
 import { localSandboxProvider } from '../sandbox/local.ts'
-import { Database } from '../store/database.ts'
+import { Database, DatabaseError } from '../store/database.ts'
+import { defaults } from '../store/defaults.ts'
 import { TransactionClock } from '../store/transaction-clock.ts'
 import { withLocalStart } from './consent.ts'
 import { startControl } from './control.ts'
+import { LocalError } from './error.ts'
 import type { Folder } from './folder.ts'
 import { startDatabase } from './postgres.ts'
 import { localContent, localSecrets } from './secrets.ts'
@@ -48,7 +50,7 @@ async function localToken(folder: Folder) {
     const token = await handle.readFile('utf8')
     if (/^[0-9a-f]{64}$/.test(token)) return token
   }
-  throw new Error('Malformed local API token.')
+  throw new LocalError('Malformed local API token.')
 }
 
 type LocalStart = {
@@ -64,34 +66,81 @@ type LocalStart = {
 )
 
 export function withLocalApi<A>(
-  parsed: ReturnType<typeof parseUp>,
+  parsed: ReturnType<typeof parse>,
   io: CliIo,
-  use: (start: LocalStart) => Promise<A>,
+  use: (
+    start: LocalStart,
+    facts: {
+      data: string
+      url: string
+      capacity: number
+      database: Awaited<ReturnType<typeof startDatabase>>['database']
+      notes: string[]
+      empty: boolean
+    },
+  ) => Promise<A>,
 ) {
+  let pending = 'startup cleanup'
+  let timer: NodeJS.Timeout | undefined
+  const stopping = () => {
+    if (timer) return
+    const since = performance.now()
+    timer = setInterval(() => {
+      const seconds = Math.round((performance.now() - since) / 1000)
+      io.stderr(`Stopping (${seconds} s): waiting for ${pending}.`)
+      if (!io.errorTty) clearInterval(timer)
+    }, defaults.stopNoticeMs)
+  }
+  io.signal?.addEventListener('abort', stopping, { once: true })
   return withLocalStart(parsed, io, async (options, folder) => {
     const { data, port, capacity } = options
     const { username } = userInfo()
     const environment = io.env ?? {}
     const token = await localToken(folder)
+    io.signal?.throwIfAborted()
+    await io.foreground?.()
+    io.signal?.throwIfAborted()
+    const ownershipLost = new AbortController()
     const run = Effect.gen(function* () {
       const db = yield* Effect.acquireRelease(
-        Effect.promise(() => startDatabase(folder)),
-        (db) => Effect.promise(db.stop),
+        Effect.promise(() => startDatabase(folder, io.signal, port)),
+        (db) =>
+          Effect.promise(async () => {
+            pending = 'PostgreSQL shutdown'
+            await db.stop()
+            pending = 'folder release'
+          }),
       )
+      const notes = [...db.notes]
       let ready = false
-      let ownershipLost = false
+      // Why watch until release: the lock can disappear after the runner stops.
+      const ownership = db.ownership.then((state) => {
+        if (state === 'lost') ownershipLost.abort()
+      })
+      const lost = Effect.promise(() => ownership)
       const serve = Effect.gen(function* () {
         if (folder.state === 'interrupted')
           yield* Effect.uninterruptible(Effect.promise(() => folder.finish()))
-        const app = yield* Database.connect(db.appUrl)
+        const pool = yield* Database.connect(db.appUrl)
+        // Why one transaction per standalone read: interruption must cancel
+        // lock waits before pool shutdown, without holding locks over file I/O.
+        const app = Database.of({
+          ...pool,
+          query: (text, parameters) =>
+            pool.transaction((tx) => tx.query(text, parameters)),
+        })
         const executions = yield* Effect.provideService(
           outstandingExecutions,
           Database,
           app,
         )
+        const held = executions.some((e) => e.terminationPending)
+        const empty =
+          !held &&
+          (yield* app.query('select 1 from projects limit 1')).length === 0
         const clock = yield* TransactionClock
         const admission = yield* Admission
-        const start: LocalStart = executions.some((e) => e.terminationPending)
+        const start: LocalStart = held
           ? { status: 'recovery_required', executions }
           : {
               status: 'ready',
@@ -110,7 +159,8 @@ export function withLocalApi<A>(
         let full: (() => boolean) | undefined
         yield* listenForApi(token, app, {
           port,
-          ready: () => ready,
+          closeOn: ownershipLost.signal,
+          ready: () => ready && !io.signal?.aborted,
           full: start.status === 'ready' ? () => full?.() ?? false : undefined,
           blobs,
           ...(start.status === 'ready' && { actions }),
@@ -136,6 +186,25 @@ export function withLocalApi<A>(
             root: join(data, 'workspaces'),
             preserve: new Set(executions.map((e) => `${e.run}-${e.attempt}`)),
           })
+          // Why only standalone claim reads: admission and candidate selection
+          // own no lease. A task transaction may already have committed one.
+          const cancelled = new DatabaseError({
+            message: 'Claim read cancelled during shutdown',
+            cause: undefined,
+          })
+          const stopReads = yield* Deferred.make<never, DatabaseError>()
+          const claims = yield* Effect.provide(
+            inProcess,
+            Context.add(start.services, Database, {
+              ...app,
+              query: (text, parameters) =>
+                Effect.raceFirst(
+                  app.query(text, parameters),
+                  Deferred.await(stopReads),
+                ),
+            }),
+          )
+          const form = yield* Effect.provide(inProcess, start.services)
           const runner = yield* startRunner(
             'local',
             {
@@ -152,7 +221,18 @@ export function withLocalApi<A>(
             Effect.provideService(Transcripts, transcripts),
             Effect.provideService(
               RunnerApi,
-              RunnerApi.make(yield* Effect.provide(inProcess, start.services)),
+              RunnerApi.make({
+                ...form,
+                // Why return no claim: interrupting the claims fiber would
+                // interrupt its active attempts before their reports arrive.
+                claim: (input) =>
+                  claims.claim(input).pipe(
+                    Effect.catchIf(
+                      (error) => error === cancelled,
+                      () => Effect.undefined,
+                    ),
+                  ),
+              }),
             ),
             Effect.provideService(
               HarnessAdapters,
@@ -165,47 +245,60 @@ export function withLocalApi<A>(
             Effect.provideService(ToolServer, tools),
           )
           full = runner.full
-          // The serving race has ended. Keep watching ownership while reports drain.
-          yield* Effect.addFinalizer(() =>
-            ownershipLost
-              ? Effect.void
-              : Effect.raceFirst(
-                  Effect.interruptible(runner.stop),
-                  Effect.interruptible(Effect.orDie(lost)),
-                ),
-          )
+          // Why keep watching ownership: the serving race ends before reports drain.
+          yield* Effect.addFinalizer(() => {
+            Deferred.doneUnsafe(stopReads, Effect.fail(cancelled))
+            if (ownershipLost.signal.aborted) return Effect.void
+            pending = 'runner claims and reports'
+            return Effect.raceFirst(
+              Effect.interruptible(runner.stop),
+              Effect.interruptible(lost),
+            ).pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  pending = 'local services to close'
+                }),
+              ),
+            )
+          })
         }
+        io.signal?.throwIfAborted()
         folder.running()
         ready = true
         yield* Deferred.succeed(initialized, undefined)
-        return yield* Effect.promise(() => use(start))
+        return yield* Effect.promise(() =>
+          use(start, {
+            data,
+            url: `http://127.0.0.1:${port}`,
+            capacity,
+            database: db.database,
+            notes,
+            empty,
+          }),
+        )
       }).pipe(
         Effect.provide([
           AskablePeople.layer([username]),
           TransactionClock.layer,
-          Admission.trustedLocal,
+          Admission.trustedLocal.pipe(
+            Layer.provide(
+              Logger.layer([
+                Logger.make(({ message }) => notes.push(String(message))),
+              ]),
+            ),
+          ),
         ]),
         Effect.provideService(Logger.LogToStderr, true),
       )
-      const lost = Effect.promise(() => db.ownership).pipe(
-        Effect.tap(() =>
-          Effect.sync(() => {
-            ownershipLost = true
-          }),
-        ),
-        Effect.andThen(
-          Effect.fail(
-            new ApiListenerError({
-              message: 'Lost PostgreSQL ownership. Restart nigel.',
-              cause: 'lost',
-            }),
-          ),
-        ),
-      )
-      return yield* Effect.raceFirst(serve, lost).pipe(
+      return yield* Effect.raceFirst(
+        serve,
+        Effect.andThen(lost, Effect.interrupt),
+      ).pipe(
         Effect.ensuring(
           Effect.sync(() => {
             ready = false
+            pending = 'local services to close'
+            stopping()
           }),
         ),
       )
@@ -213,11 +306,17 @@ export function withLocalApi<A>(
     const result = await Effect.runPromiseExit(Effect.scoped(run), {
       signal: io.signal,
     })
+    if (ownershipLost.signal.aborted) {
+      throw new LocalError('Lost PostgreSQL ownership. Restart nigel.', {
+        cause: Exit.isFailure(result) ? result.cause : undefined,
+      })
+    }
     if (Exit.isSuccess(result)) return result.value
+    if (Cause.hasInterruptsOnly(result.cause)) io.signal?.throwIfAborted()
     const primary = Cause.squash(result.cause)
     const error =
       primary instanceof ApiListenerError && primary.code === 'EADDRINUSE'
-        ? new Error(
+        ? new LocalError(
             `Port ${port} is busy. Choose another --port and set NIGEL_URL to http://127.0.0.1:<port>.`,
           )
         : primary
@@ -231,5 +330,8 @@ export function withLocalApi<A>(
       )
     }
     throw error
+  }).finally(() => {
+    io.signal?.removeEventListener('abort', stopping)
+    clearInterval(timer)
   })
 }
