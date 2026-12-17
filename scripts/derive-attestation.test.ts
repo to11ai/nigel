@@ -285,10 +285,12 @@ test('CI reuses only supplemental work across a README edit and rechecks the new
   )
   const roles = ['ci_security_review', 'integrity_review']
   const seen: string[] = []
+  const prompts: string[] = []
   const run = independentCI(
     model,
-    async ({ source, patch, digest }) => {
+    async ({ source, patch, digest, instructions }) => {
       seen.push(source)
+      prompts.push(instructions)
       assert.match(patch, /check.yml/)
       assert.doesNotMatch(patch, /README/)
       return {
@@ -335,9 +337,19 @@ test('CI reuses only supplemental work across a README edit and rechecks the new
     }
   }
   const first = await replay('d')
+  writeFileSync('scripts/review-prompts/shared.md', 'untrusted working copy')
   const result = await first()
+  git('restore', 'scripts/review-prompts/shared.md')
   assert.equal(result.status, 'pass')
   assert.deepEqual(seen, roles)
+  const shared = git('show', `${event.base}:scripts/review-prompts/shared.md`)
+  for (const [index, role] of roles.entries()) {
+    const specialist = git(
+      'show',
+      `${event.base}:scripts/review-prompts/${role}.md`,
+    )
+    assert.equal(prompts[index]?.trim(), `${shared}\n\n${specialist}`)
+  }
   assert.deepEqual(
     result.reviews.map((r) => [r.action, r.paidCalls, r.costMicrosUSD]),
     [

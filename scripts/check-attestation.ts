@@ -210,11 +210,10 @@ export function independentCI(
           reviews.push(review)
           if (!roles.includes(source)) return
           review.action = 'failed'
-          const instructions = baseText(
-            base,
-            `scripts/review-prompts/${source}.md`,
-          )
-          if (!text(model) || !text(instructions)) return
+          const shared = baseText(base, 'scripts/review-prompts/shared.md')
+          const role = baseText(base, `scripts/review-prompts/${source}.md`)
+          if (!text(model) || !text(shared) || !text(role)) return
+          const instructions = [shared, role].join('\n')
           const input = { source, model, instructions, patch: change }
           const digest = createHash('sha256')
             .update(
