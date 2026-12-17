@@ -226,12 +226,17 @@ export function observe(page: Page, number: number) {
     if (!checks.some((c) => 'name' in c && c.name === 'check' && c.isRequired))
       unknown('Missing required check job')
     // Why: each job in a suite can report the same attempts independently.
+    const rollup = new Set<string>()
+    const required = new Set<string>(['check'])
     const attempts = new Map<
       string,
       { name: string; conclusion: string | null }
     >()
     for (const check of checks) {
       if (!('name' in check)) continue
+      if (rollup.has(check.id)) unknown(`Duplicate rollup job ${check.name}`)
+      rollup.add(check.id)
+      if (check.isRequired) required.add(check.name)
       const runs = check.checkSuite?.checkRuns?.nodes
       for (const run of [check, ...(Array.isArray(runs) ? runs : [])]) {
         if (!identified(run?.id)) continue
@@ -263,7 +268,9 @@ export function observe(page: Page, number: number) {
         for (const run of runs) {
           if (!run.name || !identified(run.id))
             unknown(`Incomplete attempt for ${name}`)
-          if (run.name !== name || run.id === check.id) continue
+          if (run.name !== name) continue
+          attempts.delete(run.id)
+          if (run.id === check.id) continue
           if (!run.conclusion) unknown(`Incomplete attempt for ${name}`)
           else if (run.conclusion !== 'SUCCESS')
             block(
@@ -283,6 +290,11 @@ export function observe(page: Page, number: number) {
         unknown(`Incomplete check ${name}`)
       } else if (state !== 'SUCCESS')
         block(`Required check ${name}: ${state}`, `${url}/checks`)
+    }
+    // Why: an attempt seen only under another job cannot establish a successful retry.
+    for (const run of attempts.values()) {
+      if (required.has(run.name) && run.conclusion !== 'SUCCESS')
+        unknown(`Unverified attempt for ${run.name} in another suite`)
     }
   }
   if (pr.mergeStateStatus === 'BLOCKED' && pending)
@@ -315,9 +327,7 @@ export function observe(page: Page, number: number) {
   const identities = new Set(reviews.map((review) => review.url))
   if (
     identities.size !== reviews.length ||
-    reviews.some(
-      (review) => typeof review.url !== 'string' || !review.url.trim(),
-    )
+    reviews.some((review) => !identified(review.url))
   )
     unknown('Missing or duplicate review identity')
   const dismissals = read('dismissal history', {

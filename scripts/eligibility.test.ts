@@ -647,6 +647,7 @@ test('offline merge observation needs a distinct review to withdraw an objection
   const duplicate = report(objection.url)
   assert.equal(duplicate.status, 'unknown')
   assert.match(JSON.stringify(duplicate.reasons), /review identity/i)
+  assert.equal(report(`${objection.url} `).status, 'unknown')
   const author = { __typename: 'User', id: ' ' }
   const page = proposal({
     reviews: connection(
@@ -724,6 +725,16 @@ test('offline merge observation rejects conflicting conclusions for the same att
   }
   assert.equal(acrossSuites(attempt).status, 'would-merge')
   assert.equal(acrossSuites(failed).status, 'unknown')
+  assert.equal(
+    acrossSuites({ ...failed, id: 'old', url: `${url}/checks/1` }).status,
+    'unknown',
+  )
+})
+
+test('offline merge observation rejects contradictory requirements on one rollup job', () => {
+  const contexts = connection(check, { ...check, isRequired: false })
+  const page = proposal({}, contexts)
+  assert.equal(predict(JSON.stringify({ page, evidence })).status, 'unknown')
 })
 
 test('offline merge observation needs an identified user on the current head', () => {
