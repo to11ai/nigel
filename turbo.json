@@ -44,6 +44,7 @@
         "$TURBO_ROOT$/.agents/skills/tdd/**",
         "$TURBO_ROOT$/.agents/skills/to-spec/**",
         "$TURBO_ROOT$/.agents/skills/to-tickets/**",
+        "$TURBO_ROOT$/scripts/checkpoint.ts",
         "$TURBO_ROOT$/scripts/evaluations.ts",
         "$TURBO_ROOT$/scripts/handoffs.ts",
         "$TURBO_ROOT$/scripts/measure.ts",

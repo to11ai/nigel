@@ -149,7 +149,10 @@ test('Actions masks timing records and preserves the exit without a Turbo report
       console.log('@nigel/engine:test: nigel-settings {"workers":3,"seed":731,"extra":"fake-secret"}')
       console.log('@nigel/engine:test: nigel-timing {malformed')
       for(let i=0;i<100;i++) console.log('@nigel/engine:test: nigel-timing', JSON.stringify({
-        file:'fake-secret', id:'-1_2', worker:2, state:'failed', start:101, ms:12,
+        file:'fake-secret', id:'-1_2', worker:2, state:i===4?'passed':'failed', start:101, ms:12,
+        checkpoint: {step:['factory.review','expiry.end','redirect.reminder','fake-secret','expiry.id'][i],
+          stage:i ? 'fake-secret' : 'implement', run:i ? 'fake-secret' : 'running',
+          attempt:i ? 'fake-secret' : 2, payload:'fake-secret'},
         wait: {phase:['initial','completion','fake-secret'][i] ?? 'initial', sessions:1,
           entered:i ? 2300 : 'fake-secret', returned:i ? 6300 : null, text:'fake-secret',
           events:i ? ['question.asked','fake-secret','question.answered','steering.delivered'] : Array(40).fill('run.tools')},
@@ -169,6 +172,21 @@ test('Actions masks timing records and preserves the exit without a Turbo report
     assert.equal(row.workers, 3)
     assert.equal(row.seed, 731)
     assert.equal(row.timings.length, 16)
+    assert.deepEqual(row.timings[0].checkpoint, {
+      step: 'factory.review',
+      stage: 'implement',
+      run: 'running',
+      attempt: 2,
+    })
+    assert.deepEqual(row.timings[1].checkpoint, {
+      step: 'expiry.end',
+      stage: null,
+      run: null,
+      attempt: null,
+    })
+    assert.equal(row.timings[2].checkpoint.step, 'redirect.reminder')
+    assert.equal(row.timings[3].checkpoint, undefined)
+    assert.equal(row.timings[4].checkpoint, undefined)
     assert.deepEqual(row.timings[0].wait, {
       phase: 'initial',
       sessions: 1,
@@ -269,7 +287,11 @@ const failure = `console.log('start' + '.'.repeat(5000)); console.log('api.ts(1,
 test('an unavailable classifier is an infrastructure fault after checks', (t) => {
   const { cwd, env, commit, revision } = checkout(t)
   const head = commit('lint.js', failure)
-  for (const name of ['check-integration.ts', 'check-report.ts'])
+  for (const name of [
+    'check-integration.ts',
+    'check-report.ts',
+    'checkpoint.ts',
+  ])
     copyFileSync(join('scripts', name), join(cwd, name))
   const result = spawnSync(
     process.execPath,
