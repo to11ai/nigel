@@ -29,13 +29,15 @@ beforeEach(async () => {
 })
 
 async function tearDown(run: ChildRun | undefined) {
+  const parent = directory
   for (const server of servers) server.kill('SIGKILL')
   // Why first: deleting the parent would also delete a live server's data.
   await cleanUp(run)
-  await rm(directory, { recursive: true, force: true })
+  await rm(parent, { recursive: true, force: true })
 }
 
-afterEach(() => tearDown(nestedRun))
+// Why: the default hook timeout would expire during the ten-second shutdown wait.
+afterEach(() => tearDown(nestedRun), 20_000)
 
 /**
  * A folder as a run and its server leave it: its name holds the process id of
@@ -406,6 +408,21 @@ describe('cleanup after an interrupted run', () => {
     assert.isTrue(interrupted)
     assert.isTrue(kill.mock.calls.slice(2).some(([, signal]) => signal === 0))
     assert.isFalse(existsSync(directory))
+  })
+
+  it('only removes the directory owned when teardown starts', async () => {
+    const original = directory
+    const next = await mkdtemp(join(tmpdir(), 'nigel-setup-test-'))
+    try {
+      const finished = tearDown(undefined)
+      directory = next
+      await finished
+      assert.isTrue(existsSync(next))
+      assert.isFalse(existsSync(original))
+    } finally {
+      directory = original
+      await rm(next, { recursive: true, force: true })
+    }
   })
 
   it('does not delete the parent of a server it cannot stop', async () => {
