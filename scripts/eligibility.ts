@@ -343,6 +343,7 @@ export function observe(page: Page, number: number) {
     unknown('Missing review decision')
   const reviews = read('reviews', pr.reviews)
   const identities = new Set(reviews.map((review) => review.url))
+  const prefix = `${url}#pullrequestreview-`
   if (
     identities.size !== reviews.length ||
     reviews.some(
@@ -446,6 +447,12 @@ export function observe(page: Page, number: number) {
     groups: { work, verification, review },
     authority,
     reviewRequests: pr.reviewRequests?.totalCount,
+    canonicalReviews: reviews.every(
+      (r) =>
+        identified(r.url) &&
+        r.url.startsWith(prefix) &&
+        /^[1-9]\d*$/.test(r.url.slice(prefix.length)),
+    ),
     humanApproval: reviews.some(
       (r) =>
         r.state === 'APPROVED' &&

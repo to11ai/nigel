@@ -20,8 +20,14 @@ function replay() {
   const current = observe(page, number)
   const {
     reasons,
-    revision: { url, branch },
+    revision: { url, branch, base, head, merge, tree },
   } = current
+  if (new Set([base, head, merge, tree]).size !== 4)
+    reasons.push({
+      status: 'unknown',
+      reason: 'Conflicting Git object identity',
+      url,
+    })
   const { nameWithOwner, pullRequest } = page.data.repository
   const source = pullRequest.headRepository?.nameWithOwner
   if (!source)
@@ -38,15 +44,7 @@ function replay() {
     })
   if (current.reviewRequests)
     reasons.push({ status: 'unknown', reason: 'Open review invitation', url })
-  const prefix = `${url}#pullrequestreview-`
-  if (
-    pullRequest.reviews?.nodes?.some(
-      (review) =>
-        typeof review?.url !== 'string' ||
-        !review.url.startsWith(prefix) ||
-        !/^[1-9]\d*$/.test(review.url.slice(prefix.length)),
-    )
-  )
+  if (!current.canonicalReviews)
     reasons.push({
       status: 'unknown',
       reason: 'Unverified PR review identity',

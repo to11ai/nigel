@@ -618,6 +618,20 @@ test('offline merge observation names the exact integration without granting aut
   })
 })
 
+test('offline merge observation rejects a merge that names itself as a parent', () => {
+  for (const oid of [revision.base, revision.head]) {
+    const page = proposal({ potentialMergeCommit: { ...merge, oid } })
+    const report = predict(
+      JSON.stringify({
+        page,
+        evidence: { ...evidence, revision: { ...revision, merge: oid } },
+      }),
+    )
+    assert.equal(report.status, 'unknown')
+    assert.match(JSON.stringify(report.reasons), /object identity/i)
+  }
+})
+
 test('offline merge observation requires main even when another branch is the default', () => {
   const page = proposal({ baseRefName: 'release' })
   page.data.repository.defaultBranchRef.name = 'release'
@@ -669,6 +683,13 @@ test('offline merge observation retains blockers despite four reported passes', 
   for (const [change, reason] of [
     [{ headRepository: { nameWithOwner: 'other/api' } }, /fork/i],
     [{ labels: connection({ name: 'Hold' }) }, /hold/i],
+    [
+      {
+        labels: connection({ name: 'Hold' }),
+        reviews: { totalCount: 1, nodes: {} },
+      },
+      /hold/i,
+    ],
     [{ isDraft: true }, /Draft/],
     [
       {
