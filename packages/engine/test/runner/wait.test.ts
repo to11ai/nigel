@@ -4579,13 +4579,14 @@ it.effect(
           { type: 'wait', duration: 1 },
           { type: 'idle', background: ['empty'], after: 2000 },
         ])
-        // The runner sends one heartbeat at a time. Don't let a slow reply
-        // hide an idle interval between the samples at 2, 4 and 6 seconds.
+        // Why: the runner sends one heartbeat at a time. A slow reply can
+        // hide an idle interval. The clock steps from 1.5 to 6.5 seconds,
+        // crossing the heartbeat samples at 2, 4 and 6 seconds.
         for (let second = 2; second <= 6; second++) {
           yield* beats.at(-1)?.settled ?? Effect.void
           yield* TestClock.adjust(1000)
-          // The reader can't observe the next turn until it finishes
-          // flushing the first message. Hold time before that turn starts.
+          // Why: at 4.5 seconds the reader may still be flushing the first
+          // message. It can't observe the next turn until the append returns.
           if (second === 4)
             yield* untilTask(
               id,
