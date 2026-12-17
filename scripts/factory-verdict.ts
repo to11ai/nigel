@@ -1,9 +1,18 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { checklistFor } from './factory-checklist.ts'
 import { changedLines, measure, patch, requireBaseScript } from './measure.ts'
-import { object, requiredReviews, review, specialistSources } from './review.ts'
+import {
+  checkReport,
+  object,
+  requiredReviews,
+  review,
+  reviewRoute,
+  specialistSources,
+} from './review.ts'
 import { checkAnswers } from './review-answers.ts'
+import { modelFor, reviewRules, riskPathsFor } from './review-source.ts'
 
 const {
   NIGEL_STAGE: stage,
@@ -22,14 +31,17 @@ const {
 if (!stage || !files || !catalogue || !approval || !base || !head)
   throw Error('Missing review inputs')
 requireBaseScript(base, import.meta.filename, 'scripts/factory-verdict.ts')
+requireBaseScript(
+  base,
+  join(import.meta.dirname, 'review-answers.ts'),
+  'scripts/review-answers.ts',
+)
 const inputs: { path: string; stage: string; available: boolean }[] =
   JSON.parse(readFileSync(catalogue, 'utf8'))
 
-const read = (producer: string, path: string) => {
-  const input = inputs.find((file) => file.path === path)
-  if (!input?.available || input.stage !== producer) return
+function json(path: string) {
   try {
-    return JSON.parse(readFileSync(join(files, path), 'utf8'))
+    return JSON.parse(readFileSync(path, 'utf8'))
   } catch (error) {
     if (
       !(error instanceof SyntaxError) &&
@@ -37,6 +49,12 @@ const read = (producer: string, path: string) => {
     )
       throw error
   }
+}
+
+const read = (producer: string, path: string) => {
+  const input = inputs.find((file) => file.path === path)
+  if (input?.available && input.stage === producer)
+    return json(join(files, path))
 }
 
 function previous() {
@@ -54,8 +72,16 @@ function previous() {
 }
 
 function prepare(name: string) {
-  const source = name === 'security' ? name : `${name}_review`
-  const handoff = checkAnswers(previous(), source)
+  const role = name === 'security' ? name : `${name}_review`
+  const source = `claude:${role}`
+  const input = previous()
+  let handoff = checkAnswers(input, source)
+  // Why: an Astra-only finding brings the stage back without exposing Astra's answer.
+  if (input && !input.current.route?.families?.includes('claude')) {
+    const { build, sources } = review(input)
+    if (build && sources.includes(`astra:${role}`) && checkAnswers(input))
+      handoff = { version: 2, ...build, answerHead: head, source, findings: [] }
+  }
   writeFileSync(`${name}-handoff.json`, JSON.stringify(handoff ?? {}))
   return {
     valid: !!handoff && 'source' in handoff && handoff.source === source,
@@ -68,17 +94,42 @@ const verdictForBuild = async () => {
   if (measured.report.mergeBase !== MERGE_BASE)
     throw Error('Merge base changed')
   const securityRequired = SECURITY_REQUIRED === 'true'
+  if (measured.report.security && !securityRequired) return
+  const root = process.argv[2]
+  if (!root || !/^[\w-]+$/.test(approval)) return
+  const evidence = json(join(root, `${approval}.json`))
+  if (!object(evidence?.sessions)) return
   const input = RETURNING === 'true' ? previous() : undefined
   // Why: removing a triggering path can itself be the proposed correction.
   const specialists = [...measured.report.specialists]
   if (input) {
     const { findings } = review(input)
-    if (!findings) return
-    for (const { source } of findings)
-      if (specialistSources.includes(source) && !specialists.includes(source))
-        specialists.push(source)
+    if (!findings || !input.current.route) return
+    for (const { source } of findings) {
+      const role = source.split(':')[1]
+      if (role === 'security' && !securityRequired) return
+      if (
+        role &&
+        specialistSources.includes(role) &&
+        !specialists.includes(role)
+      )
+        specialists.push(role)
+    }
   }
+  const retainBoth = input?.current.route.families.length === 2
+  const route = reviewRoute(
+    {
+      builder: evidence.builder,
+      reviewer: evidence.reviewer,
+      riskPaths: riskPathsFor(measured.report.files),
+    },
+    securityRequired,
+    retainBoth,
+  )
+  if (!route) return
   const current = {
+    route,
+    retainBoth,
     approval,
     base,
     head,
@@ -94,11 +145,51 @@ const verdictForBuild = async () => {
       : [],
   }
   const reports: Record<string, unknown> = {}
+  const receipts: Record<string, unknown> = {}
   const replies = []
-  for (const source of requiredReviews(specialists, securityRequired)) {
-    const report = read(source, `${source.replace('_review', '')}.json`)
-    reports[source] = report
-    if (report?.replies !== undefined) {
+  const roles = requiredReviews(specialists, securityRequired)
+  const { settings } = reviewRules(base, roles)
+  for (const role of roles) {
+    const native = read(role, `${role.replace('_review', '')}.json`)
+    if (!object(native) || 'family' in native) return
+    // Why: a same-family stage cannot clear inversion or silently lose a finding.
+    if (!route.families.includes('claude')) {
+      const checked = checkReport(current, role, native)
+      if (
+        typeof checked === 'string' ||
+        checked.length ||
+        native.replies !== undefined
+      )
+        return
+    }
+    for (const family of route.families) {
+      const source = `${family}:${role}`
+      const session = evidence.sessions[source]
+      const limits = settings[role]
+      if (
+        !limits ||
+        session?.status !== 'complete' ||
+        session.promptVersion !== base ||
+        session.settingsVersion !== base ||
+        !isDeepStrictEqual(session.settings, limits) ||
+        !isDeepStrictEqual(session.sourceAccess, { base, candidate: head }) ||
+        session.model !== modelFor(family, role) ||
+        session.confirmedEffort !==
+          (family === 'astra' ? limits.effort : null) ||
+        !Number.isSafeInteger(session.durationMs) ||
+        session.durationMs < 0 ||
+        session.durationMs > limits.timeoutMs
+      )
+        return
+      const { report, ...receipt } = session
+      if (
+        family === 'claude' &&
+        !isDeepStrictEqual(report, { ...native, family })
+      )
+        return
+      receipts[source] = receipt
+      reports[source] = report
+      if (report?.replies === undefined) continue
       if (!Array.isArray(report.replies)) return
       for (const reply of report.replies) {
         if (!object(reply) || reply.source !== source) return
@@ -125,7 +216,7 @@ const verdictForBuild = async () => {
     sources: reviews,
   } = review({ current, reports })
   if (!findings) return { verdict, reason, sources: [] }
-  const sources = [...new Set(findings.map((f) => f.source))]
+  const sources = [...new Set(findings.map((f) => f.source.split(':')[1]))]
   const proposed = findings
     .filter((f) => f.severity === 'medium' || f.severity === 'low')
     .map(({ source, id }) => ({
@@ -141,13 +232,24 @@ const verdictForBuild = async () => {
   if (!checklist) return
   writeFileSync(
     'findings.json',
-    JSON.stringify({ checklist, current, reports, proposed }),
+    JSON.stringify({ checklist, current, reports, receipts, proposed }),
   )
   return { verdict, counts, sources }
 }
 
 if (stage === 'review_verdict') {
   const result = await verdictForBuild()
-  if (!result?.counts) writeFileSync('findings.json', '{}')
-  console.log(JSON.stringify(result ?? { verdict: 'ask', sources: [] }))
+  if (result?.counts) console.log(JSON.stringify(result))
+  else {
+    writeFileSync('findings.json', '{}')
+    // Why: an incomplete round has no handoffs, but Claude alone cannot clear Security.
+    console.log(
+      JSON.stringify({
+        verdict: 'ask',
+        sources: [],
+        reason: result?.reason,
+        securityPending: SECURITY_REQUIRED === 'true',
+      }),
+    )
+  }
 } else console.log(JSON.stringify(prepare(stage.slice('prepare_'.length))))
