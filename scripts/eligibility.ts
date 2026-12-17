@@ -128,6 +128,10 @@ export type Page = {
   }
 }
 
+function identified(id: unknown) {
+  return typeof id === 'string' && id.length > 0 && !/\s/.test(id)
+}
+
 export function observe(page: Page, number: number) {
   if (!page.data?.repository?.pullRequest)
     throw Error('Incomplete GitHub response')
@@ -221,6 +225,25 @@ export function observe(page: Page, number: number) {
     const checks = read('checks', commit.statusCheckRollup?.contexts)
     if (!checks.some((c) => 'name' in c && c.name === 'check' && c.isRequired))
       unknown('Missing required check job')
+    // Why: each job in a suite can report the same attempts independently.
+    const attempts = new Map<
+      string,
+      { name: string; conclusion: string | null }
+    >()
+    for (const check of checks) {
+      if (!('name' in check)) continue
+      const runs = check.checkSuite?.checkRuns?.nodes
+      for (const run of [check, ...(Array.isArray(runs) ? runs : [])]) {
+        if (!identified(run?.id)) continue
+        const prior = attempts.get(run.id)
+        if (
+          prior &&
+          (prior.name !== run.name || prior.conclusion !== run.conclusion)
+        )
+          unknown(`Conflicting check attempt for ${check.name}`)
+        attempts.set(run.id, run)
+      }
+    }
     for (const check of checks) {
       const name = 'name' in check ? check.name : check.context
       if (!name || typeof check.isRequired !== 'boolean')
@@ -231,14 +254,15 @@ export function observe(page: Page, number: number) {
         const runs = read(`attempts for ${name}`, check.checkSuite?.checkRuns)
         const current = runs.filter((run) => run.id === check.id)
         if (
-          !check.id ||
+          !identified(check.id) ||
           current.length !== 1 ||
           current[0]?.name !== name ||
           current[0]?.conclusion !== check.conclusion
         )
           unknown(`Cannot verify current attempt for ${name}`)
         for (const run of runs) {
-          if (!run.name || !run.id) unknown(`Incomplete attempt for ${name}`)
+          if (!run.name || !identified(run.id))
+            unknown(`Incomplete attempt for ${name}`)
           if (run.name !== name || run.id === check.id) continue
           if (!run.conclusion) unknown(`Incomplete attempt for ${name}`)
           else if (run.conclusion !== 'SUCCESS')
@@ -340,7 +364,8 @@ export function observe(page: Page, number: number) {
         since = event.createdAt
       }
       const reapproved =
-        review.author?.id &&
+        review.author &&
+        identified(review.author.id) &&
         ['User', 'Bot'].includes(review.author.__typename) &&
         reviews.some(
           (later) =>
@@ -391,8 +416,7 @@ export function observe(page: Page, number: number) {
       (r) =>
         r.state === 'APPROVED' &&
         r.author?.__typename === 'User' &&
-        typeof r.author.id === 'string' &&
-        r.author.id.trim() &&
+        identified(r.author.id) &&
         r.commit?.oid === revision.head,
     ),
   }
