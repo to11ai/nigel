@@ -1,6 +1,6 @@
 // Tests of the test server itself: what a run leaves behind and what it shows.
 
-import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
+import { ChildProcess, spawn, spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import {
   chmod,
@@ -15,21 +15,29 @@ import {
 import { type AddressInfo, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, assert, beforeEach, describe, it } from 'vitest'
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest'
 import { removeDeadFolders, startServer } from './database.ts'
 
 let directory: string
 let servers: ChildProcess[]
+let nestedRun: Promise<ChildRun> | undefined
 
 beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), 'nigel-setup-test-'))
   servers = []
+  nestedRun = undefined
 })
 
-afterEach(async () => {
+async function tearDown(run: Promise<ChildRun> | undefined) {
+  const parent = directory
   for (const server of servers) server.kill('SIGKILL')
-  await rm(directory, { recursive: true, force: true })
-})
+  // Why first: deleting the parent would also delete a live server's data.
+  await cleanUp(await run)
+  await rm(parent, { recursive: true, force: true })
+}
+
+// Why: the default hook timeout would expire during the ten-second shutdown wait.
+afterEach(() => tearDown(nestedRun), 20_000)
 
 /**
  * A folder as a run and its server leave it: its name holds the process id of
@@ -304,13 +312,21 @@ async function startRun(env: Record<string, string> = {}): Promise<ChildRun> {
   return { child, server, ended, output: () => output }
 }
 
-function isRunning(pid: number): boolean {
+function signalIfPresent(
+  pid: number,
+  signal: 0 | 'SIGINT' | 'SIGKILL',
+): boolean {
   try {
-    process.kill(pid, 0)
+    process.kill(pid, signal)
     return true
-  } catch {
-    return false
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false
+    throw error
   }
+}
+
+function isRunning(pid: number): boolean {
+  return signalIfPresent(pid, 0)
 }
 
 /** Waits up to `ms` for the process to end. */
@@ -325,21 +341,152 @@ async function hasEnded(pid: number, ms: number): Promise<boolean> {
 /** Stops what a run that failed its test left behind. */
 async function cleanUp(run: ChildRun | undefined): Promise<void> {
   if (run === undefined) return
-  if (isRunning(run.server.pid)) {
-    process.kill(run.server.pid, 'SIGINT')
-    await hasEnded(run.server.pid, 10_000)
+  let stopped = true
+  if (isRunning(run.server.pid) && signalIfPresent(run.server.pid, 'SIGINT')) {
+    stopped = await hasEnded(run.server.pid, 10_000)
   }
   // What is left of its process group, such as the workers of a run whose
   // own process alone was killed.
   if (run.child.pid !== undefined) {
-    try {
-      process.kill(-run.child.pid, 'SIGKILL')
-    } catch {
-      // The group has ended.
-    }
+    signalIfPresent(-run.child.pid, 'SIGKILL')
   }
+  if (!stopped)
+    throw new Error(
+      `Server ${run.server.pid} still runs after the shutdown wait`,
+    )
   await rm(run.server.folder, { recursive: true, force: true })
 }
+
+describe('cleanup after an interrupted run', () => {
+  function run(): ChildRun {
+    return {
+      child: Object.assign(new ChildProcess(), { pid: 123 }),
+      server: { pid: 456, folder: directory },
+      ended: Promise.resolve(),
+      output: () => '',
+    }
+  }
+
+  it('cleans up the group and folder when the server exits between probe and SIGINT', async () => {
+    using kill = vi.spyOn(process, 'kill').mockImplementation((_, signal) => {
+      if (signal === 'SIGINT')
+        throw Object.assign(new Error(), { code: 'ESRCH' })
+      return true
+    })
+
+    await cleanUp(run())
+
+    assert.deepStrictEqual(kill.mock.calls, [
+      [456, 0],
+      [456, 'SIGINT'],
+      [-123, 'SIGKILL'],
+    ])
+    assert.isFalse(existsSync(directory))
+  })
+
+  it('removes the folder when the server and group are already gone', async () => {
+    using kill = vi.spyOn(process, 'kill').mockImplementation(() => {
+      throw Object.assign(new Error(), { code: 'ESRCH' })
+    })
+    await cleanUp(run())
+    assert.deepStrictEqual(kill.mock.calls, [
+      [456, 0],
+      [-123, 'SIGKILL'],
+    ])
+    assert.isFalse(existsSync(directory))
+  })
+
+  it('waits for a live server to exit before removing its folder', async () => {
+    let interrupted = false
+    using kill = vi.spyOn(process, 'kill').mockImplementation((_, signal) => {
+      if (signal === 'SIGINT') interrupted = true
+      if (interrupted && signal === 0)
+        throw Object.assign(new Error(), { code: 'ESRCH' })
+      return true
+    })
+    await cleanUp(run())
+    assert.isTrue(interrupted)
+    assert.isTrue(kill.mock.calls.slice(2).some(([, signal]) => signal === 0))
+    assert.isFalse(existsSync(directory))
+  })
+
+  it('cleans up a server that reports ready after teardown starts', async () => {
+    const startup = Promise.withResolvers<ChildRun>()
+    const nested = await folder('server')
+    using kill = vi.spyOn(process, 'kill').mockImplementation((_, signal) => {
+      if (signal === 'SIGINT')
+        throw Object.assign(new Error(), { code: 'ESRCH' })
+      return true
+    })
+    const finished = tearDown(startup.promise)
+    startup.resolve({ ...run(), server: { pid: 456, folder: nested } })
+    await finished
+    assert.deepStrictEqual(kill.mock.calls, [
+      [456, 0],
+      [456, 'SIGINT'],
+      [-123, 'SIGKILL'],
+    ])
+    assert.isFalse(existsSync(directory))
+  })
+
+  it('only removes the directory owned when teardown starts', async () => {
+    const original = directory
+    const next = await mkdtemp(join(tmpdir(), 'nigel-setup-test-'))
+    try {
+      const finished = tearDown(undefined)
+      directory = next
+      await finished
+      assert.isTrue(existsSync(next))
+      assert.isFalse(existsSync(original))
+    } finally {
+      directory = original
+      await rm(next, { recursive: true, force: true })
+    }
+  })
+
+  it('does not delete the parent of a server it cannot stop', async () => {
+    const nested = await folder('server')
+    const error = Object.assign(new Error(), { code: 'EPERM' })
+    using _kill = vi.spyOn(process, 'kill').mockImplementation(() => {
+      throw error
+    })
+    const child = { ...run(), server: { pid: 456, folder: nested } }
+    await expect(tearDown(Promise.resolve(child))).rejects.toBe(error)
+    assert.isTrue(existsSync(nested))
+  })
+
+  it('keeps the folder if the server outlives the shutdown wait', async () => {
+    using _kill = vi.spyOn(process, 'kill').mockReturnValue(true)
+    vi.useFakeTimers()
+    try {
+      const stopped = expect(cleanUp(run())).rejects.toThrow('still runs')
+      await vi.advanceTimersByTimeAsync(10_000)
+      await stopped
+      assert.isTrue(existsSync(directory))
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  describe.each(['EPERM', 'EINVAL'])('%s', (code) => {
+    it.each([0, 'SIGINT', 'SIGKILL'])(
+      'propagates the error from signal %s and keeps the folder',
+      async (failed) => {
+        const error = Object.assign(new Error(), { code })
+        using _kill = vi
+          .spyOn(process, 'kill')
+          .mockImplementation((_, signal) => {
+            if (signal === failed) throw error
+            if (failed === 'SIGKILL')
+              throw Object.assign(new Error(), { code: 'ESRCH' })
+            return true
+          })
+        await expect(cleanUp(run())).rejects.toBe(error)
+        assert.isTrue(existsSync(directory))
+      },
+    )
+  })
+})
 
 const serverIsReady = 'database system is ready to accept connections'
 
@@ -386,33 +533,33 @@ describe('a run that is interrupted', () => {
 })
 
 describe('a run that is killed with SIGKILL', () => {
-  it('leaves its server, which the sweep of the next run stops and removes', async () => {
-    let run: ChildRun | undefined
-    try {
-      // The run makes its folder in `directory`, where the sweep below looks.
-      run = await startRun({ TMPDIR: directory })
-      // Only the process of Vitest, as `kill -9 <pid>` does. Its server is in
-      // the same process group and would die with it.
-      const killed = new Promise((resolve) => run?.child.once('exit', resolve))
-      run.child.kill('SIGKILL')
-      await killed
-      // Nothing can run in a process that is killed so.
-      assert.isTrue(isRunning(run.server.pid), 'the server has ended')
-      assert.isTrue(existsSync(run.server.folder), 'the folder is gone')
+  it('leaves its server, which the sweep of the next run stops and removes', async ({
+    signal,
+  }) => {
+    const parent = directory
+    nestedRun = startRun({ TMPDIR: parent })
+    const run = await nestedRun
+    signal.throwIfAborted()
+    // Only the process of Vitest, as `kill -9 <pid>` does. Its server is in
+    // the same process group and would die with it.
+    const killed = new Promise((resolve) => run.child.once('exit', resolve))
+    run.child.kill('SIGKILL')
+    await killed
+    signal.throwIfAborted()
+    // Nothing can run in a process that is killed so.
+    assert.isTrue(isRunning(run.server.pid), 'the server has ended')
+    assert.isTrue(existsSync(run.server.folder), 'the folder is gone')
 
-      await removeDeadFolders(directory)
+    await removeDeadFolders(parent)
 
-      assert.isTrue(
-        await hasEnded(run.server.pid, 5000),
-        `the server still runs\n${run.output()}`,
-      )
-      assert.isFalse(
-        existsSync(run.server.folder),
-        `the folder is still there\n${run.output()}`,
-      )
-    } finally {
-      await cleanUp(run)
-    }
+    assert.isTrue(
+      await hasEnded(run.server.pid, 5000),
+      `the server still runs\n${run.output()}`,
+    )
+    assert.isFalse(
+      existsSync(run.server.folder),
+      `the folder is still there\n${run.output()}`,
+    )
   }, 60_000)
 })
 
