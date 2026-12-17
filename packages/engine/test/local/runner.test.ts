@@ -5,7 +5,7 @@ import { expect, it } from '@effect/vitest'
 import { Context, Effect } from 'effect'
 import { vi } from 'vitest'
 import { apiClient } from '../../src/api/client.ts'
-import { parseUp } from '../../src/cli/commands.ts'
+import { parse } from '../../src/cli/commands.ts'
 import * as claude from '../../src/harness/claude-code.ts'
 import { fakeHarnessAdapter } from '../../src/harness/fake.ts'
 import type { EngineTools } from '../../src/harness/types.ts'
@@ -25,7 +25,7 @@ import { toolCaller } from '../helpers/mcp.ts'
 
 const quiet = { stdout: () => {}, stderr: () => {} }
 const startOptions = (data: string, port: number, ...args: string[]) =>
-  parseUp([
+  parse([
     'up',
     '--data',
     data,

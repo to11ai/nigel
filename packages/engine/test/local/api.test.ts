@@ -21,7 +21,7 @@ import { Context, Effect } from 'effect'
 import { vi } from 'vitest'
 import { apiClient } from '../../src/api/client.ts'
 import * as server from '../../src/api/server.ts'
-import { parseUp } from '../../src/cli/commands.ts'
+import { parse } from '../../src/cli/commands.ts'
 import { AskablePeople } from '../../src/engine/people.ts'
 import { withLocalApi } from '../../src/local/api.ts'
 import { freePort } from '../../src/local/postgres.ts'
@@ -39,7 +39,7 @@ const quiet = { stdout: () => {}, stderr: () => {} }
 
 it('serves authenticated inspection on the default port with one private token across starts', async () => {
   await using data = await mkdtempDisposable(join(tmpdir(), 'nigel-api-'))
-  const up = parseUp(['up', '--data', data.path, '--trusted-local'])
+  const up = parse(['up', '--data', data.path, '--trusted-local'])
   const file = join(data.path, 'token')
   const token = await withLocalApi(up, quiet, async () => {
     const value = await readFile(file, 'utf8')
@@ -66,7 +66,7 @@ it('serves authenticated inspection on the default port with one private token a
 }, 20000)
 
 const start = (data: string, port: number) =>
-  parseUp(['up', '--data', data, '--port', String(port), '--trusted-local'])
+  parse(['up', '--data', data, '--port', String(port), '--trusted-local'])
 
 it('settles a cancelled dependency without a separate worker only while ready', async () => {
   await using data = await mkdtempDisposable(join(tmpdir(), 'nigel-api-'))

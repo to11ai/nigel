@@ -672,35 +672,33 @@ interface Command {
   examples: string[]
   commands: Command[]
 }
-const root = {
-  name: '',
-  description: 'Work with nigel processes',
-  arguments: [],
-  options: globalOptions,
-  examples: ['nigel test --help'],
-  commands: [validate, test, apply, task],
-}
-
 const apiPort = 4646
 const up = {
   name: 'up',
-  description: 'Start a local deployment',
+  description:
+    'Run a local deployment in the foreground. Press Ctrl+C to stop.',
   arguments: [],
   options: [
     ...globalOptions,
-    flag('--trusted-local', 'Allow all projects to run as your OS user'),
+    flag(
+      '--trusted-local',
+      'Trust every project to run as your OS user, with access to files, credentials and named environment values',
+    ),
     {
-      ...flag('--data', 'Use this data directory'),
+      ...flag('--data', 'Use <dir> instead of NIGEL_DATA or ~/.nigel'),
       type: 'directory',
       default: null,
     },
     {
-      ...flag('--port', 'Listen on this API port'),
+      ...flag('--port', `Listen on API port <number> (default: ${apiPort})`),
       type: 'number',
       default: apiPort,
     },
     {
-      ...flag('--runs', 'Share this many concurrent runs across projects'),
+      ...flag(
+        '--runs',
+        `Share <number> concurrent runs across projects (default: ${defaults.runner.places})`,
+      ),
       type: 'number',
       default: defaults.runner.places,
     },
@@ -709,15 +707,16 @@ const up = {
   commands: [],
 }
 
-export function parseUp(argv: string[]) {
-  return parseCommand(argv, false, { ...root, commands: [up] })
+const root: Command = {
+  name: '',
+  description: 'Work with nigel processes',
+  arguments: [],
+  options: globalOptions,
+  examples: ['nigel test --help'],
+  commands: [validate, test, up, apply, task],
 }
 
 export function parse(argv: string[], tty = false) {
-  return parseCommand(argv, tty, root)
-}
-
-function parseCommand(argv: string[], tty: boolean, root: Command) {
   const flags = new Set<string>()
   const args: string[] = []
   const switches: string[] = []
@@ -774,10 +773,7 @@ function parseCommand(argv: string[], tty: boolean, root: Command) {
     } else if (arg === '--') literal = true
     else {
       switches.push(arg)
-      if (
-        root.commands.includes(up) &&
-        (arg === '--data' || arg === '--port' || arg === '--runs')
-      ) {
+      if (arg === '--data' || arg === '--port' || arg === '--runs') {
         if (current !== up) {
           error ??= `Use ${arg} after up.`
           continue
