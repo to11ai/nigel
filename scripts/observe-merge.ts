@@ -1,5 +1,10 @@
 import { readFileSync } from 'node:fs'
-import { observe, type Page, readEvidence } from './eligibility.ts'
+import {
+  observe,
+  type Page,
+  readEvidence,
+  repositoryName,
+} from './eligibility.ts'
 import { decide } from './merge-decision.ts'
 
 function replay() {
@@ -29,8 +34,12 @@ function replay() {
     })
   const { nameWithOwner, pullRequest } = page.data.repository
   const source = pullRequest.headRepository?.nameWithOwner
-  if (!source)
-    reasons.push({ status: 'unknown', reason: 'Missing head repository', url })
+  if (!repositoryName(source))
+    reasons.push({
+      status: 'unknown',
+      reason: 'Missing or invalid head repository',
+      url,
+    })
   else if (source !== nameWithOwner)
     reasons.push({ status: 'blocked', reason: 'PR from a fork', url })
   if (branch && branch !== 'main')

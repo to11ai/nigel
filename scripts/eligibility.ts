@@ -136,6 +136,10 @@ function timestamp(value: unknown) {
   return typeof value === 'string' ? Date.parse(value) : Number.NaN
 }
 
+export function repositoryName(value: unknown) {
+  return typeof value === 'string' && /^[\w.-]+\/[\w.-]+$/.test(value)
+}
+
 export function observe(page: Page, number: number) {
   if (!page.data?.repository?.pullRequest)
     throw Error('Incomplete GitHub response')
@@ -144,8 +148,7 @@ export function observe(page: Page, number: number) {
   const { url, potentialMergeCommit: merge } = pr
   if (
     pr.number !== number ||
-    typeof repo.nameWithOwner !== 'string' ||
-    !/^[\w.-]+\/[\w.-]+$/.test(repo.nameWithOwner) ||
+    !repositoryName(repo.nameWithOwner) ||
     url !== `https://github.com/${repo.nameWithOwner}/pull/${number}`
   )
     throw Error('Unexpected GitHub pull request')
@@ -260,6 +263,11 @@ export function observe(page: Page, number: number) {
       const mandatory = check.isRequired || name === 'check'
       // Why: the rollup can show only the retry even when the suite retains a failure.
       if ('name' in check) {
+        if (
+          !identified(check.status) ||
+          (check.status === 'COMPLETED') !== (check.conclusion !== null)
+        )
+          unknown(`Inconsistent completion for ${name}`)
         if (mandatory) required.add(name)
         if (rollup.has(check.id)) unknown(`Duplicate rollup job ${name}`)
         rollup.add(check.id)

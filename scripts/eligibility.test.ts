@@ -802,16 +802,24 @@ test('offline merge observation validates optional suites that can report requir
     return predict(JSON.stringify({ page: proposal({}, contexts), evidence }))
   }
   assert.equal(report(connection(lintJob)).status, 'would-merge')
-  for (const conclusion of [undefined, '', 1]) {
+  for (const [status, conclusion, expected] of [
+    ['COMPLETED', null, 'unknown'],
+    ['COMPLETED', undefined, 'unknown'],
+    ['COMPLETED', '', 'unknown'],
+    ['COMPLETED', 1, 'unknown'],
+    ['IN_PROGRESS', 'SUCCESS', 'unknown'],
+    ['IN_PROGRESS', null, 'would-merge'],
+  ] as const) {
     const job = { ...lintJob, conclusion }
     const contexts = connection(check, {
       ...check,
       ...job,
+      status,
       isRequired: false,
       checkSuite: { checkRuns: connection(job) },
     })
     const page = proposal({}, contexts)
-    assert.equal(predict(JSON.stringify({ page, evidence })).status, 'unknown')
+    assert.equal(predict(JSON.stringify({ page, evidence })).status, expected)
   }
   assert.equal(report({ nodes: [lintJob], totalCount: 101 }).status, 'unknown')
   for (const name of [' ', {}]) {
@@ -952,6 +960,8 @@ test('offline merge observation requires independent, current evidence and a rea
     [proposal({ baseRefName: undefined }), /branch/],
     [admin, /authority/],
     [proposal({ headRepository: null }), /repository/],
+    [proposal({ headRepository: { nameWithOwner: {} } }), /repository/],
+    [proposal({ headRepository: { nameWithOwner: 'acme' } }), /repository/],
     [proposal({ reviews: connection() }), /approval/],
     [proposal({ reviewRequests: connection({}) }), /invitation/],
     [proposal({}, connection()), /Missing required check/],
