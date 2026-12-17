@@ -49,6 +49,16 @@ Supply these facts independently of the publication:
 
 Only `pass` means that every outcome and the entire record matched the current expectations. A mismatch gives `fail`. A missing or refused lookup, unavailable snapshot or measurement error gives `unverified`. Neither permits a pass. Discard the result when the revision or supporting evidence changes.
 
+## Replay supplemental reviews
+
+For 0.1 the trusted host creates [independentCI](../../scripts/check-attestation.ts) with a pinned model, a scripted session adapter and optionally a list of exact paths known to be irrelevant under the base policy. Call the returned function with the same inputs as `checkAttestation`, in event order. It checks the entire local round before dispatch and again before accepting results, even on a cache hit. A new call for the same repository and PR aborts the old sessions. A late result still reports charges but cannot pass or populate the cache.
+
+CI repeats selected adversarial, CI security and integrity reviews concurrently, including returning specialists. Give each a fresh session with only its base instructions and the measured patch as untrusted data. No tools, checkout, local reports or shared history. The patch includes full Git object ids. By default it covers the whole change. Never omit a matched or sensitive path, or exclude a directory through a file replacement. The adapter must honor cancellation and return a trusted receipt with the request digest, actual model, completion status and findings. Only `complete` with the requested model, matching digest and empty findings passes. Keep finding text private.
+
+The runner remembers only the last successful digest and original head per role in memory. `reused` names that head and the matching SHA-256 digest of repository, PR, target, base, merge base, rule hashes, approval, requirements, exclusion policy and full session input. **Why.** A new head can leave all reviewer inputs identical. The head and integration tree still bind every required local report. Include all adapter settings in the trusted rules. Discard the runner if supporting evidence is withdrawn.
+
+Each role reports `paidCalls` and `costMicrosUSD` from the adapter, including retries and failed work. Use nonnegative safe integers or `null` for unknown. A skipped or reused role costs zero new calls. Keep local subscription usage in its own receipts. The replay has no paid adapter or live workflow.
+
 ## Advisory Actions report
 
 The observer reads the example from the trusted checkout and runs the same reader as the offline command. The `fixtures` section compares each structure verdict, rejection reason and unverified origin with fixed expectations. It reports `matched`, `mismatch` for an unexpected verdict or `incomplete` if the examples could not run. A valid structure in the untrusted origin case still proves nothing about its source.
