@@ -1,21 +1,29 @@
 import { assert, it } from '@effect/vitest'
 import { DateTime, Deferred, Effect, Fiber } from 'effect'
 import { TestClock } from 'effect/testing'
+import { createTask } from '../../src/engine/create.ts'
 import { cancelTask } from '../../src/engine/move.ts'
 import { reinspectExecution } from '../../src/runner/recovery.ts'
+import { Admission } from '../../src/runs/admission.ts'
 import { outstandingExecutions } from '../../src/runs/executions.ts'
 import { giveBack } from '../../src/runs/give-back.ts'
+import { runnerGone } from '../../src/runs/leases.ts'
 import {
   acceptExecutionRisk,
   inspectExecution,
   RecoveryOwner,
 } from '../../src/runs/recovery.ts'
-import { Database } from '../../src/store/database.ts'
+import { Database, NoAnswerError } from '../../src/store/database.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { TransactionClock } from '../../src/store/transaction-clock.ts'
-import { claimOf, createProjectAndTask, eventsOf } from '../helpers/engine.ts'
-import { claim } from '../helpers/runner.ts'
+import {
+  claimOf,
+  createProjectAndTask,
+  eventsOf,
+  newTask,
+} from '../helpers/engine.ts'
+import { claim, runner } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
 const lost = Effect.gen(function* () {
@@ -24,6 +32,58 @@ const lost = Effect.gen(function* () {
   yield* giveBack({ ...first, activeMs: 0, pending: 'both' })
   return { task, run: first.run, attempt: first.attempt }
 })
+
+it.effect(
+  'a fresh controller sees no gap across lost hold and resolution commits',
+  () =>
+    withStore(({ app }) =>
+      Effect.gen(function* () {
+        const { project, task } = yield* createProjectAndTask
+        const { run, attempt } = yield* claimOf(task)
+        const other = yield* createTask(newTask(project))
+        const gone = runnerGone(runner.runner)
+        const resolve = inspectExecution({
+          run,
+          attempt,
+          evidence: 'verified_stop',
+        })
+        const lostReply = Effect.fail(
+          new NoAnswerError({ message: 'lost connection', cause: null }),
+        )
+        const restart = claim().pipe(Effect.provide(Admission.layer))
+        for (const [change, committed, held] of [
+          [gone, false, true],
+          [gone, true, false],
+          [resolve, false, false],
+        ] as const) {
+          const failed = yield* Effect.flip(
+            change.pipe(
+              Effect.provideService(Database, {
+                ...app,
+                transaction: (body) =>
+                  committed
+                    ? app.transaction(body).pipe(Effect.andThen(lostReply))
+                    : app.transaction((tx) =>
+                        body(tx).pipe(Effect.andThen(lostReply)),
+                      ),
+              }),
+            ),
+          )
+          assert.instanceOf(failed, NoAnswerError)
+          assert.deepInclude((yield* outstandingExecutions)[0], {
+            run,
+            attempt,
+            held,
+            terminationPending: true,
+          })
+          assert.isUndefined(yield* restart)
+        }
+        yield* cancelTask({ task: other.id, actor: alice, writer: 'person' })
+        yield* resolve
+        assert.deepInclude(yield* restart, { run, attempt: 2 })
+      }),
+    ),
+)
 
 it.effect(
   'the last local inspection asks a person and keeps dispatch closed',
