@@ -1705,8 +1705,33 @@ start: [fetch]`,
         })
         const { id } = yield* createTask(newTask(project))
         const run = yield* queuedRun(id)
+        const clock = yield* Clock.Clock
+        const firstSleep = new Map<number, number>()
+        let flushScheduled = false
+        let reader: Fiber.Fiber<unknown, unknown> | undefined
         const { sandboxes, beats, batches } = yield* runWithFakes([], {
           adapter: null,
+          provider: (fake) => ({
+            ...fake,
+            create: (spec) =>
+              Effect.map(fake.create(spec), (sandbox) => ({
+                ...sandbox,
+                spawn: (...args) =>
+                  Effect.map(sandbox.spawn(...args), (process) => {
+                    if (args[0][2] !== 'npm test') return process
+                    // The reader enqueues the last masked block after stream EOF.
+                    return {
+                      ...process,
+                      stderr: Stream.unwrap(
+                        Effect.map(Effect.fiber, (fiber) => {
+                          reader = fiber
+                          return process.stderr
+                        }),
+                      ),
+                    }
+                  }),
+              })),
+          }),
           secrets: [
             ['INSTALL', 'setup-value'],
             ['ACCESS', 'action-value'],
@@ -1719,7 +1744,33 @@ start: [fetch]`,
                   result: { ok: false, exit_code: 7, note: 'action-value' },
                 }
               : { stdout: [command] },
-        })
+        }).pipe(
+          Effect.provideService(Clock.Clock, {
+            ...clock,
+            sleep: (duration) =>
+              Effect.gen(function* () {
+                // Fixed claim and heartbeat schedules start with a full interval
+                // but can later sleep for the same duration as a flush.
+                const id = yield* Effect.fiberId
+                const ms = Duration.toMillis(duration)
+                if (!firstSleep.has(id)) {
+                  firstSleep.set(id, ms)
+                  return yield* clock.sleep(duration)
+                }
+                if (ms !== defaults.runner.batchMs || firstSleep.get(id) !== ms)
+                  return yield* clock.sleep(duration)
+                const timer = yield* Effect.forkChild(clock.sleep(duration), {
+                  startImmediately: true,
+                })
+                flushScheduled = true
+                try {
+                  yield* Fiber.join(timer)
+                } finally {
+                  flushScheduled = false
+                }
+              }),
+          }),
+        )
         yield* untilTask(id, () => sandboxes[0]?.commands.length === 3)
         const box = sandboxes[0]
         assert.isDefined(box)
@@ -1743,15 +1794,27 @@ start: [fetch]`,
             NIGEL_RESULT_FILE: path,
           },
         })
+        yield* TestClock.adjust(defaults.runner.heartbeatMs)
+        // The setup receipt can arrive before the next flush timer starts.
+        const output = (type: string) =>
+          batches.flatMap((b) => b.events.filter((e) => e.type === type))
+        yield* untilTask(
+          id,
+          () =>
+            output('setup.output').length === 2 &&
+            ((flushScheduled && reader?.pollUnsafe() !== undefined) ||
+              output('action.output').length > 0),
+          'hold',
+        )
+        if (output('action.output').length === 0)
+          yield* TestClock.adjust(defaults.runner.batchMs)
         yield* untilTask(
           id,
           () =>
             beats.some((b) =>
               b.attempts.some((a) => a.run === run && a.activeMs > 0),
-            ) &&
-            batches.some((b) =>
-              b.events.some((e) => e.type === 'action.output'),
-            ),
+            ) && output('action.output').length > 0,
+          'hold',
         )
         assert.strictEqual(box.files.get(path)?.length, 0)
         assert.isFalse(box.ended)
