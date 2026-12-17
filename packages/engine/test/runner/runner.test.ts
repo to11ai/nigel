@@ -1808,12 +1808,19 @@ start: [fetch]`,
         )
         if (output('action.output').length === 0)
           yield* TestClock.adjust(defaults.runner.batchMs)
+        const hasActiveBeat = () =>
+          beats.some((b) =>
+            b.attempts.some((a) => a.run === run && a.activeMs > 0),
+          )
+        // A zero-active reply on the next boundary leaves a full interval
+        // before the next beat, even when all output arrived together.
+        if (!hasActiveBeat()) {
+          yield* beats.at(-1)?.settled ?? Effect.void
+          yield* TestClock.adjust(defaults.runner.heartbeatMs)
+        }
         yield* untilTask(
           id,
-          () =>
-            beats.some((b) =>
-              b.attempts.some((a) => a.run === run && a.activeMs > 0),
-            ) && output('action.output').length > 0,
+          () => hasActiveBeat() && output('action.output').length > 0,
           'hold',
         )
         assert.strictEqual(box.files.get(path)?.length, 0)
