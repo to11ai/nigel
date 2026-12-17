@@ -35,18 +35,24 @@ export function serveAttestations(
 
   function handle(port: MessagePort, request: Record<string, unknown>) {
     const { action, record, key } = request
-    if (action === 'publish' && port !== publisher) return 'forbidden'
+    if (action !== 'lookup' && port !== publisher) return 'forbidden'
     if (!validKey(key)) return 'invalid'
-    if (action !== 'lookup' && action !== 'publish') return 'invalid'
+    if (action !== 'lookup' && action !== 'publish' && action !== 'reconcile')
+      return 'invalid'
     if (
-      action === 'publish' &&
+      action !== 'lookup' &&
       (!object(record) || recordProblem(record) || !same(identity(record), key))
     )
       return 'invalid'
     const id = JSON.stringify(identity(key))
     const stored = records.get(id)
     if (typeof stored === 'string') return stored
-    if (!stored && action === 'lookup') return 'missing'
+    if (!stored && action !== 'publish') return 'missing'
+    // Why: a source outage cannot undo a conflict already known to the service.
+    if (stored && action !== 'lookup' && !same(stored, record)) {
+      records.set(id, 'conflict')
+      return 'conflict'
+    }
     const fresh = current(key)
     if (fresh === 'removed') {
       records.set(id, 'removed')
@@ -54,14 +60,12 @@ export function serveAttestations(
     }
     if (!object(fresh) || recordProblem(fresh) || !same(identity(fresh), key))
       return 'unavailable'
-    if (
-      (stored && !same(stored, fresh)) ||
-      (action === 'publish' && !same(record, fresh))
-    ) {
+    if (!same(stored ?? record, fresh)) {
       records.set(id, 'conflict')
       return 'conflict'
     }
     if (action === 'lookup') return stored
+    if (action === 'reconcile') return 'reconciled'
     if (stored) return 'duplicate'
     records.set(id, structuredClone(fresh))
     return 'published'
@@ -122,8 +126,13 @@ export async function publish(port: MessagePort, input: string) {
   )
     return result
   if (result !== undefined) return 'unavailable'
-  const found = await lookup(port, key)
-  if (found === 'removed' || found === 'conflict') return found
-  if (!object(found)) return 'unavailable'
-  return same(found, record) ? 'reconciled' : 'conflict'
+  const found = await send(port, { action: 'reconcile', key, record })
+  if (
+    found === 'removed' ||
+    found === 'conflict' ||
+    found === 'reconciled' ||
+    found === 'forbidden'
+  )
+    return found
+  return 'unavailable'
 }

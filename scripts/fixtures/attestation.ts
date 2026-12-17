@@ -6,4 +6,7 @@ parentPort?.on('message', (value) => {
   current = value
   parentPort?.postMessage('ready')
 })
-serveAttestations(workerData.publishPort, workerData.lookupPort, () => current)
+serveAttestations(workerData.publishPort, workerData.lookupPort, () => {
+  if (current === 'throw') throw new Error('source offline')
+  return current
+})

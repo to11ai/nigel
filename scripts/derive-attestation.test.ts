@@ -177,6 +177,21 @@ test('conflicting confirmations for a round block both versions permanently', as
   assert.equal(await publish(writer, input), 'conflict')
 })
 
+for (const outage of [undefined, 'throw']) {
+  test(`a conflicting delivery remains blocked after a source outage (${outage})`, async (t) => {
+    const { writer, reader, input, record, current } = await service(t)
+    assert.equal(await publish(writer, input), 'published')
+    await current(outage)
+    const changed = JSON.stringify(evidence(1))
+    const result = await publish(writer, changed)
+    await current(record)
+    assert.equal(await lookup(reader, key), 'conflict')
+    assert.equal(result, 'conflict')
+    assert.equal(await publish(writer, input), 'conflict')
+    assert.equal(await publish(writer, changed), 'conflict')
+  })
+}
+
 test('a lost reply triggers an exact read before any further write', async (t) => {
   const { writer, reader, input, record } = await service(t)
   const { port1, port2 } = new MessageChannel()
@@ -184,11 +199,12 @@ test('a lost reply triggers an exact read before any further write', async (t) =
   const actions: string[] = []
   port2.on('message', ({ action, reply, ...body }) => {
     actions.push(action)
-    if (action === 'lookup') {
-      reader.postMessage({ action, reply, ...body }, [reply])
+    assert.deepEqual(body, { key, record })
+    if (action === 'reconcile') {
+      writer.postMessage({ action, reply, ...body }, [reply])
       return
     }
-    assert.deepEqual(body, { key, record })
+    assert.equal(action, 'publish')
     const receipt = new MessageChannel()
     receipt.port1.once('message', (result) => {
       assert.equal(result, 'published')
@@ -199,14 +215,38 @@ test('a lost reply triggers an exact read before any further write', async (t) =
     ])
   })
   assert.equal(await publish(port1, input), 'reconciled')
-  assert.deepEqual(actions, ['publish', 'lookup'])
+  assert.deepEqual(actions, ['publish', 'reconcile'])
   assert.deepEqual(await lookup(reader, key), record)
-  port2.removeAllListeners('message')
+})
+
+test('reconciliation cannot create a missing record and blocks a mismatched delivery for everyone', async (t) => {
+  const { writer, reader, input, record } = await service(t)
+  const { port1, port2 } = new MessageChannel()
+  t.after(() => port1.close())
   port2.on('message', ({ action, reply, ...body }) => {
     if (action === 'publish') reply.close()
-    else reader.postMessage({ action, reply, ...body }, [reply])
+    else writer.postMessage({ action, reply, ...body }, [reply])
   })
-  assert.equal(await publish(port1, JSON.stringify(evidence(1))), 'conflict')
+  assert.equal(await publish(port1, input), 'unavailable')
+  assert.equal(await lookup(reader, key), 'missing')
+  assert.equal(await publish(writer, input), 'published')
+  const changed = JSON.stringify(evidence(1))
+  const probe = new MessageChannel()
+  reader.postMessage(
+    {
+      action: 'reconcile',
+      key,
+      record: deriveAttestation(changed),
+      reply: probe.port2,
+    },
+    [probe.port2],
+  )
+  assert.deepEqual(await once(probe.port1, 'message'), ['forbidden'])
+  assert.deepEqual(await lookup(reader, key), record)
+  assert.equal(await publish(port1, changed), 'conflict')
+  assert.equal(await lookup(reader, key), 'conflict')
+  assert.equal(await publish(writer, input), 'conflict')
+  assert.equal(await publish(writer, changed), 'conflict')
 })
 
 test('outages fail closed and removal invalidates even an exact replay', async (t) => {
