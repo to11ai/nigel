@@ -563,7 +563,7 @@ From 0.1-alpha `nigel up` starts the database, control plane and runner on one m
 
 With `--json`, write one immediate line to stdout: `status` (`ready` or `recovery_required`), `version`, `url`, `data`, `database` (`host`, `port`, `name`), `runner` (`capacity`, `recovery_policy` set to `trusted_local`), `notes` and `executions` (`task`, `run`, `attempt`, `termination_pending`). Only JSON includes the database port. A startup failure gives `error` with `code` and `message` instead. Never render driver errors or credentials. Send later diagnostics and stop progress to stderr only.
 
-The first SIGINT or SIGTERM unwinds startup or requests an orderly stop. After consent, read terminal Ctrl+C directly so the terminal does not also signal PostgreSQL. Exit 0 after clean shutdown, reporting `interrupted` instead of readiness if startup was cancelled. A startup failure, cleanup failure or loss of ownership exits 1. A second SIGINT or SIGTERM forces exit 130 or 143 respectively, even during cleanup.
+The first SIGINT or SIGTERM unwinds startup or requests an orderly stop. After consent, read Ctrl+C directly in the terminal's foreground process group, even with all three streams redirected. **Why.** The terminal signals the whole foreground group, which includes PostgreSQL. Background jobs must leave the terminal alone. Exit 0 after clean shutdown, reporting `interrupted` instead of readiness if startup was cancelled. A startup failure, cleanup failure or loss of ownership exits 1. A second SIGINT or SIGTERM forces exit 130 or 143 respectively, even during cleanup.
 
 ```
 nigel init [<dir>]                           # writes a starting definition that the tests cover

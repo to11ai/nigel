@@ -1,9 +1,12 @@
 #!/usr/bin/env node
+import { once } from 'node:events'
 import { openSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
+import { text } from 'node:stream/consumers'
 import { ReadStream } from 'node:tty'
+import { startProcess } from '../src/sandbox/process-guard.mjs'
 
 // The database library installs signal handlers that call process.exit.
 // Only the CLI owns termination: close the deployment or suite first.
@@ -62,17 +65,24 @@ process.exitCode = await runCli(args, {
   progress: (line) => process.stdout.write(`\r\x1b[2K${line}`),
   // Why after consent: readline owns the terminal during confirmation. Once
   // PostgreSQL starts, a terminal SIGINT would shut it down before the runner.
-  foreground: () => {
-    if (process.stdin.isTTY) terminal = process.stdin
-    else if (process.stdout.isTTY || process.stderr.isTTY) {
-      // Redirected input disables prompts, but Ctrl+C still targets the group.
-      try {
-        terminal = new ReadStream(openSync('/dev/tty', 'r'))
-      } catch (error) {
-        if (error.code === 'ENXIO') return
-        throw error
-      }
-    } else return
+  foreground: async () => {
+    // Redirection does not change the foreground group. A background job
+    // must leave the shell's terminal alone even if it inherited a TTY.
+    const ps = startProcess(
+      ['/bin/ps', '-p', String(process.pid), '-o', 'pgid=', '-o', 'tpgid='],
+      {},
+      { stdio: ['ignore', 'pipe', 'ignore'] },
+    )
+    const [[code], output] = await Promise.all([
+      once(ps, 'close'),
+      text(ps.stdout),
+    ])
+    const [group, foreground] = output.trim().split(/\s+/)
+    if (code !== 0 || !foreground) throw new Error('Cannot inspect terminal')
+    if (group !== foreground) return
+    terminal = process.stdin.isTTY
+      ? process.stdin
+      : new ReadStream(openSync('/dev/tty', 'r'))
     process.once('exit', restore)
     terminal.setRawMode(true).on('data', keys).resume()
   },

@@ -53,7 +53,8 @@ async function launch(data: string) {
       '3',
       '--json',
     ],
-    { env: { PATH: process.env.PATH } },
+    // Keep a piped test deployment out of the test invoker's terminal group.
+    { detached: true, env: { PATH: process.env.PATH } },
   )
   const closed = once(child, 'close')
   let stdout = ''

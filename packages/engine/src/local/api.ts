@@ -98,7 +98,8 @@ export function withLocalApi<A>(
     const environment = io.env ?? {}
     const token = await localToken(folder)
     io.signal?.throwIfAborted()
-    io.foreground?.()
+    await io.foreground?.()
+    io.signal?.throwIfAborted()
     const ownershipLost = new AbortController()
     const run = Effect.gen(function* () {
       const db = yield* Effect.acquireRelease(
