@@ -11,7 +11,7 @@ import {
 import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
-import { Effect, Schema, Semaphore } from 'effect'
+import { Cause, Effect, Exit, Schema, Semaphore } from 'effect'
 import EmbeddedPostgres from 'embedded-postgres'
 import { startProcess } from '../sandbox/process-guard.mjs'
 import { Database } from '../store/database.ts'
@@ -394,7 +394,7 @@ class MigrationFailed extends Schema.TaggedError<MigrationFailed>()(
 ) {}
 
 /** Keep the folder until stop completes. A lost session ends service. */
-export async function startDatabase(folder: Folder) {
+export async function startDatabase(folder: Folder, signal?: AbortSignal) {
   const pg = await startPostgres(folder)
   let lock: Awaited<ReturnType<typeof Database.claim>>
   const stop = async () => {
@@ -405,6 +405,7 @@ export async function startDatabase(folder: Folder) {
     }
   }
   try {
+    signal?.throwIfAborted()
     lock = await Database.claim(pg.appUrl)
     if (!lock) throw new Error('Another control plane owns this database')
     const session = lock
@@ -424,14 +425,19 @@ export async function startDatabase(folder: Folder) {
       const app = yield* Database.connect(pg.appUrl)
       return yield* app.transaction(unreadableTasks)
     }).pipe(Effect.scoped)
-    const faults = await Effect.runPromise(
+    const result = await Effect.runPromiseExit(
       Effect.raceFirst(
         prepare,
         Effect.promise(() => session.ownership),
       ),
+      { signal },
     )
-    if (typeof faults === 'string' || lock.lost)
-      throw new Error('Lost PostgreSQL ownership during startup')
+    if (lock.lost) throw new Error('Lost PostgreSQL ownership during startup')
+    if (Exit.isFailure(result)) {
+      if (Cause.hasInterruptsOnly(result.cause)) signal?.throwIfAborted()
+      throw Cause.squash(result.cause)
+    }
+    const faults = result.value
     if (faults.length)
       throw new Error(`Unreadable tasks: ${JSON.stringify(faults)}`)
     return {
