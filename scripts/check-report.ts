@@ -12,6 +12,7 @@ import {
 import { posix } from 'node:path'
 import { createInterface } from 'node:readline'
 import { stripVTControlCharacters } from 'node:util'
+import { checkpoint } from './checkpoint.ts'
 
 const start = performance.now()
 const args = process.argv.slice(2)
@@ -88,6 +89,7 @@ function collectTiming(text: string) {
     start: integer(data.start),
     ms: integer(data.ms),
     omitted: integer(data.omitted),
+    checkpoint: state === 'failed' ? checkpoint(data.checkpoint) : undefined,
     wait:
       state === 'failed' &&
       wait &&

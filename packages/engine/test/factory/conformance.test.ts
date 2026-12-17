@@ -5,7 +5,7 @@ import { stageScript, startCase } from '../../src/cases/agent.ts'
 import { checkSuite, type DefinitionCase } from '../../src/definition/cases.ts'
 import { runAction } from '../../src/engine/background.ts'
 import { createTask } from '../../src/engine/create.ts'
-import { foldTask } from '../../src/engine/fold.ts'
+import { type FoldedTask, foldTask } from '../../src/engine/fold.ts'
 import { moveTask } from '../../src/engine/move.ts'
 import {
   approve,
@@ -18,6 +18,10 @@ import {
 import { runWithFakes, untilTask } from '../helpers/execution.ts'
 import { applyFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
+import { clearCheckpoint, mark, observed } from '../helpers/timing.ts'
+
+const isPaused = (t: FoldedTask) =>
+  t.state === 'waiting' || t.state === 'needs_decision'
 
 function confirmedResult(gate: { subject: unknown }) {
   const { result, files } = gate.subject as { result: object; files: object[] }
@@ -100,10 +104,7 @@ const start = Effect.fnUntraced(function* (name: string) {
   // wait covers a bounded stretch of work on the real database.
   if (name === 'small')
     yield* untilTask(id, (t) => t.visits.standards_review === 1)
-  const paused = untilTask(
-    id,
-    (t) => t.state === 'waiting' || t.state === 'needs_decision',
-  )
+  const paused = untilTask(id, isPaused)
   if (name === 'small') {
     const confirmation = yield* paused
     assert.equal(confirmation.stage, 'confirm_without_plan')
@@ -371,10 +372,25 @@ it.effect(
 
 const planned = Effect.gen(function* () {
   const run = yield* start('planned')
-  assert.equal((yield* run.paused).stage, 'plan_approval')
+  const approval = yield* untilTask(
+    run.id,
+    observed('factory.approval', isPaused),
+  )
+  mark('factory.approvalStage', approval)
+  assert.equal(approval.stage, 'plan_approval')
+  clearCheckpoint()
   yield* approve(run.id, 'plan_approval')
-  yield* untilTask(run.id, (t) => t.visits.standards_review === 1)
-  assert.equal((yield* run.paused).stage, 'deviations')
+  yield* untilTask(
+    run.id,
+    observed('factory.review', (t) => t.visits.standards_review === 1),
+  )
+  const deviations = yield* untilTask(
+    run.id,
+    observed('factory.deviations', isPaused),
+  )
+  mark('factory.deviationsStage', deviations)
+  assert.equal(deviations.stage, 'deviations')
+  clearCheckpoint()
   return run
 })
 
@@ -831,7 +847,7 @@ it.effect.each(['implement', 'approved_plan'])(
   (target) =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, paused, replay } = yield* planned
+        const { id, replay } = yield* planned
         replay(
           {
             ...revision('a'.repeat(40), 1, 2),
@@ -860,19 +876,32 @@ it.effect.each(['implement', 'approved_plan'])(
             comment: 'Revisit the change.',
           })
         yield* move('plan')
-        assert.equal((yield* paused).stage, 'plan_approval')
+        const replacement = yield* untilTask(
+          id,
+          observed('factory.replacement', isPaused),
+        )
+        mark('factory.replacementStage', replacement)
+        assert.equal(replacement.stage, 'plan_approval')
+        clearCheckpoint()
         yield* move(target)
-        const stopped = yield* paused
+        const stopped = yield* untilTask(id, observed('factory.stop', isPaused))
+        mark('factory.state', stopped)
         assert.equal(stopped.state, 'needs_decision')
+        mark('factory.visits', stopped)
         assert.equal(stopped.visits.deviations, 1)
+        mark('factory.stage', stopped)
         if (target === 'approved_plan') {
           assert.equal(stopped.stage, 'approved_plan')
+          mark('factory.reason', stopped)
           assert.equal(stopped.reason, 'file_fault')
+          mark('factory.implementVisits', stopped)
           assert.equal(stopped.visits.implement, 1)
         } else {
           assert.equal(stopped.stage, 'conformance')
+          mark('factory.reason', stopped)
           assert.equal(stopped.reason, 'stopped')
         }
+        clearCheckpoint()
       }),
     ),
   20_000,
