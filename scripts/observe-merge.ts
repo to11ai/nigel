@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import {
   observe,
   type Page,
+  printJson,
   readEvidence,
   repositoryName,
 } from './eligibility.ts'
@@ -87,16 +88,14 @@ function replay() {
 }
 
 try {
-  console.log(JSON.stringify(replay()))
+  printJson(replay())
 } catch {
-  console.log(
-    JSON.stringify({
-      status: 'unknown',
-      authority: 'unknown',
-      revision: null,
-      reasons: [
-        { status: 'unknown', reason: 'Invalid PR number or replay input' },
-      ],
-    }),
-  )
+  printJson({
+    status: 'unknown',
+    authority: 'unknown',
+    revision: null,
+    reasons: [
+      { status: 'unknown', reason: 'Invalid PR number or replay input' },
+    ],
+  })
 }

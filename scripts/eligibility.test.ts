@@ -605,8 +605,28 @@ function predict(input: string) {
     { input, encoding: 'utf8', env: { PATH: '' } },
   )
   assert.equal(run.status, 0, run.stderr)
+  assert.doesNotMatch(
+    run.stdout.slice(0, -1),
+    /[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/u,
+  )
   return JSON.parse(run.stdout)
 }
+
+test('offline merge observation escapes terminal controls without changing the failure reason', () => {
+  const name = 'lint\u202e\u2066\u009b\u2028\u2029🔍'
+  const failed = { ...attempt, id: 'lint', name, conclusion: 'FAILURE' }
+  const page = proposal(
+    {},
+    connection(check, {
+      ...check,
+      ...failed,
+      checkSuite: { checkRuns: connection(failed) },
+    }),
+  )
+  const report = predict(JSON.stringify({ page, evidence }))
+  assert.equal(report.status, 'blocked')
+  assert.equal(report.reasons[0].reason, `Required check ${name}: FAILURE`)
+})
 
 test('offline merge observation names the exact integration without granting authority', () => {
   const report = predict(JSON.stringify({ page: proposal(), evidence }))

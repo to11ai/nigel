@@ -665,6 +665,15 @@ function line(text: string) {
   console.log(text.replace(/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/gu, ' '))
 }
 
+export function printJson(value: unknown) {
+  console.log(
+    JSON.stringify(value).replace(
+      /[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/gu,
+      (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`,
+    ),
+  )
+}
+
 export function github(number: number, timeout?: number) {
   return spawnSync(
     'gh',
