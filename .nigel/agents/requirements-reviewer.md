@@ -1,5 +1,5 @@
 ---
-harness: { type: claude-code, model: claude-sonnet-5-5, auth: ANTHROPIC_API_KEY }
+harness: { type: claude-code, model: claude-opus-5-5, auth: ANTHROPIC_API_KEY }
 environment: review
 skills: [code-review]
 permissions:
