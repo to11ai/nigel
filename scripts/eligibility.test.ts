@@ -805,6 +805,25 @@ test('offline merge observation retains a required failure without an attempt ID
   assert.match(JSON.stringify(report.reasons), /also recorded FAILURE/)
 })
 
+test('offline merge observation counts distinct review threads on this PR', () => {
+  function replay(link: string, isResolved = true) {
+    const reviewThreads = connection(
+      {
+        isResolved: true,
+        comments: { nodes: [{ url: `${url}#discussion_r1` }] },
+      },
+      { isResolved, comments: { nodes: [{ url: link }] } },
+    )
+    return predict(
+      JSON.stringify({ page: proposal({ reviewThreads }), evidence }),
+    ).status
+  }
+  assert.equal(replay(`${url}#discussion_r2`), 'would-merge')
+  assert.equal(replay(`${url}#discussion_r1`), 'unknown')
+  assert.equal(replay(`${url}0#discussion_r2`), 'unknown')
+  assert.equal(replay(`${url}#discussion_r1`, false), 'blocked')
+})
+
 test('offline merge observation reconciles closing issues and shared parents', () => {
   const parent = { ...issue, url: `${issue.url}1` }
   const first = { ...issue, parent }

@@ -556,11 +556,23 @@ export function observe(page: Page, number: number) {
     } else if (!['APPROVED', 'COMMENTED'].includes(review.state) || !review.url)
       unknown('Incomplete review')
   }
+  const threadLinks = new Set<string>()
+  const discussion = `${url}#discussion_r`
   for (const thread of read('review threads', pr.reviewThreads)) {
-    const link = thread.comments?.nodes?.[0]?.url
+    const comments = thread.comments?.nodes
+    const link = comments?.[0]?.url
     if (thread.isResolved === false) block('Unresolved review thread', link)
-    else if (thread.isResolved !== true || !link)
-      unknown('Incomplete review thread')
+    else if (thread.isResolved !== true) unknown('Incomplete review thread')
+    if (
+      !Array.isArray(comments) ||
+      comments.length !== 1 ||
+      typeof link !== 'string' ||
+      !link.startsWith(discussion) ||
+      !/^[1-9]\d*$/.test(link.slice(discussion.length)) ||
+      threadLinks.has(link)
+    )
+      unknown('Missing or duplicate review thread identity')
+    else threadLinks.add(link)
   }
   const authority: 'denied' | 'unknown' = ['READ', 'TRIAGE'].includes(
     repo.viewerPermission,
