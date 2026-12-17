@@ -333,7 +333,6 @@ it.each(['held', 'cancelled', 'termination', 'cleanup'] as const)(
         )
       },
     )
-    const held = state === 'held' || state === 'cancelled'
     const workspace = join(data.path, 'workspaces', `${run}-${attempt}`)
     const unrelated = join(data.path, 'workspaces', 'other')
     const transcript = join(data.path, 'transcripts', `${run}.${attempt}.gz`)
@@ -388,7 +387,7 @@ it.each(['held', 'cancelled', 'termination', 'cleanup'] as const)(
             task,
             run,
             attempt,
-            held,
+            held: false,
             terminationPending: state !== 'cleanup',
             cleanupPending: state !== 'termination',
           },
@@ -402,7 +401,24 @@ it.each(['held', 'cancelled', 'termination', 'cleanup'] as const)(
               (await Effect.runPromise(Effect.provide(claimed, boot.services)))
                 .attempt,
             ).toBe(2)
-        } else expect(boot).not.toHaveProperty('services')
+        } else {
+          expect(boot).not.toHaveProperty('services')
+          const recovery = await Effect.runPromise(api.recovery(task))
+          const inspection = recovery.executions[0]?.inspection
+          expect(inspection).toMatchObject({
+            evidence: 'unknown',
+            outcome: 'needs_person',
+          })
+          if (state === 'held' && restart === 2 && inspection) {
+            await Effect.runPromise(api.cancel(other))
+            await Effect.runPromise(
+              api.acceptRisk(task, {
+                inspection: inspection.cursor,
+                note: 'Checked the machine.',
+              }),
+            )
+          }
+        }
         if (state === 'held' && restart === 1) {
           const answer = await Effect.runPromise(
             api.answer(task, 1, { text: 'Use 8080' }),
@@ -411,6 +427,15 @@ it.each(['held', 'cancelled', 'termination', 'cleanup'] as const)(
             answer.head,
           )
         }
+      })
+    }
+    if (state === 'held') {
+      await withLocalApi(up, quiet, async (boot) => {
+        if (boot.status !== 'ready') throw new Error('Unexpected hold')
+        expect(
+          await Effect.runPromise(Effect.provide(claimed, boot.services)),
+        ).toMatchObject({ run, attempt: 2 })
+        expect(await readFile(executable, 'utf8')).toBe('build script')
       })
     }
   },

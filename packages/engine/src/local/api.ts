@@ -14,13 +14,15 @@ import { inProcess, RunnerApi } from '../runner/api.ts'
 import { Blobs, localBlobs } from '../runner/blobs.ts'
 import { HarnessAdapters, SandboxProviders } from '../runner/plugins.ts'
 import { FileActions } from '../runner/publication.ts'
+import { reinspectExecution } from '../runner/recovery.ts'
 import { startRunner } from '../runner/runner.ts'
 import { Secrets } from '../runner/secrets.ts'
 import { ToolServer } from '../runner/tools.ts'
 import { localTranscripts, Transcripts } from '../runner/transcripts.ts'
 import { Admission } from '../runs/admission.ts'
 import { outstandingExecutions } from '../runs/executions.ts'
-import { localSandboxProvider } from '../sandbox/local.ts'
+import { runnerGone } from '../runs/leases.ts'
+import { inspectLocalWork, localSandboxProvider } from '../sandbox/local.ts'
 import { Database, DatabaseError } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
 import { TransactionClock } from '../store/transaction-clock.ts'
@@ -52,6 +54,30 @@ async function localToken(folder: Folder) {
   }
   throw new LocalError('Malformed local API token.')
 }
+
+// Why: folder ownership excludes the old controller, not its commands. End each
+// claim with its hold before inspecting any of the resulting obligations.
+const rebuild = Effect.fnUntraced(function* (workspaces: string) {
+  const holders = yield* (yield* Database).query(
+    'select distinct holder from runs where holder is not null',
+  )
+  for (const { holder } of holders) yield* runnerGone(String(holder))
+  const executions = yield* outstandingExecutions
+  const pending = executions.filter((e) => e.terminationPending)
+  if (!pending.length) return executions
+  yield* Effect.forEach(
+    pending,
+    ({ run, attempt, provider }) =>
+      reinspectExecution(
+        { run, attempt },
+        provider === 'local'
+          ? inspectLocalWork(workspaces, `${run}-${attempt}`)
+          : Effect.succeed({ groups: 'unknown', coverage: 'group_only' }),
+      ),
+    { concurrency: 'unbounded', discard: true },
+  )
+  return yield* outstandingExecutions
+})
 
 type LocalStart = {
   readonly executions: Effect.Success<typeof outstandingExecutions>
@@ -129,8 +155,9 @@ export function withLocalApi<A>(
           query: (text, parameters) =>
             pool.transaction((tx) => tx.query(text, parameters)),
         })
+        const workspaces = join(data, 'workspaces')
         const executions = yield* Effect.provideService(
-          outstandingExecutions,
+          rebuild(workspaces),
           Database,
           app,
         )
@@ -183,8 +210,21 @@ export function withLocalApi<A>(
           const tools = yield* ToolServer.httpWithLimit()
           const adapter = yield* claudeCodeAdapter(startAcpSession)
           const provider = yield* localSandboxProvider({
-            root: join(data, 'workspaces'),
-            preserve: new Set(executions.map((e) => `${e.run}-${e.attempt}`)),
+            root: workspaces,
+            sweep: Effect.fnUntraced(function* (folders: readonly string[]) {
+              // Why: a mark alone cannot tie a folder to this deployment. The claim
+              // keeps one transcript row per attempt even after object deletion.
+              const known = yield* app.query(
+                `select folder from unnest($1::text[]) as names(folder)
+                   join runs r on r.id = split_part(folder, '-', 1)
+                   join transcripts t on t.run = r.id
+                  where r.provider = 'local' and folder = t.run || '-' || t.attempt`,
+                [folders],
+              )
+              const sweep = new Set(known.map((row) => String(row.folder)))
+              for (const e of executions) sweep.delete(`${e.run}-${e.attempt}`)
+              return sweep
+            }),
           })
           // Why only standalone claim reads: admission and candidate selection
           // own no lease. A task transaction may already have committed one.
