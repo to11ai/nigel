@@ -16,6 +16,7 @@ const results = {
   root: success,
   pure: success,
   database: success,
+  smoke: success,
   affected: success,
 }
 
@@ -33,6 +34,7 @@ test('only complete matching first outcomes pass the comparison', () => {
       'root: wrong head',
       'pure: wrong tree',
       'database: failure',
+      'smoke: missing',
       'affected: missing',
     ],
   )
@@ -155,6 +157,11 @@ test('PR evidence binds the event base and head to the ordered merge parents', (
   assert.equal(staleHead.status, 1)
   assert.match(staleHead.stdout, /wrong head/)
   assert.doesNotMatch(staleHead.stdout, /wrong base/)
+  env.HEAD_SHA = head
+  delete outputs.smoke
+  const missing = run()
+  assert.equal(missing.status, 1)
+  assert.match(missing.stdout, /smoke: missing/)
 })
 
 test('Actions reports the split independently of the required check', () => {
