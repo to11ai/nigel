@@ -684,6 +684,14 @@ test('offline merge observation needs a distinct review to withdraw an objection
 })
 
 test('offline merge observation retains blockers despite four reported passes', () => {
+  const held = proposal(
+    { labels: connection({ name: 'hold' }) },
+    connection({ ...check, name: { toString: null } }),
+  )
+  const result = predict(JSON.stringify({ page: held, evidence }))
+  assert.equal(result.status, 'blocked')
+  assert.deepEqual(result.revision, revision)
+  assert.match(JSON.stringify(result.reasons), /hold/i)
   for (const [change, reason] of [
     [{ headRepository: { nameWithOwner: 'other/api' } }, /fork/i],
     [{ labels: connection({ name: 'Hold' }) }, /hold/i],
@@ -748,15 +756,20 @@ test('offline merge observation rejects conflicting conclusions for the same att
   )
   assert.equal(report.status, 'unknown')
   assert.match(JSON.stringify(report.reasons), /current attempt/)
-  function acrossSuites(other: typeof attempt) {
-    const contexts = connection(check, {
+  function acrossSuites(other: typeof attempt, shared = false) {
+    const first = shared
+      ? { ...check, checkSuite: { checkRuns: connection(attempt, lintJob) } }
+      : check
+    const contexts = connection(first, {
       ...check,
       ...lintJob,
       checkSuite: { checkRuns: connection(lintJob, other) },
     })
     return predict(JSON.stringify({ page: proposal({}, contexts), evidence }))
   }
-  assert.equal(acrossSuites(attempt).status, 'would-merge')
+  assert.equal(acrossSuites(attempt, true).status, 'would-merge')
+  assert.equal(acrossSuites(attempt).status, 'unknown')
+  assert.equal(acrossSuites(failed, true).status, 'unknown')
   assert.equal(acrossSuites(failed).status, 'unknown')
   assert.equal(
     acrossSuites({ ...failed, id: 'old', url: `${url}/checks/1` }).status,
@@ -827,7 +840,12 @@ test('an optional failure is not a retry of a required status or job with the sa
       checkSuite: { checkRuns: connection(passed, failed) },
     },
   ]) {
-    const page = proposal({}, connection(check, required, optional))
+    const shared =
+      'checkSuite' in required && required.checkSuite.checkRuns.totalCount === 2
+    const other = shared
+      ? { ...optional, checkSuite: required.checkSuite }
+      : optional
+    const page = proposal({}, connection(check, required, other))
     assert.equal(
       predict(JSON.stringify({ page, evidence })).status,
       'would-merge',
@@ -874,9 +892,13 @@ test('offline merge observation needs an identified user on the current head', (
 test('offline merge observation keeps a current failure despite a missing review result', () => {
   const partial = { ...evidence, checks: 'failed', reviews: undefined }
   const page = proposal()
-  const report = predict(JSON.stringify({ page, evidence: partial }))
-  assert.equal(report.status, 'blocked')
-  assert.match(JSON.stringify(report.reasons), /checks: failed/)
+  for (const reviews of [undefined, null, 'invalid', {}]) {
+    const report = predict(
+      JSON.stringify({ page, evidence: { ...partial, reviews } }),
+    )
+    assert.equal(report.status, 'blocked')
+    assert.match(JSON.stringify(report.reasons), /checks: failed/)
+  }
   const stale = { ...partial, revision: { ...revision, head: 'e'.repeat(40) } }
   assert.equal(
     predict(JSON.stringify({ page, evidence: stale })).status,

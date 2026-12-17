@@ -239,15 +239,15 @@ export function observe(page: Page, number: number) {
     const required = new Set<string>(['check'])
     const attempts = new Map<
       string,
-      { name: string; conclusion: string | null }
+      { name: string; conclusion: string | null; suite: Set<string> }
     >()
     for (const check of checks) {
       const name = 'name' in check ? check.name : check.context
-      if (
-        typeof name !== 'string' ||
-        !name.trim() ||
-        typeof check.isRequired !== 'boolean'
-      )
+      if (typeof name !== 'string' || !name.trim()) {
+        unknown('Incomplete check identity or requirement')
+        continue
+      }
+      if (typeof check.isRequired !== 'boolean')
         unknown('Incomplete check identity or requirement')
       const mandatory = check.isRequired || name === 'check'
       // Why: the rollup can show only the retry even when the suite retains a failure.
@@ -264,24 +264,37 @@ export function observe(page: Page, number: number) {
           current[0]?.conclusion !== check.conclusion
         )
           unknown(`Cannot verify current attempt for ${name}`)
-        const suite = new Set<string>()
+        const suite = new Set(runs.map((run) => run.id))
+        if (suite.size !== runs.length)
+          unknown(`Incomplete attempt for ${name}`)
+        // Each run belongs to one suite. A repeated list must match the whole prior set.
+        const previous = attempts.get(check.id)?.suite
         for (const run of runs) {
           if (
             typeof run.name !== 'string' ||
             !run.name.trim() ||
             (run.conclusion !== null && !identified(run.conclusion)) ||
-            !identified(run.id) ||
-            suite.has(run.id)
-          )
+            !identified(run.id)
+          ) {
             unknown(`Incomplete attempt for ${name}`)
-          suite.add(run.id)
+            continue
+          }
           const prior = attempts.get(run.id)
+          if (
+            prior?.suite !== previous ||
+            (previous && previous.size !== suite.size)
+          )
+            unknown(`Conflicting suite membership for ${name}`)
           if (
             prior &&
             (prior.name !== run.name || prior.conclusion !== run.conclusion)
           )
             unknown(`Conflicting check attempt for ${name}`)
-          attempts.set(run.id, run)
+          attempts.set(run.id, {
+            name: run.name,
+            conclusion: run.conclusion,
+            suite,
+          })
           if (optional.has(run.id) || !mandatory || run.name !== name) continue
           verified.add(run.id)
           if (run.id === check.id) continue
@@ -292,7 +305,7 @@ export function observe(page: Page, number: number) {
               run.url,
             )
         }
-      } else if (typeof name === 'string') {
+      } else {
         const key = name.trim().toLowerCase()
         if (contexts.has(key)) unknown(`Duplicate status context ${name}`)
         contexts.add(key)
@@ -300,7 +313,7 @@ export function observe(page: Page, number: number) {
       if (!mandatory) continue
       const state = 'name' in check ? check.conclusion : check.state
       if (
-        !state ||
+        !identified(state) ||
         state === 'PENDING' ||
         state === 'EXPECTED' ||
         ('name' in check && check.status !== 'COMPLETED')

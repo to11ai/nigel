@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { observe, type Page, readEvidence } from './eligibility.ts'
-import { decide } from './merge-decision.ts'
+import { decide, requirements } from './merge-decision.ts'
 
 function replay() {
   const number = Number(process.argv[2])
@@ -62,16 +62,12 @@ function replay() {
       reason: 'Missing human approval of the reviewed head',
       url,
     })
-  const result = decide(
-    current,
-    readEvidence({
-      checks: 'unknown',
-      dependencies: 'unknown',
-      confirmations: 'unknown',
-      reviews: 'unknown',
-      ...input.evidence,
-    }),
-  )
+  const evidence = { ...input.evidence }
+  for (const key of requirements) {
+    if (evidence[key] !== 'passed' && evidence[key] !== 'failed')
+      evidence[key] = 'unknown'
+  }
+  const result = decide(current, readEvidence(evidence))
   return {
     ...result,
     status: result.status === 'eligible' ? 'would-merge' : result.status,
