@@ -689,6 +689,33 @@ test('offline merge observation needs a distinct review to withdraw an objection
   assert.match(JSON.stringify(duplicate.reasons), /review identity/i)
   assert.equal(report(objection.url, objection.submittedAt).status, 'unknown')
   const other = { ...approved, author: { __typename: 'User', id: 'bob' } }
+  const separate = { ...objection, url: `${url}#pullrequestreview-2` }
+  for (const ambiguous of [
+    other,
+    { ...approved, commit: { oid: revision.base } },
+    { ...approved, submittedAt: objection.submittedAt },
+  ]) {
+    for (const pair of [
+      [approved, ambiguous],
+      [ambiguous, approved],
+    ]) {
+      const disputed = proposal({ reviews: connection(separate, ...pair) })
+      assert.equal(
+        predict(JSON.stringify({ page: disputed, evidence })).status,
+        'blocked',
+      )
+      const renewed = proposal({
+        reviews: connection(separate, ...pair, {
+          ...approved,
+          url: `${url}#pullrequestreview-3`,
+        }),
+      })
+      assert.equal(
+        predict(JSON.stringify({ page: renewed, evidence })).status,
+        'unknown',
+      )
+    }
+  }
   for (const pair of [
     [objection, other],
     [other, objection],
@@ -700,10 +727,7 @@ test('offline merge observation needs a distinct review to withdraw an objection
       'unknown',
     )
     const independent = proposal({
-      reviews: connection(...pair, {
-        ...objection,
-        url: `${url}#pullrequestreview-2`,
-      }),
+      reviews: connection(...pair, separate),
     })
     assert.equal(
       predict(JSON.stringify({ page: independent, evidence })).status,

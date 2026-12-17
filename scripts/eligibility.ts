@@ -492,16 +492,24 @@ export function observe(
   )
     unknown('Missing review decision')
   const reviews = read('reviews', pr.reviews)
-  const states = new Map<string, string>()
+  const identities = new Map<string, (typeof reviews)[number]>()
   const conflicting = new Set<string>()
   for (const review of reviews) {
-    if (states.has(review.url) && states.get(review.url) !== review.state)
+    const prior = identities.get(review.url)
+    if (
+      prior &&
+      (prior.state !== review.state ||
+        prior.author?.__typename !== review.author?.__typename ||
+        prior.author?.id !== review.author?.id ||
+        prior.commit?.oid !== review.commit?.oid ||
+        prior.submittedAt !== review.submittedAt)
+    )
       conflicting.add(review.url)
-    states.set(review.url, review.state)
+    identities.set(review.url, review)
   }
   const prefix = `${url}#pullrequestreview-`
   if (
-    states.size !== reviews.length ||
+    identities.size !== reviews.length ||
     reviews.some(
       (review) =>
         !identified(review.url) ||
