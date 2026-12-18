@@ -10,8 +10,8 @@ import {
   unlink,
 } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, dirname, join, resolve } from 'node:path'
-import { jsonLine, plain } from './render.ts'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { jsonLine, plain, summary } from './render.ts'
 import type { CliIo } from './run.ts'
 
 function starterFiles(name: string) {
@@ -141,8 +141,9 @@ async function writeStarter(
 }
 
 async function dataHint(root: string, io: CliIo) {
-  const home = io.env?.HOME ?? homedir()
-  const data = io.env?.NIGEL_DATA ?? io.dataDir?.() ?? join(home, '.nigel')
+  const home = io.env?.HOME
+  const data =
+    io.env?.NIGEL_DATA ?? io.dataDir?.() ?? join(home ?? homedir(), '.nigel')
   const folder = await stat(resolve(data), { bigint: true }).catch(
     () => undefined,
   )
@@ -150,6 +151,8 @@ async function dataHint(root: string, io: CliIo) {
   const starter = await stat(root, { bigint: true })
   if (folder.dev !== starter.dev || folder.ino !== starter.ino) return
 
+  const manual = 'Choose an unused path for NIGEL_DATA and export it.'
+  if (!home || !isAbsolute(home)) return manual
   for (const name of ['.nigel-data', '.nigel-data-2']) {
     try {
       await lstat(join(home, name))
@@ -158,7 +161,7 @@ async function dataHint(root: string, io: CliIo) {
         return `export NIGEL_DATA="$HOME/${name}"`
     }
   }
-  return 'Choose an unused path for NIGEL_DATA and export it.'
+  return manual
 }
 
 export async function init(dir: string, io: CliIo, json: boolean) {
@@ -194,7 +197,7 @@ export async function init(dir: string, io: CliIo, json: boolean) {
   if (json) io.stdout(jsonLine({ dir, name, files }))
   else {
     for (const file of files)
-      io.stdout(`wrote ${plain(dir.replace(/\/+$/u, ''))}/${file}`)
+      io.stdout(`wrote ${summary(dir.replace(/\/+$/u, ''))}/${file}`)
     io.stdout('next:')
     if (hint) {
       io.stdout(
@@ -202,10 +205,15 @@ export async function init(dir: string, io: CliIo, json: boolean) {
       )
       io.stdout(`  ${hint}`)
     }
-    const path = /^[a-zA-Z0-9_./-]+$/u.test(dir)
-      ? dir
-      : `'${plain(dir).replaceAll("'", "'\\''")}'`
-    const argument = dir.startsWith('-') ? `-- ${path}` : path
+    let argument = '.'
+    if (summary(dir) !== dir) {
+      io.stdout('  Change into the starter folder in both terminals first.')
+    } else {
+      const path = /^[a-zA-Z0-9_./-]+$/u.test(dir)
+        ? dir
+        : `'${dir.replaceAll("'", "'\\''")}'`
+      argument = dir.startsWith('-') ? `-- ${path}` : path
+    }
     io.stdout(`  nigel test ${argument}`)
     io.stdout('  nigel up                    (in a second terminal)')
     io.stdout(`  nigel apply ${argument}`)

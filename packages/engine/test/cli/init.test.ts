@@ -135,6 +135,37 @@ test('init skips aliases of the starter when suggesting a data folder', async ()
   expect(lines).toContain('  export NIGEL_DATA="$HOME/.nigel-data-2"')
 })
 
+test('init gives manual data guidance without an absolute HOME', async () => {
+  await using home = await mkdtempDisposable(join(tmpdir(), 'starter-'))
+  const dir = join(home.path, '.nigel')
+  const lines: string[] = []
+  expect(
+    await runCli(['init', dir], {
+      env: { NIGEL_DATA: dir },
+      stdout: (s) => lines.push(s),
+      stderr: (s) => lines.push(s),
+    }),
+  ).toBe(0)
+  expect(lines.join('\n')).toContain('Choose an unused path for NIGEL_DATA')
+  expect(lines.join('\n')).not.toContain('$HOME')
+})
+
+test('init never sends a follow-up command to a redacted path', async () => {
+  await using home = await mkdtempDisposable(join(tmpdir(), 'starter-'))
+  const dir = join(home.path, 'a\u202eb')
+  const lines: string[] = []
+  expect(
+    await runCli(['init', dir], {
+      stdout: (s) => lines.push(s),
+      stderr: (s) => lines.push(s),
+    }),
+  ).toBe(0)
+  expect(lines.join('\n')).not.toContain('\u202e')
+  expect(lines.join('\n')).toContain('Change into the starter folder')
+  expect(lines).toContain('  nigel test .')
+  expect(lines).toContain('  nigel apply .')
+})
+
 test('rollback keeps an in-place save made before the first write returns', async () => {
   await using home = await mkdtempDisposable(join(tmpdir(), 'starter-'))
   const dir = join(home.path, 'starter')

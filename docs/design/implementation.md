@@ -565,7 +565,9 @@ From 0.1-alpha `nigel up` starts the database, control plane and runner on one m
 
 From 0.1 `init` writes a v1 project, worker, local environment and three [cases](definitions.md#tests-of-a-definition) into a new or empty directory (default `.nigel`). The project takes the enclosing folder's lowercase name, replacing runs outside `a-z` and `0-9` with a hyphen, trimming outer hyphens and falling back to `project`. The built-in fake submits a fixed summary on its first turn. Approval binds that result. Rejection repeats the work and approval until the third rejection leaves the `review` loop needing a decision (`not_passed`). The cases cover approval, approval on the second round and three rejections. Text lists the files and next commands. JSON gives `dir`, `name` and `files`.
 
-When the starter occupies the configured data folder, the next commands first show how to set a separate `NIGEL_DATA` in both terminals. `init` suggests a path only if it is absent, counting even a dangling link as present. **Why.** In the home directory both defaults name `~/.nigel`. The server and its clients must agree on where the token lives, and `up` refuses a folder holding a definition.
+When the starter occupies the configured data folder, the next commands first show how to set a separate `NIGEL_DATA` in both terminals. `init` suggests a path only under an absolute `HOME` and only if it is absent, counting even a dangling link as present. **Why.** In the home directory both defaults name `~/.nigel`. The server and its clients must agree on where the token lives, and `up` refuses a folder holding a definition.
+
+If terminal output would change the starter path, `init` asks the user to enter the folder in both terminals and shows `test` and `apply` with `.`. **Why.** A path with a replacement character can name a different project.
 
 If a write fails or setup is interrupted, `init` tries to remove the unchanged files and empty subdirectories it created. It leaves the destination for another attempt. A concurrent save can leave the directory nonempty, in which case the next attempt still refuses it.
 
