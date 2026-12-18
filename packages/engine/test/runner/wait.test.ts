@@ -922,7 +922,14 @@ it.effect.each([true, false])(
             },
           },
         )
-        yield* untilTask(id, () => sessions[0]?.messages.length === 1, 'hold')
+        yield* untilTask(
+          id,
+          observed(
+            'surviving.prompt',
+            () => sessions[0]?.messages.length === 1,
+          ),
+          'hold',
+        )
         yield* redirectTask({
           run,
           task: id,
@@ -932,19 +939,38 @@ it.effect.each([true, false])(
         })
         // The redirect must reach the idle session before the build restarts.
         yield* TestClock.adjust(1000)
-        yield* untilTask(id, () => sessions[0]?.messages.length === 2, 'hold')
-        const done = yield* untilTask(id, (t) => t.state === 'finished')
+        yield* untilTask(
+          id,
+          observed(
+            'surviving.insert',
+            () => sessions[0]?.messages.length === 2,
+          ),
+          'hold',
+        )
+        const done = yield* untilTask(
+          id,
+          observed('surviving.finished', (t) => t.state === 'finished'),
+        )
+        mark('surviving.active', done)
         assert.isAtLeast(done.runs[run]?.activeMs ?? 0, 5700)
+        mark('surviving.sessions', done)
         assert.lengthOf(sessions, 1)
+        mark('surviving.interrupts', done)
         assert.strictEqual(sessions[0]?.interrupts, 0)
+        mark('surviving.messages', done)
         assert.lengthOf(sessions[0]?.messages ?? [], 2)
+        mark('surviving.sessionEnded', done)
         assert.isTrue(sessions[0]?.ended)
+        mark('surviving.sandboxEnded', done)
         assert.isTrue(sandboxes[0]?.ended)
+        clearCheckpoint()
         const events = yield* eventsOf(id)
+        mark('surviving.delivered', done)
         assert.lengthOf(
           events.filter((e) => e.type === 'steering.delivered'),
           1,
         )
+        mark('surviving.notice', done)
         assert.deepEqual(
           events
             .filter((e) => e.type === 'harness.notice')
@@ -957,6 +983,7 @@ it.effect.each([true, false])(
             },
           ],
         )
+        clearCheckpoint()
       }),
     ),
 )
