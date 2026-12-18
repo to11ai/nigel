@@ -1,5 +1,5 @@
-import { readdir, readFile, stat } from 'node:fs/promises'
-import { dirname, join, relative } from 'node:path'
+import { readdir, readFile, realpath, stat } from 'node:fs/promises'
+import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 
 export interface Doc {
   path: string
@@ -51,6 +51,7 @@ function anchors(text: string) {
     if (!title) continue
     const base = title
       .replace(/\s+#+\s*$/, '')
+      .replace(/\]\([^)]*\)/g, ']')
       .trim()
       .toLowerCase()
       .replace(/[^\p{L}\p{N}_ -]/gu, '')
@@ -68,10 +69,32 @@ export interface BrokenLink {
   reason: 'file' | 'heading'
 }
 
+async function localTarget(root: string, target: string) {
+  if (target === '..' || target.startsWith(`..${sep}`) || isAbsolute(target))
+    return false
+  try {
+    const file = await realpath(join(root, target))
+    if (file !== root && !file.startsWith(root + sep)) return false
+    const entry = await stat(file)
+    return entry.isFile() || entry.isDirectory()
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      'code' in error &&
+      (error.code === 'ENOENT' ||
+        error.code === 'ENOTDIR' ||
+        error.code === 'ELOOP')
+    )
+      return false
+    throw error
+  }
+}
+
 export async function brokenLinks(
   root: string,
   docs: Doc[],
 ): Promise<BrokenLink[]> {
+  const directory = await realpath(root)
   const headings = new Map(docs.map((doc) => [doc.path, anchors(doc.text)]))
   const broken: BrokenLink[] = []
   for (const { path: from, text } of docs) {
@@ -85,16 +108,8 @@ export async function brokenLinks(
         if (names) {
           if (fragment && !names.has(fragment))
             broken.push({ from, link, reason: 'heading' })
-        } else {
-          const entry = await stat(join(root, target)).catch(
-            (error: NodeJS.ErrnoException) => {
-              if (error.code === 'ENOENT' || error.code === 'ENOTDIR')
-                return undefined
-              throw error
-            },
-          )
-          if (!entry?.isFile() && !entry?.isDirectory())
-            broken.push({ from, link, reason: 'file' })
+        } else if (!(await localTarget(directory, target))) {
+          broken.push({ from, link, reason: 'file' })
         }
       }
     }

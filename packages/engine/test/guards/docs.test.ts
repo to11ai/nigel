@@ -34,6 +34,13 @@ test('missing files and missing headings have distinct reasons', async () => {
   ])
 })
 
+test('a directory above the repository cannot satisfy a link', async () => {
+  const docs = [{ path: 'docs/a.md', text: '[Root](../) [Outside](../../)' }]
+  expect(await brokenLinks(broken, docs)).toEqual([
+    { from: 'docs/a.md', link: '../../', reason: 'file' },
+  ])
+})
+
 test('security links resolve repeated headings, directories and files outside the document set', async () => {
   const docs = [
     {
@@ -48,6 +55,22 @@ test('security links resolve repeated headings, directories and files outside th
   expect(await brokenLinks(repositoryRoot, docs)).toEqual([
     { from: 'SECURITY.md', link: 'docs/a.md#none', reason: 'heading' },
     { from: 'docs/a.md', link: '#hidden', reason: 'heading' },
+  ])
+})
+
+test('a heading includes the link label but not the destination', async () => {
+  const docs = [
+    {
+      path: 'docs/a.md',
+      text: '## Decision for [#417](https://example.org)\n[Decision](#decision-for-417) [Wrong](#decision-for-417httpsexampleorg)',
+    },
+  ]
+  expect(await brokenLinks(repositoryRoot, docs)).toEqual([
+    {
+      from: 'docs/a.md',
+      link: '#decision-for-417httpsexampleorg',
+      reason: 'heading',
+    },
   ])
 })
 
