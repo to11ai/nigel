@@ -718,9 +718,13 @@ test('the comparison covers both engine projects and root checks without gating 
   )
   expect(jobs.affected.if).toBe("github.event_name == 'pull_request'")
   expect(jobs.affected['continue-on-error']).toBe(true)
-  expect(jobs.affected.steps.at(-2).run).toContain(
-    'test:affected "$BASE" --early',
-  )
+  expect(jobs.affected.steps.at(-2)).toMatchObject({
+    shell: 'bash',
+    env: { HEAD_SHA: `\${{ github.event.pull_request.head.sha }}` },
+    run: expect.stringContaining(
+      'BASE=$(node scripts/ci-verdict.ts --affected-base)\npnpm --silent test:affected "$BASE" --early',
+    ),
+  })
   expect(jobs.affected.steps.at(-1)).toMatchObject({
     if: 'always()',
     env: { OUTCOME: `\${{ steps.early.outcome }}` },
