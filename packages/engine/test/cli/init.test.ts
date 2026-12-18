@@ -1,3 +1,4 @@
+import { existsSync, writeFileSync } from 'node:fs'
 import {
   mkdir,
   mkdtempDisposable,
@@ -8,7 +9,7 @@ import {
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import { runCli } from '../../src/cli/run.ts'
 
 const files = [
@@ -114,6 +115,41 @@ test('init separates deployment data from the starter in both terminals', async 
   expect(lines).toContain('  export NIGEL_DATA="$HOME/.nigel-data"')
   expect(await readdir(home.path)).toEqual(['.nigel'])
 })
+
+test.each([false, true])(
+  'interrupted init rolls back only its own entries (concurrent save: %s)',
+  async (concurrent) => {
+    await using home = await mkdtempDisposable(join(tmpdir(), 'starter-'))
+    const dir = home.path
+    const stop = new AbortController()
+    const check = stop.signal.throwIfAborted.bind(stop.signal)
+    const saved = join(dir, 'agents', 'notes')
+    using _interrupt = vi
+      .spyOn(stop.signal, 'throwIfAborted')
+      .mockImplementation(() => {
+        if (
+          !stop.signal.aborted &&
+          existsSync(join(dir, 'agents', 'worker.md'))
+        ) {
+          if (concurrent) writeFileSync(saved, 'keep')
+          stop.abort('SIGINT')
+        }
+        check()
+      })
+    const io = { stdout: () => {}, stderr: () => {} }
+    expect(await runCli(['init', dir], { ...io, signal: stop.signal })).toBe(
+      130,
+    )
+    if (concurrent) {
+      expect(await readdir(dir)).toEqual(['agents'])
+      expect(await readdir(join(dir, 'agents'))).toEqual(['notes'])
+      expect(await runCli(['init', dir], io)).toBe(1)
+    } else {
+      expect(await readdir(dir)).toEqual([])
+      expect(await runCli(['init', dir], io)).toBe(0)
+    }
+  },
+)
 
 test('interrupted setup does not create a starter or report success', async () => {
   await using home = await mkdtempDisposable(join(tmpdir(), 'starter-'))

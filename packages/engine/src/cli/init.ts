@@ -1,4 +1,13 @@
-import { mkdir, readdir, realpath, writeFile } from 'node:fs/promises'
+import type { BigIntStats } from 'node:fs'
+import {
+  lstat,
+  mkdir,
+  open,
+  readdir,
+  realpath,
+  rmdir,
+  unlink,
+} from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { jsonLine, plain } from './render.ts'
@@ -77,8 +86,49 @@ function projectName(root: string) {
   )
 }
 
+async function writeStarter(
+  root: string,
+  starter: Record<string, string>,
+  signal?: AbortSignal,
+) {
+  const created = new Map<string, BigIntStats>()
+  try {
+    for (const [file, text] of Object.entries(starter)) {
+      signal?.throwIfAborted()
+      const path = join(root, file)
+      const parent = dirname(path)
+      if (parent !== root && !created.has(parent)) {
+        await mkdir(parent)
+        created.set(parent, await lstat(parent, { bigint: true }))
+      }
+      await using handle = await open(path, 'wx')
+      try {
+        await handle.writeFile(text, { signal })
+      } finally {
+        created.set(path, await handle.stat({ bigint: true }))
+      }
+    }
+    signal?.throwIfAborted()
+  } catch (error) {
+    // Why: another writer may have saved or replaced a file during setup.
+    // Remove children first and never recursively delete a shared directory.
+    for (const [path, original] of Array.from(created).reverse()) {
+      try {
+        const now = await lstat(path, { bigint: true })
+        if (now.dev !== original.dev || now.ino !== original.ino) continue
+        if (original.isDirectory()) await rmdir(path)
+        else if (now.ctimeNs === original.ctimeNs) await unlink(path)
+      } catch {
+        // Keep cleaning up independent entries if one is no longer removable.
+      }
+    }
+    throw error
+  }
+}
+
 export async function init(dir: string, io: CliIo, json: boolean) {
   const { signal } = io
+  let collision = false
   let root: string
   let name: string
   let files: string[]
@@ -98,13 +148,13 @@ export async function init(dir: string, io: CliIo, json: boolean) {
     name = projectName(root)
     const starter = starterFiles(name)
     files = Object.keys(starter)
-    for (const [file, text] of Object.entries(starter)) {
-      signal?.throwIfAborted()
-      const path = join(root, file)
-      await mkdir(dirname(path), { recursive: true })
-      await writeFile(path, text, { flag: 'wx', signal })
+    if (!json) {
+      const data =
+        io.env?.NIGEL_DATA ?? io.dataDir?.() ?? join(homedir(), '.nigel')
+      collision =
+        (await realpath(resolve(data)).catch(() => undefined)) === root
     }
-    signal?.throwIfAborted()
+    await writeStarter(root, starter, signal)
   } catch {
     if (signal?.aborted) return signal.reason === 'SIGTERM' ? 143 : 130
     return fail(
@@ -113,14 +163,10 @@ export async function init(dir: string, io: CliIo, json: boolean) {
   }
   if (json) io.stdout(jsonLine({ dir, name, files }))
   else {
-    const data =
-      io.env?.NIGEL_DATA ?? io.dataDir?.() ?? join(homedir(), '.nigel')
-    const destination = await realpath(resolve(data)).catch(() => undefined)
-    if (signal?.aborted) return signal.reason === 'SIGTERM' ? 143 : 130
     for (const file of files)
       io.stdout(`wrote ${plain(dir.replace(/\/+$/u, ''))}/${file}`)
     io.stdout('next:')
-    if (destination === root) {
+    if (collision) {
       const folder =
         basename(root) === '.nigel-data' ? '.nigel-data-2' : '.nigel-data'
       io.stdout(
