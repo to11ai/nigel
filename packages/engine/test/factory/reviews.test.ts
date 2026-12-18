@@ -4,7 +4,11 @@ import { assert, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import { stageScript, startCase } from '../../src/cases/agent.ts'
 import { checkSuite } from '../../src/definition/cases.ts'
-import type { FoldedTask } from '../../src/engine/fold.ts'
+import {
+  type FoldedRun,
+  type FoldedTask,
+  foldEvents,
+} from '../../src/engine/fold.ts'
 import { moveTask } from '../../src/engine/move.ts'
 import { Database } from '../../src/store/database.ts'
 import { removePayload } from '../../src/store/removal.ts'
@@ -13,7 +17,13 @@ import { approve } from '../helpers/engine.ts'
 import { runWithFakes, untilTask } from '../helpers/execution.ts'
 import { applyFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
-import { observed } from '../helpers/timing.ts'
+import {
+  currentTiming,
+  mark,
+  observed,
+  type Timing,
+} from '../helpers/timing.ts'
+import { factoryRunner } from './progress.ts'
 
 const reviewHistory = Effect.fnUntraced(function* (task: string) {
   const db = yield* Database
@@ -360,7 +370,7 @@ it.effect(
         const run = yield* startCase(project, sensitive)
         const replies = new Map<string, string>()
         let script = { script: run.script, answer: run.answer }
-        const { sessions, sandboxes } = yield* runWithFakes(
+        const { sessions, sandboxes, phases } = yield* factoryRunner(
           (turn, message, session) => {
             const steps = script.script(turn, message, session)
             const stage = session.env.NIGEL_STAGE
@@ -502,7 +512,11 @@ it.effect(
           }
           yield* untilTask(
             run.id,
-            observed(`reviews.entry${entry}Stop`, stopped),
+            observed(
+              `reviews.entry${entry}Stop`,
+              stopped,
+              entry === 2 ? phases : undefined,
+            ),
           )
         }
         const events = yield* reviewHistory(run.id)
@@ -661,3 +675,67 @@ it.effect(
     ),
   20_000,
 )
+
+it('the security checkpoint samples only its own entry and attempt', () => {
+  const security: FoldedRun = {
+    stage: 'security',
+    entry: 2,
+    kind: 'agent',
+    state: 'running',
+    attempt: 2,
+    reason: null,
+    activeMs: 0,
+    result: null,
+    over: false,
+    holder: null,
+    usage: null,
+    lostAttempts: 1,
+    giveBacks: 0,
+    nextTry: null,
+    timeLimitOf: null,
+    retried: false,
+  }
+  const task = {
+    ...foldEvents([]),
+    stage: 'security',
+    visits: { security: 2, review_verdict: 1 },
+    runs: {
+      previous: {
+        ...security,
+        stage: 'review_verdict',
+        entry: 1,
+        state: 'succeeded',
+      },
+      peer: { ...security, stage: 'requirements_review' },
+      current: security,
+    },
+  }
+  const timing: Timing = { spans: [], omitted: 0 }
+  currentTiming.run(timing, () => {
+    const phases = new Map<string, 'returned' | 'submitting'>([
+      ['current:1', 'returned'],
+      ['peer:2', 'submitting'],
+    ] as const)
+    mark('reviews.entry2Stop', task, phases)
+    assert.deepStrictEqual(timing.checkpoint?.progress, {
+      entry: 2,
+      phase: null,
+      verdict: null,
+      observation: null,
+    })
+    phases.set('current:2', 'submitting')
+    mark('reviews.entry2Stop', task, phases)
+    phases.set('current:2', 'returned')
+    assert.equal(timing.checkpoint?.progress?.phase, 'submitting')
+    mark('reviews.entry2Stop', { ...task, visits: { security: 3 } }, phases)
+    assert.isNull(timing.checkpoint?.progress?.phase)
+    assert.isTrue(
+      observed(
+        'reviews.entry2Stop',
+        (t) => t.state === 'needs_decision',
+        phases,
+      )({ ...task, state: 'needs_decision' }),
+    )
+    assert.isUndefined(timing.checkpoint)
+  })
+})
