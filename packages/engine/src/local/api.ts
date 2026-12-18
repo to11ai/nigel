@@ -10,6 +10,7 @@ import { fileActions } from '../engine/background.ts'
 import { AskablePeople } from '../engine/people.ts'
 import { startAcpSession } from '../harness/acp.ts'
 import { claudeCodeAdapter } from '../harness/claude-code.ts'
+import { fakeHarnessAdapter } from '../harness/fake.ts'
 import { inProcess, RunnerApi } from '../runner/api.ts'
 import { Blobs, localBlobs } from '../runner/blobs.ts'
 import { HarnessAdapters, SandboxProviders } from '../runner/plugins.ts'
@@ -209,6 +210,23 @@ export function withLocalApi<A>(
           )
           const tools = yield* ToolServer.httpWithLimit()
           const adapter = yield* claudeCodeAdapter(startAcpSession)
+          const fake = yield* fakeHarnessAdapter({
+            // Why: a long-lived runner must not keep session prompts or secrets.
+            recordSessions: false,
+            script: (turn) =>
+              turn === 1
+                ? [
+                    { type: 'say', text: 'The fake harness does no work.' },
+                    {
+                      type: 'call',
+                      name: 'submit_result',
+                      args: {
+                        result: { summary: 'The fake harness did no work.' },
+                      },
+                    },
+                  ]
+                : [],
+          })
           const provider = yield* localSandboxProvider({
             root: workspaces,
             sweep: Effect.fnUntraced(function* (folders: readonly string[]) {
@@ -276,7 +294,7 @@ export function withLocalApi<A>(
             ),
             Effect.provideService(
               HarnessAdapters,
-              yield* HarnessAdapters.fromList([adapter]),
+              yield* HarnessAdapters.fromList([adapter, fake]),
             ),
             Effect.provideService(
               SandboxProviders,

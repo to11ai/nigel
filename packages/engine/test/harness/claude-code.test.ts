@@ -14,6 +14,7 @@ import { Effect } from 'effect'
 import {
   claudeCodeAdapter,
   claudeCodeForAcceptance,
+  claudeInstallationProblem,
 } from '../../src/harness/claude-code.ts'
 import { fakeHarnessAdapter } from '../../src/harness/fake.ts'
 import { HarnessAdapters } from '../../src/runner/plugins.ts'
@@ -64,6 +65,27 @@ const fixture = Effect.gen(function* () {
   writeFileSync(executable, 'fixture', { mode: 0o755 })
   return { root, agent, library, executable }
 })
+
+it.effect(
+  'offline inspection distinguishes missing packages from mismatched pins',
+  () =>
+    Effect.gen(function* () {
+      const { root, agent, executable } = yield* fixture
+      assert.isUndefined(yield* claudeInstallationProblem(root))
+      install(root, wrapper, '0.117.2', {
+        bin: { 'claude-agent-acp': 'agent.js' },
+      })
+      assert.include(
+        (yield* claudeInstallationProblem(root)) ?? '',
+        `${wrapper}@0.117.2`,
+      )
+      renameSync(executable, join(agent, 'missing'))
+      assert.include(
+        (yield* claudeInstallationProblem(root)) ?? '',
+        'missing or unreadable',
+      )
+    }),
+)
 
 const spec = Effect.gen(function* () {
   const provider = yield* fakeSandboxProvider({ name: 'fake' })

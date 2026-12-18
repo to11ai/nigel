@@ -13,7 +13,9 @@ import { parse, release } from './commands.ts'
 import { sendMessage } from './comment.ts'
 import { createTask } from './create.ts'
 import { decide } from './decision.ts'
+import { doctor, type MachineFacts } from './doctor.ts'
 import { downloadFile } from './download.ts'
+import { init } from './init.ts'
 import { listTasks } from './list.ts'
 import { raiseTask } from './raise.ts'
 import { recoverExecution } from './recovery.ts'
@@ -36,6 +38,7 @@ import { waitForTask } from './wait.ts'
 import { walkQuestions } from './walk.ts'
 
 export interface CliIo extends Terminal {
+  machine?: () => Promise<MachineFacts>
   env?: NodeJS.ProcessEnv
   stdin?: Readable
   dataDir?: () => string
@@ -111,6 +114,9 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     return 0
   }
   if (parsed.local) return up(parsed, io, out, err)
+  if (!showHelp && name === 'doctor') return doctor(io, json)
+  if (!showHelp && name === 'init' && dir !== undefined)
+    return init(dir, io, json)
   if (!showHelp && parsed.creation)
     return createTask(parsed.creation, parsed, io, out, err, usage)
   if (!showHelp && id !== undefined && name === 'tail')
