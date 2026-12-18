@@ -247,6 +247,7 @@ export const acceptanceFakes = Effect.fnUntraced(function* (
     sandbox,
     merged,
     script: stages.script,
+    answer: stages.answer,
     problems: stages.problems,
     task: issue,
     secrets: [
