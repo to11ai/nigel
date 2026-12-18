@@ -116,11 +116,14 @@ async function removeFolder(dir: string) {
   }
 }
 
-export const localSandboxProvider = Effect.fnUntraced(function* (options: {
+export const localSandboxProvider = Effect.fnUntraced(function* <
+  E = never,
+>(options: {
   root: string
+  sweep?: (folders: readonly string[]) => Effect.Effect<ReadonlySet<string>, E>
   platform?: NodeJS.Platform
   killDelayMs?: number
-}): Effect.fn.Return<SandboxProvider, SandboxError> {
+}): Effect.fn.Return<SandboxProvider, SandboxError | E> {
   const platform = options.platform ?? process.platform
   if (platform !== 'linux' && platform !== 'darwin')
     return yield* new SandboxError({
@@ -137,16 +140,26 @@ export const localSandboxProvider = Effect.fnUntraced(function* (options: {
       message: `Could not create a sandbox under ${root}: ${cause}`,
       cause,
     })
-  yield* Effect.tryPromise({
+  const folders = yield* Effect.tryPromise({
     try: async () => {
       await mkdir(root, { recursive: true, mode: 0o700 })
       if (!(await ownedFolder(root)))
         throw new Error(
           'The sandbox root must be a directory owned by the runner and not writable by group or others.',
         )
-      for (const entry of await readdir(root, { withFileTypes: true })) {
-        if (!entry.isDirectory()) continue
-        const dir = join(root, entry.name)
+      return (await readdir(root, { withFileTypes: true }))
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name)
+    },
+    catch: notCreated,
+  }).pipe(Effect.uninterruptible)
+  const sweep =
+    options.sweep && folders.length ? yield* options.sweep(folders) : undefined
+  yield* Effect.tryPromise({
+    try: async () => {
+      for (const name of folders) {
+        if (sweep && !sweep.has(name)) continue
+        const dir = join(root, name)
         try {
           if (!(await markedFolder(dir))) continue
           if ((await readdir(dir)).some((name) => name.startsWith(workPrefix)))

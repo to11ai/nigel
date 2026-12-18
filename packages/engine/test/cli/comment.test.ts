@@ -6,11 +6,13 @@ import { text } from 'node:stream/consumers'
 import { setTimeout as delay } from 'node:timers/promises'
 import { assert, it } from '@effect/vitest'
 import { Effect } from 'effect'
+import { expect, vi } from 'vitest'
 import { ContentCheck } from '../../src/api/content.ts'
 import { listenForApi } from '../../src/api/server.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { Admission } from '../../src/runs/admission.ts'
 import { heartbeat } from '../../src/runs/heartbeat.ts'
+import * as guard from '../../src/sandbox/process-guard.mjs'
 import { TransactionClock } from '../../src/store/transaction-clock.ts'
 import { applyProcess, chain, claimOf, newTask } from '../helpers/engine.ts'
 import { alice, withStore } from '../helpers/store.ts'
@@ -86,6 +88,23 @@ it('stops the editor behind a wrapper before discarding an interrupted draft', a
   await using dir = await mkdtempDisposable(join(tmpdir(), 'comment-'))
   const editor = join(dir.path, 'editor')
   const state = `${editor}.state`
+  const snapshots = `${editor}.snapshots`
+  const preload = new URL('../sandbox/inspect-group.ts', import.meta.url)
+  const { startProcess } = guard
+  using launch = vi
+    .spyOn(guard, 'startProcess')
+    .mockImplementation(([node, ...args], env, options) =>
+      startProcess(
+        [String(node), '--import', preload.href, ...args, snapshots],
+        env,
+        options,
+      ),
+    )
+  let posts = 0
+  await using api = await local((_req, res) => {
+    posts++
+    res.end()
+  })
   await writeFile(state, '')
   await writeFile(
     editor,
@@ -95,9 +114,9 @@ if [ "$1" != child ]; then
   wait
   exit
 fi
-trap 'echo stopped > "$0.state"; exit' TERM
+trap 'while [ ! -s "$0.snapshots" ]; do sleep 0.02; done; [ -f "$2" ] && echo stopped > "$0.state"; exit' TERM
 echo draft > "$2"
-echo ready > "$0.state"
+printf '%s\\n%s\\n' "$$" "$2" > "$0.state"
 while [ -f "$2" ]; do sleep 0.05; done 2>/dev/null
 `,
     { mode: 0o700 },
@@ -106,21 +125,32 @@ while [ -f "$2" ]; do sleep 0.05; done 2>/dev/null
   const result = invoke(args, {
     tty: true,
     readLine: async () => '/edit',
-    env: { EDITOR: editor },
+    env: { EDITOR: editor, NIGEL_URL: api.url, NIGEL_TOKEN: 'example' },
     signal: controller.signal,
   })
+  let ready = ''
   try {
-    while (!(await readFile(state, 'utf8')).trim()) {
+    while (!ready) {
       await Promise.race([
         delay(10),
         result.then(() => assert.fail('Editor exited before it was ready')),
       ])
+      ready = (await readFile(state, 'utf8')).trim()
     }
   } finally {
     controller.abort('SIGTERM')
   }
   assert.equal((await result).code, 143)
+  const child = launch.mock.results[0]?.value
+  assert.equal(child.exitCode, 0)
+  const [pid, draft] = ready.split('\n')
+  assert.isDefined(draft)
+  const checks = (await readFile(snapshots, 'utf8')).trim().split('\n')
+  expect(checks[0]?.split(' ')).toContain(pid)
+  assert.equal(checks.at(-1), String(child.pid))
   assert.equal((await readFile(state, 'utf8')).trim(), 'stopped')
+  await expect(readFile(draft)).rejects.toMatchObject({ code: 'ENOENT' })
+  assert.equal(posts, 0)
 })
 
 it('refuses blank or conflicting sources and never prompts in pipes, CI or JSON', async () => {

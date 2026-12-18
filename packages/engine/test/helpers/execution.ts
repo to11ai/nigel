@@ -69,6 +69,7 @@ export const runWithFakes = Effect.fnUntraced(function* (
     harness?: Partial<Parameters<typeof fakeHarnessAdapter>[0]>
     adapter?: ((fake: HarnessAdapter) => HarnessAdapter) | null
     provider?: (fake: SandboxProvider) => SandboxProvider
+    path?: string | undefined
     sandboxCleanup?: Effect.Effect<void>
     connected?: Effect.Effect<void>
     server?: ToolServer['Service']
@@ -105,7 +106,7 @@ export const runWithFakes = Effect.fnUntraced(function* (
   })[] = []
   const { stop, full } = yield* startRunner(
     'runner-1',
-    { PATH: '/bin', LANG: 'C', TERM: 'dumb' },
+    { PATH: options.path ?? '/bin', LANG: 'C', TERM: 'dumb' },
     places,
   ).pipe(
     Effect.provideService(
@@ -210,7 +211,7 @@ export const runWithFakes = Effect.fnUntraced(function* (
 export const untilTask = Effect.fnUntraced(function* (
   task: string,
   reached: (state: FoldedTask) => boolean,
-  clock: 'advance' | 'hold' = 'advance',
+  clock: 'advance' | 'hold' | Effect.Effect<void> = 'advance',
 ) {
   const db = yield* Database
   for (let step = 0; step < 200; step++) {
@@ -219,6 +220,7 @@ export const untilTask = Effect.fnUntraced(function* (
     // The database works in real time while the test clock stands still.
     yield* TestClock.withLive(Effect.sleep(5))
     if (clock === 'advance') yield* TestClock.adjust(100)
+    else if (clock !== 'hold') yield* clock
   }
   return yield* Effect.die(
     new Error(`Task ${task} did not reach the expected state`),

@@ -551,6 +551,27 @@ test('the editor accepts terminal failures and refuses retries', () => {
   ).toBe(false)
 })
 
+test('a bad final task path prevents even the first task from starting', async () => {
+  const run = vi.spyOn(suite, 'runSuite')
+  const files = { 'brief.txt': 'Write.', '../escape': 'No.' }
+  await writeFile(
+    join(dir, 'tests/z.yaml'),
+    JSON.stringify({ ...example, task: { ...example.task, files } }),
+  )
+  const { json } = await both(1)
+  expect(run).not.toHaveBeenCalled()
+  expect(json).toMatchObject({
+    cases: [],
+    problems: [
+      {
+        file: 'tests/z.yaml',
+        code: 'file_path',
+        path: '/task/files/..~1escape',
+      },
+    ],
+  })
+})
+
 test('a late invalid case prevents execution and preserves safe diagnostics', async () => {
   expect(valid({ ...example, stagez: {} })).toBe(false)
   expect(
@@ -1102,7 +1123,7 @@ test('the executable ignores broken configuration and never inherits a parent de
   expect(root.status).toBe(0)
   expect(
     JSON.parse(root.stdout).commands.map((c: { name: string }) => c.name),
-  ).toEqual(['validate', 'test', 'apply', 'task'])
+  ).toEqual(['validate', 'test', 'up', 'apply', 'task'])
   expect(run('test').status).toBe(1)
   expect(run('validate').status).toBe(1)
   await symlink(dir, join(cwd, '.nigel'))

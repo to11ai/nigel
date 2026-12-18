@@ -4,6 +4,7 @@ import { parseArgs } from 'node:util'
 import {
   observe,
   type Page as PullPage,
+  printJson,
   github as pullRequest,
 } from './eligibility.ts'
 import {
@@ -419,15 +420,6 @@ function reconcile(
       url,
       reason: `Preserve ${branch}: active, missing or unverified branch`,
     })
-}
-
-function printJson(value: unknown) {
-  console.log(
-    JSON.stringify(value).replace(
-      /[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/gu,
-      (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`,
-    ),
-  )
 }
 
 const json = process.argv.includes('--json')

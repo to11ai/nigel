@@ -262,18 +262,64 @@ for (const path of ['call', 'http'] as const) {
       ),
     )
 
-    it.effect.each([false, true])(
-      'gives the redirect to a fresh handle when stopping fails (interrupt: %s)',
-      (interrupt) =>
+    it.effect.each(['unsupported', 0, 3000, 5000] as const)(
+      'gives the redirect to a fresh handle when stopping fails (heartbeat delay: %s)',
+      (delay) =>
         withStore(() =>
           Effect.gen(function* () {
+            const api = yield* inProcess
+            const ready = yield* Deferred.make<void>()
+            const deliver = yield* Deferred.make<void>()
+            const entered = yield* Deferred.make<void>()
+            const stopped = yield* Deferred.make<void>()
+            const interrupt = delay !== 'unsupported'
             const { task, run, sessions, tools, next } = yield* setup(
-              {},
+              {
+                heartbeat: Effect.fnUntraced(function* (beat) {
+                  const replies = yield* api.heartbeat(beat)
+                  if (
+                    interrupt &&
+                    replies.some(
+                      (reply) => reply.alive && reply.steering.length > 0,
+                    )
+                  ) {
+                    yield* Deferred.succeed(ready, undefined)
+                    yield* Deferred.await(deliver)
+                  }
+                  return replies
+                }),
+              },
               60000,
-              interrupt && Effect.never,
+              interrupt &&
+                Effect.gen(function* () {
+                  yield* Deferred.succeed(entered, undefined)
+                  return yield* Effect.onInterrupt(Effect.never, () =>
+                    Deferred.succeed(stopped, undefined),
+                  )
+                }),
             )
             yield* redirectTask({ task, run, ...by, text: 'Use HTTPS.' })
-            yield* untilTask(task, () => sessions[0]?.ended === true)
+            if (interrupt) {
+              yield* untilTask(task, () => Deferred.isDoneUnsafe(ready))
+              yield* TestClock.adjust(delay)
+              // The runner sets the deadline before the adapter enters interrupt.
+              yield* Deferred.succeed(deliver, undefined)
+              yield* untilTask(
+                task,
+                () => Deferred.isDoneUnsafe(entered),
+                'hold',
+              )
+              yield* TestClock.adjust(14999)
+              assert.isFalse(yield* Deferred.isDone(stopped))
+              assert.isFalse(sessions[0]?.ended)
+              assert.lengthOf(sessions, 1)
+              yield* TestClock.adjust(1)
+            }
+            yield* untilTask(
+              task,
+              () => sessions[0]?.ended === true,
+              interrupt ? 'hold' : 'advance',
+            )
             yield* untilTask(task, () => sessions.length === 2)
             const replacement = yield* next
             yield* untilTask(task, () => sessions[1]?.messages.length === 1)
@@ -292,6 +338,7 @@ for (const path of ['call', 'http'] as const) {
               assert.strictEqual((yield* Fiber.await(old))._tag, 'Failure')
             }
             assert.isTrue((yield* replacement.call('get_task', {})).ok)
+            assert.lengthOf(sessions, 2)
           }),
         ),
     )

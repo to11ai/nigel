@@ -82,8 +82,53 @@ test('the record cannot replace independent expectations', () => {
   }
 })
 
+test('version 2 requires the same complete roles for each declared family', () => {
+  const { expected } = JSON.parse(example)
+  const families = ['claude', 'astra']
+  const roles = ['standards_review', 'requirements_review', 'comment_review']
+  const ids = roles.flatMap((role) =>
+    families.map((family) => `${family}:${role}`),
+  )
+  function pair(names: string[], required = families) {
+    const evidence = {
+      ...expected,
+      families: required,
+      reviewers: names.map((id) => ({ id, model: 'example-1', findings: [] })),
+    }
+    return JSON.stringify({
+      record: { version: 2, result: 'pass', ...evidence },
+      expected: evidence,
+    })
+  }
+  assert.equal(run(pair(ids)).status, 0)
+  for (const names of [
+    ids.slice(1),
+    ids.slice(2),
+    ids.slice(0, -1),
+    ids.filter((id) => id.startsWith('astra:')),
+    [...ids, 'security'],
+    [...ids, 'other:security'],
+    [...ids, 'claude:standards_review'],
+  ])
+    reject(pair(names), /reviewers/)
+  reject(pair(ids, ['claude']), /reviewers/)
+  reject(pair(ids, ['claude', 'astra', 'astra']), /families/)
+  reject(example.replace('"version": 1', '"version": 2'), /families/)
+  for (const id of [
+    'comment_review',
+    'claude:comment_review',
+    'claude:security',
+    'standards_review',
+  ]) {
+    const input = JSON.parse(pair(ids))
+    for (const side of [input.expected, input.record])
+      side.checks.push({ id, status: 'skip', reason: 'not_selected' })
+    reject(JSON.stringify(input), /skip/)
+  }
+})
+
 test('reject ambiguous input without echoing payloads', () => {
-  reject(example.replace('"version": 1', '"version": 2'), /version/)
+  reject(example.replace('"version": 1', '"version": 3'), /version/)
   reject(
     example.replace('"version": 1', '"private": true, "version": 1'),
     /fields/,

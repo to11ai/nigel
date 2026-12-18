@@ -5,6 +5,7 @@ import type { BlobStore } from '../../src/runner/blobs.ts'
 export function memoryBlobs(): BlobStore {
   const files = new Map<string, Uint8Array>()
   return {
+    pruneEmpty: () => Effect.void,
     recover: () => Effect.void,
     checkSpace: () => Effect.void,
     put: (task, source, promoted) =>

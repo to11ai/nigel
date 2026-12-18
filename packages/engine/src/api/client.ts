@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { type IncomingMessage, request } from 'node:http'
+import { Readable } from 'node:stream'
 import { Effect, Option, Schema, Stream } from 'effect'
 import { gateDigest } from '../engine/digest.ts'
 import { defaults } from '../store/defaults.ts'
@@ -42,6 +43,7 @@ import {
   SteeringText,
   TaskDetail,
   TaskList,
+  uploadType,
   Verdict,
   type Verify,
 } from './contract.ts'
@@ -143,7 +145,32 @@ export class OutcomeUnknownError extends Schema.TaggedError<OutcomeUnknownError>
   { message: Schema.String },
 ) {}
 
-type Post = { input: unknown; onSend?: () => void }
+export interface InputFile {
+  path: string
+  size: number
+  bytes: AsyncIterable<Uint8Array> | Iterable<Uint8Array>
+}
+type Post = {
+  input: unknown
+  onSend?: () => void
+  upload?: { files: readonly InputFile[]; failed: boolean } | undefined
+}
+
+async function* uploadBody(metadata: string, files: readonly InputFile[]) {
+  const prefix = Buffer.alloc(4)
+  prefix.writeUInt32BE(Buffer.byteLength(metadata))
+  yield prefix
+  yield Buffer.from(metadata)
+  for (const file of files) {
+    let left = file.size
+    for await (const chunk of file.bytes) {
+      left -= chunk.length
+      if (left < 0) throw new Error('Input grew during upload.')
+      yield chunk
+    }
+    if (left) throw new Error('Incomplete input file.')
+  }
+}
 
 export function apiClient(port: number, token: string) {
   const exchange = Effect.fnUntraced(function* (
@@ -162,7 +189,16 @@ export function apiClient(port: number, token: string) {
     let received = false
     const receive = Effect.tryPromise({
       try: async (signal) => {
-        const body = JSON.stringify(post?.input)
+        const upload = post?.upload
+        const files = upload?.files
+        const body = JSON.stringify(
+          files
+            ? {
+                task: post?.input,
+                files: files.map(({ path, size }) => ({ path, size })),
+              }
+            : post?.input,
+        )
         const onSend = post?.onSend
         const waitForContinue = onSend !== undefined && body !== undefined
         const response = await new Promise<IncomingMessage>(
@@ -178,20 +214,42 @@ export function apiClient(port: number, token: string) {
                 agent: false,
                 headers: {
                   Authorization: `Bearer ${token}`,
-                  ...(body !== undefined && {
-                    'Content-Type': 'application/json',
-                    'Content-Length': Buffer.byteLength(body),
-                  }),
+                  ...(files
+                    ? { 'Content-Type': uploadType }
+                    : body !== undefined && {
+                        'Content-Type': 'application/json',
+                        'Content-Length': Buffer.byteLength(body),
+                      }),
                   ...(waitForContinue && { Expect: '100-continue' }),
                 },
               },
-              resolve,
+              (response) => {
+                received = true
+                resolve(response)
+              },
             ).on('error', reject)
             // Why mark before sending: the socket can fail before Node emits finish.
             if (waitForContinue) {
               req.once('continue', () => {
                 onSend()
-                req.end(body)
+                if (!upload) return req.end(body)
+                // A pipeline would destroy the socket on source failure, even
+                // while the client is still reading a definitive refusal.
+                const source = Readable.from(uploadBody(body, upload.files), {
+                  objectMode: false,
+                })
+                source.once('error', (error) => {
+                  if (received || req.destroyed || req.writableEnded) return
+                  // Why definitive: the server requires the final HTTP chunk before commit.
+                  upload.failed = true
+                  req.destroy(error)
+                })
+                req.once('response', () => {
+                  source.unpipe(req)
+                  source.destroy()
+                })
+                req.once('close', () => source.destroy())
+                source.pipe(req)
               })
               req.flushHeaders()
             } else {
@@ -201,7 +259,6 @@ export function apiClient(port: number, token: string) {
             }
           },
         )
-        received = true
         const status = response.statusCode
         if (status === 200 && format === 'file') return { response } as const
         const media = response.headers['content-type']
@@ -397,13 +454,18 @@ export function apiClient(port: number, token: string) {
     limit: number,
     input: unknown,
     onDispatch?: () => void,
+    upload?: Post['upload'],
   ) {
     let started = false
     const onSend = () => {
       started = true
       onDispatch?.()
     }
-    const result = yield* read(path, schema, limit, { input, onSend }).pipe(
+    const result = yield* read(path, schema, limit, {
+      input,
+      onSend,
+      upload,
+    }).pipe(
       Effect.mapError((error) =>
         started &&
         (error._tag !== 'ApiError' || error.error.code === 'outcome_unknown')
@@ -701,11 +763,17 @@ export function apiClient(port: number, token: string) {
         Schema.encodeSync(Apply)(input),
         onDispatch,
       ),
-    createTask: (
-      { creationRef, keepPossibleSecrets, ...fields }: typeof CreateTask.Type,
+    createTask: Effect.fnUntraced(function* (
+      {
+        creationRef,
+        keepPossibleSecrets,
+        files,
+        ...fields
+      }: typeof CreateTask.Type & { files?: readonly InputFile[] },
       onDispatch?: () => void,
-    ) =>
-      write(
+    ) {
+      const upload = files?.length ? { files, failed: false } : undefined
+      return yield* write(
         '/tasks',
         Creation,
         defaults.creationReplyBytes,
@@ -715,7 +783,17 @@ export function apiClient(port: number, token: string) {
           keep_possible_secrets: keepPossibleSecrets,
         },
         onDispatch,
-      ),
+        upload,
+      ).pipe(
+        Effect.mapError((error) =>
+          upload?.failed && error._tag === 'OutcomeUnknownError'
+            ? new IntegrityError({
+                message: 'Input file changed size or could not be read.',
+              })
+            : error,
+        ),
+      )
+    }),
     health: read('/health', Health, defaults.health.replyBytes),
     listTasks: () => read('/tasks', TaskList, defaults.inspection.replyBytes),
     recovery: (id: string) =>

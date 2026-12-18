@@ -226,7 +226,8 @@ export class Database extends Context.Service<
       const result = await client.query(
         `select pg_try_advisory_lock(17479, 1) as acquired,
                 pg_backend_pid() as backend,
-                floor(extract(epoch from pg_postmaster_start_time()))::text as started,
+                extract(epoch from pg_postmaster_start_time())::text as started,
+                current_setting('nigel.launch_id', true) as launch,
                 (select setting from pg_settings where name = 'data_directory') as directory`,
       )
       if (!result.rows[0].acquired) {
@@ -237,6 +238,7 @@ export class Database extends Context.Service<
         backend: Number(result.rows[0].backend),
         directory: result.rows[0].directory as string | null,
         started: String(result.rows[0].started),
+        launch: result.rows[0].launch as string | null,
         ownership: ownership.promise,
         get lost() {
           return lost

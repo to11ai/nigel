@@ -1703,7 +1703,10 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               : spec.permissions.findIndex(
                   (rule) =>
                     (rule.kind === '*' || rule.kind === kind) &&
-                    matches(rule.match, subject),
+                    (rule.workspace
+                      ? subject === rule.match ||
+                        subject === `${sandbox.workspace}/${rule.match}`
+                      : matches(rule.match, subject)),
                 )
             const decision =
               !ambiguous &&
@@ -2134,6 +2137,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
   runner: string,
   environment: BaseEnvironment,
   places: number = defaults.runner.places,
+  initialized: Effect.Effect<void> = Effect.void,
 ) {
   const api = yield* RunnerApi
   const transcripts = yield* Transcripts
@@ -2350,18 +2354,27 @@ export const startRunner = Effect.fn('startRunner')(function* (
   })
   const blobs = yield* Blobs
   const recovery = yield* Effect.forkScoped(
-    Effect.repeat(
-      blobs.recover(yield* FileActions),
-      Schedule.spaced(defaults.runner.recoverMs),
+    Effect.andThen(
+      initialized,
+      Effect.repeat(
+        blobs.recover(yield* FileActions),
+        Schedule.spaced(defaults.runner.recoverMs),
+      ),
     ),
   )
   const beats = yield* Effect.forkScoped(
-    Effect.repeat(heartbeat, Schedule.fixed(defaults.runner.heartbeatMs)),
+    Effect.andThen(
+      initialized,
+      Effect.repeat(heartbeat, Schedule.fixed(defaults.runner.heartbeatMs)),
+    ),
   )
   const claims = yield* Effect.forkScoped(
-    Effect.repeat(
-      claiming.withPermit(claim),
-      Schedule.fixed(defaults.runner.claimMs),
+    Effect.andThen(
+      initialized,
+      Effect.repeat(
+        claiming.withPermit(claim),
+        Schedule.fixed(defaults.runner.claimMs),
+      ),
     ),
   )
   const stop = Effect.gen(function* () {

@@ -4,13 +4,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
-import {
-  baseText,
-  changedLines,
-  measure,
-  patch,
-  requireBaseScript,
-} from './measure.ts'
+import { changedLines, measure, patch, requireBaseScript } from './measure.ts'
 import {
   checkReport,
   type Family,
@@ -23,14 +17,14 @@ import {
   selected,
   text,
 } from './review.ts'
-import { reviewSource } from './review-source.ts'
-import { inventory } from './verification-inputs.ts'
+import {
+  modelFor,
+  reviewRules,
+  reviewSource,
+  riskPathsFor,
+  type Settings,
+} from './review-source.ts'
 
-type Settings = {
-  effort: 'medium' | 'high'
-  maxPromptBytes: number
-  timeoutMs: number
-}
 type Receipt = {
   settings: Settings
   deadline: number
@@ -44,28 +38,6 @@ function remaining({ deadline }: Receipt) {
   const ms = Math.ceil(deadline - performance.now())
   if (cancelled || ms <= 0) throw new Error('Review stopped')
   return ms
-}
-
-function settingsFor(base: string, sources: string[]) {
-  const rules = JSON.parse(
-    baseText(base, 'scripts/review-prompts/settings.json'),
-  )
-  const settings: Record<string, Settings> = {}
-  for (const source of sources) {
-    const { effort, maxPromptBytes, timeoutMs } = rules[source]
-    if (
-      (effort !== 'medium' && effort !== 'high') ||
-      !Number.isSafeInteger(maxPromptBytes) ||
-      maxPromptBytes <= 0 ||
-      !Number.isSafeInteger(timeoutMs) ||
-      timeoutMs <= 0 ||
-      timeoutMs > 2147483647 ||
-      Object.keys(rules[source]).length !== 3
-    )
-      throw new Error(`Invalid review settings: ${source}`)
-    settings[source] = { effort, maxPromptBytes, timeoutMs }
-  }
-  return settings
 }
 
 const running = new Set<ChildProcess>()
@@ -608,46 +580,18 @@ function tokens(usage: unknown) {
 async function plan(base: string, head: string) {
   const measurement = await measure(base, head)
   requireBaseScript(base, import.meta.filename, 'scripts/local-review.ts')
-  for (const path of [
-    'scripts/verification-inputs.ts',
-    'scripts/review.ts',
-    'scripts/review-source.ts',
-    'scripts/affected-graph.ts',
-    'packages/engine/test/guards/source.ts',
-  ])
-    requireBaseScript(base, join(import.meta.dirname, '..', path), path)
   const { specialists, security, files } = measurement.report
-  const risk = new Set(inventory(new Set(files.map(({ path }) => path))))
-  for (const { path, security } of files) {
-    if (security || path.startsWith('packages/engine/src/')) risk.add(path)
-  }
-  const riskPaths = [...risk].sort()
   const excluded = files.flatMap(({ path, pathHex, additions }) => {
     if (pathHex) return [{ path, pathHex, reason: 'Invalid UTF-8 path' }]
     return additions === null ? [{ path, reason: 'Binary change' }] : []
   })
   const sources = requiredReviews(specialists, security)
-  const settings = settingsFor(base, sources)
-  const paths = Object.fromEntries(
-    ['shared', ...sources].map((name) => [
-      name,
-      `scripts/review-prompts/${name}.md`,
-    ]),
-  )
-  const templates = new Map<string, string>()
-  for (const [name, path] of Object.entries(paths)) {
-    const template = baseText(base, path)
-    if (!text(template)) throw new Error(`Invalid review template: ${name}`)
-    templates.set(name, template)
-  }
   return {
     measurement,
     sources,
-    templates,
-    paths,
     excluded,
-    settings,
-    riskPaths,
+    ...reviewRules(base, sources),
+    riskPaths: riskPathsFor(files),
   }
 }
 
@@ -743,12 +687,7 @@ async function local(
   if (Buffer.byteLength(prompt) > receipt.settings.maxPromptBytes) return
   const cwd = mkdtempSync(join(tmpdir(), 'local-review-'))
   try {
-    const model =
-      reviewer === 'astra'
-        ? 'gpt-6.3-astra'
-        : source === 'comment_review'
-          ? 'claude-sonnet-5-5'
-          : 'claude-opus-5-5'
+    const model = modelFor(reviewer, source)
     const answer =
       reviewer === 'astra'
         ? await explore(prompt, receipt, view, (input, turn) =>
@@ -796,6 +735,7 @@ async function session(
     status: report ? 'complete' : 'incomplete',
     promptVersion: request.current.base,
     settingsVersion: request.current.base,
+    sourceAccess: request.view?.context.trees,
     ...observations,
     report,
     durationMs: Math.round(end - start),

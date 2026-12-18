@@ -86,6 +86,18 @@ Return errors under `error` with a stable `code` and a safe `message` for a pers
 - **Uncertain commit.** Return 503 `unavailable` for a lost connection during lookup, connection checkout, `BEGIN` or the transaction body. Only a successful body can reach `COMMIT`. If the database gives no answer to `COMMIT`, return 503 `outcome_unknown`. The client reports `OutcomeUnknownError`. Never retry either write automatically.
 - **Typed failures.** `ApiError` carries a structured server error and HTTP status. `ConnectionError` means communication could not be established. `ProtocolError` means an invalid or incompatible reply. For a write that may have committed, a lost or unusable reply gives `OutcomeUnknownError` instead. `IntegrityError` means a gate digest or file failed verification. Cancellation uses Effect interruption.
 
+## Streamed task inputs
+
+From 0.1, send `POST /tasks` with `Content-Type: application/vnd.nigel.task` and no compression. Send a four-byte unsigned big-endian length, that many bytes of UTF-8 JSON, then the raw files in order. The JSON holds `task` (the ordinary creation request) and `files` (a nonempty array of `{ "path": "input/clip", "size": 3 }` entries). The [control limit](implementation.md#default-numbers) applies to the JSON. The typed client takes `files` alongside the task fields, with a `bytes` iterable per entry. It waits for `100 Continue` and checks each source against its size. **Why lengths.** Binary data needs no escaping and the server can stream one file at a time without searching for separators.
+
+Require exactly the declared bytes and end of body. If a local read or size check fails and the client aborts before ending the body, creation cannot commit. Report `IntegrityError` (`invalid_input` in the CLI). Preserve a refusal already arriving from the server. A lost reply after sending the complete body still gives `OutcomeUnknownError`.
+
+Refuse duplicate paths, file/directory conflicts and invalid paths with 422 `invalid_input`. Check the task text, destination paths and raw bytes against one snapshot of masking values. Hold the read lock on secret declarations until creation commits or rolls back. Refuse known secrets in paths or bytes rather than rewriting them. Storage failure gives 503 `unavailable`. Plain JSON creation still accepts no file descriptors.
+
+The API allocates a fresh task id before streaming, without taking a task number. It shares the runner's publication permit for that id through creation. It commits `task.created`, one `artifact.added` per file in request order and the first process steps together. Each attachment names the authenticated actor, has `person` trust and uses `@input` in `stage` throughout the catalogue. **Why.** No stage name can start with `@`. A refused or replayed upload leaves no task under the fresh id. Cleanup and crash recovery discard its unreferenced objects.
+
+After a lost commit reply, a missing task row alone cannot prove rollback. Creation takes a shared transaction advisory lock keyed by the upload id before insertion. If cleanup or recovery finds no task, it waits for the exclusive lock on that key and checks again in a fresh statement. Only a second miss allows deletion. File deletion runs outside the transaction.
+
 ## Creation references
 
 From 0.1-alpha `POST /tasks` accepts an optional `creation_ref`, a UUID v4 in canonical lowercase form. A malformed reference gives 422 `invalid_input` on `creation_ref`. The CLI generates one before sending unless the caller gives `--creation-ref`.
@@ -96,6 +108,8 @@ If the outcome is unknown, the CLI prints the reference. With a project id it ex
 
 After authentication and input checks, resolve the project and compare the normalized input after masking. Use the project id, the exact title and body, labels in order with duplicates, and the sorted distinct ids of the tasks in `needs`. A missing body means `""`, and missing labels or needs mean empty lists. Keep an omitted `start` distinct from an explicit stage. Exclude the reference itself. **Why.** A new definition can change the default start between the creation and its repeat.
 
+For [streamed inputs](#streamed-task-inputs), include each destination, size and SHA-256 in order. Exclude local source names and the fresh upload id. Leave the comparison unchanged for requests without files.
+
 Under the project lock, check the reference before checking the current definition or the states of dependencies. Record a new reference and the comparison digest in the transaction that creates the task. A reference is unique within its project for the [lifetime of the task](../adr/0004-creation-references.md). A concurrent repeat waits for that transaction. A repeat never takes another task number, appends an event, queues a run or changes the task, even if the task has finished or was cancelled.
 
 | Request | Reply |
@@ -103,7 +117,7 @@ Under the project lock, check the reference before checking the current definiti
 | New creation, with or without a reference | 201 with `id`, `number` and `replayed: false` |
 | Same reference and input | 200 with the original `id`, `number` and `replayed: true` |
 | Same reference and different input | 409 `creation_conflict` |
-| Same reference after removal of the `task.created` payload | 409 `creation_input_removed` regardless of input. The reply may identify the task. |
+| Same reference after removal of `task.created` or any input attachment payload | 409 `creation_input_removed` regardless of input. The reply may identify the task. |
 
 The client returns `replayed` and the CLI exits with zero for either success. If secret rotation changes the masked input, the comparison can give `creation_conflict`. Never keep a second digest of the unmasked input to avoid the conflict. The [removal rules](tasks-and-process.md#what-the-thread-proves) govern the comparison digest.
 

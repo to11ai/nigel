@@ -5,6 +5,7 @@ import {
   copyFileSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -73,6 +74,281 @@ function checkout(t: TestContext) {
   }
   return { cwd, env, git, run, commit, revision: git('rev-parse', 'HEAD') }
 }
+
+test('Actions distinguishes same-head failures at the same stage without payloads', (t) => {
+  const { cwd, run } = checkout(t)
+  const path = join(cwd, 'package.json')
+  const manifest = JSON.parse(readFileSync(path, 'utf8'))
+  manifest.scripts.check = 'node lint.js'
+  writeFileSync(path, JSON.stringify(manifest))
+  const steps = [
+    'sameHead.firstAnswer',
+    'sameHead.secondGate',
+    'sameHead.secondStage',
+    'sameHead.thirdGate',
+    'sameHead.thirdStage',
+    'sameHead.fifthVerdict',
+    'sameHead.stop',
+    'sameHead.state',
+    'sameHead.visits',
+  ]
+  writeFileSync(
+    join(cwd, 'lint.js'),
+    `for (const step of [...${JSON.stringify(steps)}, 'sameHead.fake-secret']) {
+      console.log('@nigel/engine:test: nigel-timing', JSON.stringify({
+        id:'-362434757_19', worker:1, state:'failed', start:101, ms:12,
+        checkpoint:{step, stage:'standards_review', run:'queued', attempt:1, payload:'fake-secret'}
+      }))
+    }
+    process.exitCode = 1`,
+  )
+  const result = run('--actions')
+  assert.equal(result.status, 1)
+  assert.doesNotMatch(result.stdout + result.stderr, /fake-secret/)
+  const { timings } = JSON.parse(result.stdout)
+  assert.equal(timings.length, steps.length + 1)
+  for (const [index, step] of steps.entries()) {
+    assert.deepEqual(timings[index].checkpoint, {
+      step,
+      stage: 'standards_review',
+      run: 'queued',
+      attempt: 1,
+    })
+  }
+  assert.equal(timings.at(-1).checkpoint, undefined)
+})
+
+test('Actions keeps the check exit and only publishes bounded facts per attempt', (t) => {
+  const { cwd, env, run, revision, commit } = checkout(t)
+  const head = commit(
+    'lint.js',
+    `
+    console.error('FAIL fake-secret.test.ts > private transcript')
+    console.log('::error::fake-secret', 'x'.repeat(100000))
+    if (!require('node:fs').existsSync('.turbo/retry')) process.exit(17)
+  `,
+  )
+  const integration = commit('base-change', 'from main')
+  Object.assign(env, {
+    CHECK_HEAD: head,
+    CHECK_BASE: revision,
+    GITHUB_RUN_ID: '123',
+    GITHUB_RUN_ATTEMPT: '1',
+    SAMPLE: 'private environment',
+  })
+  const first = run('--actions')
+  assert.equal(first.status, 17, first.stderr)
+  assert.doesNotMatch(
+    first.stdout + first.stderr,
+    /fake-secret|private|::error::/,
+  )
+  assert.ok(first.stdout.length < 4096)
+  const report = JSON.parse(first.stdout)
+  assert.equal(report.integration, integration)
+  assert.equal(report.base, revision)
+  assert.equal(report.head, head)
+  assert.equal(report.run, '123')
+  assert.equal(report.attempt, 1)
+  assert.equal(report.exit, 17)
+  assert.ok(report.durationMs > 0)
+  assert.equal(report.phase, '//#lint')
+  assert.equal(report.workers, null)
+  assert.equal(report.seed, null)
+  assert.equal(report.status, 'failed')
+  assert.ok(
+    !readdirSync(join(cwd, '.turbo')).some((name) => name.startsWith('check-')),
+  )
+  writeFileSync(join(cwd, '.turbo/retry'), '')
+  env.GITHUB_RUN_ATTEMPT = '2'
+  const retry = run('--actions')
+  assert.equal(retry.status, 0)
+  const later = JSON.parse(retry.stdout)
+  assert.equal(later.integration, report.integration)
+  assert.equal(later.run, report.run)
+  assert.equal(later.attempt, 2)
+  assert.equal(later.exit, 0)
+  env.GITHUB_RUN_ID = '124'
+  env.GITHUB_RUN_ATTEMPT = '1'
+  env.CHECK_HEAD = commit('lint.js', '')
+  const changed = JSON.parse(run('--actions').stdout)
+  assert.equal(changed.attempt, 1)
+  assert.notEqual(changed.integration, report.integration)
+})
+
+test('Actions masks timing records and preserves the exit without a Turbo report', (t) => {
+  const { cwd, env, run } = checkout(t)
+  const path = join(cwd, 'package.json')
+  const manifest = JSON.parse(readFileSync(path, 'utf8'))
+  manifest.scripts.check = 'node lint.js'
+  writeFileSync(path, JSON.stringify(manifest))
+  env.CHECK_BASE = 'fake-secret'
+  env.GITHUB_OUTPUT = join(cwd, 'outputs')
+  writeFileSync(env.GITHUB_OUTPUT, '')
+  const reviews = [
+    'reviews.initialGate',
+    'reviews.initialStop',
+    'reviews.entry2Stop',
+    'reviews.entry3Gate',
+    'reviews.entry3Stop',
+    'reviews.entry4Gate',
+    'reviews.entry4Stop',
+  ]
+  for (const exit of [0, 23]) {
+    writeFileSync(
+      join(cwd, 'lint.js'),
+      `
+      if (process.env.GITHUB_OUTPUT) require('node:fs').appendFileSync(process.env.GITHUB_OUTPUT, 'report=private.log')
+      console.log('@nigel/engine:test: nigel-settings {"workers":3,"seed":731,"extra":"fake-secret"}')
+      console.log('@nigel/engine:test: nigel-timing {malformed')
+      for(let i=0;i<100;i++) console.log('@nigel/engine:test: nigel-timing', JSON.stringify({
+        file:'fake-secret', id:'-1_2', worker:2, state:i===4?'passed':'failed', start:101, ms:12,
+        checkpoint: {step:['factory.review','expiry.end','redirect.reminder','fake-secret','expiry.id','factory.stage',
+          ...${JSON.stringify(reviews)},'reviews.entry4Stop.fake-secret',['reviews.initialGate']][i],
+          stage:i===5 ? 'no_plan' : i ? 'fake-secret' : 'implement', run:i ? 'fake-secret' : 'running',
+          attempt:i ? 'fake-secret' : 2, payload:'fake-secret'},
+        wait: {phase:['initial','completion','fake-secret'][i] ?? 'initial', sessions:1,
+          entered:i ? 2300 : 'fake-secret', returned:i ? 6300 : null, text:'fake-secret',
+          events:i ? ['question.asked','fake-secret','question.answered','steering.delivered'] : Array(40).fill('run.tools')},
+        spans:[{phase:'e2e.review', start:101, ms:5, outcome:'completed'},
+          {phase:'e2e.restart', start:106, ms:4, outcome:'failed', transcript:'fake-secret'},
+          {phase:'drop', start:110, outcome:'interrupted', ms:3, extra:'fake-secret'}, {phase:'fake-secret'}]
+      }))
+      process.exitCode = ${exit}`,
+    )
+    const result = run('--actions')
+    assert.equal(result.status, exit)
+    assert.equal(readFileSync(env.GITHUB_OUTPUT, 'utf8'), '')
+    assert.doesNotMatch(result.stdout + result.stderr, /fake-secret/)
+    const row = JSON.parse(result.stdout)
+    assert.equal(row.exit, exit)
+    assert.equal(row.status, 'infrastructure_error')
+    assert.equal(row.workers, 3)
+    assert.equal(row.seed, 731)
+    assert.equal(row.timings.length, 16)
+    assert.deepEqual(row.timings[0].checkpoint, {
+      step: 'factory.review',
+      stage: 'implement',
+      run: 'running',
+      attempt: 2,
+    })
+    assert.deepEqual(row.timings[1].checkpoint, {
+      step: 'expiry.end',
+      stage: null,
+      run: null,
+      attempt: null,
+    })
+    assert.equal(row.timings[2].checkpoint.step, 'redirect.reminder')
+    assert.equal(row.timings[3].checkpoint, undefined)
+    assert.equal(row.timings[4].checkpoint, undefined)
+    assert.equal(row.timings[5].checkpoint.stage, 'no_plan')
+    for (const [index, step] of reviews.entries()) {
+      assert.deepEqual(row.timings[6 + index].checkpoint, {
+        step,
+        stage: null,
+        run: null,
+        attempt: null,
+      })
+    }
+    assert.equal(row.timings[13].checkpoint, undefined)
+    assert.equal(row.timings[14].checkpoint, undefined)
+    assert.deepEqual(row.timings[0].wait, {
+      phase: 'initial',
+      sessions: 1,
+      entered: null,
+      returned: null,
+      events: Array(16).fill('run.tools'),
+    })
+    assert.deepEqual(row.timings[1].wait, {
+      phase: 'completion',
+      sessions: 1,
+      entered: 2300,
+      returned: 6300,
+      events: ['question.asked', 'question.answered', 'steering.delivered'],
+    })
+    assert.equal(row.timings[2].wait, undefined)
+    assert.deepEqual(row.timings[0].spans, [
+      { phase: 'e2e.review', start: 101, ms: 5, outcome: 'completed' },
+      { phase: 'e2e.restart', start: 106, ms: 4, outcome: 'failed' },
+      { phase: 'drop', start: 110, outcome: 'interrupted', ms: 3 },
+    ])
+  }
+})
+
+test('Actions keeps only the fixed conflict and blocked read waits', (t) => {
+  const { cwd, run } = checkout(t)
+  const path = join(cwd, 'package.json')
+  const manifest = JSON.parse(readFileSync(path, 'utf8'))
+  manifest.scripts.check = 'node lint.js'
+  writeFileSync(path, JSON.stringify(manifest))
+  const steps = [
+    'conflict.pullRequest',
+    'conflict.round1Deviations',
+    'conflict.round2Deviations',
+    'conflict.round3Deviations',
+    'conflict.round4Deviations',
+    'conflict.exhaustion',
+    'blocked.startup',
+    'blocked.firstPrompt',
+    'blocked.lock',
+    'blocked.query',
+  ]
+  writeFileSync(
+    join(cwd, 'lint.js'),
+    `for (const step of [...${JSON.stringify(steps)}, 'conflict.round5Deviations', 'conflict.pullRequest.fake-secret', 'blocked.query.fake-secret']) {
+      console.log('@nigel/engine:test: nigel-timing', JSON.stringify({id:'-1_2', state:'failed', checkpoint:{step, payload:'fake-secret'}}))
+    }`,
+  )
+  const result = run('--actions')
+  assert.doesNotMatch(result.stdout + result.stderr, /fake-secret/)
+  assert.deepEqual(
+    JSON.parse(result.stdout).timings.map(
+      (row: { checkpoint?: { step: string } }) => row.checkpoint?.step,
+    ),
+    [...steps, undefined, undefined, undefined],
+  )
+})
+
+test('Actions keeps only the nine fixed replacement correction waits', (t) => {
+  const { cwd, run } = checkout(t)
+  const path = join(cwd, 'package.json')
+  const manifest = JSON.parse(readFileSync(path, 'utf8'))
+  manifest.scripts.check = 'node lint.js'
+  writeFileSync(path, JSON.stringify(manifest))
+  const steps = [
+    'correction.initialGate',
+    'correction.firstStandards',
+    'correction.firstUx',
+    'correction.integrity',
+    'correction.correct',
+    'correction.answer',
+    'correction.secondStandards',
+    'correction.secondUx',
+    'correction.finalDecision',
+  ]
+  writeFileSync(
+    join(cwd, 'lint.js'),
+    `for (const step of [...${JSON.stringify(steps)}, 'correction.thirdUx', 'correction.firstUx.fake-secret']) {
+      console.log('@nigel/engine:test: nigel-timing', JSON.stringify({id:'-1_2', state:'failed', checkpoint:{step, stage:'requirements_review', run:'queued', attempt:2, payload:'fake-secret'}}))
+    }`,
+  )
+  const result = run('--actions')
+  assert.doesNotMatch(result.stdout + result.stderr, /fake-secret/)
+  assert.deepEqual(
+    JSON.parse(result.stdout).timings.map(
+      (row: { checkpoint?: unknown }) => row.checkpoint,
+    ),
+    [
+      ...steps.map((step) => ({
+        step,
+        stage: 'requirements_review',
+        run: 'queued',
+        attempt: 2,
+      })),
+      undefined,
+      undefined,
+    ],
+  )
+})
 
 function proposal(t: TestContext) {
   const { cwd, env, git, revision, commit } = checkout(t)
@@ -151,7 +427,11 @@ const failure = `console.log('start' + '.'.repeat(5000)); console.log('api.ts(1,
 test('an unavailable classifier is an infrastructure fault after checks', (t) => {
   const { cwd, env, commit, revision } = checkout(t)
   const head = commit('lint.js', failure)
-  for (const name of ['check-integration.ts', 'check-report.ts'])
+  for (const name of [
+    'check-integration.ts',
+    'check-report.ts',
+    'checkpoint.ts',
+  ])
     copyFileSync(join('scripts', name), join(cwd, name))
   const result = spawnSync(
     process.execPath,

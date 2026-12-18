@@ -1,4 +1,5 @@
 import { parseDuration } from '../definition/duration.ts'
+import { validDestinations } from '../definition/file-path.ts'
 import { stageNamePattern } from '../definition/stage.ts'
 import { didYouMean } from '../definition/words.ts'
 import { defaults } from '../store/defaults.ts'
@@ -577,6 +578,12 @@ const createValues = [
       'Read <path> instead of text. Standard input (-) requires --project and --title.',
   },
   {
+    ...flag('--file', 'Stream a local file to a task path (repeatable)'),
+    type: 'task-path=local-source',
+    repeatable: true,
+    default: null,
+  },
+  {
     ...flag('--label', 'Add a label (repeatable)'),
     type: 'text',
     repeatable: true,
@@ -665,35 +672,33 @@ interface Command {
   examples: string[]
   commands: Command[]
 }
-const root = {
-  name: '',
-  description: 'Work with nigel processes',
-  arguments: [],
-  options: globalOptions,
-  examples: ['nigel test --help'],
-  commands: [validate, test, apply, task],
-}
-
 const apiPort = 4646
 const up = {
   name: 'up',
-  description: 'Start a local deployment',
+  description:
+    'Run a local deployment in the foreground. Press Ctrl+C to stop.',
   arguments: [],
   options: [
     ...globalOptions,
-    flag('--trusted-local', 'Allow all projects to run as your OS user'),
+    flag(
+      '--trusted-local',
+      'Trust every project to run as your OS user, with access to files, credentials and named environment values',
+    ),
     {
-      ...flag('--data', 'Use this data directory'),
+      ...flag('--data', 'Use <dir> instead of NIGEL_DATA or ~/.nigel'),
       type: 'directory',
       default: null,
     },
     {
-      ...flag('--port', 'Listen on this API port'),
+      ...flag('--port', `Listen on API port <number> (default: ${apiPort})`),
       type: 'number',
       default: apiPort,
     },
     {
-      ...flag('--runs', 'Share this many concurrent runs across projects'),
+      ...flag(
+        '--runs',
+        `Share <number> concurrent runs across projects (default: ${defaults.runner.places})`,
+      ),
       type: 'number',
       default: defaults.runner.places,
     },
@@ -702,15 +707,16 @@ const up = {
   commands: [],
 }
 
-export function parseUp(argv: string[]) {
-  return parseCommand(argv, false, { ...root, commands: [up] })
+const root: Command = {
+  name: '',
+  description: 'Work with nigel processes',
+  arguments: [],
+  options: globalOptions,
+  examples: ['nigel test --help'],
+  commands: [validate, test, up, apply, task],
 }
 
 export function parse(argv: string[], tty = false) {
-  return parseCommand(argv, tty, root)
-}
-
-function parseCommand(argv: string[], tty: boolean, root: Command) {
   const flags = new Set<string>()
   const args: string[] = []
   const switches: string[] = []
@@ -731,6 +737,7 @@ function parseCommand(argv: string[], tty: boolean, root: Command) {
   let body: string | undefined
   let start: string | undefined
   let creationRef: string | undefined
+  const mappings: { path: string; source: string }[] = []
   const labels: string[] = []
   const needs: string[] = []
   let lines: number | undefined
@@ -766,10 +773,7 @@ function parseCommand(argv: string[], tty: boolean, root: Command) {
     } else if (arg === '--') literal = true
     else {
       switches.push(arg)
-      if (
-        root.commands.includes(up) &&
-        (arg === '--data' || arg === '--port' || arg === '--runs')
-      ) {
+      if (arg === '--data' || arg === '--port' || arg === '--runs') {
         if (current !== up) {
           error ??= `Use ${arg} after up.`
           continue
@@ -828,6 +832,17 @@ function parseCommand(argv: string[], tty: boolean, root: Command) {
           case '--start':
             start = value
             break
+          case '--file': {
+            const split = value.indexOf('=')
+            if (split < 1 || split === value.length - 1)
+              error ??= 'Expected task-path=local-source after --file.'
+            else
+              mappings.push({
+                path: value.slice(0, split),
+                source: value.slice(split + 1),
+              })
+            break
+          }
           case '--label':
             labels.push(value)
             break
@@ -1043,6 +1058,8 @@ function parseCommand(argv: string[], tty: boolean, root: Command) {
     current === resultShow
   const execute = !flags.has('--help') && !flags.has('--version')
   if (current === create) {
+    if (mappings.length > defaults.tools.paths || !validDestinations(mappings))
+      error ??= 'Use distinct, valid task paths within the file limit.'
     if (literal && args.length)
       error ??= 'Put all options before -- and only the final value after it.'
     if (flags.has('--follow') && flags.has('--json'))
@@ -1239,7 +1256,17 @@ function parseCommand(argv: string[], tty: boolean, root: Command) {
     walk: walk ? value : undefined,
     creation:
       current === create
-        ? { project, title, body, bodyFile, start, labels, needs, creationRef }
+        ? {
+            project,
+            title,
+            body,
+            bodyFile,
+            start,
+            labels,
+            needs,
+            creationRef,
+            files: mappings,
+          }
         : undefined,
     after,
     lines:

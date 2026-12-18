@@ -8,10 +8,10 @@ const [base, mode] = process.argv.slice(2)
 if (
   !base ||
   base.startsWith('-') ||
-  (mode && mode !== '--compare') ||
+  (mode && mode !== '--compare' && mode !== '--early') ||
   process.argv.length > 4
 )
-  throw new Error('Usage: pnpm test:affected BASE [--compare]')
+  throw new Error('Usage: pnpm test:affected BASE [--compare|--early]')
 
 const { git, env } = checkout()
 const tree = git(
@@ -90,12 +90,38 @@ function run(expected: string[], output: string, filters: string[]) {
   }
 }
 
-if (mode === '--compare') {
+function runSelection() {
   mkdirSync('.amp/out', { recursive: true })
   const folder = mkdtempSync('.amp/out/affected-')
   const selectedRun = report.empty
     ? null
     : run(selected, `${folder}/selected.json`, selected)
+  return { folder, selectedRun }
+}
+
+if (mode === '--early') {
+  const counts = { selected: selected.length, total: tests.length }
+  if (report.empty || selected.length === tests.length) {
+    console.log(
+      JSON.stringify({
+        ...counts,
+        result: report.empty ? 'empty' : 'covered by full projects',
+      }),
+    )
+    if (report.empty) process.exitCode = 1
+  } else {
+    const { selectedRun } = runSelection()
+    const result =
+      !selectedRun || selectedRun.incomplete
+        ? 'incomplete'
+        : selectedRun.status === 0
+          ? 'passed'
+          : 'failed'
+    console.log(JSON.stringify({ ...counts, result }))
+    if (result !== 'passed') process.exitCode = 1
+  }
+} else if (mode === '--compare') {
+  const { folder, selectedRun } = runSelection()
   const completeRun = run(tests, `${folder}/complete.json`, [])
   const misses = completeRun.failures.filter(
     (id) => !selectedRun?.failures.includes(id),
