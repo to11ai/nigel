@@ -1,18 +1,29 @@
 import { ok } from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { assert, it } from '@effect/vitest'
-import { Effect } from 'effect'
+import { Effect, Stream } from 'effect'
+import { fakeTickets } from '../../../../scripts/fake-tickets.ts'
 import { readDefinitionDir } from '../../src/definition/read.ts'
 import { decideGate } from '../../src/engine/answer.ts'
 import { createTask } from '../../src/engine/create.ts'
+import { moveTask } from '../../src/engine/move.ts'
 import { answerQuestion } from '../../src/engine/questions.ts'
+import { Blobs } from '../../src/runner/blobs.ts'
+import { runnerGone } from '../../src/runs/leases.ts'
 import { readContent } from '../../src/store/content.ts'
 import { Database } from '../../src/store/database.ts'
 import type { PayloadOf } from '../../src/store/event-types.ts'
 import { sha256 } from '../../src/store/hash.ts'
+import { removePayload } from '../../src/store/removal.ts'
 import { withTask } from '../../src/store/with-task.ts'
 import {
   approve,
@@ -23,7 +34,13 @@ import {
   reject,
 } from '../helpers/engine.ts'
 import { runWithFakes, untilTask } from '../helpers/execution.ts'
-import { call, claim, report, submit } from '../helpers/runner.ts'
+import {
+  call,
+  claim,
+  report,
+  submit,
+  verifyStopped,
+} from '../helpers/runner.ts'
 import { applyFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
@@ -299,10 +316,10 @@ No authentication`
     ),
 )
 
-const ticketing = Effect.gen(function* () {
+const ticketing = Effect.fnUntraced(function* (base = decisions.base) {
   const task = yield* feature
   for (const [stage, value] of [
-    ['grill', decisions],
+    ['grill', { ...decisions, base }],
     ['spec', { document: 'Return 200.' }],
   ] as const) {
     const run = yield* next(stage)
@@ -327,7 +344,7 @@ const ticketing = Effect.gen(function* () {
 it.effect('the ticketer can edit only the exact workspace breakdown', () =>
   withStore(() =>
     Effect.gen(function* () {
-      const task = yield* ticketing
+      const task = yield* ticketing()
       const run = yield* queuedRun(task)
       yield* runWithFakes(
         (_, __, session) => {
@@ -394,7 +411,12 @@ const split = Effect.fnUntraced(function* (
     version: 1,
     parent: { blockedBy: [] },
     existing: [],
-    tickets: [{ ...probe, blockedBy, body, pullRequests: 1 }],
+    tickets: [
+      { ...probe, blockedBy, body, pullRequests: 1 },
+      ...(blockedBy.includes('route')
+        ? [{ ...probe, id: 'route', title: 'Add route', body, pullRequests: 1 }]
+        : []),
+    ],
   })
   const input = {
     path: 'breakdown.json',
@@ -427,6 +449,7 @@ const split = Effect.fnUntraced(function* (
     result: { ok: status === 0, exit_code: status, file },
   })
   return {
+    text,
     input,
     cursor: check.spec.catalogue.find((entry) => entry.path === input.path)
       ?.cursor,
@@ -438,7 +461,7 @@ const split = Effect.fnUntraced(function* (
 it.effect('a cyclic breakdown stops before ticket approval', () =>
   withStore(() =>
     Effect.gen(function* () {
-      const task = yield* ticketing
+      const task = yield* ticketing()
       const { file, status } = yield* split('Return 200.', ['probe'])
       assert.equal(status, 1)
       assert.match(file.findings.join(' '), /cycle.*probe/)
@@ -455,7 +478,7 @@ it.effect(
   () =>
     withStore(() =>
       Effect.gen(function* () {
-        const task = yield* ticketing
+        const task = yield* ticketing()
         const gate = 'tickets_approval'
         yield* split('Return 200.')
         const first = yield* readOpenGate(task, gate)
@@ -506,12 +529,304 @@ it.effect(
         assert.deepStrictEqual(stop.spec.files, [input])
         yield* report(stop, {
           state: 'succeeded',
-          result: { ok: true, exit_code: 0 },
+          result: { ok: true, exit_code: 0, file: { status: 'published' } },
         })
         assert.deepStrictEqual((yield* eventsOf(task)).at(-1), {
           type: 'task.needs_decision',
-          payload: { stage: 'publish', reason: 'not_passed' },
+          payload: { stage: 'publish', reason: 'stopped' },
         })
       }).pipe(Effect.scoped),
     ),
+)
+
+it.effect(
+  'a withdrawn breakdown needs fresh approval before another claim',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const task = yield* ticketing()
+        const { cursor } = yield* split('Return 200.')
+        assert.isDefined(cursor)
+        yield* approve(task, 'tickets_approval')
+        yield* removePayload(task, cursor, 'Withdraw the split.', alice)
+        assert.isUndefined(yield* claim({ providers: ['local'] }))
+        yield* moveTask({
+          task,
+          stage: 'tickets',
+          actor: alice,
+          writer: 'person',
+        })
+        const revised = yield* split('Return 204.')
+        assert.isUndefined(yield* claim({ providers: ['local'] }))
+        yield* approve(task, 'tickets_approval')
+        const publication = yield* next('publish')
+        assert.deepStrictEqual(publication.spec.files, [revised.input])
+        assert.equal(
+          publication.spec.variables.find((v) => v.name === 'APPROVAL')?.value,
+          '2',
+        )
+      }).pipe(Effect.scoped),
+    ),
+)
+
+it.effect('a move cannot use an earlier publication for a new approval', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const task = yield* ticketing()
+      const move = (stage: string) =>
+        moveTask({ task, stage, actor: alice, writer: 'person' })
+      yield* split('Return 200.')
+      yield* approve(task, 'tickets_approval')
+      yield* report(yield* next('publish'), {
+        state: 'succeeded',
+        result: {
+          ok: true,
+          exit_code: 0,
+          file: {
+            status: 'published',
+            approval: 1,
+            repository: 'acme/api',
+            parent: 10,
+            tickets: { probe: 11 },
+          },
+        },
+      })
+      yield* move('tickets')
+      yield* split('Return 204.')
+      yield* approve(task, 'tickets_approval')
+      yield* move('documents')
+      assert.isUndefined(yield* claim({ providers: ['local'] }))
+      assert.deepStrictEqual((yield* eventsOf(task)).at(-1)?.payload, {
+        stage: 'documents',
+        reason: 'file_fault',
+        files: [{ fault: 'missing', paths: ['approved_by: tickets_approval'] }],
+      })
+    }).pipe(Effect.scoped),
+  ),
+)
+
+it.effect.each([
+  'removed before publication',
+  'removed after claim',
+  'removed before recovery',
+  'mixed',
+  'README.md',
+  'GLOSSARY.md',
+  'docs/adr/0001-probe.md',
+])('publish only the approved split against fake GitHub: %s', (change) =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const cwd = mkdtempSync(join(tmpdir(), 'feature-'))
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => rmSync(cwd, { recursive: true, force: true })),
+      )
+      const git = (...args: string[]) =>
+        execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
+      git('init', '-q', '-b', 'main')
+      git('config', 'user.name', 'alice')
+      git('config', 'user.email', 'alice@example.org')
+      git('commit', '--allow-empty', '-qm', 'Base')
+      const base = git('rev-parse', 'HEAD')
+      const task = yield* ticketing(base)
+      mkdirSync(join(cwd, 'docs/adr'), { recursive: true })
+      writeFileSync(join(cwd, change), 'Health probe')
+      git('add', change)
+      if (change === 'mixed') {
+        writeFileSync(join(cwd, 'GLOSSARY.md'), 'Probe')
+        git('add', 'GLOSSARY.md')
+      }
+      git('commit', '-qm', 'Explain the probe')
+      const head = git('rev-parse', 'HEAD')
+      git('branch', `task/${task}`)
+      git('checkout', '-q', '--detach', base)
+      const github = fakeTickets(cwd)
+      const read = (file: string) => JSON.parse(readFileSync(file, 'utf8'))
+      const path = join(cwd, `${task}.json`)
+      const handoff = {
+        base,
+        head,
+        repository: 'acme/api',
+        parent: 10,
+        ticket: 12,
+        changesDesign: true,
+        body: `## Summary
+Closes #12. Part of #10.
+## Evidence
+Before: Missing term.
+After: Defined probe.
+## Design
+Define probe.
+## Merge Danger
+Door: two-way
+Blast Radius: documents`,
+      }
+      const destination = { handoff, head, number: 13, pulls: [] }
+      writeFileSync(path, JSON.stringify(destination))
+      const { text, cursor } = yield* split('Return 200. ✓', ['route'])
+      assert.isDefined(cursor)
+      const blobs = yield* Blobs
+      const replacement = text.replace('200', '404')
+      for (const content of [text, replacement])
+        yield* blobs.put(task, Stream.succeed(Buffer.from(content)))
+      yield* approve(task, 'tickets_approval')
+      yield* withTask(task, ({ append }) =>
+        append({
+          type: 'artifact.added',
+          actor: alice,
+          payload: {
+            stage: 'tickets',
+            path: 'breakdown.json',
+            digest: sha256(replacement),
+            size: Buffer.byteLength(replacement),
+            replaces: cursor,
+          },
+        }),
+      )
+      const delivered: string[] = []
+      const run = yield* queuedRun(task)
+      if (change === 'removed before publication')
+        yield* removePayload(task, cursor, 'Withdraw the split.', alice)
+      const inFlight = change === 'removed after claim'
+      let workspace = ''
+      const { sandboxes, sessions } = yield* runWithFakes([], {
+        blobs,
+        provider: (fake) => ({ ...fake, name: 'local' }),
+        answer: (command, { env }) => {
+          if (command.startsWith('git clone ')) {
+            workspace = mkdtempSync(join(cwd, 'workspace-'))
+            execFileSync('git', [
+              'clone',
+              '-q',
+              '--single-branch',
+              '--branch',
+              'main',
+              cwd,
+              workspace,
+            ])
+            if (inFlight) return { takes: 1000 }
+          }
+          if (command.includes('case "$NIGEL_STAGE"')) {
+            execFileSync('sh', ['-ec', command], {
+              cwd: workspace,
+              env: { ...env, PATH: process.env.PATH },
+              stdio: 'pipe',
+            })
+          }
+          if (!command.startsWith('node scripts/')) return {}
+          const bytes = sandboxes
+            .at(-1)
+            ?.files.get(`${env.NIGEL_FILES}/breakdown.json`)
+          ok(bytes)
+          delivered.push(new TextDecoder().decode(bytes))
+          writeFileSync(join(workspace, 'breakdown.json'), bytes)
+          const result = join(workspace, 'result')
+          const action = command
+            .replace('scripts/', `${root}/scripts/`)
+            .replace('/etc/nigel/requests', cwd)
+          const run = spawnSync('sh', ['-ec', action], {
+            cwd: workspace,
+            env: {
+              ...env,
+              PATH: process.env.PATH,
+              NIGEL_FILES: workspace,
+              NIGEL_RESULT_FILE: result,
+              LOSE:
+                !inFlight && delivered.length === 1 ? 'create Add route' : '',
+            },
+          })
+          ok(run.status !== null)
+          return {
+            takes: delivered.length === 1 ? 5000 : 0,
+            end: { kind: 'exited', code: run.status },
+            result: read(result),
+          }
+        },
+      })
+      const stopped = untilTask(
+        task,
+        (t) => t.state === 'needs_decision' || t.state === 'finished',
+      )
+      if (change === 'removed before publication') {
+        assert.equal((yield* stopped).state, 'needs_decision')
+        assert.deepInclude((yield* eventsOf(task)).at(-1)?.payload, {
+          stage: 'publish',
+          reason: 'file_fault',
+        })
+        assert.isEmpty(delivered)
+        assert.isEmpty(read(github).calls)
+        return
+      }
+      if (inFlight) {
+        yield* untilTask(task, () => workspace !== '', 'hold')
+        assert.isEmpty(read(github).calls)
+        yield* removePayload(task, cursor, 'Withdraw the split.', alice)
+        assert.equal((yield* stopped).state, 'needs_decision')
+        assert.deepInclude((yield* eventsOf(task)).at(-1)?.payload, {
+          stage: 'documents',
+          reason: 'file_fault',
+        })
+        assert.deepStrictEqual(delivered, [text])
+        assert.deepStrictEqual(read(github).calls, [
+          'read',
+          'create Add route',
+          'create Add probe',
+          'parent i11 i10',
+          'parent i12 i10',
+          'block i12 i11',
+        ])
+        assert.isEmpty(read(path).pulls)
+        return
+      }
+      yield* untilTask(task, () => delivered.length === 1)
+      assert.deepStrictEqual(delivered, [text])
+      assert.deepStrictEqual(read(github).calls, ['read', 'create Add route'])
+      if (change === 'removed before recovery')
+        yield* removePayload(task, cursor, 'Withdraw the split.', alice)
+      yield* runnerGone('runner-1')
+      yield* verifyStopped({ run, attempt: 1 })
+      const recovered = yield* stopped
+      if (change === 'removed before recovery') {
+        assert.equal(recovered.state, 'needs_decision')
+        assert.deepInclude((yield* eventsOf(task)).at(-1)?.payload, {
+          stage: 'publish',
+          reason: 'file_fault',
+        })
+        assert.deepStrictEqual(delivered, [text])
+        assert.deepStrictEqual(read(github).calls, ['read', 'create Add route'])
+        return
+      }
+      if (change === 'mixed') {
+        assert.equal(recovered.state, 'needs_decision')
+        assert.deepInclude((yield* eventsOf(task)).at(-1)?.payload, {
+          stage: 'documents',
+          reason: 'stopped',
+        })
+      } else assert.equal(recovered.state, 'finished')
+      assert.deepStrictEqual(delivered, [text, text, text])
+      assert.isEmpty(sessions)
+      const { issues, calls } = read(github)
+      assert.deepStrictEqual(calls, [
+        'read',
+        'create Add route',
+        'read',
+        'create Add probe',
+        'parent i11 i10',
+        'parent i12 i10',
+        'block i12 i11',
+      ])
+      assert.include(issues[3].body, 'Return 200. ✓')
+      assert.deepStrictEqual(issues[3].blockedBy.nodes, [{ id: 'i11' }])
+      const { pulls } = read(path)
+      if (change === 'README.md' || change === 'mixed') assert.isEmpty(pulls)
+      else {
+        assert.lengthOf(pulls, 1)
+        assert.deepInclude(pulls[0], {
+          branch: `task/${task}`,
+          head,
+          number: 13,
+          state: 'open',
+        })
+      }
+    }).pipe(Effect.scoped),
+  ),
 )

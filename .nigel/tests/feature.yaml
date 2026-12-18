@@ -33,7 +33,17 @@ stages:
           summary:
             { parentBlockers: [], tickets: [{ id: probe }, { id: verify }] },
         }
-  publish: [{ exit_code: 0 }]
+  publish:
+    - exit_code: 0
+      result:
+        {
+          status: published,
+          approval: 2,
+          repository: acme/api,
+          parent: 10,
+          tickets: { probe: 11, verify: 12 },
+        }
+  documents: [{ exit_code: 0, result: { status: unchanged } }]
 outputs:
   tickets:
     - breakdown.json: '{"version":1,"tickets":[{"id":"probe"}]}'
@@ -62,7 +72,6 @@ expect:
       check_tickets,
       tickets_approval,
       publish,
+      documents,
     ]
-  state: needs_decision
-  stage: publish
-  reason: not_passed
+  state: finished

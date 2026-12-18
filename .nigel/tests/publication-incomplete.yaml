@@ -1,0 +1,50 @@
+task: { title: Publish a probe, start: grill }
+stages:
+  grill:
+    - base: abcdef0123456789abcdef0123456789abcdef01
+      interview: '{"reserved":[],"decisions":{"path":"/health"}}'
+  spec: [{ document: Add GET /health. }]
+  check_spec:
+    - exit_code: 0
+      result: { structural: pass, semanticReview: required, findings: [] }
+  spec_review: [{ findings: [] }]
+  tickets: [{}]
+  check_tickets:
+    - exit_code: 0
+      result:
+        structural: pass
+        semanticReview: required
+        findings: []
+        summary: { parentBlockers: [], tickets: [{ id: probe }] }
+  publish:
+    - exit_code: 0
+      result:
+        status: published
+        approval: 2
+        repository: acme/api
+        parent: 10
+        tickets: { probe: 11 }
+outputs:
+  tickets:
+    - breakdown.json: '{"version":1,"tickets":[{"id":"probe"}]}'
+gates:
+  spec_approval: [approve]
+  tickets_approval: [approve]
+expect:
+  path:
+    [
+      grill,
+      specification,
+      spec,
+      check_spec,
+      spec_review,
+      spec_approval,
+      ticketing,
+      tickets,
+      check_tickets,
+      tickets_approval,
+      publish,
+    ]
+  state: needs_decision
+  stage: publish
+  reason: stopped

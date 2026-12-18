@@ -40,7 +40,14 @@ start:
         git checkout --detach "$BASE_COMMIT"
         git fetch origin "refs/heads/task/$NIGEL_TASK_ID"
         test "$(git rev-parse FETCH_HEAD)" = "${HEAD_COMMIT:?}" ;;
-      plan|plan_review|spec|check_spec|spec_review|tickets|check_tickets|verify_merge)
+      documents)
+        set -eu
+        git merge-base --is-ancestor "${BASE_COMMIT:?}" origin/main
+        git checkout --detach "$BASE_COMMIT"
+        branch="refs/heads/task/$NIGEL_TASK_ID"
+        remote=$(git ls-remote --heads origin "$branch")
+        if test -n "$remote"; then git fetch origin "$branch:$branch"; fi ;;
+      plan|plan_review|spec|check_spec|spec_review|tickets|check_tickets|publish|verify_merge)
         git merge-base --is-ancestor "${BASE_COMMIT:?}" origin/main &&
           git checkout --detach "$BASE_COMMIT" ;;
       *) exit 1 ;;

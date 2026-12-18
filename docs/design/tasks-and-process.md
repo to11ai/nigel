@@ -483,7 +483,9 @@ An invalid handoff needs a decision. A match sends the document to an independen
 
 In `ticketing`, `tickets` uses `to-tickets` on the approved spec and writes `breakdown.json`. The next action, `check_tickets`, runs the [proposal check](../skill-handoffs.md#check-a-proposal-before-publication) on that file. A failed check or missing summary needs a decision. `tickets_approval` binds the check report, including the summary, and the same file version. **Why both.** Ticket bodies and the dependencies of existing issues can change without changing the summary.
 
-Rejection returns only to `tickets`, with the previous file and the rejection note. A third rejection stops `ticketing` for a decision. Approval sends only the approved version to `publish` through `approved_by`. Until publication is available, that stage stops for a decision without writing issues or finishing the task.
+Rejection returns only to `tickets`, with the previous file and the rejection note. A third rejection stops `ticketing` for a decision. Both `publish` and `documents` take the version bound by `tickets_approval` through `approved_by`. A replacement cannot change it. Removing it leaves an already claimed command free to finish its writes. Every new claim, including recovery, stops until a person approves a checked breakdown again.
+
+`publish` [reconciles the issues and native links](implementation.md#testing). `documents` requires a confirmed publication for the current entry of `tickets_approval`. **Why.** A move keeps earlier results, including a publication for a different approval. The feature finishes when that action finds no glossary or decision change or confirms the documentation pull request. An uncertain write needs a decision. A person [creates the issue tasks with `--needs`](../roadmap.md#01-nigel-builds-nigel); neither action starts work on a ticket.
 
 | Kind | What it does |
 | --- | --- |
