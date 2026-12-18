@@ -645,23 +645,40 @@ test('the comparison covers both engine projects and root checks without gating 
     'smoke',
   ])
   const media = jobs.check.steps.slice(2, 5)
+  const home = `\${{ runner.temp }}/factory-cache`
+  const plan = `\${{ steps.plan.outputs.path }}`
   expect(media).toMatchObject([
-    { id: 'plan', run: 'bash scripts/media-tools.sh plan' },
+    {
+      id: 'plan',
+      run: 'bash scripts/media-tools.test.sh\nbash scripts/media-tools.sh plan\n',
+    },
     {
       id: 'media',
       uses: expect.stringMatching(/^actions\/setup-node@/),
-      with: {
-        cache: 'pnpm',
-        'cache-dependency-path': `\${{ steps.plan.outputs.path }}`,
+      env: { PNPM_HOME: home },
+      with: { cache: 'pnpm', 'cache-dependency-path': plan },
+    },
+    {
+      run: 'bash scripts/media-tools.sh install',
+      env: {
+        PNPM_HOME: home,
+        PLAN: plan,
+        HIT: `\${{ steps.media.outputs.cache-hit }}`,
       },
     },
-    { run: 'bash scripts/media-tools.sh install' },
   ])
   expect(jobs.affected.steps.slice(2, 5)).toEqual(media)
-  expect(comparison.steps[2].if).toBe("matrix.part == 'database'")
-  expect(comparison.steps[3].with.cache).toBe(
-    `\${{ matrix.part == 'database' && 'pnpm' || '' }}`,
-  )
+  expect(comparison.steps[2]).toEqual({
+    ...media[0],
+    if: "matrix.part == 'database'",
+  })
+  expect(comparison.steps[3]).toEqual({
+    ...media[1],
+    with: {
+      ...media[1].with,
+      cache: `\${{ matrix.part == 'database' && 'pnpm' || '' }}`,
+    },
+  })
   expect(comparison.steps[4]).toEqual({
     ...media[2],
     if: "matrix.part == 'database'",

@@ -20,7 +20,9 @@ jobs:
       - &plan
         name: Resolve factory packages
         id: plan
-        run: bash scripts/media-tools.sh plan
+        run: &resolve |
+          bash scripts/media-tools.test.sh
+          bash scripts/media-tools.sh plan
       - &node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         id: media
@@ -89,7 +91,7 @@ jobs:
       - name: Resolve factory packages
         if: matrix.part == 'database'
         id: plan
-        run: bash scripts/media-tools.sh plan
+        run: *resolve
       - id: media
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         env: *isolated
