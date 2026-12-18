@@ -1,8 +1,42 @@
-import { Deferred, Effect, Stream } from 'effect'
+import { assert, it } from '@effect/vitest'
+import { Deferred, Effect, Sink, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import { fakeHarnessAdapter } from '../../src/harness/fake.ts'
 import { fakeSandboxProvider } from '../../src/sandbox/fake.ts'
+import { releaseAfterNote } from './loopback.ts'
 import { steeringContract } from './steering.ts'
+
+it.effect('holds the tool until the steering prompt write finishes', () =>
+  Effect.gen(function* () {
+    const release = yield* Deferred.make<void>()
+    const writing = yield* Deferred.make<void>()
+    const written = yield* Deferred.make<void>()
+    const prompt = (idempotencyKey: string) =>
+      Buffer.from(
+        JSON.stringify({
+          method: 'session/prompt',
+          params: { idempotencyKey },
+        }),
+      )
+    const note = prompt('note')
+    const write = Effect.fnUntraced(function* (bytes: Uint8Array) {
+      if (bytes !== note) return
+      yield* Deferred.succeed(writing, undefined)
+      yield* Deferred.await(written)
+    })
+    yield* Effect.forkScoped(
+      Stream.make(prompt('first'), note).pipe(
+        Stream.rechunk(1),
+        Stream.concat(Stream.never),
+        Stream.run(releaseAfterNote(Sink.forEach(write), release)),
+      ),
+    )
+    yield* Deferred.await(writing)
+    assert.isFalse(Deferred.isDoneUnsafe(release))
+    yield* Deferred.succeed(written, undefined)
+    yield* Deferred.await(release)
+  }),
+)
 
 const wait = { type: 'wait', duration: '1 minute' } as const
 const checkpoint = { type: 'call', name: 'checkpoint', args: {} } as const
