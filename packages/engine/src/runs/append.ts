@@ -143,7 +143,7 @@ const checkBatch = Effect.fnUntraced(function* (batch: Batch) {
  * of events and the size of each are checked before the batch is decoded.
  * The agent messages and tool calls above the limit of an attempt are left
  * out. A `usage` event adds to the usage of the run. It answers whether this
- * call stored the batch: a key that was stored before for the run, and a
+ * call stored the batch: a key still held for the run, and a
  * batch that keeps no event, store nothing.
  */
 export const appendEvents = runnerInput(
