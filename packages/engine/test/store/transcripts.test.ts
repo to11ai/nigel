@@ -66,6 +66,7 @@ it.effect('a raw transcript must name the task of its run', () =>
       const insert = `insert into transcripts (run, attempt, task, state)
                       values ($1, 2, $2, 'stored')`
       const error = yield* Effect.flip(app.query(insert, [run, other]))
+      assert.strictEqual(error._tag, 'DatabaseError')
       // 23503 is foreign_key_violation.
       assert.strictEqual(error.code, '23503')
       yield* app.query(insert, [run, task])
