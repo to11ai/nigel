@@ -109,6 +109,7 @@ test('init separates deployment data from the starter in both terminals', async 
   const lines: string[] = []
   expect(
     await runCli(['init', dir], {
+      env: { HOME: home.path },
       dataDir: () => dir,
       stdout: (s) => lines.push(s),
       stderr: (s) => lines.push(s),
@@ -117,6 +118,21 @@ test('init separates deployment data from the starter in both terminals', async 
   expect(lines.join('\n')).toContain('in both terminals')
   expect(lines).toContain('  export NIGEL_DATA="$HOME/.nigel-data"')
   expect(await readdir(home.path)).toEqual(['.nigel'])
+})
+
+test('init skips aliases of the starter when suggesting a data folder', async () => {
+  await using home = await mkdtempDisposable(join(tmpdir(), 'starter-'))
+  const dir = join(home.path, '.nigel')
+  await symlink(dir, join(home.path, '.nigel-data'))
+  const lines: string[] = []
+  expect(
+    await runCli(['init', dir], {
+      env: { HOME: home.path, NIGEL_DATA: dir },
+      stdout: (s) => lines.push(s),
+      stderr: (s) => lines.push(s),
+    }),
+  ).toBe(0)
+  expect(lines).toContain('  export NIGEL_DATA="$HOME/.nigel-data-2"')
 })
 
 test('rollback keeps an in-place save made before the first write returns', async () => {

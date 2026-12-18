@@ -6,6 +6,7 @@ import {
   readdir,
   realpath,
   rmdir,
+  stat,
   unlink,
 } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -139,9 +140,30 @@ async function writeStarter(
   }
 }
 
+async function dataHint(root: string, io: CliIo) {
+  const home = io.env?.HOME ?? homedir()
+  const data = io.env?.NIGEL_DATA ?? io.dataDir?.() ?? join(home, '.nigel')
+  const folder = await stat(resolve(data), { bigint: true }).catch(
+    () => undefined,
+  )
+  if (!folder) return
+  const starter = await stat(root, { bigint: true })
+  if (folder.dev !== starter.dev || folder.ino !== starter.ino) return
+
+  for (const name of ['.nigel-data', '.nigel-data-2']) {
+    try {
+      await lstat(join(home, name))
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT')
+        return `export NIGEL_DATA="$HOME/${name}"`
+    }
+  }
+  return 'Choose an unused path for NIGEL_DATA and export it.'
+}
+
 export async function init(dir: string, io: CliIo, json: boolean) {
   const { signal } = io
-  let collision = false
+  let hint: string | undefined
   let root: string
   let name: string
   let files: string[]
@@ -161,12 +183,7 @@ export async function init(dir: string, io: CliIo, json: boolean) {
     name = projectName(root)
     const starter = starterFiles(name)
     files = Object.keys(starter)
-    if (!json) {
-      const data =
-        io.env?.NIGEL_DATA ?? io.dataDir?.() ?? join(homedir(), '.nigel')
-      collision =
-        (await realpath(resolve(data)).catch(() => undefined)) === root
-    }
+    if (!json) hint = await dataHint(root, io)
     await writeStarter(root, starter, signal)
   } catch {
     if (signal?.aborted) return signal.reason === 'SIGTERM' ? 143 : 130
@@ -179,13 +196,11 @@ export async function init(dir: string, io: CliIo, json: boolean) {
     for (const file of files)
       io.stdout(`wrote ${plain(dir.replace(/\/+$/u, ''))}/${file}`)
     io.stdout('next:')
-    if (collision) {
-      const folder =
-        basename(root) === '.nigel-data' ? '.nigel-data-2' : '.nigel-data'
+    if (hint) {
       io.stdout(
         '  The starter occupies the data folder. Set a separate, unused folder in both terminals:',
       )
-      io.stdout(`  export NIGEL_DATA="$HOME/${folder}"`)
+      io.stdout(`  ${hint}`)
     }
     const path = /^[a-zA-Z0-9_./-]+$/u.test(dir)
       ? dir

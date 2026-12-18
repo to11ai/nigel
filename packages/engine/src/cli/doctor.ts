@@ -36,6 +36,7 @@ async function dataState(
     const info = await lstat(path)
     if (!info.isDirectory()) return 'no_folder'
     if (info.uid !== process.getuid?.()) return 'not_yours'
+    if ((info.mode & 0o700) !== 0o700) return 'unreadable'
     return info.mode & 0o077 ? 'open' : 'private'
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'ENOENT'
