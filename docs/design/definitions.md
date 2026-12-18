@@ -270,7 +270,7 @@ expect:
   state: finished
 ```
 
-`nigel test [<dir>]` runs the cases without a separate runner process, a model or a login. Without a directory it reads `.nigel` in the current directory only. A case supplies what the runs and the people hand in. The process alone decides what happens next.
+`nigel test [<dir>]` runs the cases without a separate runner process, a model or a login. Without a directory it reads `.nigel` in the current directory only. By default every run is simulated. A case supplies what the runs and the people hand in. The process alone decides what happens next.
 
 From 0.1-alpha the command runs from a checkout as `node packages/engine/bin/nigel.mjs test [<dir>]`. The nearest folder with a `.git` entry, starting at the definition folder itself, sets the root for links. Without one the definition folder is the root. The [v1 case schema](../../packages/engine/schemas/v1/case.json) shows the forms an editor can check without the process. Only the command knows which stage takes which form and what its result must hold.
 
@@ -310,6 +310,16 @@ The observer measures elapsed time on the live monotonic clock from task creatio
 **The report.** The command reports each case in order and gives the number passed and the total. A failed case shows the first place the paths differ and each other difference it can observe independently. `--json` gives one document with `ok`, `problems` and `cases`, including the expected and actual paths and any incomplete execution. Only a complete, passing suite succeeds. See [exit codes](implementation.md#help-and-arguments-in-01-alpha).
 
 `complete` says whether execution and cleanup finished. A validation error leaves `cases` empty. Once the suite starts, `total` counts all checked cases and `passed` counts the observed passes. A handled interruption or infrastructure failure sets `complete` and `ok` to false, keeps the results already observed and gives the cause in `error`. Only an interruption that stopped the command sets `interrupted` to true. A later signal cannot replace a failure. Only text mode writes failures and usage errors to standard error.
+
+### Real actions in a test
+
+Only the caller can select `nigel test --real-actions [<dir>]`. Neither a definition nor a case can turn it on. Use it on a disposable, unprivileged Linux x64 worker with no credentials. It needs [bubblewrap and the test runtime](implementation.md#libraries). An unavailable boundary fails the suite before the first case. There is no host command or model fallback.
+
+Before execution, even with `--json`, the command warns on standard error that the suite cannot resume after a crash. Only this disposable controller selects [best-effort recovery](runs-and-sandboxes.md#runs-runners-and-workspaces) (`trusted_local`, `group_only`). If termination is uncertain, verify it manually before retrying. A missing process group alone does not prove that all work stopped. Simulated tests keep verified recovery.
+
+Use `sandbox: local` with no image, setup, start commands or secrets. Every stage must be an action without secrets or `could_not_run`. Each case must supply exactly one entry per action with `exit_code: 0`. The command checks the whole suite before running any case. A nonzero exit fails the case even if the process reaches the expected state. The optional `result` and the UTF-8 files in `outputs` now describe what to expect. The runner never writes them on behalf of the action. For example, with `artifacts: [{ file: note }]`, `run: echo hello > note` matches `outputs: { copy: [{ note: "hello\n" }] }` for stage `copy`. `--json` adds `actions` to each case with the stage, exit code when available, and each published file's path, byte size and SHA-256 digest. The files remain in the temporary suite until cleanup.
+
+The test wraps every launch, including a fixed probe, in a fresh bubblewrap sandbox. It gives the command private user, PID, mount, IPC and network namespaces, no capabilities, no new privileges and no nested user namespaces. It mounts individual runtime files read-only and exposes only the run's workspace, temporary folder and home for writes. The restored task input directory is read-only. There is no host home, checkout, `/proc`, `/etc` or network route. Definition variables reach the command inside the boundary only. The launcher gets an empty environment. The process guard stops the launcher on interruption and the PID namespace ends with it. This does not bound resource consumption or protect against kernel vulnerabilities. It does not change the local deployment provider.
 
 ## Skills
 

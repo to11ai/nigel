@@ -2,7 +2,7 @@ import { existsSync, rmSync } from 'node:fs'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Cause, DateTime, Effect, Exit } from 'effect'
+import { Cause, DateTime, Effect, Exit, Logger } from 'effect'
 import { TestClock } from 'effect/testing'
 import type { DefinitionCase } from '../definition/cases.ts'
 import type { Definition, DefinitionFiles } from '../definition/parse.ts'
@@ -21,11 +21,13 @@ import { ToolServer } from '../runner/tools.ts'
 import { memoryTranscripts, Transcripts } from '../runner/transcripts.ts'
 import { Admission } from '../runs/admission.ts'
 import { fakeSandboxProvider } from '../sandbox/fake.ts'
+import type { SandboxProvider } from '../sandbox/types.ts'
 import { Database } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
 import { migrate, readMigrations } from '../store/migrate.ts'
 import { activeDefinition, applyDefinition } from '../store/snapshots.ts'
 import { TransactionClock } from '../store/transaction-clock.ts'
+import { actionSandbox } from './actions.ts'
 import { startCase } from './agent.ts'
 
 const person = { kind: 'user', id: 'test', name: 'test' } as const
@@ -40,8 +42,9 @@ const runCase = Effect.fnUntraced(function* (
   definition: Definition,
   example: DefinitionCase,
   results: CaseResult[],
+  actions?: SandboxProvider,
 ) {
-  const run = yield* startCase(project, example)
+  const run = yield* startCase(project, example, actions !== undefined)
   const types = new Set(
     Object.values(definition.agents).map((agent) => agent.harness.type),
   )
@@ -51,9 +54,11 @@ const runCase = Effect.fnUntraced(function* (
   const adapters = yield* Effect.forEach(types, (name) =>
     fakeHarnessAdapter({ name, script: run.script }),
   )
-  const sandboxes = yield* Effect.forEach(providers, (name) =>
-    fakeSandboxProvider({ name, answer: run.answer }),
-  )
+  const sandboxes = actions
+    ? [actions]
+    : yield* Effect.forEach(providers, (name) =>
+        fakeSandboxProvider({ name, answer: run.answer }),
+      )
   const runner = yield* startRunner(
     'test',
     { PATH: '/bin', LANG: 'C', TERM: 'dumb' },
@@ -110,11 +115,13 @@ const runCase = Effect.fnUntraced(function* (
 interface Suite {
   files: DefinitionFiles
   cases: readonly DefinitionCase[]
+  realActions?: boolean
 }
 
 const execute = Effect.fnUntraced(function* (
   { files, cases }: Suite,
   results: CaseResult[],
+  actions?: SandboxProvider,
 ) {
   const applied = yield* applyDefinition(files, person)
   if (!applied.applied)
@@ -130,7 +137,7 @@ const execute = Effect.fnUntraced(function* (
   for (const example of cases.toSorted((a, b) =>
     a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
   )) {
-    yield* runCase(project, snapshot.definition, example, results)
+    yield* runCase(project, snapshot.definition, example, results, actions)
   }
 })
 
@@ -165,21 +172,26 @@ const isolated = Effect.fnUntraced(function* (
     Effect.promise(() => startPostgres(dir)),
     (pg) => Effect.promise(pg.stop),
   )
+  const actions = suite.realActions
+    ? yield* actionSandbox(join(dir, 'work'))
+    : undefined
   yield* readMigrations.pipe(
     Effect.flatMap(migrate),
     Effect.provide(Database.layer(pg.ownerUrl)),
   )
   const blobs = join(dir, 'blobs')
   yield* Effect.promise(() => mkdir(blobs, { mode: 0o700 }))
-  yield* execute(suite, results).pipe(
+  yield* execute(suite, results, actions).pipe(
     Effect.provideService(Blobs, localBlobs(blobs)),
     Effect.provideService(TransactionClock, { time: () => DateTime.now }),
     Effect.provide([
       Database.layer(pg.appUrl),
-      Admission.layer,
+      // The disposable suite cannot restart. The guard accounts for groups only.
+      actions ? Admission.trustedLocal : Admission.layer,
       AskablePeople.layer([person.name]),
       TestClock.layer(),
     ]),
+    Effect.provideService(Logger.LogToStderr, true),
   )
 }, Effect.scoped)
 

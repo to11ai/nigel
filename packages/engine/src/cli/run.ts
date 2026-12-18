@@ -222,7 +222,9 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
         return applyDefinition(result, project, io, json, out, err)
       return reportValidation(result, flags, io, out)
     }
-    checked = await Effect.runPromise(checkSuite(top, { root }))
+    checked = await Effect.runPromise(
+      checkSuite(top, { root, realActions: flags.has('--real-actions') }),
+    )
   } catch (error) {
     return readFailure(error)
   }
@@ -252,6 +254,10 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     else signal?.addEventListener('abort', stop)
     return Effect.sync(() => signal?.removeEventListener('abort', stop))
   })
+  if (suite.realActions)
+    io.stderr(
+      'Warning: This disposable suite cannot resume after a crash. Termination is best-effort (trusted_local, group_only). Verify uncertain termination manually before retrying.',
+    )
   const result = await Effect.runPromise(runSuite(suite, interrupted))
   const stopped = result.interrupted
   if (!json && !result.complete) {

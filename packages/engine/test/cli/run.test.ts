@@ -962,6 +962,38 @@ test('verify explains saved heads offline and rejects malformed evidence before 
   }
 })
 
+test('real actions reject gates and incomplete suites before dispatch', async () => {
+  const start = vi.spyOn(suite, 'runSuite')
+  const args = ['test', dir, '--real-actions']
+  const gates = await both(1, args)
+  expect(gates.text).toContain('only action stages')
+  await mkdir(join(dir, 'environments'))
+  await writeFile(join(dir, 'environments/desk.yaml'), 'sandbox: local\n')
+  await writeFile(
+    join(dir, 'project.yaml'),
+    `schema: v1
+name: notes
+process:
+  start: copy
+  stages:
+    copy: { environment: desk, run: 'exit 1' }
+`,
+  )
+  const task = {
+    task: { title: 'Copy' },
+    expect: { path: ['copy'], state: 'finished' },
+  }
+  await writeFile(
+    join(dir, 'tests/a.yaml'),
+    JSON.stringify({ ...task, stages: { copy: [{ exit_code: 0 }] } }),
+  )
+  await writeFile(join(dir, 'tests/b.yaml'), JSON.stringify(task))
+  expect((await both(1, args)).json.problems).toContainEqual(
+    expect.objectContaining({ code: 'case_action', file: 'tests/b.yaml' }),
+  )
+  expect(start).not.toHaveBeenCalled()
+})
+
 test('an incomplete suite quotes the reason without printing a stack trace', async () => {
   const error =
     'Case review cleanup timed out\u001b\n    at cleanup (suite.ts:1:2)'

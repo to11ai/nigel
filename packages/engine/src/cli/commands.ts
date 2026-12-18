@@ -43,9 +43,15 @@ const validate = {
 }
 const test = {
   name: 'test',
-  description: 'Run definition cases offline with fake runs',
+  description: 'Run definition cases offline with fake runs by default',
   arguments: directory,
-  options: globalOptions,
+  options: [
+    ...globalOptions,
+    flag(
+      '--real-actions',
+      'Run action-only cases in Linux bubblewrap instead of simulating them',
+    ),
+  ],
   examples: ['nigel test', 'nigel test ./example'],
   commands: [],
 }

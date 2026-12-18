@@ -176,7 +176,8 @@ export const WrittenCaseFile = Schema.Struct({
 // apply separate from the examples, and check both against the same graph.
 export const checkSuite = Effect.fnUntraced(function* (
   dir: string,
-  options: ReadOptions & Pick<Deployment, 'subAgents'> = {},
+  options: ReadOptions &
+    Pick<Deployment, 'subAgents'> & { realActions?: boolean } = {},
 ) {
   const problems: Problem[] = []
   const files = yield* readDefinitionDir(dir, options).pipe(
@@ -189,6 +190,43 @@ export const checkSuite = Effect.fnUntraced(function* (
   if (parsed)
     appendProblems(problems, validateParsedDefinition(parsed, options).problems)
   const graph = parsed && processGraph(parsed.read)
+  if (options.realActions && parsed?.definition && graph) {
+    for (const { stage, path } of graph.stages) {
+      if (
+        stage.kind !== 'run' ||
+        stage.secrets?.length ||
+        stage.could_not_run !== undefined
+      )
+        problems.push({
+          level: 'error',
+          file: 'project.yaml',
+          path,
+          code: 'case_action',
+          message:
+            '--real-actions requires only action stages without secrets or could_not_run',
+          ...parsed.read.positionOf('project.yaml', path),
+        })
+    }
+    for (const [name, env] of Object.entries(parsed.definition.environments)) {
+      if (
+        env.sandbox !== 'local' ||
+        env.image !== undefined ||
+        env.setup.length ||
+        env.start.length ||
+        env.secrets.length
+      )
+        problems.push({
+          level: 'error',
+          file: `environments/${name}.yaml`,
+          path: '/',
+          line: 1,
+          column: 1,
+          code: 'case_action',
+          message:
+            '--real-actions requires sandbox: local without image, setup, start or secrets',
+        })
+    }
+  }
   const source = yield* readCaseFiles(dir)
   appendProblems(problems, source.problems)
   const cases: DefinitionCase[] = []
@@ -276,6 +314,12 @@ export const checkSuite = Effect.fnUntraced(function* (
     const outputs = new Map(Object.entries(value.outputs ?? {}))
     const ordered = new Map<string, InlineFiles[]>()
     const scripts = new Map(Object.entries(value.stages ?? {}))
+    if (options.realActions && graph && scripts.size !== graph.stages.length)
+      fault(
+        '/stages',
+        'case_action',
+        '--real-actions requires an expected result for every action',
+      )
     const unread = new Set([...yaml.unread, ...decoded.unread].map(pointer))
     for (const key of new Set([...producers, ...names])) {
       const path = pointer(['outputs', key])
@@ -340,6 +384,16 @@ export const checkSuite = Effect.fnUntraced(function* (
       }
       const entries = scripts.get(key)
       if (!Array.isArray(entries)) continue
+      if (
+        options.realActions &&
+        stage.kind === 'run' &&
+        (entries.length !== 1 || entries[0]?.exit_code !== 0)
+      )
+        fault(
+          path,
+          'case_action',
+          `--real-actions requires one expected successful exit for ${quoted(key)}`,
+        )
       if (stage.result && !schemas.has(key)) {
         // A schema can compile even when it exceeds a limit. The definition
         // reports the fault; no case value should run through that schema.
@@ -498,6 +552,6 @@ export const checkSuite = Effect.fnUntraced(function* (
   const suite =
     !files || problems.some((p) => p.level === 'error')
       ? undefined
-      : { files, cases }
+      : { files, cases, ...(options.realActions && { realActions: true }) }
   return { problems: once(problems), suite }
 })
