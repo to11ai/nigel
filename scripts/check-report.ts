@@ -12,7 +12,7 @@ import {
 import { posix } from 'node:path'
 import { createInterface } from 'node:readline'
 import { stripVTControlCharacters } from 'node:util'
-import { checkpoint } from './checkpoint.ts'
+import { checkpoint, postgresFailure } from './checkpoint.ts'
 
 const start = performance.now()
 const args = process.argv.slice(2)
@@ -163,6 +163,7 @@ function collectTiming(text: string) {
     ms: integer(data.ms),
     omitted: integer(data.omitted),
     checkpoint: state === 'failed' ? checkpoint(data.checkpoint) : undefined,
+    postgres: state === 'failed' ? postgresFailure(data.postgres) : undefined,
     wait:
       state === 'failed' &&
       wait &&

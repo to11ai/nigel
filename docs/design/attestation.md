@@ -10,7 +10,7 @@ Supply one compact `JSON.stringify` object with four inputs. Read them afresh fr
 
 - `trusted` gives the independently measured [current build](review-verdict.md#the-caller-selects-the-reviews), as `current`, the `evaluateSkills` selection, expected `evaluation` (status and id or skip reason) and `models` keyed by reviewer id. Use only public ids for requirements, approval, models, rules, decision and actor. Obtain the complete ordered `rules` list and its SHA-256 digests from the trusted base.
 - `execution` gives `available`, the request stage's `ready` boolean (including plan conformance or permission to proceed without a plan), `check` classification, `evaluation` and `runs`. Each selected reviewer supplies one available run with `available: true`, `status: complete`, the actual `model` and its original `report`. Run order does not matter.
-- `confirmation` gives `available`, `approved` and `confirmed`, the request handoff's SHA-256 of the exact [confirmed file](review-verdict.md#one-confirmation-before-publication).
+- `confirmation` gives `available`, `approved` and `confirmed`, the request handoff's SHA-256 of the exact [confirmed file](review-verdict.md#one-confirmation-before-publication-01).
 - `file` gives `available`, `stage: review_verdict` and `findings`, the original compact `findings.json` as a string. Keep the reports, skip text and confirmation digest private.
 
 The first three inputs each identify the same `identity` (repository, target, pr, tree and the seven review build fields), `rules`, `plan` visit and `decision` (id, actor, gate and positive visit). Read the current gate independently of the stored approval. Require `deviations` for a plan and `confirm_without_plan` for visit zero.

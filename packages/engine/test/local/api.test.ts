@@ -34,10 +34,12 @@ import { queuedRun, succeed } from '../helpers/engine.ts'
 import { call, claimed } from '../helpers/runner.ts'
 import { fixtureFiles, named } from '../helpers/snapshots.ts'
 import { alice } from '../helpers/store.ts'
+import { observeStartup } from './startup.ts'
 
 const quiet = { stdout: () => {}, stderr: () => {} }
 
 it('serves authenticated inspection on the default port with one private token across starts', async () => {
+  using _startup = observeStartup()
   await using data = await mkdtempDisposable(join(tmpdir(), 'nigel-api-'))
   const up = parse(['up', '--data', data.path, '--trusted-local'])
   const file = join(data.path, 'token')
