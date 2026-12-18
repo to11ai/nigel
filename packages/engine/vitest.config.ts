@@ -1,4 +1,6 @@
+import { availableParallelism } from 'node:os'
 import { configDefaults, defineConfig } from 'vitest/config'
+import type { Reporter } from 'vitest/node'
 import TimingReporter from './test/helpers/timing-reporter.ts'
 
 // Why one list: every new test file runs in exactly one project, even when
@@ -18,12 +20,37 @@ const pure = [
 export default defineConfig(({ mode }) => {
   const local = mode === 'timings'
   const timing = local || process.env.CI === 'true'
+  const pending = new Set<string>()
+  const inventory: Reporter = {
+    onTestRunStart(files) {
+      pending.clear()
+      for (const { moduleId } of files) {
+        if (pending.has(moduleId))
+          throw new Error(`Repeated test file: ${moduleId}`)
+        pending.add(moduleId)
+      }
+    },
+    onTestRunEnd(files, errors, reason) {
+      if (reason !== 'passed' || errors.length) return
+      for (const { moduleId } of files) {
+        if (!pending.delete(moduleId))
+          throw new Error(`Unexpected test result: ${moduleId}`)
+      }
+      if (pending.size) {
+        throw new Error(`Unfinished test files: ${[...pending].join(', ')}`)
+      }
+    },
+  }
   return {
     test: {
-      reporters: timing
-        ? [...configDefaults.reporters, new TimingReporter(local)]
-        : configDefaults.reporters,
+      reporters: [
+        ...configDefaults.reporters,
+        ...(timing ? [new TimingReporter(local)] : []),
+        inventory,
+      ],
       allowOnly: false,
+      // Why: a fork waiting on PostgreSQL or a child leaves room for another file.
+      maxWorkers: Math.min(4, availableParallelism()),
       tags: [{ name: 'tied-time' }],
       projects: [
         { extends: true, test: { name: 'pure', include: pure } },
