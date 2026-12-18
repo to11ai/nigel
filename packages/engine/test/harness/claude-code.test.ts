@@ -19,6 +19,51 @@ import { fakeHarnessAdapter } from '../../src/harness/fake.ts'
 import { HarnessAdapters } from '../../src/runner/plugins.ts'
 import type { Dispatch } from '../../src/runs/admission.ts'
 import { fakeSandboxProvider } from '../../src/sandbox/fake.ts'
+import { qualification } from './loopback.ts'
+
+it('qualification forwards only the loopback origin and dummy key', () => {
+  const env = {
+    ANTHROPIC_BASE_URL: 'http://127.0.0.1:49152',
+    NIGEL_LIVE_ANTHROPIC_API_KEY: 'dummy',
+    NIGEL_LIVE_CLAUDE_MODEL: 'sonnet',
+    HOME: '/ambient',
+    UNRELATED: 'private',
+  }
+  assert.deepStrictEqual(qualification(env), {
+    model: 'sonnet',
+    env: {
+      ANTHROPIC_BASE_URL: env.ANTHROPIC_BASE_URL,
+      ANTHROPIC_API_KEY: 'dummy',
+    },
+  })
+  for (const origin of [
+    undefined,
+    'https://api.anthropic.com',
+    'http://localhost:1234',
+    'http://127.0.0.1',
+    'http://127.0.0.1:0',
+    'http://127.0.0.1:65536',
+    'http://127.0.0.1:80@external.example',
+    'http://user@127.0.0.1:80',
+    ...['/', '/path', '?query', '#fragment', '\n'].map(
+      (suffix) => env.ANTHROPIC_BASE_URL + suffix,
+    ),
+  ])
+    assert.throws(
+      () => qualification({ ...env, ANTHROPIC_BASE_URL: origin }),
+      /loopback/,
+    )
+  for (const change of [
+    { NIGEL_LIVE_CLAUDE_MODEL: undefined },
+    { NIGEL_LIVE_CLAUDE_MODEL: ' ' },
+    { NIGEL_LIVE_ANTHROPIC_API_KEY: undefined },
+    { NIGEL_LIVE_ANTHROPIC_API_KEY: 'other' },
+    { ANTHROPIC_API_KEY: 'other' },
+    { ANTHROPIC_AUTH_TOKEN: 'other' },
+    { CLAUDE_CODE_OAUTH_TOKEN: 'other' },
+  ])
+    assert.throws(() => qualification({ ...env, ...change }), /dummy/)
+})
 
 const directory = Effect.acquireRelease(
   Effect.sync(() => mkdtempSync(join(realpathSync(tmpdir()), 'nigel-'))),
