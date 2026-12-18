@@ -5,7 +5,8 @@ import { homedir } from 'node:os'
 import { delimiter, join, resolve } from 'node:path'
 import { Effect } from 'effect'
 import { claudeInstallationProblem } from '../harness/claude-code.ts'
-import { jsonLine, plain } from './render.ts'
+import { defaultPath } from '../local/environment.ts'
+import { jsonLine, summary } from './render.ts'
 import type { CliIo } from './run.ts'
 
 export interface MachineFacts {
@@ -60,17 +61,16 @@ async function readMachine(io: CliIo): Promise<MachineFacts> {
   const data = env.NIGEL_DATA ?? io.dataDir?.() ?? join(homedir(), '.nigel')
   const path = data.trim() ? resolve(data) : data
   const platform = `${process.platform === 'win32' ? 'windows' : process.platform}-${process.arch}`
-  const sh = Boolean(
-    env.PATH?.split(delimiter).some((dir) => {
-      const shell = join(dir, 'sh')
-      try {
-        accessSync(shell, constants.X_OK)
-        return statSync(shell).isFile()
-      } catch {
-        return false
-      }
-    }),
-  )
+  const sh = (env.PATH ?? defaultPath).split(delimiter).some((dir) => {
+    if (!dir) return false
+    const shell = join(dir, 'sh')
+    try {
+      accessSync(shell, constants.X_OK)
+      return statSync(shell).isFile()
+    } catch {
+      return false
+    }
+  })
   return {
     node: process.versions.node,
     root: process.getuid?.() === 0 || process.geteuid?.() === 0,
@@ -148,7 +148,7 @@ export async function doctor(io: CliIo, json: boolean) {
   if (json) io.stdout(jsonLine({ ok: !missing, checks, not_checked }))
   else {
     for (const check of checks)
-      io.stdout(`${check.ok ? 'ok' : 'missing'}: ${plain(check.message)}`)
+      io.stdout(`${check.ok ? 'ok' : 'missing'}: ${summary(check.message)}`)
     io.stdout(`not checked: ${not_checked}`)
     io.stdout(missing ? `${missing} missing` : 'nothing is missing')
   }

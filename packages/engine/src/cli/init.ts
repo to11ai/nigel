@@ -11,7 +11,7 @@ import {
 } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
-import { jsonLine, plain, summary } from './render.ts'
+import { jsonLine, summary } from './render.ts'
 import type { CliIo } from './run.ts'
 
 function starterFiles(name: string) {
@@ -172,7 +172,7 @@ export async function init(dir: string, io: CliIo, json: boolean) {
   let files: string[]
   function fail(message: string) {
     if (json) io.stdout(jsonLine({ error: { code: 'init_failed', message } }))
-    else io.stderr(`error: ${plain(message)}`)
+    else io.stderr(`error: ${summary(message)}`)
     return 1
   }
   try {

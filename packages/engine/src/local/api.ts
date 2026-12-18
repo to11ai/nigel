@@ -29,6 +29,7 @@ import { defaults } from '../store/defaults.ts'
 import { TransactionClock } from '../store/transaction-clock.ts'
 import { withLocalStart } from './consent.ts'
 import { startControl } from './control.ts'
+import { defaultPath } from './environment.ts'
 import { LocalError } from './error.ts'
 import type { Folder } from './folder.ts'
 import { startDatabase } from './postgres.ts'
@@ -266,7 +267,7 @@ export function withLocalApi<A>(
           const runner = yield* startRunner(
             'local',
             {
-              PATH: environment.PATH ?? '/usr/bin:/bin',
+              PATH: environment.PATH ?? defaultPath,
               LANG: environment.LANG ?? 'C',
               TERM: environment.TERM ?? 'dumb',
             },

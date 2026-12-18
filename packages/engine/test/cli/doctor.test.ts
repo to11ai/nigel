@@ -63,6 +63,23 @@ test('doctor checks the Node boundary without a client or credentials', async ()
   expect(await runCli(['doctor', 'extra'], io)).toBe(2)
 })
 
+test('doctor keeps each diagnostic on one line and preserves the JSON path', async () => {
+  const path = '/home/alice/data\nmissing:\tsynthetic'
+  const lines: string[] = []
+  const io = {
+    machine: async () => ({ ...sound, dataDir: { ...sound.dataDir, path } }),
+    stdout: (s: string) => lines.push(s),
+    stderr: (s: string) => lines.push(s),
+  }
+  expect(await runCli(['doctor'], io)).toBe(0)
+  expect(lines[2]).toBe(
+    'ok: the data folder /home/alice/data missing: synthetic (nigel up creates it)',
+  )
+  lines.length = 0
+  expect(await runCli(['doctor', '--json'], io)).toBe(0)
+  expect(JSON.parse(lines.join('')).checks[2].message).toContain(path)
+})
+
 test('doctor reports local faults without touching data or printing configuration values', async () => {
   await using home = await mkdtempDisposable(join(tmpdir(), 'doctor-'))
   const path = join(home.path, 'data')
@@ -77,8 +94,8 @@ test('doctor reports local faults without touching data or printing configuratio
     stdout: (s: string) => lines.push(s),
     stderr: (s: string) => lines.push(s),
   }
-  async function inspect() {
-    expect(await runCli(['doctor', '--json'], io)).toBe(1)
+  async function inspect(env: NodeJS.ProcessEnv = io.env) {
+    expect(await runCli(['doctor', '--json'], { ...io, env })).toBe(1)
     expect(lines).toHaveLength(1)
     expect(lines[0]).not.toContain('private-value')
     return JSON.parse(lines.splice(0).join('')).checks
@@ -90,6 +107,8 @@ test('doctor reports local faults without touching data or printing configuratio
     { ok: false },
     { name: 'harness claude-code' },
   ])
+  expect((await inspect({ ...io.env, PATH: '' }))[3].ok).toBe(false)
+  expect((await inspect({ ...io.env, PATH: undefined }))[3].ok).toBe(true)
   await mkdir(path)
   await chmod(path, 0o755)
   expect((await inspect())[2].ok).toBe(false)
