@@ -1,4 +1,5 @@
 import { JsonPointer } from 'effect'
+import { looksLikeCredential } from '../../credentials.ts'
 import type { Problem } from '../problem.ts'
 import { listed, quoted } from '../words.ts'
 import type { CrossCheck } from './check.ts'
@@ -84,6 +85,24 @@ export const notActedOn: CrossCheck = ({ read, storedSecrets }) => {
     }
   }
 
+  const env = (
+    file: string,
+    path: string,
+    variables: Readonly<Record<string, string | undefined>> | undefined,
+  ) => {
+    nigelNames(file, path, variables)
+    for (const [name, value] of Object.entries(variables ?? {})) {
+      if (value === undefined || !looksLikeCredential(name, value)) continue
+      add(
+        'warning',
+        'secret_in_env',
+        file,
+        `${path}/${JsonPointer.escapeToken(name)}`,
+        `${quoted(name)} may hold a secret. Name it under secrets: instead of putting its value in env.`,
+      )
+    }
+  }
+
   const project = read.project
   if (project !== undefined) {
     tokens('project.yaml', project.budget)
@@ -109,7 +128,7 @@ export const notActedOn: CrossCheck = ({ read, storedSecrets }) => {
       )
     }
     if (stage.kind === 'run' || stage.kind === 'agent') {
-      nigelNames('project.yaml', `${path}/env`, stage.env)
+      env('project.yaml', `${path}/env`, stage.env)
       nigelNames('project.yaml', `${path}/with`, stage.with)
     }
     if (stage.kind !== 'run') continue
@@ -208,7 +227,7 @@ export const notActedOn: CrossCheck = ({ read, storedSecrets }) => {
       )
     }
     secrets(file, '/secrets', environment.secrets)
-    nigelNames(file, '/env', environment.env)
+    env(file, '/env', environment.env)
   }
 
   for (const name of Object.keys(read.signals)) {
