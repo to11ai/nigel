@@ -150,6 +150,20 @@ test('init gives manual data guidance without an absolute HOME', async () => {
   expect(lines.join('\n')).not.toContain('$HOME')
 })
 
+test.each(['', '  '])('init explains blank NIGEL_DATA %j', async (value) => {
+  await using home = await mkdtempDisposable(join(tmpdir(), 'starter-'))
+  const lines: string[] = []
+  expect(
+    await runCli(['init', home.path], {
+      env: { NIGEL_DATA: value },
+      stdout: (s) => lines.push(s),
+      stderr: (s) => lines.push(s),
+    }),
+  ).toBe(0)
+  expect(lines.join('\n')).toContain('NIGEL_DATA is blank')
+  expect(lines.join('\n')).not.toContain('occupies')
+})
+
 test('init never sends a follow-up command to a redacted path', async () => {
   await using home = await mkdtempDisposable(join(tmpdir(), 'starter-'))
   const dir = join(home.path, 'a\u202eb')

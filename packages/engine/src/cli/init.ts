@@ -144,29 +144,35 @@ async function dataHint(root: string, io: CliIo) {
   const home = io.env?.HOME
   const data =
     io.env?.NIGEL_DATA ?? io.dataDir?.() ?? join(home ?? homedir(), '.nigel')
+  if (!data.trim())
+    return [
+      'NIGEL_DATA is blank. Export a separate, unused data folder in both terminals.',
+    ]
   const folder = await stat(resolve(data), { bigint: true }).catch(
     () => undefined,
   )
-  if (!folder) return
+  if (!folder) return []
   const starter = await stat(root, { bigint: true })
-  if (folder.dev !== starter.dev || folder.ino !== starter.ino) return
+  if (folder.dev !== starter.dev || folder.ino !== starter.ino) return []
 
+  const collision =
+    'The starter occupies the data folder. Set a separate, unused folder in both terminals:'
   const manual = 'Choose an unused path for NIGEL_DATA and export it.'
-  if (!home || !isAbsolute(home)) return manual
+  if (!home || !isAbsolute(home)) return [collision, manual]
   for (const name of ['.nigel-data', '.nigel-data-2']) {
     try {
       await lstat(join(home, name))
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT')
-        return `export NIGEL_DATA="$HOME/${name}"`
+        return [collision, `export NIGEL_DATA="$HOME/${name}"`]
     }
   }
-  return manual
+  return [collision, manual]
 }
 
 export async function init(dir: string, io: CliIo, json: boolean) {
   const { signal } = io
-  let hint: string | undefined
+  let hints: string[] = []
   let root: string
   let name: string
   let files: string[]
@@ -186,7 +192,7 @@ export async function init(dir: string, io: CliIo, json: boolean) {
     name = projectName(root)
     const starter = starterFiles(name)
     files = Object.keys(starter)
-    if (!json) hint = await dataHint(root, io)
+    if (!json) hints = await dataHint(root, io)
     await writeStarter(root, starter, signal)
   } catch {
     if (signal?.aborted) return signal.reason === 'SIGTERM' ? 143 : 130
@@ -199,12 +205,7 @@ export async function init(dir: string, io: CliIo, json: boolean) {
     for (const file of files)
       io.stdout(`wrote ${summary(dir.replace(/\/+$/u, ''))}/${file}`)
     io.stdout('next:')
-    if (hint) {
-      io.stdout(
-        '  The starter occupies the data folder. Set a separate, unused folder in both terminals:',
-      )
-      io.stdout(`  ${hint}`)
-    }
+    for (const hint of hints) io.stdout(`  ${hint}`)
     let argument = '.'
     if (summary(dir) !== dir) {
       io.stdout('  Change into the starter folder in both terminals first.')
