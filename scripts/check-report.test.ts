@@ -75,6 +75,53 @@ function checkout(t: TestContext) {
   return { cwd, env, git, run, commit, revision: git('rev-parse', 'HEAD') }
 }
 
+test('Actions keeps only bounded factory progress on a failed wait', (t) => {
+  const { cwd, run } = checkout(t)
+  const path = join(cwd, 'package.json')
+  const manifest = JSON.parse(readFileSync(path, 'utf8'))
+  manifest.scripts.check = 'node lint.js'
+  writeFileSync(path, JSON.stringify(manifest))
+  const phases = [
+    'claimPending',
+    'received',
+    'executing',
+    'submitting',
+    'returned',
+  ]
+  writeFileSync(
+    join(cwd, 'lint.js'),
+    `for (const phase of [...${JSON.stringify(phases)}, 'fake-secret', 'passed']) {
+      const progress = phase === 'fake-secret'
+        ? {entry:1e30, phase, verdict:phase, observation:phase}
+        : {entry:2, phase, verdict:'succeeded', observation:'stop', id:'fake-secret'}
+      console.log('@nigel/engine:test: nigel-timing', JSON.stringify({
+        id:'-1_2', state:phase === 'passed' ? 'passed' : 'failed',
+        checkpoint:{step:'reviews.entry2Stop', stage:'security', run:'running', attempt:1, progress}
+      }))
+    }
+    process.exitCode = 1`,
+  )
+  const result = run('--actions')
+  assert.equal(result.status, 1)
+  assert.doesNotMatch(result.stdout + result.stderr, /fake-secret/)
+  const { timings } = JSON.parse(result.stdout)
+  assert.deepEqual(
+    timings.map(
+      (row: { checkpoint?: { progress: unknown } }) => row.checkpoint?.progress,
+    ),
+    [
+      ...phases.map((phase) => ({
+        entry: 2,
+        phase,
+        verdict: 'succeeded',
+        observation: 'stop',
+      })),
+      { entry: null, phase: null, verdict: null, observation: null },
+      undefined,
+    ],
+  )
+})
+
 function actionsChild(t: TestContext, source: string) {
   const { cwd, env } = checkout(t)
   writeFileSync(join(cwd, 'child.cjs'), source)

@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { performance } from 'node:perf_hooks'
 import { Effect, Exit } from 'effect'
-import type { Step } from '../../../../scripts/checkpoint.ts'
+import type { RunnerPhase, Step } from '../../../../scripts/checkpoint.ts'
 import type { FoldedTask } from '../../src/engine/fold.ts'
 
 type Phase =
@@ -32,6 +32,12 @@ export interface Timing {
     stage: string | null
     run: string | null
     attempt: number | null
+    progress?: {
+      entry: number | null
+      phase: RunnerPhase | null
+      verdict: string | null
+      observation: 'gate' | 'stop' | null
+    }
   }
   wait?: {
     phase: 'initial' | 'completion'
@@ -52,21 +58,55 @@ declare module 'vitest' {
 export const currentTiming = new AsyncLocalStorage<Timing>()
 
 // Use the existing poll, never a later read after the runner has moved on.
-export function mark(step: Step, task: FoldedTask) {
+export function mark(
+  step: Step,
+  task: FoldedTask,
+  phases?: ReadonlyMap<string, RunnerPhase>,
+) {
   const timing = currentTiming.getStore()
   if (!timing) return
-  const run = Object.values(task.runs).at(-1)
+  const runs = Object.entries(task.runs)
+  const latest = runs.at(-1)
+  const run = latest?.[1]
   timing.checkpoint = {
     step,
     stage: task.stage,
     run: run?.stage === task.stage ? run.state : null,
     attempt: run?.stage === task.stage ? run.attempt : null,
   }
+  if (!phases) return
+  const entry = (task.stage && task.visits[task.stage]) || null
+  const verdictEntry = step === 'reviews.entry2Stop' ? 2 : 1
+  const verdict = runs.findLast(
+    ([, r]) => r.stage === 'review_verdict' && r.entry === verdictEntry,
+  )
+  timing.checkpoint.progress = {
+    entry,
+    phase:
+      latest &&
+      run?.stage === task.stage &&
+      run.entry === entry &&
+      run.state !== 'queued' &&
+      run.attempt !== null
+        ? (phases.get(`${latest[0]}:${run.attempt}`) ?? null)
+        : null,
+    verdict: verdict?.[1].state ?? null,
+    observation:
+      task.state === 'waiting'
+        ? 'gate'
+        : task.state === 'needs_decision'
+          ? 'stop'
+          : null,
+  }
 }
 
-export function observed(step: Step, ready: (task: FoldedTask) => boolean) {
+export function observed(
+  step: Step,
+  ready: (task: FoldedTask) => boolean,
+  phases?: ReadonlyMap<string, RunnerPhase>,
+) {
   return (task: FoldedTask) => {
-    mark(step, task)
+    mark(step, task, phases)
     const reached = ready(task)
     if (reached) clearCheckpoint()
     return reached
