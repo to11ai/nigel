@@ -11,7 +11,7 @@ From 0.1-alpha the CLI and scripts use the [authenticated local API](implementat
 | `GET /health` | Local health only |
 | `POST /definitions` | `files` maps relative paths to text. Optional `project` selects an existing project. Return the stable id `project`, current `name`, `created` (boolean), `renamed_from` only on rename, `version`, `problems` and sorted `changed` paths, including deletions. On 422 `invalid_definition` keep the active definition. |
 | `POST /tasks` | `project`, `title` and optional `body`, `labels`, `start`, `needs`, `creation_ref`. See [creation and replay](#creation-references). |
-| `GET /tasks` | [Recent tasks](#task-inspection) across all projects. No query parameters. |
+| `GET /tasks` | [Recent tasks](#task-inspection) across all projects. [Filters](#local-administration) start in 0.1. |
 | `GET /tasks/:id` | [Current snapshot](#task-inspection) with a verification head and stream cursor |
 | `GET /tasks/:id/results/:stage` | Current result and source |
 | `GET /tasks/:id/events` | [Historical page](#reading-events) by class or activity view |
@@ -42,6 +42,20 @@ An answer, skip or redirect returns 200 with `cursor` and `head` (`task`, `curso
 Verification returns 200 even when the [thread does not verify](tasks-and-process.md#what-the-thread-proves). `fits: true` gives the event count and any retention report. `fits: false` identifies the first mismatch by cursor, field and event type when known. A missing or mismatched retained head gives `field: "head"` and no type. An incomplete head gives 422 `invalid_input` on `head`. A bad cursor gives 400 `invalid_cursor` on `head` or `after` as applicable.
 
 Send `{}` to verify without a saved head. On success `events` counts the events and `retention`, when present, lists `run`, `attempt` and `stream_events` for each affected attempt. The client [bounds the reply](implementation.md#default-numbers) separately from health and lets the caller interrupt the read. **Why.** Walking the thread can outlast a health check and the retention report grows with the number of attempts.
+
+## Local administration
+
+From 0.1 `GET /tasks` accepts `project` (current name) and `state` (one [task state](implementation.md#states-and-events)). `listTasks({ project, state })` accepts either, both or neither. Apply both filters before taking the newest 20. An unknown project matches nothing. Reject a repeated filter, an empty name or an unknown state with 422 `invalid_input`.
+
+The local owner can make these changes. Each takes optional `keep_possible_secrets` and returns the event `cursor`, resulting `head` and any masking count. A bad field gives 422 `invalid_input`. A move or manual result the task state disallows gives 409 `invalid_state`.
+
+| POST path | Client call and reply |
+| --- | --- |
+| `/tasks/:id/move` | `move(id, { stage, comment })` returns the `task.moved` cursor. A [move](tasks-and-process.md#the-process) needs a comment only when closing an open gate. |
+| `/tasks/:id/result` | `handInResult(id, { stage, result, comment })` requires a nonblank comment and a valid result for the failed stage. Return the new `run` and its `run.ended` cursor so the caller can compare it directly with the current result. |
+| `/tasks/:id/remove-payload` | `removePayload(id, { cursor, reason })` requires a nonblank reason within the comment byte limit. Return the `payload.removed` cursor, `removed: true` and the report below. |
+
+The [removal](tasks-and-process.md#what-the-thread-proves) report gives `emptied` copies, `deleted` contents count and transcript references, deleted `prompts`, reader `runs` and `same` (other events holding equal content, by cursor and type). The client uses the inspection reply limit because the report grows with the thread. A malformed or foreign cursor gives 400 `invalid_cursor`, a missing event 404 `unknown_event` and a repeat 409 `already_removed`.
 
 ## Local execution recovery
 

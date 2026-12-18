@@ -190,7 +190,7 @@ export const handInResult = ownerInput(TaskResult, (input) =>
         trust: 'person',
         run,
       })
-      yield* append({
+      const { cursor } = yield* append({
         type: 'run.ended',
         payload: {
           state: 'succeeded',
@@ -205,6 +205,7 @@ export const handInResult = ownerInput(TaskResult, (input) =>
       yield* addComment(context, { ...input, writer: 'person' })
       yield* save({ state: 'open', reason: null })
       yield* walk(context)
+      return { ...(yield* changeEvidence(context, cursor)), run }
     }),
   ),
 )

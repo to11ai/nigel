@@ -3,6 +3,7 @@ import { type IncomingMessage, request } from 'node:http'
 import { Readable } from 'node:stream'
 import { Effect, Option, Schema, Stream } from 'effect'
 import { gateDigest } from '../engine/digest.ts'
+import type { TaskFilters } from '../engine/inspection.ts'
 import { defaults } from '../store/defaults.ts'
 import { Actor } from '../store/event.ts'
 import { eventTypeOf } from '../store/event-types.ts'
@@ -29,6 +30,9 @@ import {
   GateReply,
   Health,
   LateComment,
+  ManualReceipt,
+  ManualResult,
+  Move,
   Observation,
   Opening,
   Page,
@@ -37,6 +41,8 @@ import {
   Recovered,
   Recovery,
   Redirect,
+  Removal,
+  RemovePayload,
   Retry,
   Signal,
   Steering,
@@ -478,9 +484,18 @@ export function apiClient(port: number, token: string) {
     if (!started) return yield* invalidReply()
     return result
   })
+  const recoveryTimeout = Effect.timeoutOrElse({
+    duration: defaults.health.timeoutMs,
+    orElse: () =>
+      Effect.fail(
+        new OutcomeUnknownError({
+          message: 'Recovery timed out. The change may have committed.',
+        }),
+      ),
+  })
   const recover = (
     id: string,
-    action: 'raise' | 'retry' | 'cancel' | 'accept-risk',
+    action: 'raise' | 'retry' | 'cancel' | 'accept-risk' | 'move',
     input: unknown,
     onDispatch?: () => void,
   ) =>
@@ -490,17 +505,7 @@ export function apiClient(port: number, token: string) {
       defaults.health.replyBytes,
       input,
       onDispatch,
-    ).pipe(
-      Effect.timeoutOrElse({
-        duration: defaults.health.timeoutMs,
-        orElse: () =>
-          Effect.fail(
-            new OutcomeUnknownError({
-              message: 'Recovery timed out. The change may have committed.',
-            }),
-          ),
-      }),
-    )
+    ).pipe(recoveryTimeout)
   const question = (
     task: string,
     number: number,
@@ -709,6 +714,32 @@ export function apiClient(port: number, token: string) {
       ),
     raise: (id: string, input: typeof Raise.Type, onDispatch?: () => void) =>
       recover(id, 'raise', Schema.encodeSync(Raise)(input), onDispatch),
+    move: (id: string, input: typeof Move.Type, onDispatch?: () => void) =>
+      recover(id, 'move', Schema.encodeSync(Move)(input), onDispatch),
+    handInResult: (
+      id: string,
+      input: typeof ManualResult.Type,
+      onDispatch?: () => void,
+    ) =>
+      write(
+        `${taskPath(id)}/result`,
+        ManualReceipt,
+        defaults.health.replyBytes,
+        Schema.encodeSync(ManualResult)(input),
+        onDispatch,
+      ).pipe(recoveryTimeout),
+    removePayload: (
+      id: string,
+      input: typeof RemovePayload.Type,
+      onDispatch?: () => void,
+    ) =>
+      write(
+        `${taskPath(id)}/remove-payload`,
+        Removal,
+        defaults.inspection.replyBytes,
+        Schema.encodeSync(RemovePayload)(input),
+        onDispatch,
+      ),
     retry: (id: string, input: typeof Retry.Type, onDispatch?: () => void) =>
       recover(id, 'retry', Schema.encodeSync(Retry)(input), onDispatch),
     cancel: (
@@ -795,7 +826,14 @@ export function apiClient(port: number, token: string) {
       )
     }),
     health: read('/health', Health, defaults.health.replyBytes),
-    listTasks: () => read('/tasks', TaskList, defaults.inspection.replyBytes),
+    listTasks: (filters: typeof TaskFilters.Type = {}) => {
+      const query = new URLSearchParams(filters)
+      return read(
+        query.size ? `/tasks?${query}` : '/tasks',
+        TaskList,
+        defaults.inspection.replyBytes,
+      )
+    },
     recovery: (id: string) =>
       read(
         `${taskPath(id)}/recovery`,

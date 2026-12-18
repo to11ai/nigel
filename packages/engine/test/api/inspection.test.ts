@@ -25,7 +25,7 @@ import {
   succeed,
 } from '../helpers/engine.ts'
 import { call, claimed, passing, report, submit } from '../helpers/runner.ts'
-import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
+import { applyFiles, fixtureFiles, named } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
 const client = (full?: () => boolean) =>
@@ -34,12 +34,16 @@ const client = (full?: () => boolean) =>
     return apiClient(port, 'local')
   })
 
-it('requires authentication before rejecting unknown fields on both reads', async () => {
+it('requires authentication before rejecting unknown fields on inspection reads', async () => {
   const app = apiRoutes(4321, 'local', {
     query: () => Effect.die('Unexpected query'),
     transaction: () => Effect.die('Unexpected transaction'),
   })
-  for (const path of ['/tasks/example', '/tasks/example/results/plan']) {
+  for (const path of [
+    '/tasks',
+    '/tasks/example',
+    '/tasks/example/results/plan',
+  ]) {
     const host = '127.0.0.1:4321'
     const url = `${path}?actor=alice`
     assert.equal((await app.request(url, { headers: { host } })).status, 401)
@@ -53,6 +57,48 @@ it('requires authentication before rejecting unknown fields on both reads', asyn
     })
   }
 })
+
+it.effect('filters before taking the newest twenty tasks', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { task } = yield* createProjectAndTask
+      yield* TestClock.adjust(1000)
+      const { project } = yield* applyFiles(
+        named(yield* fixtureFiles, 'second'),
+      )
+      const { id } = yield* createTask(newTask(project))
+      yield* TestClock.adjust(1000)
+      for (let i = 0; i < 20; i++)
+        yield* createTask(newTask(project, { needs: [id] }))
+      const api = yield* client()
+      assert.lengthOf((yield* api.listTasks()).tasks, 20)
+      assert.deepEqual(
+        (yield* api.listTasks({ state: 'open' })).tasks.map((t) => t.id),
+        [id, task],
+      )
+      assert.deepEqual(
+        (yield* api.listTasks({ project: 'issue-to-pr' })).tasks.map(
+          (t) => t.id,
+        ),
+        [task],
+      )
+      assert.deepEqual(
+        (yield* api.listTasks({ project: 'second', state: 'open' })).tasks.map(
+          (t) => t.id,
+        ),
+        [id],
+      )
+      assert.deepEqual(
+        (yield* api.listTasks({
+          project: 'issue-to-pr',
+          state: 'open',
+        })).tasks.map((t) => t.id),
+        [task],
+      )
+      assert.isEmpty((yield* api.listTasks({ project: 'other' })).tasks)
+    }),
+  ),
+)
 
 it.effect(
   'resolves short names and observes dependencies and runner places without writing',

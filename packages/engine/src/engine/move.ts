@@ -239,7 +239,7 @@ export const moveTask = ownerInput(TaskMove, (input) =>
       const questions = yield* closeQuestions(context, input.actor)
       yield* endLiveRuns(context, 'moved')
       const closed = yield* closeGate(context, open, 'moved', input.actor)
-      yield* append({
+      const { cursor } = yield* append({
         type: 'task.moved',
         payload: {
           ...(stage === undefined ? {} : { from: stage }),
@@ -264,6 +264,7 @@ export const moveTask = ownerInput(TaskMove, (input) =>
         emptied: decideAll(emptied),
       })
       yield* walk(context, { moved: target })
+      return yield* changeEvidence(context, cursor)
     }),
   ),
 )
