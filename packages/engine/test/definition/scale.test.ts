@@ -78,6 +78,28 @@ test('a files-only start needs no result and has the same selector limit', async
 })
 
 describe('a process at the limit of its stages', () => {
+  test('499 sibling loops each cross the entry limit independently', async () => {
+    const loops = Array.from(
+      { length: 499 },
+      (_, i) =>
+        `          l${i}:\n            needs: ${i === 0 ? 'start' : `l${i - 1}`}\n            loop: { max: 3, stages: { s${i}: { run: x, environment: docker-node, repeatable: true } } }\n`,
+    )
+    const { problems, took } = await validated(
+      'planning',
+      `    planning:
+      loop:
+        max: 2
+        stages:
+          start: { run: x, environment: docker-node, repeatable: true }
+${loops.join('')}`,
+    )
+    expect(problems.filter(({ level }) => level === 'error')).toEqual([])
+    const warnings = problems.filter(({ code }) => code === 'loop_entries')
+    expect(new Set(warnings.map(({ path }) => path)).size).toBe(499)
+    expect(warnings).toHaveLength(499)
+    expect(took).toBeLessThan(bound)
+  })
+
   test('accepts a chain with nearly a full file of producer names', async () => {
     const names = Array.from({ length: limit }, (_, i) =>
       i ? `s${i}` : 'planning',
