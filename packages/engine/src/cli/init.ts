@@ -101,11 +101,24 @@ async function writeStarter(
         await mkdir(parent)
         created.set(parent, await lstat(parent, { bigint: true }))
       }
-      await using handle = await open(path, 'wx')
+      await using handle = await open(path, 'wx+')
+      let complete = false
       try {
         await handle.writeFile(text, { signal })
+        complete = true
       } finally {
-        created.set(path, await handle.stat({ bigint: true }))
+        // Why: an in-place edit can precede the first stat after writing.
+        // Only claim bytes we wrote, including a prefix on a short write.
+        const info = await handle.stat({ bigint: true })
+        const expected = Buffer.from(text)
+        const actual = Buffer.alloc(expected.length + 1)
+        const { bytesRead } = await handle.read(actual, 0, actual.length, 0)
+        if (
+          BigInt(bytesRead) === info.size &&
+          (!complete || bytesRead === expected.length) &&
+          actual.subarray(0, bytesRead).equals(expected.subarray(0, bytesRead))
+        )
+          created.set(path, info)
       }
     }
     signal?.throwIfAborted()

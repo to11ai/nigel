@@ -1,8 +1,11 @@
 import { existsSync, writeFileSync } from 'node:fs'
 import {
+  type FileHandle,
   mkdir,
   mkdtempDisposable,
+  open,
   readdir,
+  readFile,
   symlink,
   unlink,
   writeFile,
@@ -114,6 +117,28 @@ test('init separates deployment data from the starter in both terminals', async 
   expect(lines.join('\n')).toContain('in both terminals')
   expect(lines).toContain('  export NIGEL_DATA="$HOME/.nigel-data"')
   expect(await readdir(home.path)).toEqual(['.nigel'])
+})
+
+test('rollback keeps an in-place save made before the first write returns', async () => {
+  await using home = await mkdtempDisposable(join(tmpdir(), 'starter-'))
+  const dir = join(home.path, 'starter')
+  const project = join(dir, 'project.yaml')
+  const stop = new AbortController()
+  await using probe = await open(join(home.path, 'probe'), 'wx')
+  const prototype: FileHandle = Object.getPrototypeOf(probe)
+  const write = prototype.writeFile
+  using _save = vi
+    .spyOn(prototype, 'writeFile')
+    .mockImplementationOnce(async function (this: FileHandle, data, options) {
+      await write.call(this, data, options)
+      const edited = String(data).replace('work:', 'mine:')
+      writeFileSync(project, edited)
+      stop.abort('SIGINT')
+    })
+  const io = { stdout: () => {}, stderr: () => {} }
+  expect(await runCli(['init', dir], { ...io, signal: stop.signal })).toBe(130)
+  expect(await runCli(['init', dir], io)).toBe(1)
+  expect(await readFile(project, 'utf8')).toContain('mine:')
 })
 
 test.each([false, true])(
