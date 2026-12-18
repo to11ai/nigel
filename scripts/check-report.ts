@@ -27,6 +27,7 @@ const logs = new Map([
 ])
 let interrupted = false
 let root: number | undefined
+let rootTotal: number | undefined
 let engine: number | undefined
 const started = new Set<string>()
 const finished = new Set<string>()
@@ -35,7 +36,7 @@ function progress(event: string) {
   if (!actions || interrupted || process.stderr.destroyed) return
   const ms = Math.min(999999999, Math.round(performance.now() - start))
   console.error(
-    `check ${event} ms=${ms} root=${root ?? 'unknown'} engine=${engine ?? 'unknown'}`,
+    `check ${event} ms=${ms} root=${rootTotal ?? root ?? 'unknown'} engine=${engine ?? 'unknown'}`,
   )
 }
 
@@ -48,17 +49,22 @@ function finish(task: string) {
 // Why: Turbo streams task output without a completion footer. Its cache write
 // follows task exit, even for a task with no declared outputs.
 function observe(text: string) {
-  if (text.startsWith('//:test: ')) {
+  // Why: Node repeats failures with their durations after the total.
+  if (rootTotal === undefined && text.startsWith('//:test: ')) {
     const total = /^\/\/:test: ℹ tests (\d{1,6})$/.exec(text)
-    if (total) root = Number(total[1])
+    if (total) rootTotal = Number(total[1])
     else if (/^\/\/:test: [✔✖] .+ \(\d+(?:\.\d+)?ms\)$/.test(text))
       root = Math.min(999999, (root ?? 0) + 1)
   } else if (text.startsWith('@nigel/engine:test: ')) {
     const file =
-      /^@nigel\/engine:test: +✓ \|(?:pure|database)\| .+\.test\.ts \((\d{1,6}) tests?\) \d+ms$/.exec(
+      /^@nigel\/engine:test: +✓ [| ](?:pure|database)[| ] .+\.test\.ts \((\d{1,6}) tests?(?: \| (\d{1,6}) skipped)?(?: \| (\d{1,6}) todo)?\) \d+ms$/.exec(
         text,
       )
-    if (file) engine = Math.min(999999, (engine ?? 0) + Number(file[1]))
+    if (file) {
+      const completed =
+        Number(file[1]) - Number(file[2] ?? 0) - Number(file[3] ?? 0)
+      if (completed >= 0) engine = Math.min(999999, (engine ?? 0) + completed)
+    }
   }
   if (!text.includes('cache') && !text.includes(' ERROR ')) return
   for (const [task, log] of logs) {

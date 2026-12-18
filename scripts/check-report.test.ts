@@ -168,6 +168,29 @@ test('Actions publishes only bounded task observations and counts, never a verdi
   )
 })
 
+test('Actions counts completed cases once across failure recaps and annotated files', async (t) => {
+  const { output, closed } = actionsChild(
+    t,
+    `
+    console.log('//:test: ✔ first (1ms)')
+    console.log('//:test: ✖ second (2ms)')
+    console.log('//:test: ℹ tests 2')
+    console.log('//:test: ✖ second (2ms)')
+    console.log('@nigel/engine:test:  ✓ |pure| a.test.ts (7 tests | 2 skipped | 1 todo) 1ms')
+    console.log('@nigel/engine:test:  ✓ |database| b.test.ts (5 tests | 2 todo) 2ms')
+    console.log('@nigel/engine:test:  ✓ |database| c.test.ts (4 tests | 3 skipped) 3ms')
+    console.log('@nigel/engine:test:  ✓ |pure| d.test.ts (2 tests | 3 skipped) 4ms')
+    console.log('//:lint: cache miss, executing 0123456789abcdef')
+    console.log('@nigel/engine:test:  ✓  database  e.test.ts (57 tests) 15791ms')
+    console.log('@nigel/engine:test:  ✓  pure  f.test.ts (3 tests | 1 skipped) 2ms')
+    process.exitCode = 17
+  `,
+  )
+  assert.equal((await closed)[0], 17)
+  assert.match(output.progress, /start \/\/#lint ms=\d+ root=2 engine=8\n/)
+  assert.match(output.progress, /report-complete ms=\d+ root=2 engine=67\n$/)
+})
+
 test('Actions stops progress and forwards termination before the report', async (t) => {
   const { reporter, output, closed } = actionsChild(
     t,
