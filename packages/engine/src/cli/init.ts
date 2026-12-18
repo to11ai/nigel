@@ -1,5 +1,5 @@
-import { mkdir, readdir, writeFile } from 'node:fs/promises'
-import { basename, dirname, join, resolve } from 'node:path'
+import { mkdir, readdir, realpath, writeFile } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
 import { jsonLine, plain } from './render.ts'
 import type { CliIo } from './run.ts'
 
@@ -67,38 +67,52 @@ expect:
   }
 }
 
-export async function init(dir: string, io: CliIo, json: boolean) {
-  const name =
-    basename(dirname(resolve(dir)))
+function projectName(root: string) {
+  return (
+    basename(dirname(root))
       .toLowerCase()
       .replace(/[^a-z0-9]+/gu, '-')
       .replace(/^-|-$/gu, '') || 'project'
-  const files = starterFiles(name)
+  )
+}
+
+export async function init(dir: string, io: CliIo, json: boolean) {
+  const { signal } = io
+  let name: string
+  let files: string[]
   function fail(message: string) {
     if (json) io.stdout(jsonLine({ error: { code: 'init_failed', message } }))
     else io.stderr(`error: ${plain(message)}`)
     return 1
   }
   try {
+    signal?.throwIfAborted()
     await mkdir(dir, { recursive: true })
-    if ((await readdir(dir)).length)
+    const root = await realpath(dir)
+    if ((await readdir(root)).length)
       return fail(
         `${dir} is not empty. nigel init writes into a new or an empty folder.`,
       )
-    for (const [file, text] of Object.entries(files)) {
-      const path = join(dir, file)
+    name = projectName(root)
+    const starter = starterFiles(name)
+    files = Object.keys(starter)
+    for (const [file, text] of Object.entries(starter)) {
+      signal?.throwIfAborted()
+      const path = join(root, file)
       await mkdir(dirname(path), { recursive: true })
-      await writeFile(path, text, { flag: 'wx' })
+      await writeFile(path, text, { flag: 'wx', signal })
     }
+    signal?.throwIfAborted()
   } catch {
+    if (signal?.aborted) return signal.reason === 'SIGTERM' ? 143 : 130
     return fail(
       `Could not write the starting definition in ${dir}. Check the directory and its permissions.`,
     )
   }
-  if (json) io.stdout(jsonLine({ dir, name, files: Object.keys(files) }))
+  if (json) io.stdout(jsonLine({ dir, name, files }))
   else {
-    for (const file of Object.keys(files))
-      io.stdout(`wrote ${plain(join(dir, file))}`)
+    for (const file of files)
+      io.stdout(`wrote ${plain(dir.replace(/\/+$/u, ''))}/${file}`)
     io.stdout('next:')
     const path = /^[a-zA-Z0-9_./-]+$/u.test(dir)
       ? dir

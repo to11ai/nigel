@@ -20,11 +20,31 @@ test('installed init and up finish a first task without edits or a login', async
     PATH: `${home.path}/node_modules/.bin:${dirname(process.execPath)}:/usr/bin:/bin`,
     NIGEL_DATA: join(home.path, 'data'),
   }
-  const doctor = spawnSync('nigel', ['doctor', '--json'], {
-    cwd: home.path,
-    env,
-    encoding: 'utf8',
+  function run(command: string, options = {}) {
+    return spawnSync('nigel', [command, '--json'], {
+      cwd: home.path,
+      env: { ...env, ...options },
+      timeout: 15000,
+      killSignal: 'SIGKILL',
+      encoding: 'utf8',
+    })
+  }
+  // Resolve from the clean installation, which has no platform packages of its own.
+  const hook = `import {registerHooks} from 'node:module'; import {pathToFileURL} from 'node:url';
+    registerHooks({resolve(name, context, next) {
+      if (name === 'embedded-postgres') return {url:pathToFileURL('postgres.js').href,shortCircuit:true}
+      return next(name, context)
+    }})`
+  const missing = run('doctor', {
+    NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(hook)}`,
   })
+  expect(missing.stderr).toBe('')
+  expect(missing.status).toBe(1)
+  expect(JSON.parse(missing.stdout).checks[1]).toMatchObject({
+    name: 'database',
+    ok: false,
+  })
+  const doctor = run('doctor')
   const report = JSON.parse(doctor.stdout)
   expect(report.checks).toMatchObject([
     { ok: true },
@@ -34,11 +54,7 @@ test('installed init and up finish a first task without edits or a login', async
     { name: 'harness claude-code' },
   ])
   expect(doctor.status).toBe(report.checks[4].ok ? 0 : 1)
-  const init = spawnSync('nigel', ['init', '--json'], {
-    cwd: home.path,
-    env,
-    encoding: 'utf8',
-  })
+  const init = run('init')
   expect(init.status, init.stderr).toBe(0)
   const { dir, name, files } = JSON.parse(init.stdout)
   expect(dir).toBe('.nigel')

@@ -137,7 +137,10 @@ function checkMachine(facts: MachineFacts) {
 }
 
 export async function doctor(io: CliIo, json: boolean) {
+  const interrupted = () => (io.signal?.reason === 'SIGTERM' ? 143 : 130)
+  if (io.signal?.aborted) return interrupted()
   const checks = checkMachine(await (io.machine?.() ?? readMachine(io)))
+  if (io.signal?.aborted) return interrupted()
   const missing = checks.filter((c) => !c.ok).length
   const not_checked =
     'the model credential of an agent. nigel doctor sends no model request.'

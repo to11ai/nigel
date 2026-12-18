@@ -2,6 +2,7 @@ import {
   mkdir,
   mkdtempDisposable,
   readdir,
+  symlink,
   unlink,
   writeFile,
 } from 'node:fs/promises'
@@ -75,4 +76,39 @@ test('init refuses hidden entries without writing and accepts an empty folder', 
   await unlink(hidden)
   expect(await runCli(['init', dir, '--json'], io)).toBe(0)
   expect(JSON.parse(lines.join(''))).toEqual({ dir, name: 'project', files })
+})
+
+test('init checks and writes the same folder across a link and ..', async () => {
+  await using home = await mkdtempDisposable(join(tmpdir(), 'starter-'))
+  const target = join(home.path, 'other', 'child')
+  await mkdir(target, { recursive: true })
+  await symlink(target, join(home.path, 'link'), 'dir')
+  const lexical = join(home.path, 'starter')
+  await mkdir(lexical)
+  await writeFile(join(lexical, '.keep'), 'keep')
+  const dir = `${home.path}/link/../starter`
+  const lines: string[] = []
+  expect(
+    await runCli(['init', dir, '--json'], {
+      stdout: (s) => lines.push(s),
+      stderr: (s) => lines.push(s),
+    }),
+  ).toBe(0)
+  expect(await readdir(lexical)).toEqual(['.keep'])
+  expect(await readdir(dir)).toContain('project.yaml')
+  expect(JSON.parse(lines.join('')).name).toBe('other')
+})
+
+test('interrupted setup does not create a starter or report success', async () => {
+  await using home = await mkdtempDisposable(join(tmpdir(), 'starter-'))
+  const io = {
+    signal: AbortSignal.abort('SIGTERM'),
+    stdout: () => {},
+    stderr: () => {},
+  }
+  expect(await runCli(['init', home.path], io)).toBe(143)
+  expect(await readdir(home.path)).toEqual([])
+  expect(
+    await runCli(['doctor'], { ...io, signal: AbortSignal.abort('SIGINT') }),
+  ).toBe(130)
 })
