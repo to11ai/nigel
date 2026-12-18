@@ -401,7 +401,7 @@ const planned = Effect.gen(function* () {
   mark('factory.deviationsStage', deviations, run.phases)
   assert.equal(deviations.stage, 'deviations')
   clearCheckpoint()
-  return run
+  return { ...run, deviations }
 })
 
 it.effect(
@@ -1368,18 +1368,26 @@ it.effect.each([
   (change) =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, paused, replay } = yield* planned
+        const { id, deviations, replay } = yield* planned
         const second = revision('b'.repeat(40), 2)
         replay({
           ...second,
           conformance: [{ ...second.conformance[0], ...change }],
         })
+        mark('comparison.reject', deviations)
         yield* reject(id, 'deviations')
-        assert.deepInclude(yield* paused, {
-          state: 'needs_decision',
-          stage: 'conformance',
-          reason: 'stopped',
-        })
+        clearCheckpoint()
+        const stopped = yield* untilTask(
+          id,
+          observed('comparison.pause', isPaused),
+        )
+        mark('comparison.state', stopped)
+        assert.equal(stopped.state, 'needs_decision')
+        mark('comparison.stage', stopped)
+        assert.equal(stopped.stage, 'conformance')
+        mark('comparison.reason', stopped)
+        assert.equal(stopped.reason, 'stopped')
+        clearCheckpoint()
       }),
     ),
   20_000,
