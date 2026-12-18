@@ -184,7 +184,9 @@ export const startCase = Effect.fn('startCase')(function* (
   const db = yield* Database
   const path: string[] = []
   let after: string | undefined
-  const live = yield* TestClock.withLive(Clock.Clock)
+  const live = yield* realActions
+    ? Clock.Clock
+    : TestClock.withLive(Clock.Clock)
   const limit = BigInt(defaults.cases.inactivityMs) * 1_000_000n
   let deadline = live.monotonicTimeNanosUnsafe() + limit
   let last = 'task.created'

@@ -38,6 +38,7 @@ process:
   stages:
     copy:
       environment: desk
+      timeout: 5s
       files: [brief]
       run: |
         ${command}
@@ -67,6 +68,8 @@ expect: { path: [copy], state: finished }
   const sentinel = join(cwd, 'sentinel')
   await writeFile(sentinel, 'unchanged')
   const copy = 'cat "$NIGEL_FILES/brief" > note && echo ! >> note'
+  await project(`sleep 1 && ${copy}`)
+  expect(run(0, '--real-actions').ok).toBe(true)
   await project(
     `test -z "$SYNTHETIC_SECRET" && test ! -e '${sentinel}' && ! (echo no > '${sentinel}') && ! (echo no > "$NIGEL_FILES/brief") && ${copy}`,
   )

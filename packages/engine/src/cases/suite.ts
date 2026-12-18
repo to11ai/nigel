@@ -2,7 +2,7 @@ import { existsSync, rmSync } from 'node:fs'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Cause, DateTime, Effect, Exit, Logger } from 'effect'
+import { Cause, DateTime, Effect, Exit, Layer, Logger } from 'effect'
 import { TestClock } from 'effect/testing'
 import type { DefinitionCase } from '../definition/cases.ts'
 import type { Definition, DefinitionFiles } from '../definition/parse.ts'
@@ -82,10 +82,11 @@ const runCase = Effect.fnUntraced(function* (
   )
   // PostgreSQL runs in real time. The final report can commit before its
   // answer arrives, so shutdown can still need the runner's retry clock.
-  const tick = Effect.andThen(
-    TestClock.withLive(Effect.sleep(5)),
-    TestClock.adjust(100),
-  )
+  const wait = (ms: number) =>
+    actions ? Effect.sleep(ms) : TestClock.withLive(Effect.sleep(ms))
+  const tick = actions
+    ? wait(5)
+    : Effect.andThen(wait(5), TestClock.adjust(100))
   let result = yield* run.observe()
   while (!result) {
     yield* Effect.raceFirst(tick, run.inactivity)
@@ -104,7 +105,7 @@ const runCase = Effect.fnUntraced(function* (
   })
   yield* Effect.raceFirst(
     cleanup,
-    TestClock.withLive(Effect.sleep(defaults.cases.inactivityMs)).pipe(
+    wait(defaults.cases.inactivityMs).pipe(
       Effect.andThen(
         Effect.die(new Error(`Case ${example.name} cleanup timed out`)),
       ),
@@ -189,7 +190,7 @@ const isolated = Effect.fnUntraced(function* (
       // The disposable suite cannot restart. The guard accounts for groups only.
       actions ? Admission.trustedLocal : Admission.layer,
       AskablePeople.layer([person.name]),
-      TestClock.layer(),
+      actions ? Layer.empty : TestClock.layer(),
     ]),
     Effect.provideService(Logger.LogToStderr, true),
   )
