@@ -17,15 +17,26 @@ jobs:
         with:
           persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - &plan
+        name: Resolve factory packages
+        id: plan
+        run: bash scripts/media-tools.sh plan
+      - &node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        id: media
+        env: &isolated
+          PNPM_HOME: ${{ runner.temp }}/factory-cache
         with:
           node-version: 24
-      - name: Install the video example tools
-        run: &video-tools |
-          if ! command -v ffmpeg || ! command -v ffprobe; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends ffmpeg
-          fi
+          cache: pnpm
+          cache-dependency-path: ${{ steps.plan.outputs.path }}
+      - &tools
+        name: Install verified factory packages
+        env: &packages
+          PNPM_HOME: ${{ runner.temp }}/factory-cache
+          PLAN: ${{ steps.plan.outputs.path }}
+          HIT: ${{ steps.media.outputs.cache-hit }}
+        run: bash scripts/media-tools.sh install
       - run: pnpm install --frozen-lockfile
       - name: Run pnpm check
         id: verify
@@ -75,13 +86,21 @@ jobs:
           fetch-depth: 2
       - &pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - &node
+      - name: Resolve factory packages
+        if: matrix.part == 'database'
+        id: plan
+        run: bash scripts/media-tools.sh plan
+      - id: media
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        env: *isolated
         with:
           node-version: 24
-      - name: Install the video example tools
+          cache: ${{ matrix.part == 'database' && 'pnpm' || '' }}
+          cache-dependency-path: ${{ steps.plan.outputs.path }}
+      - name: Install verified factory packages
         if: matrix.part == 'database'
-        run: *video-tools
+        env: *packages
+        run: bash scripts/media-tools.sh install
       - &install
         run: pnpm install --frozen-lockfile
       - name: Verify static
@@ -124,9 +143,9 @@ jobs:
     steps:
       - *integration
       - *pnpm
+      - *plan
       - *node
-      - name: Install the video example tools
-        run: *video-tools
+      - *tools
       - *install
       - name: Affected engine tests
         id: early

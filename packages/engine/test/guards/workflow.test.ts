@@ -644,14 +644,29 @@ test('the comparison covers both engine projects and root checks without gating 
     'database',
     'smoke',
   ])
-  const video = jobs.check.steps[3]
-  expect(video.run).toContain('! command -v ffmpeg || ! command -v ffprobe')
-  expect(jobs.affected.steps[3]).toEqual(video)
-  expect(comparison.steps[3]).toEqual({
-    ...video,
+  const media = jobs.check.steps.slice(2, 5)
+  expect(media).toMatchObject([
+    { id: 'plan', run: 'bash scripts/media-tools.sh plan' },
+    {
+      id: 'media',
+      uses: expect.stringMatching(/^actions\/setup-node@/),
+      with: {
+        cache: 'pnpm',
+        'cache-dependency-path': `\${{ steps.plan.outputs.path }}`,
+      },
+    },
+    { run: 'bash scripts/media-tools.sh install' },
+  ])
+  expect(jobs.affected.steps.slice(2, 5)).toEqual(media)
+  expect(comparison.steps[2].if).toBe("matrix.part == 'database'")
+  expect(comparison.steps[3].with.cache).toBe(
+    `\${{ matrix.part == 'database' && 'pnpm' || '' }}`,
+  )
+  expect(comparison.steps[4]).toEqual({
+    ...media[2],
     if: "matrix.part == 'database'",
   })
-  expect(comparison.steps.slice(5)).toMatchObject([
+  expect(comparison.steps.slice(6)).toMatchObject([
     {
       if: "matrix.part == 'static'",
       run: 'pnpm exec turbo run lint typecheck --continue --force',
