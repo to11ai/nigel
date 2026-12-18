@@ -1,0 +1,165 @@
+{
+  "source": "synthetic",
+  "claims": [
+    { "reviewer": "nigel", "work": "reply", "judgment": "false" },
+    { "reviewer": "nigel", "work": "undo", "judgment": "false" },
+    { "reviewer": "bugbot", "work": "undo", "judgment": "false" },
+    { "reviewer": "nigel", "work": "keep", "judgment": "false" },
+    { "reviewer": "greptile", "work": "keep", "judgment": "false" },
+    { "reviewer": "greptile", "work": "keep", "judgment": "duplicate" },
+    { "reviewer": "bugbot", "work": "mixed", "judgment": "false" },
+    { "reviewer": "nigel", "work": "repair", "judgment": "valid" },
+    { "reviewer": "greptile", "work": "style", "judgment": "optional" },
+    { "reviewer": "bugbot", "work": "pending", "judgment": "unresolved" }
+  ],
+  "work": {
+    "reply": {
+      "pr": 1,
+      "revision": "a",
+      "root": "blank",
+      "evidence": "R1 allows empty input; a:12 accepts it. Reply only.",
+      "outcome": "dismissed",
+      "humanMinutes": 4,
+      "ciRuns": 0,
+      "runnerMinutes": 0,
+      "delayMinutes": 5,
+      "runs": [
+        { "id": "r0", "phase": "baseline", "model": "model-a", "input": 800 },
+        {
+          "id": "r1",
+          "phase": "investigation",
+          "model": "model-a",
+          "failed": true,
+          "retry": false,
+          "input": 50,
+          "cached": 10,
+          "output": 5,
+          "subscriptionUnits": 1,
+          "billedMicros": 0
+        },
+        {
+          "id": "r2",
+          "phase": "investigation",
+          "model": "model-a",
+          "failed": false,
+          "retry": true,
+          "input": 100,
+          "cached": 30,
+          "output": 10,
+          "subscriptionUnits": 2,
+          "billedMicros": 0
+        }
+      ]
+    },
+    "undo": {
+      "pr": 2,
+      "revision": "b",
+      "root": "limit",
+      "evidence": "R2 includes equality; b:9 already accepts it. Guard in b1:1-7 rejected equality (probe B); b2 removes it.",
+      "outcome": "reverted",
+      "files": 1,
+      "added": 5,
+      "deleted": 2,
+      "regression": true,
+      "humanMinutes": 6,
+      "ciRuns": 1,
+      "runnerMinutes": 7,
+      "delayMinutes": 12,
+      "runs": [
+        {
+          "id": "r3",
+          "phase": "edit",
+          "model": "model-b",
+          "failed": false,
+          "retry": false,
+          "input": 30,
+          "cached": 0,
+          "output": 6
+        },
+        {
+          "id": "r4",
+          "phase": "cleanup",
+          "model": "model-b",
+          "failed": false,
+          "retry": false,
+          "input": 20,
+          "cached": 2,
+          "output": 4
+        }
+      ]
+    },
+    "keep": {
+      "pr": 3,
+      "revision": "c",
+      "root": "default",
+      "evidence": "R3 requires default on absence. c:8 already supplies it. Both reports prompted c1 hunks A and C only; merge c2 retains both.",
+      "outcome": "retained",
+      "files": 2,
+      "added": 3,
+      "deleted": 1,
+      "regression": false,
+      "humanMinutes": 2,
+      "ciRuns": 1,
+      "runnerMinutes": 3,
+      "delayMinutes": 4,
+      "runs": [
+        {
+          "id": "r5",
+          "phase": "verification",
+          "model": "model-b",
+          "failed": false,
+          "retry": false,
+          "input": 70,
+          "cached": 12,
+          "output": 7
+        }
+      ]
+    },
+    "mixed": {
+      "pr": 4,
+      "revision": "d",
+      "root": "order",
+      "evidence": "R4 permits any order at d:5. Investigation also handled repair; attribution unknown.",
+      "outcome": "shared",
+      "humanMinutes": 40,
+      "ciRuns": 4,
+      "runnerMinutes": 25,
+      "delayMinutes": 55,
+      "runs": [
+        {
+          "id": "r6",
+          "phase": "investigation",
+          "model": "model-a",
+          "failed": false,
+          "retry": false,
+          "input": 900,
+          "cached": 120,
+          "output": 200
+        }
+      ]
+    },
+    "repair": {
+      "pr": 4,
+      "revision": "d",
+      "root": "loss",
+      "evidence": "R5 forbids lost records. d:7 drops the last; d1 restores it.",
+      "outcome": "retained",
+      "files": 1,
+      "added": 9,
+      "deleted": 8,
+      "humanMinutes": 18
+    },
+    "style": {
+      "pr": 3,
+      "revision": "c",
+      "root": "name",
+      "evidence": "R3 sets no naming rule."
+    },
+    "pending": {
+      "pr": 4,
+      "revision": "d",
+      "root": "timeout",
+      "evidence": "R4 deadline ambiguous."
+    }
+  }
+}
