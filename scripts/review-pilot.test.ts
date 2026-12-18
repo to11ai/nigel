@@ -80,3 +80,13 @@ test('conflicting judgments cannot authorize attribution', () => {
   evidence.claims.push({ reviewer: 'bugbot', work: 'reply', judgment: 'valid' })
   assert.throws(() => score(JSON.stringify(evidence)), /Conflicting judgments/)
 })
+
+test('a second ledger ID cannot hide a conflicting judgment on the same root', () => {
+  const evidence = JSON.parse(fixture)
+  evidence.work.alias = { ...evidence.work.reply, runs: [] }
+  evidence.claims.push({ reviewer: 'bugbot', work: 'alias', judgment: 'valid' })
+  assert.throws(() => score(JSON.stringify(evidence)), /Duplicate work root/)
+
+  evidence.work.alias.revision = 'b'
+  assert.equal(score(JSON.stringify(evidence)).combined.dismissals, 1)
+})

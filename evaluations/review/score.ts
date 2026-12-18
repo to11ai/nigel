@@ -29,6 +29,13 @@ const {
   work: Record<string, Work>
 } = JSON.parse(readFileSync(0, 'utf8'))
 assert.equal(source, 'synthetic')
+const roots = new Set<string>()
+for (const { pr, revision, root, evidence } of Object.values(work)) {
+  assert(pr && revision && root && evidence)
+  const key = JSON.stringify([pr, revision, root])
+  assert(!roots.has(key), 'Duplicate work root')
+  roots.add(key)
+}
 const reviewers = ['nigel', 'greptile', 'bugbot']
 const judgments = ['false', 'valid', 'duplicate', 'optional', 'unresolved']
 const decisions = new Map<string, string>()
@@ -75,7 +82,6 @@ function score(reviewer: string) {
   const shared: string[] = []
   const groups = new Map<string, (Run | null)[]>()
   const seen = new Set<string>()
-  const roots = new Set<string>()
   const edits = new Set<number>()
   const churn = {
     reverted: { files: 0, added: 0, deleted: 0 },
@@ -85,11 +91,7 @@ function score(reviewer: string) {
   let dismissals = 0
   for (const id of ids) {
     const row = work[id]
-    const { pr, revision, root, evidence, outcome } = row
-    assert(pr && revision && root && evidence)
-    const key = JSON.stringify([pr, revision, root])
-    assert(!roots.has(key))
-    roots.add(key)
+    const { pr, outcome } = row
     if (outcome === 'shared') shared.push(id)
     else if (outcome === 'dismissed') dismissals++
     else {
