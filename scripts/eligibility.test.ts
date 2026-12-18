@@ -11,26 +11,102 @@ import {
 } from 'node:fs'
 import { resolve } from 'node:path'
 import { test } from 'node:test'
+import { fakeDestination } from './fixtures/fake-destination.ts'
+import { noHarness } from './fixtures/no-harness.ts'
+import {
+  approved,
+  attempt,
+  check,
+  connection,
+  evidence,
+  issue,
+  merge,
+  page,
+  proposal,
+  revision,
+  url,
+} from './fixtures/proposal.ts'
 import { decide } from './merge-decision.ts'
 
-const url = 'https://github.com/acme/api/pull/7'
-const revision = {
-  url,
-  updatedAt: '2026-12-13T00:00:00Z',
-  branch: 'main',
-  base: 'a'.repeat(40),
-  head: 'b'.repeat(40),
-  merge: 'c'.repeat(40),
-  tree: 'd'.repeat(40),
-}
+test('the separate merger recovers a lost squash response without a second write', (t) => {
+  const host = fakeDestination()
+  t.after(host.close)
+  assert.equal(host.observe(), 'would-merge')
+  assert.equal(host.merge('interrupt'), 'interrupted')
+  const landed = host.tip()
+  assert.notEqual(landed, host.revision.head)
+  assert.notEqual(landed, host.revision.base)
+  assert.notEqual(landed, host.revision.merge)
+  const recovered = host.reconcile()
+  assert.equal(recovered.report.landed, landed)
+  assert.equal(recovered.verification.result.verified, true)
+  assert.deepEqual(host.merge(), recovered)
+  assert.equal(host.writes(), 1)
+})
 
-const evidence = {
-  revision,
-  dependencies: 'passed',
-  checks: 'passed',
-  confirmations: 'passed',
-  reviews: 'passed',
-} as const
+test('a fresh prediction for another tree cannot authorize the original operation', (t) => {
+  const host = fakeDestination()
+  t.after(host.close)
+  assert.equal(host.observe(), 'would-merge')
+  host.pr.potentialMergeCommit.tree.oid = revision.tree
+  host.results.revision.tree = revision.tree
+  assert.equal(host.observe(), 'would-merge')
+  assert.equal(host.merge(), 'refused')
+  assert.equal(host.tip(), host.revision.base)
+})
+
+test('the separate merger refuses an unguarded destination or changes since observation', (t) => {
+  const host = fakeDestination()
+  t.after(host.close)
+  assert.equal(host.observe(), 'would-merge')
+  const { pr, results } = host
+  host.guarded = false
+  assert.equal(host.merge(), 'refused')
+  host.guarded = true
+  const objection = {
+    ...approved,
+    url: `${url}#pullrequestreview-2`,
+    author: { __typename: 'User', id: 'bob' },
+    commit: { oid: host.revision.head },
+    state: 'CHANGES_REQUESTED',
+  }
+  for (const change of [
+    { labels: connection({ name: 'hold' }) },
+    { reviews: connection(...pr.reviews.nodes, objection) },
+    { isDraft: true },
+    { headRefOid: revision.head },
+    {
+      potentialMergeCommit: {
+        ...pr.potentialMergeCommit,
+        tree: { oid: revision.tree },
+      },
+    },
+  ]) {
+    const before = { ...pr }
+    Object.assign(pr, change)
+    assert.equal(host.merge(), 'refused', JSON.stringify(change))
+    Object.assign(pr, before)
+  }
+  for (const key of [
+    'checks',
+    'confirmations',
+    'dependencies',
+    'reviews',
+  ] as const) {
+    results[key] = 'failed'
+    assert.equal(host.merge(), 'refused', key)
+    results[key] = 'passed'
+  }
+  assert.equal(host.observe(), 'would-merge')
+  assert.equal(host.tip(), host.revision.base)
+  host.advanceBase()
+  const moved = host.tip()
+  assert.notEqual(moved, host.revision.base)
+  assert.equal(host.merge(), 'refused')
+  assert.equal(host.tip(), moved)
+  assert.equal(host.writes(), 0)
+})
+
 test('a complete decision never transfers merge authority to the caller', () => {
   const current = { revision, reasons: [], authority: 'denied' } as const
   assert.equal(decide(current, evidence).status, 'eligible')
@@ -77,71 +153,1156 @@ test('a complete decision never transfers merge authority to the caller', () => 
   )
 })
 
-function connection(...nodes: unknown[]) {
-  return { nodes, totalCount: nodes.length }
-}
-const attempt = {
-  id: 'new',
-  name: 'check',
-  conclusion: 'SUCCESS',
-  url: `${url}/checks/2`,
-}
-const check = {
-  id: attempt.id,
-  checkSuite: { checkRuns: connection(attempt) },
-  name: 'check',
-  isRequired: true,
-  status: 'COMPLETED',
-  conclusion: 'SUCCESS',
-}
-const merge = {
-  oid: revision.merge,
-  tree: { oid: revision.tree },
-  parents: connection({ oid: revision.base }, { oid: revision.head }),
-}
-const issue = {
-  url: 'https://github.com/acme/api/issues/2',
-  parent: null,
-  blockedBy: connection(),
-}
-function page(
-  overrides: Record<string, unknown> = {},
-  contexts = connection(check),
-) {
-  return {
-    data: {
-      repository: {
-        nameWithOwner: 'acme/api',
-        defaultBranchRef: { name: 'main' },
-        viewerPermission: 'ADMIN',
-        pullRequest: {
-          url,
-          number: 7,
-          updatedAt: revision.updatedAt,
-          headRef: {
-            target: { oid: revision.head, statusCheckRollup: { contexts } },
-          },
-          baseRef: { target: { oid: revision.base } },
-          state: 'OPEN',
-          isDraft: false,
-          labels: connection(),
-          mergeStateStatus: 'CLEAN',
-          baseRefName: 'main',
-          baseRefOid: revision.base,
-          headRefOid: revision.head,
-          potentialMergeCommit: merge,
-          closingIssuesReferences: connection(issue),
-          reviewDecision: null,
-          dismissals: { filteredCount: 0, nodes: [] },
-          reviews: connection(),
-          reviewThreads: connection(),
-          reviewRequests: connection(),
-          ...overrides,
-        },
+test('factory publication recovers one verified request and only presents fresh evidence to a person', (t) => {
+  mkdirSync('.amp/in/orb-backup', { recursive: true })
+  const root = mkdtempSync(resolve('.amp/in/orb-backup/request-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const task = 'tsk_01m904g9m0fparxt416r4hcvvb'
+  const path = resolve(root, `${task}.json`)
+  const handoff = {
+    repository: 'acme/api',
+    ticket: 2,
+    parent: 1,
+    changesDesign: false,
+    entry: 1,
+    round: 1,
+    approvals: { noPlan: 0, deviations: 0, withoutPlan: 1 },
+    body: '## Summary\nCloses #2. Part of #1.\n## Evidence\nBefore: Error.\nAfter: Success.\n## Merge Danger\nDoor: two-way\nBlast Radius: README',
+    head: revision.head,
+    base: revision.base,
+    tree: revision.tree,
+  }
+  const save = (data: unknown) => writeFileSync(path, JSON.stringify(data))
+  const read = () => JSON.parse(readFileSync(path, 'utf8'))
+  const build = {
+    entry: 1,
+    round: 1,
+    approval: task,
+    base: revision.base,
+    head: revision.head,
+    mergeBase: revision.base,
+    promptVersion: revision.base,
+  }
+  const report = {
+    ...build,
+    family: 'astra',
+    version: 2,
+    status: 'complete',
+    findings: [],
+  }
+  const receipt = { model: 'gpt-6.3-astra', durationMs: 100, usage: null }
+  const batch = {
+    checklist: {
+      tree: revision.tree,
+      check: 'passed',
+      evaluation: { status: 'skipped', reason: 'No guidance changed' },
+      plan: 0,
+      reviews: ['astra:standards_review', 'astra:requirements_review'],
+      skipped: [
+        'adversarial_review',
+        'ux_review',
+        'comment_review',
+        'ci_security_review',
+        'integrity_review',
+        'security',
+      ].map((source) => ({
+        source,
+        reason: 'No matching change or pending finding',
+      })),
+      outstanding: 0,
+    },
+    current: {
+      ...build,
+      route: {
+        builder: 'claude',
+        reviewer: 'astra',
+        families: ['astra'],
+        reason: 'model inversion',
+        riskPaths: [],
+      },
+      securityRequired: false,
+      specialists: [],
+      requirements: ['fix'],
+      changedLines: [],
+    },
+    receipts: {
+      'astra:standards_review': receipt,
+      'astra:requirements_review': receipt,
+    },
+    reports: {
+      'astra:standards_review': { ...report, source: 'standards_review' },
+      'astra:requirements_review': {
+        ...report,
+        source: 'requirements_review',
+        coverage: [{ id: 'fix', status: 'met', evidence: 'Fixed' }],
       },
     },
   }
+  const catalogue = resolve(root, 'catalogue.json')
+  writeFileSync(
+    catalogue,
+    JSON.stringify([
+      { stage: 'review_verdict', path: 'findings.json', available: true },
+    ]),
+  )
+  writeFileSync(resolve(root, 'findings.json'), JSON.stringify(batch))
+  const confirmed = createHash('sha256')
+    .update(JSON.stringify(batch))
+    .digest('hex')
+  save({
+    handoff: { ...handoff, confirmed },
+    head: revision.head,
+    pulls: [],
+    number: 7,
+  })
+  const bin = noHarness(t)
+  writeFileSync(
+    resolve(bin, 'gh'),
+    '#!/bin/sh\nexec /bin/cat "$PATH/response"\n',
+    { mode: 0o755 },
+  )
+  function run(stage: string, overrides: NodeJS.ProcessEnv = {}) {
+    const result = spawnSync(
+      process.execPath,
+      ['scripts/factory-request.ts', root],
+      {
+        encoding: 'utf8',
+        env: {
+          PATH: bin,
+          NIGEL_TASK_ID: task,
+          NIGEL_STAGE: stage,
+          NIGEL_RUN_ID: 'run1',
+          NIGEL_ATTEMPT: 'attempt1',
+          NIGEL_FILES: root,
+          NIGEL_FILE_CATALOGUE: catalogue,
+          READY: 'true',
+          BASE_COMMIT: revision.base,
+          HEAD_COMMIT: revision.head,
+          TREE: revision.tree,
+          BUILD_ENTRY: '1',
+          BUILD_ROUND: '1',
+          NO_PLAN: '0',
+          DEVIATIONS: '0',
+          WITHOUT_PLAN: '1',
+          PLAN: '0',
+          REQUIREMENTS: 'requirements:fix',
+          CHECK: 'passed',
+          EVALUATION: 'skipped',
+          EVALUATION_REASON: 'No guidance changed',
+          EVALUATE_SKILLS: 'false',
+          REQUEST: url,
+          NUMBER: '7',
+          TICKET: '2',
+          PARENT: '1',
+          ...overrides,
+        },
+      },
+    )
+    assert.ok(result.stdout, result.stderr)
+    return JSON.parse(result.stdout)
+  }
+  for (const overrides of [
+    { READY: 'false' },
+    { EVALUATE_SKILLS: 'true' },
+    { EVALUATION_REASON: 'Different evidence' },
+    { REQUIREMENTS: 'requirements:other' },
+    { WITHOUT_PLAN: '0' },
+    { PLAN: '1' },
+    { HEAD_COMMIT: revision.base },
+    { BASE_COMMIT: revision.tree },
+    { DEVIATIONS: '1' },
+    { NO_PLAN: '1' },
+    { BUILD_ROUND: '2' },
+    { TREE: revision.base },
+  ]) {
+    assert.equal(run('pull_request', overrides).status, 'needs_decision')
+    assert.deepEqual(read().pulls, [])
+  }
+  for (const checklist of [
+    { ...batch.checklist, tree: revision.head },
+    { ...batch.checklist, check: 'incomplete' },
+    { ...batch.checklist, evaluation: { status: 'skipped' } },
+    { ...batch.checklist, outstanding: 1 },
+    { ...batch.checklist, skipped: [] },
+    { ...batch.checklist, reviews: ['requirements_review'] },
+  ]) {
+    const changed = JSON.stringify({ ...batch, checklist })
+    writeFileSync(resolve(root, 'findings.json'), changed)
+    const original = read()
+    save({
+      ...original,
+      handoff: {
+        ...handoff,
+        confirmed: createHash('sha256').update(changed).digest('hex'),
+      },
+    })
+    assert.equal(run('pull_request').status, 'needs_decision')
+    assert.deepEqual(read().pulls, [])
+    save(original)
+  }
+  writeFileSync(
+    resolve(root, 'findings.json'),
+    JSON.stringify({ ...batch, receipts: {} }),
+  )
+  assert.equal(run('pull_request').status, 'needs_decision')
+  assert.deepEqual(read().pulls, [])
+  writeFileSync(resolve(root, 'findings.json'), JSON.stringify(batch, null, 2))
+  assert.equal(run('pull_request').status, 'needs_decision')
+  writeFileSync(resolve(root, 'findings.json'), JSON.stringify(batch))
+  assert.equal(run('pull_request').url, url)
+  const state = read()
+  assert.match(
+    state.pulls[0].body,
+    /astra:standards_review, astra:requirements_review/,
+  )
+  assert.ok(state.pulls[0].body.includes(revision.tree))
+  state.pulls[0].body += '\nHuman notes'
+  state.handoff.body += '\nMore context'
+  save(state)
+  assert.equal(run('pull_request').url, url)
+  assert.equal(read().pulls.length, 1)
+  assert.match(read().pulls[0].body, /More context[\s\S]*Human notes$/)
+  const approval = {
+    author: { __typename: 'User', id: 'alice' },
+    commit: { oid: revision.head },
+    state: 'APPROVED',
+    url: `${url}#review`,
+    submittedAt: revision.updatedAt,
+  }
+  const current = page({
+    reviewDecision: 'APPROVED',
+    reviews: connection(approval),
+    closingIssuesReferences: connection({
+      ...issue,
+      parent: { ...issue, url: 'https://github.com/acme/api/issues/1' },
+    }),
+  })
+  current.data.repository.viewerPermission = 'READ'
+  const snapshot = {
+    ...read(),
+    page: current,
+    evidence,
+    run: 'run1',
+    attempt: 'attempt1',
+  }
+  function check(data = snapshot) {
+    save(data)
+    const result = run('eligibility')
+    assert.deepEqual(read(), data)
+    return result
+  }
+  function compare(data: typeof snapshot, expected: string) {
+    const local = structuredClone(data.page)
+    local.data.repository.viewerPermission = 'ADMIN'
+    writeFileSync(resolve(bin, 'response'), JSON.stringify(local))
+    const file = resolve(root, 'evidence.json')
+    const bytes = JSON.stringify(data.evidence)
+    writeFileSync(file, bytes)
+    const result = spawnSync(
+      process.execPath,
+      [
+        'scripts/eligibility.ts',
+        '7',
+        '--json',
+        '--evidence',
+        file,
+        '--trusted-sha256',
+        createHash('sha256').update(bytes).digest('hex'),
+      ],
+      { encoding: 'utf8', env: { PATH: bin } },
+    )
+    const contributor = JSON.parse(result.stdout)
+    const factory = check(data)
+    assert.equal(contributor.status, expected)
+    assert.equal(result.status, expected === 'eligible' ? 0 : 1)
+    assert.equal(factory.status, contributor.status)
+    for (const decision of [factory, contributor])
+      assert.deepEqual(decision.revision, revision)
+    assert.equal(contributor.authority, 'unknown')
+    assert.equal(factory.authority, 'denied')
+  }
+  compare(snapshot, 'eligible')
+  const extra = structuredClone(snapshot)
+  const rollup =
+    extra.page.data.repository.pullRequest.headRef.target.statusCheckRollup
+  const lint = { context: 'lint', state: 'FAILURE', isRequired: true }
+  rollup.contexts = connection(lint, ...rollup.contexts.nodes)
+  compare(extra, 'blocked')
+  lint.isRequired = false
+  compare(extra, 'eligible')
+  const failed = structuredClone(snapshot)
+  const contexts =
+    failed.page.data.repository.pullRequest.headRef.target.statusCheckRollup
+      .contexts
+  contexts.nodes[0].conclusion = 'FAILURE'
+  contexts.nodes[0].checkSuite.checkRuns.nodes[0].conclusion = 'FAILURE'
+  compare(failed, 'blocked')
+  contexts.nodes = []
+  contexts.totalCount = 0
+  compare(failed, 'unknown')
+  const stale = structuredClone(snapshot)
+  stale.evidence.revision.tree = 'e'.repeat(40)
+  compare(stale, 'unknown')
+  const noDecision = structuredClone(snapshot)
+  const request = noDecision.page.data.repository.pullRequest
+  request.reviewDecision = null
+  assert.equal(check(noDecision).status, 'eligible')
+  request.reviews = connection()
+  assert.equal(check(noDecision).status, 'unknown')
+  request.reviews = connection(approval)
+  request.reviewDecision = 'CHANGES_REQUESTED'
+  assert.equal(check(noDecision).status, 'blocked')
+  for (const field of ['closingIssuesReferences', 'reviews']) {
+    for (const value of [null, connection(null)]) {
+      const partial = structuredClone(snapshot)
+      partial.page.data.repository.pullRequest[field] = value
+      const result = check(partial)
+      assert.equal(result.status, 'unknown')
+      assert.deepEqual(result.revision, revision)
+      assert.match(
+        JSON.stringify(result.reasons),
+        /Incomplete (closing issues|reviews)/,
+      )
+    }
+  }
+  const edited = structuredClone(snapshot)
+  edited.pulls[0].body = 'Replaced the summary'
+  assert.equal(check(edited).status, 'unknown')
+  save(snapshot)
+  assert.equal(run('eligibility', { BUILD_ROUND: '2' }).status, 'unknown')
+  assert.equal(run('eligibility', { NIGEL_RUN_ID: 'run2' }).status, 'unknown')
+  assert.equal(
+    run('eligibility', { NIGEL_ATTEMPT: 'attempt2' }).status,
+    'unknown',
+  )
+  for (const missing of [
+    'checks',
+    'dependencies',
+    'reviews',
+    'confirmations',
+  ]) {
+    const incomplete = structuredClone(snapshot)
+    delete incomplete.evidence[missing]
+    assert.equal(check(incomplete).status, 'unknown')
+  }
+  const privileged = structuredClone(snapshot)
+  privileged.page.data.repository.viewerPermission = 'ADMIN'
+  assert.equal(check(privileged).status, 'unknown')
+  const noApproval = structuredClone(snapshot)
+  noApproval.page.data.repository.pullRequest.reviews = connection()
+  assert.equal(check(noApproval).status, 'unknown')
+  for (const field of ['base', 'head', 'tree']) {
+    const moved = structuredClone(snapshot)
+    const oid = 'e'.repeat(40)
+    const pr = moved.page.data.repository.pullRequest
+    if (field === 'tree') pr.potentialMergeCommit.tree.oid = oid
+    else if (field === 'head') pr.headRefOid = pr.headRef.target.oid = oid
+    else pr.baseRefOid = pr.baseRef.target.oid = oid
+    pr.potentialMergeCommit.parents = connection(
+      { oid: pr.baseRefOid },
+      { oid: pr.headRefOid },
+    )
+    moved.evidence.revision[field] = oid
+    assert.notEqual(check(moved).status, 'eligible')
+  }
+  const objection = structuredClone(snapshot)
+  objection.page.data.repository.pullRequest.reviews = connection(
+    approval,
+    {
+      ...approval,
+      state: 'CHANGES_REQUESTED',
+      author: { __typename: 'User', id: 'bob' },
+    },
+    {
+      ...approval,
+      state: 'COMMENTED',
+      author: { __typename: 'Bot', id: 'agent' },
+    },
+  )
+  compare(objection, 'blocked')
+  const closed = structuredClone(snapshot)
+  closed.pulls[0].state = 'closed'
+  save(closed)
+  assert.equal(run('pull_request').status, 'needs_decision')
+  assert.deepEqual(read(), closed)
+
+  const advanced = structuredClone(snapshot)
+  const base = 'e'.repeat(40)
+  const tree = 'f'.repeat(40)
+  const pr = advanced.page.data.repository.pullRequest
+  pr.baseRefOid = pr.baseRef.target.oid = base
+  pr.potentialMergeCommit = {
+    oid: '1'.repeat(40),
+    tree: { oid: tree },
+    parents: connection({ oid: base }, { oid: revision.head }),
+  }
+  assert.equal(check(advanced).status, 'unknown')
+  Object.assign(advanced.handoff, { base, tree, entry: 2 })
+  save(advanced)
+  const pins = {
+    BASE_COMMIT: base,
+    TREE: tree,
+    BUILD_ENTRY: '2',
+    WITHOUT_PLAN: '2',
+  }
+  assert.equal(run('pull_request', pins).status, 'needs_decision')
+  assert.deepEqual(read(), advanced)
+  for (const identity of [batch.current, ...Object.values(batch.reports)]) {
+    Object.assign(identity, { entry: 2, base, promptVersion: base })
+  }
+  batch.checklist.tree = tree
+  writeFileSync(resolve(root, 'findings.json'), JSON.stringify(batch))
+  assert.equal(run('pull_request', pins).status, 'needs_decision')
+  advanced.handoff.approvals.withoutPlan = 2
+  advanced.handoff.confirmed = createHash('sha256')
+    .update(JSON.stringify(batch))
+    .digest('hex')
+  save(advanced)
+  assert.equal(run('pull_request', pins).url, url)
+  const recovered = read()
+  assert.equal(recovered.pulls.length, 1)
+  assert.equal(recovered.pulls[0].number, 7)
+  assert.ok(
+    recovered.pulls[0].body.includes(
+      `against ${base}. Integration tree: ${tree}`,
+    ),
+  )
+  assert.match(recovered.pulls[0].body, /Human notes$/)
+  assert.equal(run('eligibility', pins).status, 'unknown')
+  recovered.evidence.revision = {
+    ...revision,
+    base,
+    tree,
+    merge: pr.potentialMergeCommit.oid,
+  }
+  recovered.run = 'run2'
+  save(recovered)
+  const renewed = run('eligibility', { ...pins, NIGEL_RUN_ID: 'run2' })
+  assert.equal(renewed.status, 'eligible')
+  assert.equal(renewed.authority, 'denied')
+})
+
+function predict(input: string) {
+  const run = spawnSync(
+    process.execPath,
+    [
+      '--permission',
+      '--allow-fs-read=scripts',
+      'scripts/observe-merge.ts',
+      '7',
+    ],
+    { input, encoding: 'utf8', env: { PATH: '' } },
+  )
+  assert.equal(run.status, 0, run.stderr)
+  assert.doesNotMatch(
+    run.stdout.slice(0, -1),
+    /[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/u,
+  )
+  return JSON.parse(run.stdout)
 }
+
+test('offline merge observation escapes terminal controls without changing the failure reason', () => {
+  const name = 'lint\u202e\u2066\u009b\u2028\u2029🔍'
+  const failed = { ...attempt, id: 'lint', name, conclusion: 'FAILURE' }
+  const page = proposal(
+    {},
+    connection(check, {
+      ...check,
+      ...failed,
+      checkSuite: { checkRuns: connection(failed) },
+    }),
+  )
+  const report = predict(JSON.stringify({ page, evidence }))
+  assert.equal(report.status, 'blocked')
+  assert.equal(report.reasons[0].reason, `Required check ${name}: FAILURE`)
+})
+
+test('offline merge observation names the exact integration without granting authority', () => {
+  const report = predict(JSON.stringify({ page: proposal(), evidence }))
+  assert.deepEqual(report, {
+    status: 'would-merge',
+    authority: 'denied',
+    revision,
+    reasons: [],
+  })
+})
+
+test('offline merge observation rejects a merge that names itself as a parent', () => {
+  for (const oid of [revision.base, revision.head]) {
+    const page = proposal({ potentialMergeCommit: { ...merge, oid } })
+    const report = predict(
+      JSON.stringify({
+        page,
+        evidence: { ...evidence, revision: { ...revision, merge: oid } },
+      }),
+    )
+    assert.equal(report.status, 'unknown')
+    assert.match(JSON.stringify(report.reasons), /object identity/i)
+  }
+})
+
+test('offline merge observation requires main even when another branch is the default', () => {
+  const page = proposal({ baseRefName: 'release' })
+  page.data.repository.defaultBranchRef.name = 'release'
+  const result = predict(
+    JSON.stringify({
+      page,
+      evidence: { ...evidence, revision: { ...revision, branch: 'release' } },
+    }),
+  )
+  assert.equal(result.status, 'blocked')
+  assert.match(JSON.stringify(result.reasons), /Target is not main/)
+})
+
+test('offline merge observation needs a distinct review to withdraw an objection', () => {
+  const objection = {
+    ...approved,
+    state: 'CHANGES_REQUESTED',
+    submittedAt: '2026-12-12T23:59:59Z',
+  }
+  function report(url: string, submittedAt = approved.submittedAt) {
+    const page = proposal({
+      reviews: connection(objection, { ...approved, url, submittedAt }),
+    })
+    return predict(JSON.stringify({ page, evidence }))
+  }
+  assert.equal(report(`${url}#pullrequestreview-2`).status, 'would-merge')
+  assert.equal(
+    report(`${url}#pullrequestreview-2`, '2026-12-13T00:00:01Z').status,
+    'unknown',
+  )
+  assert.equal(report(url).status, 'unknown')
+  assert.equal(report(`${url}#`).status, 'unknown')
+  const duplicate = report(objection.url)
+  assert.equal(duplicate.status, 'unknown')
+  assert.match(JSON.stringify(duplicate.reasons), /review identity/i)
+  assert.equal(report(objection.url, objection.submittedAt).status, 'unknown')
+  const other = { ...approved, author: { __typename: 'User', id: 'bob' } }
+  const separate = { ...objection, url: `${url}#pullrequestreview-2` }
+  for (const ambiguous of [
+    other,
+    { ...approved, commit: { oid: revision.base } },
+    { ...approved, submittedAt: objection.submittedAt },
+  ]) {
+    for (const pair of [
+      [approved, ambiguous],
+      [ambiguous, approved],
+    ]) {
+      const disputed = proposal({ reviews: connection(separate, ...pair) })
+      assert.equal(
+        predict(JSON.stringify({ page: disputed, evidence })).status,
+        'blocked',
+      )
+      const renewed = proposal({
+        reviews: connection(separate, ...pair, {
+          ...approved,
+          url: `${url}#pullrequestreview-3`,
+        }),
+      })
+      assert.equal(
+        predict(JSON.stringify({ page: renewed, evidence })).status,
+        'unknown',
+      )
+    }
+  }
+  for (const pair of [
+    [objection, other],
+    [other, objection],
+    [objection, approved],
+  ]) {
+    const conflicting = proposal({ reviews: connection(...pair) })
+    assert.equal(
+      predict(JSON.stringify({ page: conflicting, evidence })).status,
+      'unknown',
+    )
+    const independent = proposal({
+      reviews: connection(...pair, separate),
+    })
+    assert.equal(
+      predict(JSON.stringify({ page: independent, evidence })).status,
+      'blocked',
+    )
+  }
+  assert.equal(report(`${objection.url} `).status, 'unknown')
+  assert.equal(
+    report('https://github.com/acme/api/pull/8#pullrequestreview-2').status,
+    'unknown',
+  )
+  const author = { __typename: 'User', id: ' ' }
+  const page = proposal({
+    reviews: connection(
+      approved,
+      { ...objection, author, url: `${url}#pullrequestreview-2` },
+      { ...approved, author, url: `${url}#pullrequestreview-3` },
+    ),
+  })
+  assert.equal(predict(JSON.stringify({ page, evidence })).status, 'blocked')
+})
+
+test('offline merge observation distinguishes an unknown PR state from closure', () => {
+  for (const [change, expected] of [
+    [{ state: undefined }, 'unknown'],
+    [{ state: 'OTHER' }, 'unknown'],
+    [{ isDraft: 'false' }, 'unknown'],
+    [{ state: 'CLOSED' }, 'blocked'],
+    [{ state: 'MERGED' }, 'blocked'],
+    [{ state: null, labels: connection({ name: 'hold' }) }, 'blocked'],
+  ] as const) {
+    const page = proposal(change)
+    assert.equal(predict(JSON.stringify({ page, evidence })).status, expected)
+  }
+})
+
+test('offline merge observation needs distinct labels to rule out a hold', () => {
+  for (const [names, expected] of [
+    [['bug', 'docs'], 'would-merge'],
+    [['bug', 'bug'], 'unknown'],
+    [['bug', 'BUG'], 'unknown'],
+    [['bug', ' '], 'unknown'],
+    [['hold', 'HOLD'], 'blocked'],
+  ] as const) {
+    const page = proposal({
+      labels: connection(...names.map((name) => ({ name }))),
+    })
+    assert.equal(predict(JSON.stringify({ page, evidence })).status, expected)
+  }
+})
+
+test('offline merge observation retains blockers despite four reported passes', () => {
+  const held = proposal(
+    { labels: connection({ name: 'hold' }) },
+    connection({ ...check, name: { toString: null } }),
+  )
+  const result = predict(JSON.stringify({ page: held, evidence }))
+  assert.equal(result.status, 'blocked')
+  assert.deepEqual(result.revision, revision)
+  assert.match(JSON.stringify(result.reasons), /hold/i)
+  for (const [change, reason] of [
+    [{ headRepository: { nameWithOwner: 'other/api' } }, /fork/i],
+    [{ labels: connection({ name: 'Hold' }) }, /hold/i],
+    [{ labels: connection({ name: 'Hold' }), baseRefName: {} }, /hold/i],
+    [
+      {
+        labels: connection({ name: 'Hold' }),
+        reviews: connection(
+          { ...approved, state: 'CHANGES_REQUESTED' },
+          {
+            ...approved,
+            url: `${url}#pullrequestreview-2`,
+            submittedAt: { toString: null },
+          },
+        ),
+      },
+      /hold/i,
+    ],
+    [
+      {
+        labels: connection({ name: 'Hold' }),
+        reviews: { totalCount: 1, nodes: {} },
+      },
+      /hold/i,
+    ],
+    [{ isDraft: true }, /Draft/],
+    [
+      {
+        reviews: connection(approved, {
+          ...approved,
+          url: `${url}#pullrequestreview-2`,
+          state: 'CHANGES_REQUESTED',
+        }),
+      },
+      /objection/,
+    ],
+    [
+      {
+        closingIssuesReferences: connection({
+          ...issue,
+          blockedBy: connection({
+            url: 'https://github.com/acme/api/issues/1',
+            state: 'OPEN',
+          }),
+        }),
+      },
+      /Open blocker/,
+    ],
+  ] as const) {
+    const report = predict(JSON.stringify({ page: proposal(change), evidence }))
+    assert.equal(report.status, 'blocked')
+    assert.match(JSON.stringify(report.reasons), reason)
+  }
+  const failed = { ...attempt, id: 'old', conclusion: 'FAILURE' }
+  const checks = connection({
+    ...check,
+    checkSuite: { checkRuns: connection(failed, attempt) },
+  })
+  const report = predict(
+    JSON.stringify({ page: proposal({}, checks), evidence }),
+  )
+  assert.equal(report.status, 'blocked')
+  assert.match(JSON.stringify(report.reasons), /also recorded FAILURE/)
+})
+
+const lintJob = { ...attempt, id: 'lint', name: 'lint', url: `${url}/checks/3` }
+
+test('offline merge observation retains a required failure without an attempt ID', () => {
+  const failed = {
+    name: 'check',
+    conclusion: 'FAILURE',
+    url: `${url}/checks/1`,
+  }
+  const checks = connection({
+    ...check,
+    checkSuite: { checkRuns: connection(failed, attempt) },
+  })
+  const report = predict(
+    JSON.stringify({ page: proposal({}, checks), evidence }),
+  )
+  assert.equal(report.status, 'blocked')
+  assert.match(JSON.stringify(report.reasons), /also recorded FAILURE/)
+})
+
+test('offline merge observation counts distinct review threads on this PR', () => {
+  function replay(link: string, isResolved = true) {
+    const reviewThreads = connection(
+      {
+        isResolved: true,
+        comments: { nodes: [{ url: `${url}#discussion_r1` }] },
+      },
+      { isResolved, comments: { nodes: [{ url: link }] } },
+    )
+    return predict(
+      JSON.stringify({ page: proposal({ reviewThreads }), evidence }),
+    ).status
+  }
+  assert.equal(replay(`${url}#discussion_r2`), 'would-merge')
+  assert.equal(replay(`${url}#discussion_r1`), 'unknown')
+  assert.equal(replay(`${url}0#discussion_r2`), 'unknown')
+  assert.equal(replay(`${url}#discussion_r1`, false), 'blocked')
+})
+
+test('offline merge observation reconciles closing issues and shared parents', () => {
+  const parent = { ...issue, url: `${issue.url}1` }
+  const first = { ...issue, parent }
+  const second = { ...first, url: `${issue.url}2` }
+  const dependency = { url: `${issue.url}3`, state: 'CLOSED' }
+  function replay(...issues: unknown[]) {
+    const page = proposal({ closingIssuesReferences: connection(...issues) })
+    return predict(JSON.stringify({ page, evidence })).status
+  }
+  assert.equal(replay(first, second), 'would-merge')
+  assert.equal(replay(first, issue), 'unknown')
+  assert.equal(
+    replay({ ...issue, blockedBy: connection(dependency, dependency) }),
+    'unknown',
+  )
+  for (const state of ['CLOSED', 'OPEN']) {
+    const blockedBy = connection({ ...dependency, state })
+    assert.equal(
+      replay(first, { ...second, parent: { ...parent, blockedBy } }),
+      state === 'OPEN' ? 'blocked' : 'unknown',
+    )
+  }
+})
+
+test('offline merge observation rejects conflicting conclusions for the same attempt', () => {
+  const failed = { ...attempt, conclusion: 'FAILURE' }
+  const checks = connection({
+    ...check,
+    checkSuite: { checkRuns: connection(failed, attempt) },
+  })
+  const report = predict(
+    JSON.stringify({ page: proposal({}, checks), evidence }),
+  )
+  assert.equal(report.status, 'unknown')
+  assert.match(JSON.stringify(report.reasons), /current attempt/)
+  function acrossSuites(other: typeof attempt, shared = false) {
+    const first = shared
+      ? { ...check, checkSuite: { checkRuns: connection(attempt, lintJob) } }
+      : check
+    const contexts = connection(first, {
+      ...check,
+      ...lintJob,
+      checkSuite: { checkRuns: connection(lintJob, other) },
+    })
+    return predict(JSON.stringify({ page: proposal({}, contexts), evidence }))
+  }
+  assert.equal(acrossSuites(attempt, true).status, 'would-merge')
+  assert.equal(acrossSuites(attempt).status, 'unknown')
+  assert.equal(acrossSuites(failed, true).status, 'unknown')
+  assert.equal(acrossSuites(failed).status, 'unknown')
+  assert.equal(
+    acrossSuites({ ...failed, id: 'old', url: `${url}/checks/1` }).status,
+    'unknown',
+  )
+})
+
+test('offline merge observation validates optional suites that can report required jobs', () => {
+  function report(checkRuns: ReturnType<typeof connection>) {
+    const contexts = connection(check, {
+      ...check,
+      ...lintJob,
+      isRequired: false,
+      checkSuite: { checkRuns },
+    })
+    return predict(JSON.stringify({ page: proposal({}, contexts), evidence }))
+  }
+  assert.equal(report(connection(lintJob)).status, 'would-merge')
+  for (const [status, conclusion, expected] of [
+    ['COMPLETED', null, 'unknown'],
+    ['COMPLETED', undefined, 'unknown'],
+    ['COMPLETED', '', 'unknown'],
+    ['COMPLETED', 1, 'unknown'],
+    ['COMPLETED', 'BOGUS', 'unknown'],
+    ['BOGUS', null, 'unknown'],
+    ['IN_PROGRESS', 'SUCCESS', 'unknown'],
+    ['IN_PROGRESS', null, 'would-merge'],
+  ] as const) {
+    const job = { ...lintJob, conclusion }
+    const contexts = connection(check, {
+      ...check,
+      ...job,
+      status,
+      isRequired: false,
+      checkSuite: { checkRuns: connection(job) },
+    })
+    const page = proposal({}, contexts)
+    assert.equal(predict(JSON.stringify({ page, evidence })).status, expected)
+  }
+  assert.equal(report({ nodes: [lintJob], totalCount: 101 }).status, 'unknown')
+  for (const name of [' ', {}]) {
+    const old = { ...attempt, id: 'old', name, conclusion: 'FAILURE' }
+    assert.equal(report(connection(lintJob, old)).status, 'unknown')
+  }
+  assert.equal(
+    report(connection(lintJob, { ...attempt, id: ' ', conclusion: 'FAILURE' }))
+      .status,
+    'unknown',
+  )
+})
+
+test('an optional failure is not a retry of a required status or job with the same name', () => {
+  const failed = {
+    ...attempt,
+    id: 'optional',
+    name: 'lint',
+    conclusion: 'FAILURE',
+    url: `${url}/checks/3`,
+  }
+  const optional = {
+    ...check,
+    ...failed,
+    isRequired: false,
+    checkSuite: { checkRuns: connection(failed) },
+  }
+  const passed = {
+    ...attempt,
+    id: 'required',
+    name: 'lint',
+    url: `${url}/checks/4`,
+  }
+  for (const required of [
+    { context: 'lint', isRequired: true, state: 'SUCCESS' },
+    { ...check, ...passed, checkSuite: { checkRuns: connection(passed) } },
+    {
+      ...check,
+      ...passed,
+      checkSuite: { checkRuns: connection(passed, failed) },
+    },
+  ]) {
+    const shared =
+      'checkSuite' in required && required.checkSuite.checkRuns.totalCount === 2
+    const other = shared
+      ? { ...optional, checkSuite: required.checkSuite }
+      : optional
+    const page = proposal({}, connection(check, required, other))
+    assert.equal(
+      predict(JSON.stringify({ page, evidence })).status,
+      'would-merge',
+    )
+  }
+  const retry = {
+    ...check,
+    ...passed,
+    checkSuite: { checkRuns: connection(passed, failed) },
+  }
+  const page = proposal({}, connection(check, retry))
+  assert.equal(predict(JSON.stringify({ page, evidence })).status, 'blocked')
+  const shared = { ...optional, checkSuite: retry.checkSuite }
+  const sibling = { ...passed, id: 'sibling', name: 'preview' }
+  const complete = connection(passed, failed, sibling)
+  const requiredJob = { ...retry, checkSuite: { checkRuns: complete } }
+  const optionalJob = { ...shared, checkSuite: { checkRuns: complete } }
+  for (const checkRuns of [connection(sibling), complete]) {
+    const preview = { ...optional, ...sibling, checkSuite: { checkRuns } }
+    for (const jobs of [
+      [requiredJob, optionalJob, preview],
+      [requiredJob, preview, optionalJob],
+      [optionalJob, requiredJob, preview],
+      [optionalJob, preview, requiredJob],
+      [preview, requiredJob, optionalJob],
+      [preview, optionalJob, requiredJob],
+    ]) {
+      const page = proposal({}, connection(check, ...jobs))
+      assert.equal(
+        predict(JSON.stringify({ page, evidence })).status,
+        checkRuns === complete ? 'would-merge' : 'blocked',
+      )
+    }
+  }
+  for (const checkRuns of [
+    connection(passed, failed, { ...sibling, conclusion: undefined }),
+    connection(passed, failed, { ...sibling, conclusion: 'BOGUS' }),
+    connection(passed, failed, sibling, sibling),
+    { ...complete, totalCount: 4 },
+  ]) {
+    const required = { ...retry, checkSuite: { checkRuns } }
+    const other = { ...shared, checkSuite: { checkRuns: complete } }
+    for (const jobs of [
+      [required, other],
+      [other, required],
+    ]) {
+      const page = proposal({}, connection(check, ...jobs))
+      assert.equal(
+        predict(JSON.stringify({ page, evidence })).status,
+        'blocked',
+      )
+    }
+  }
+  for (const other of [
+    { ...sibling, id: 'different' },
+    { ...sibling, conclusion: 'FAILURE' },
+  ]) {
+    const first = {
+      ...retry,
+      checkSuite: { checkRuns: connection(passed, failed, sibling) },
+    }
+    const second = {
+      ...shared,
+      checkSuite: { checkRuns: connection(passed, failed, other) },
+    }
+    for (const jobs of [
+      [first, second],
+      [second, first],
+    ]) {
+      const page = proposal({}, connection(check, ...jobs))
+      assert.equal(
+        predict(JSON.stringify({ page, evidence })).status,
+        'blocked',
+      )
+    }
+  }
+  const reversed = {
+    ...shared,
+    checkSuite: { checkRuns: connection(failed, passed) },
+  }
+  for (const jobs of [
+    [retry, reversed],
+    [reversed, retry],
+  ]) {
+    const page = proposal({}, connection(check, ...jobs))
+    assert.equal(
+      predict(JSON.stringify({ page, evidence })).status,
+      'would-merge',
+    )
+  }
+  for (const conflict of [
+    { ...shared, name: 'other' },
+    { ...shared, conclusion: 'SUCCESS' },
+    { ...shared, status: 'IN_PROGRESS' },
+    { ...shared, checkSuite: null },
+    optional,
+    {
+      ...shared,
+      checkSuite: { checkRuns: connection(failed, { ...passed, id: 'other' }) },
+    },
+  ]) {
+    for (const jobs of [
+      [retry, conflict],
+      [conflict, retry],
+    ]) {
+      const page = proposal({}, connection(check, ...jobs))
+      const report = predict(JSON.stringify({ page, evidence }))
+      assert.equal(report.status, 'blocked')
+      assert.match(JSON.stringify(report.reasons), /also recorded FAILURE/)
+    }
+  }
+})
+
+test('offline merge observation retains required failures without usable rollup names', () => {
+  const old = { ...lintJob, id: 'old', conclusion: 'FAILURE' }
+  const retry = {
+    ...check,
+    id: lintJob.id,
+    checkSuite: { checkRuns: connection(old, lintJob) },
+  }
+  for (const name of [undefined, ' ', { toString: null }]) {
+    for (const item of [
+      { ...retry, name, checkSuite: null, conclusion: 'FAILURE' },
+      { ...retry, name },
+      { context: name, state: 'FAILURE', isRequired: true },
+    ]) {
+      const page = proposal({}, connection(check, item))
+      const report = predict(JSON.stringify({ page, evidence }))
+      assert.equal(report.status, 'blocked')
+      assert.match(JSON.stringify(report.reasons), /FAILURE/)
+    }
+  }
+})
+
+test('offline merge observation treats a recovered check name as mandatory', () => {
+  const failed = { ...attempt, conclusion: 'FAILURE' }
+  for (const isRequired of [false, undefined]) {
+    for (const runs of [
+      [failed],
+      [attempt, { ...failed, id: 'old' }],
+    ] as const) {
+      const job = {
+        ...check,
+        name: undefined,
+        isRequired,
+        conclusion: runs[0].conclusion,
+        checkSuite: { checkRuns: connection(...runs) },
+      }
+      const page = proposal({}, connection(job))
+      assert.equal(
+        predict(JSON.stringify({ page, evidence })).status,
+        'blocked',
+      )
+      const optional = {
+        ...job,
+        id: 'lint',
+        checkSuite: {
+          checkRuns: connection(
+            ...runs.map((run) => ({
+              ...run,
+              name: 'lint',
+              id: run.id === attempt.id ? 'lint' : run.id,
+            })),
+          ),
+        },
+      }
+      const control = proposal({}, connection(check, optional))
+      assert.equal(
+        predict(JSON.stringify({ page: control, evidence })).status,
+        'unknown',
+      )
+    }
+  }
+})
+
+test('offline merge observation rejects a job mixed with a status context', () => {
+  const mixed = { ...check, context: 'lint', state: 'FAILURE' }
+  const page = proposal({}, connection(mixed))
+  assert.equal(predict(JSON.stringify({ page, evidence })).status, 'unknown')
+})
+
+test('offline merge observation rejects contradictory requirements on one rollup job', () => {
+  const contexts = connection(check, { ...check, isRequired: false })
+  const page = proposal({}, contexts)
+  assert.equal(predict(JSON.stringify({ page, evidence })).status, 'unknown')
+  const lint = { context: 'lint', isRequired: true, state: 'SUCCESS' }
+  const conflict = { context: 'lint', isRequired: false, state: 'FAILURE' }
+  for (const [statuses, expected] of [
+    [[lint], 'would-merge'],
+    [[lint, conflict], 'unknown'],
+    [[conflict, lint], 'unknown'],
+  ] as const) {
+    const page = proposal({}, connection(check, ...statuses))
+    assert.equal(predict(JSON.stringify({ page, evidence })).status, expected)
+  }
+})
+
+test('offline merge observation needs an identified user on the current head', () => {
+  for (const review of [
+    { ...approved, submittedAt: '2026-02-30T00:00:00Z' },
+    { ...approved, submittedAt: '' },
+    { ...approved, author: { __typename: 'User', id: {} } },
+    { ...approved, author: { __typename: 'Bot', id: 'agent' } },
+    { ...approved, commit: { oid: revision.base } },
+  ]) {
+    const page = proposal({ reviews: connection(review) })
+    assert.equal(predict(JSON.stringify({ page, evidence })).status, 'unknown')
+  }
+})
+
+test('offline merge observation keeps only current failures despite extra evidence or revision keys', () => {
+  const page = proposal()
+  for (const extra of [
+    { ...evidence, unexpected: true },
+    { ...evidence, revision: { ...revision, unexpected: true } },
+  ]) {
+    assert.equal(
+      predict(JSON.stringify({ page, evidence: extra })).status,
+      'unknown',
+    )
+    const failed = { ...extra, checks: 'failed' }
+    const report = predict(JSON.stringify({ page, evidence: failed }))
+    assert.equal(report.status, 'blocked')
+    assert.match(JSON.stringify(report.reasons), /checks: failed/)
+    const stale = {
+      ...failed,
+      revision: { ...extra.revision, head: 'e'.repeat(40) },
+    }
+    assert.equal(
+      predict(JSON.stringify({ page, evidence: stale })).status,
+      'unknown',
+    )
+  }
+})
+
+test('offline merge observation keeps a current failure despite a missing review result', () => {
+  const partial = { ...evidence, checks: 'failed', reviews: undefined }
+  const page = proposal()
+  for (const reviews of [undefined, null, 'invalid', {}]) {
+    const report = predict(
+      JSON.stringify({ page, evidence: { ...partial, reviews } }),
+    )
+    assert.equal(report.status, 'blocked')
+    assert.match(JSON.stringify(report.reasons), /checks: failed/)
+  }
+  const stale = { ...partial, revision: { ...revision, head: 'e'.repeat(40) } }
+  assert.equal(
+    predict(JSON.stringify({ page, evidence: stale })).status,
+    'unknown',
+  )
+})
+
+test('offline merge observation requires independent, current evidence and a read-only observer', () => {
+  const admin = proposal()
+  admin.data.repository.viewerPermission = 'ADMIN'
+  for (const [snapshot, reason] of [
+    [proposal({ baseRefName: undefined }), /branch/],
+    [admin, /authority/],
+    [proposal({ headRepository: null }), /repository/],
+    [proposal({ headRepository: { nameWithOwner: {} } }), /repository/],
+    [proposal({ headRepository: { nameWithOwner: 'acme' } }), /repository/],
+    [proposal({ reviews: connection() }), /approval/],
+    [proposal({ reviewRequests: connection({}) }), /invitation/],
+    [proposal({}, connection()), /Missing required check/],
+  ] as const) {
+    const report = predict(JSON.stringify({ page: snapshot, evidence }))
+    assert.equal(report.status, 'unknown')
+    assert.match(JSON.stringify(report.reasons), reason)
+  }
+  for (const field of ['head', 'base', 'tree', 'url', 'updatedAt']) {
+    const stale = {
+      ...evidence,
+      revision: { ...revision, [field]: 'e'.repeat(40) },
+    }
+    const report = predict(
+      JSON.stringify({ page: proposal(), evidence: stale }),
+    )
+    assert.equal(report.status, 'unknown')
+    assert.match(JSON.stringify(report.reasons), new RegExp(field))
+  }
+  const raw = JSON.stringify({ page: proposal(), evidence })
+  assert.equal(
+    predict(raw.replace('"checks":', '"checks":"failed","checks":')).status,
+    'unknown',
+  )
+  assert.equal(predict(JSON.stringify({ page: proposal() })).status, 'unknown')
+})
+
 function replay(input: unknown, ...args: string[]) {
   return spawnSync(
     process.execPath,
@@ -154,13 +1315,11 @@ const eventPR = {
   number: 7,
   base: { ref: 'main', sha: revision.base },
   head: { sha: revision.head, repo: { full_name: 'fork/api' } },
-  draft: false,
-  labels: [] as { name: string }[],
 }
 
 function report(
   input: unknown,
-  pr: Partial<typeof eventPR> | null = {},
+  signal: Record<string, unknown> | null = {},
   trusted = revision.base,
   ghPath = '',
   cwd = process.cwd(),
@@ -169,8 +1328,17 @@ function report(
   mkdirSync('.amp/in/orb-backup', { recursive: true })
   const dir = mkdtempSync(resolve('.amp/in/orb-backup/report-'))
   try {
-    const event = pr
-      ? { pull_request: { ...eventPR, ...pr } }
+    const event = signal
+      ? {
+          workflow_run: {
+            event: 'pull_request',
+            path: '.github/workflows/signal.yml',
+            repository: { full_name: 'acme/api' },
+            head_sha: revision.head,
+            pull_requests: [eventPR],
+            ...signal,
+          },
+        }
       : { inputs: { pr: '7' } }
     writeFileSync(`${dir}/event`, JSON.stringify(event))
     const run = spawnSync(
@@ -184,7 +1352,7 @@ function report(
           PATH: ghPath,
           GITHUB_REPOSITORY: 'acme/api',
           TRUSTED_SHA: trusted,
-          GITHUB_EVENT_NAME: pr ? 'pull_request_target' : 'workflow_dispatch',
+          GITHUB_EVENT_NAME: signal ? 'workflow_run' : 'workflow_dispatch',
           GITHUB_EVENT_PATH: `${dir}/event`,
           GITHUB_OUTPUT: `${dir}/output`,
           GITHUB_STEP_SUMMARY: `${dir}/summary`,
@@ -482,9 +1650,36 @@ test('partial, inconsistent or oversized selections leave the estimate unknown',
   }
 })
 
+test('a signal needs one PR association, never a title or a guessed number', () => {
+  for (const signal of [
+    { pull_requests: [] },
+    { pull_requests: null },
+    { pull_requests: [{ ...eventPR, number: 0 }] },
+    { pull_requests: [{ ...eventPR, head: {} }] },
+    { head_sha: null },
+    { event: 'push' },
+    { path: '.github/workflows/check.yml' },
+    { repository: { full_name: 'other/api' } },
+  ]) {
+    const { result, summary } = report(page(), {
+      ...signal,
+      display_title: 'PR 7 private',
+    })
+    assert.equal(result.observation, 'missing')
+    assert.equal(result.revision, null)
+    assert.doesNotMatch(summary, /private|NaN/)
+  }
+  const ambiguous = report(page(), {
+    pull_requests: [eventPR, { ...eventPR, number: 8 }],
+  })
+  assert.equal(ambiguous.result.observation, 'ambiguous')
+  assert.equal(ambiguous.result.number, null)
+  assert.match(ambiguous.summary, /manual refresh/i)
+})
+
 test('a fork gets the same advisory reasons as eligibility, even after a hold is removed', () => {
   const labels = [{ name: 'Hold' }]
-  const held = report(page({ labels: connection(...labels) }), { labels })
+  const held = report(page({ labels: connection(...labels) }))
   assert.equal(held.result.status, 'blocked')
   assert.match(held.summary, /PR on hold/)
   const { result, summary } = report(page())
@@ -524,12 +1719,18 @@ test('refresh reads draft and objections, stale events never report a current de
   assert.equal(refresh.result.status, 'blocked')
   assert.match(refresh.summary, /Draft PR/)
   assert.match(refresh.summary, /Reviewer objection needs withdrawal/)
+  const notified = report(draft, { draft: false, conclusion: 'failure' })
+  assert.deepEqual(notified.result.reasons, refresh.result.reasons)
+  assert.match(notified.summary, /current.*not.*event/i)
   for (const stale of [
-    report(draft),
-    report(page(), { labels: [{ name: 'hold' }] }),
-    report(page(), { head: { ...eventPR.head, sha: revision.base } }),
-    report(page(), { base: { ...eventPR.base, sha: revision.head } }),
-    report(page(), { base: { ...eventPR.base, ref: 'other' } }),
+    report(page(), { head_sha: revision.base }),
+    ...[
+      { head: { ...eventPR.head, sha: revision.base } },
+      { base: { ...eventPR.base, sha: revision.head } },
+      { base: { ...eventPR.base, ref: 'other' } },
+    ].map((fields) =>
+      report(page(), { pull_requests: [{ ...eventPR, ...fields }] }),
+    ),
     report(page(), null, revision.head),
   ]) {
     assert.equal(stale.result.observation, 'stale')
@@ -546,7 +1747,7 @@ test('a refresh cannot update a lagging PR base or clear a hold', () => {
     mergeStateStatus: 'BEHIND',
     labels: connection(...labels),
   })
-  for (const event of [null, { labels, base: { ref: 'main', sha: tip } }]) {
+  for (const event of [null, {}]) {
     const { result, summary } = report(lagging, event, tip)
     assert.equal(result.observation, 'stale')
     assert.equal(result.status, 'blocked')
@@ -588,18 +1789,17 @@ test('a partial parent page hides the tree but preserves independent blockers', 
         parents: { totalCount: 2, nodes: [{ oid: revision.base }] },
       },
     }),
-    { labels },
   )
   assert.equal(held.result.observation, 'incomplete')
   assert.equal(held.result.status, 'blocked')
   assert.equal(held.result.revision.tree, '')
   assert.match(held.summary, /PR on hold/)
-  const complete = report(page({ labels: connection(...labels) }), { labels })
+  const complete = report(page({ labels: connection(...labels) }))
   assert.equal(complete.result.observation, 'observed')
   assert.equal(complete.result.revision.tree, revision.tree)
-  const stale = report(page(), { labels })
-  assert.equal(stale.result.observation, 'stale')
-  assert.equal(stale.result.revision.tree, revision.tree)
+  const released = report(page(), { labels })
+  assert.equal(released.result.observation, 'observed')
+  assert.doesNotMatch(released.summary, /PR on hold/)
 })
 
 for (const [fault, node] of [
@@ -608,12 +1808,7 @@ for (const [fault, node] of [
 ] as const) {
   test(`incomplete labels (${fault}) keep the hold and revision`, () => {
     const hold = { name: 'hold' }
-    const { result, summary } = report(
-      page({ labels: connection(hold, node) }),
-      {
-        labels: [hold, { name: 'other' }],
-      },
-    )
+    const { result, summary } = report(page({ labels: connection(hold, node) }))
     assert.equal(result.observation, 'incomplete')
     assert.equal(result.status, 'blocked')
     assert.deepEqual(result.revision, revision)
@@ -645,7 +1840,7 @@ test('partial pages, missing revisions, unsupported targets and query failures s
     'missing',
   )
   assert.equal(report(undefined).result.observation, 'failed')
-  assert.equal(report(page(), { number: 0 }).result.observation, 'missing')
+  assert.equal(report(page({ number: 8 })).result.observation, 'missing')
 })
 
 test('a nonzero gh exit preserves a hold only with an explicit partial response', () => {
@@ -660,7 +1855,7 @@ test('a nonzero gh exit preserves a hold only with an explicit partial response'
         `#!/bin/sh\nprintf '%s' '${JSON.stringify(input)}'\nexit 1\n`,
         { mode: 0o755 },
       )
-      return report(undefined, { labels }, revision.base, dir)
+      return report(undefined, {}, revision.base, dir)
     }
     const partial = failed({ ...data, errors: [{ message: 'private' }] })
     assert.equal(partial.result.observation, 'incomplete')
@@ -1054,6 +2249,13 @@ exec /bin/cat "$PATH/response"
   )
   assert.equal(retry.status, 'blocked')
   assert.equal(retry.reasons[0].url, first.url)
+  const missingId = connection(attempt, { ...first, id: undefined })
+  assert.equal(
+    live(
+      page({}, connection({ ...check, checkSuite: { checkRuns: missingId } })),
+    ).status,
+    'blocked',
+  )
   assert.equal(
     live(page({}, connection({ ...check, checkSuite: null }))).status,
     'unknown',
@@ -1103,6 +2305,12 @@ exec /bin/cat "$PATH/response"
     live(page({ reviews: connection(objection, approval) })).status,
     'eligible',
   )
+  const conflicting = connection(objection, {
+    ...approval,
+    url: objection.url,
+    submittedAt: objection.submittedAt,
+  })
+  assert.equal(live(page({ reviews: conflicting })).status, 'blocked')
   const bot = { __typename: 'Bot', id: 'alice' }
   assert.equal(
     live(

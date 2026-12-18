@@ -1,0 +1,9 @@
+sandbox: local
+setup:
+  - git clone --single-branch --branch main --no-tags --no-checkout https://github.com/to11ai/nigel.git landed
+start:
+  - |
+    set -eu
+    test "$(git -C landed rev-parse "${LANDED:?}^{tree}")" = "${TREE:?}"
+    git -C landed checkout --detach "$LANDED"
+    rm -rf landed/.git

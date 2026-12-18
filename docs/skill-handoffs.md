@@ -4,7 +4,7 @@
 
 Before publication, `pnpm handoffs --draft` checks just the decisions and the seven parent sections. Set `INTERVIEW` to JSON text containing `reserved` and `decisions` as in the example, and `SPEC` to the Markdown document. This mode needs no issue numbers, ticket split or PR. It reads no stdin and writes only the report.
 
-**A match never grants approval.** `semanticReview` stays `required`. A person checks the source of the decisions and split, the meaning of the answers, the ticket sizes and the evidence against the actual change. The command cannot establish that the snapshot is current or complete. It does not interpret labels, read conversations, call a model or change GitHub.
+**A match never grants approval.** `semanticReview` stays `required`. A person checks the source and meaning of the decisions and approves the spec, ticket sizes and dependencies. For review of the actual change and its evidence, follow [Review the implementation](agents/development.md#review-the-implementation). The command cannot establish that the snapshot is current or complete. It does not interpret labels, read conversations, call a model or change GitHub.
 
 ```json
 {
@@ -67,7 +67,7 @@ A sibling item or a nonblank line outside the item ends its paragraph, quotation
 
 An inline `<!--` needs a matching `-->` in the same paragraph to hide text. Once a block comment starts, its first `-->` ends it, even on a line that looks like a code fence. Visible text after the closer counts as content, including in a quotation. It cannot start a template heading on that line. The untouched `/pr` Summary instruction, `<diagram, diff-sketch, or tree>`, does not fill the section.
 
-For the `/pr` template, a complete HTML comment starting a line after zero to three spaces ends the preceding paragraph. Backticks inside or after that block cannot match a backtick before it. The checker ignores comment markers in fenced examples. If a line starts with `<!--` without a closing `-->`, the marker stays literal inside an otherwise matched multiline code span. A structural match still requires human review, including when the Markdown is ambiguous.
+For the `/pr` template, a complete HTML comment starting a line after zero to three spaces ends the preceding paragraph. Backticks inside or after that block cannot match a backtick before it. The checker ignores comment markers in fenced examples. If a line starts with `<!--` without a closing `-->`, the marker stays literal inside an otherwise matched multiline code span. Resolve ambiguous Markdown before relying on the evidence.
 
 ### When a fence could belong to a comment
 

@@ -15,6 +15,7 @@ const query = `query($owner:String!, $name:String!, $number:Int!) {
     nameWithOwner defaultBranchRef { name } viewerPermission
     pullRequest(number:$number) {
       number url updatedAt state isDraft mergeStateStatus baseRefName baseRefOid headRefOid changedFiles
+      headRepository { nameWithOwner }
       labels(first:100) { totalCount nodes { name } }
       baseRef { target { oid } }
       potentialMergeCommit { oid tree { oid } parents(first:2) { totalCount nodes { oid } } }
@@ -48,16 +49,17 @@ type Issue = {
   url: string
   blockedBy: Connection<{ state: string; url: string }>
 }
+type CheckAttempt = {
+  id: string
+  name: string
+  conclusion: string | null
+  url: string
+}
 type Check =
   | {
       id: string
       checkSuite: {
-        checkRuns: Connection<{
-          id: string
-          name: string
-          conclusion: string | null
-          url: string
-        }>
+        checkRuns: Connection<CheckAttempt>
       } | null
       isRequired: boolean
       name: string
@@ -75,6 +77,7 @@ export type Page = {
       pullRequest: {
         number: number
         updatedAt: string
+        headRepository?: { nameWithOwner: string } | null
         headRef: {
           target:
             | (Commit & {
@@ -126,7 +129,61 @@ export type Page = {
   }
 }
 
-export function observe(page: Page, number: number) {
+function identified(id: unknown) {
+  return typeof id === 'string' && id.length > 0 && !/\s/.test(id)
+}
+
+function timestamp(value: unknown) {
+  return typeof value === 'string' ? Date.parse(value) : Number.NaN
+}
+
+// GitHub's CheckStatusState, CheckConclusionState and StatusState.
+const jobStates = new Set([
+  'REQUESTED',
+  'QUEUED',
+  'IN_PROGRESS',
+  'COMPLETED',
+  'WAITING',
+  'PENDING',
+])
+const conclusions = new Set([
+  'ACTION_REQUIRED',
+  'TIMED_OUT',
+  'CANCELLED',
+  'FAILURE',
+  'SUCCESS',
+  'NEUTRAL',
+  'SKIPPED',
+  'STARTUP_FAILURE',
+  'STALE',
+])
+const statusStates = new Set([
+  'EXPECTED',
+  'ERROR',
+  'FAILURE',
+  'PENDING',
+  'SUCCESS',
+])
+
+function isJob(check: Check): check is Extract<Check, { name: string }> {
+  return (
+    'name' in check ||
+    'checkSuite' in check ||
+    'conclusion' in check ||
+    'status' in check ||
+    'id' in check
+  )
+}
+
+export function repositoryName(value: unknown) {
+  return typeof value === 'string' && /^[\w.-]+\/[\w.-]+$/.test(value)
+}
+
+export function observe(
+  page: Page,
+  number: number,
+  mode: 'eligibility' | 'prediction' = 'eligibility',
+) {
   if (!page.data?.repository?.pullRequest)
     throw Error('Incomplete GitHub response')
   const repo = page.data.repository
@@ -134,18 +191,18 @@ export function observe(page: Page, number: number) {
   const { url, potentialMergeCommit: merge } = pr
   if (
     pr.number !== number ||
-    !/^[\w.-]+\/[\w.-]+$/.test(repo.nameWithOwner) ||
+    !repositoryName(repo.nameWithOwner) ||
     url !== `https://github.com/${repo.nameWithOwner}/pull/${number}`
   )
     throw Error('Unexpected GitHub pull request')
   const revision = {
     url,
-    updatedAt: pr.updatedAt,
-    branch: pr.baseRefName,
-    base: pr.baseRefOid,
-    head: pr.headRefOid,
-    merge: merge?.oid ?? '',
-    tree: merge?.tree?.oid ?? '',
+    updatedAt: typeof pr.updatedAt === 'string' ? pr.updatedAt : '',
+    branch: typeof pr.baseRefName === 'string' ? pr.baseRefName : '',
+    base: typeof pr.baseRefOid === 'string' ? pr.baseRefOid : '',
+    head: typeof pr.headRefOid === 'string' ? pr.headRefOid : '',
+    merge: typeof merge?.oid === 'string' ? merge.oid : '',
+    tree: typeof merge?.tree?.oid === 'string' ? merge.tree.oid : '',
   }
   const work: Reason[] = []
   const verification: Reason[] = []
@@ -178,33 +235,57 @@ export function observe(page: Page, number: number) {
     parents[0]?.oid === revision.base &&
     parents[1]?.oid === revision.head
   if (!matchingParents) unknown('Missing or stale merge parents')
-  if (pr.state !== 'OPEN') block('PR is not open')
-  if (pr.isDraft) block('Draft PR')
+  if (pr.state === 'MERGED' || pr.state === 'CLOSED') block('PR is not open')
+  else if (pr.state !== 'OPEN') unknown('Missing or invalid PR state')
+  if (pr.isDraft === true) block('Draft PR')
   else if (pr.isDraft !== false) unknown('Missing draft state')
+  const labels = new Set<string>()
   for (const label of read('labels', pr.labels)) {
-    if (typeof label.name !== 'string' || !label.name)
+    if (typeof label.name !== 'string' || !label.name.trim()) {
       unknown('Missing label name')
-    else if (label.name.toLowerCase() === 'hold') block('PR on hold')
+      continue
+    }
+    const name = label.name.toLowerCase()
+    if (labels.has(name)) unknown('Duplicate label')
+    labels.add(name)
+    if (name === 'hold') block('PR on hold')
   }
   if (pr.baseRef?.target?.oid !== revision.base)
     unknown('Missing or stale base branch tip')
-  if (pr.baseRefName !== repo.defaultBranchRef?.name)
+  if (!revision.branch || !repo.defaultBranchRef?.name)
+    unknown('Missing target or default branch')
+  else if (revision.branch !== repo.defaultBranchRef.name)
     block('Target is not the default base')
   const issues = read('closing issues', pr.closingIssuesReferences)
   if (!issues.length) unknown('No closing issue to check for blockers')
-  function dependencies(issue: Issue) {
-    if (!issue.url) unknown('Missing issue identity')
+  const closing = new Set<string>()
+  const observed = new Map<string, string>()
+  function dependencies(issue: Issue, parent: string | undefined) {
+    if (!identified(issue.url)) unknown('Missing issue identity')
+    const blockers = new Set<string>()
     for (const dependency of read('dependencies', issue.blockedBy)) {
-      if (!dependency.url) unknown('Missing blocker identity')
+      if (!identified(dependency.url)) unknown('Missing blocker identity')
+      else if (blockers.has(dependency.url)) unknown('Duplicate blocker')
+      else blockers.add(dependency.url)
       if (dependency.state === 'OPEN')
-        block(`Open blocker of ${issue.url}`, dependency.url)
+        block(
+          `Open blocker of ${identified(issue.url) ? issue.url : url}`,
+          dependency.url,
+        )
       else if (dependency.state !== 'CLOSED')
         unknown('Incomplete blocker state')
     }
+    // Siblings can repeat a parent, but must report the same prerequisites.
+    const snapshot = JSON.stringify([parent, [...blockers].sort()])
+    if (observed.has(issue.url) && observed.get(issue.url) !== snapshot)
+      unknown('Conflicting issue ancestry or blockers')
+    observed.set(issue.url, snapshot)
   }
   for (const issue of issues) {
-    dependencies(issue)
-    if (issue.parent) dependencies(issue.parent)
+    if (closing.has(issue.url)) unknown('Duplicate closing issue')
+    closing.add(issue.url)
+    dependencies(issue, issue.parent?.url)
+    if (issue.parent) dependencies(issue.parent, issue.parent.parent?.url)
     if (issue.parent !== null && issue.parent?.parent !== null)
       unknown('Incomplete issue ancestry')
   }
@@ -217,46 +298,171 @@ export function observe(page: Page, number: number) {
     const checks = read('checks', commit.statusCheckRollup?.contexts)
     if (!checks.some((c) => 'name' in c && c.name === 'check' && c.isRequired))
       unknown('Missing required check job')
+    // Why: each job in a suite can report the same attempts independently.
+    const rollup = new Set<string>()
+    const optional = new Set<string>()
+    const disputed = new Set<string>()
+    const memberships = new Map<string, Set<string>[]>()
+    const retained: CheckAttempt[] = []
+    const contexts = new Set<string>()
+    const matchedRequiredAttempts = new Set<string>()
+    const required = new Set<string>(['check'])
+    const attempts = new Map<
+      string,
+      { name: string; conclusion: string | null; suite: Set<string> }
+    >()
     for (const check of checks) {
-      const name = 'name' in check ? check.name : check.context
+      const before = reasons.length
+      const job = isJob(check)
+      const raw = job ? check.name : check.context
+      let name = typeof raw === 'string' && raw.trim() ? raw : ''
       if (!name || typeof check.isRequired !== 'boolean')
         unknown('Incomplete check identity or requirement')
-      if (!check.isRequired && name !== 'check') continue
-      // Why: the rollup can show only the retry even when the suite retains a failure.
-      if ('name' in check) {
-        const runs = read(`attempts for ${name}`, check.checkSuite?.checkRuns)
+      if (job) {
+        const beforeRead = reasons.length
+        const runs = read(
+          `attempts for ${name || 'unnamed job'}`,
+          check.checkSuite?.checkRuns,
+        )
+        const incomplete = reasons.length !== beforeRead
+        const current = runs.filter((run) => run.id === check.id)
+        // Why: a missing rollup name cannot erase a failed retry in the same suite.
+        const matched = current[0]?.name
         if (
-          !check.id ||
-          !runs.some(
-            (run) =>
-              run.id === check.id &&
-              run.name === name &&
-              run.conclusion === check.conclusion,
-          )
+          !name &&
+          identified(check.id) &&
+          current.length === 1 &&
+          typeof matched === 'string' &&
+          matched.trim()
+        )
+          name = matched
+        const mandatory = check.isRequired === true || name === 'check'
+        // Why: the rollup can show only the retry even when the suite retains a failure.
+        if ('context' in check || 'state' in check)
+          unknown('Mixed job and status context')
+        if (
+          !jobStates.has(check.status) ||
+          (check.conclusion !== null && !conclusions.has(check.conclusion)) ||
+          (check.status === 'COMPLETED') !== (check.conclusion !== null)
+        )
+          unknown(`Inconsistent completion for ${name}`)
+        if (mandatory) required.add(name)
+        if (rollup.has(check.id)) {
+          disputed.add(check.id)
+          unknown(`Duplicate rollup job ${name}`)
+        }
+        rollup.add(check.id)
+        if (
+          !identified(check.id) ||
+          current.length !== 1 ||
+          current[0]?.name !== name ||
+          current[0]?.conclusion !== check.conclusion
         )
           unknown(`Cannot verify current attempt for ${name}`)
-        for (const run of runs) {
-          if (!run.name || !run.id) unknown(`Incomplete attempt for ${name}`)
-          if (run.name !== name || run.id === check.id) continue
-          if (!run.conclusion) unknown(`Incomplete attempt for ${name}`)
-          else if (run.conclusion !== 'SUCCESS')
-            block(
-              `Required check ${name} also recorded ${run.conclusion}`,
-              run.url,
-            )
+        const beforeSuite = reasons.length
+        const suite = new Set(runs.map((run) => run.id))
+        if (suite.size !== runs.length)
+          unknown(`Incomplete attempt for ${name}`)
+        for (const id of suite) {
+          if (!identified(id)) continue
+          const lists = memberships.get(id)
+          if (lists) lists.push(suite)
+          else memberships.set(id, [suite])
         }
+        // Each run belongs to one suite. A repeated list must match the whole prior set.
+        const previous = attempts.get(check.id)?.suite
+        for (const run of runs) {
+          if (
+            typeof run.name !== 'string' ||
+            !run.name.trim() ||
+            (run.conclusion !== null && !conclusions.has(run.conclusion))
+          ) {
+            unknown(`Incomplete attempt for ${name}`)
+            continue
+          }
+          const known = identified(run.id)
+          if (mandatory && run.name === name) {
+            if (known) matchedRequiredAttempts.add(run.id)
+            if ((!known || run.id !== check.id) && run.conclusion !== 'SUCCESS')
+              retained.push(run)
+          }
+          if (!known) {
+            unknown(`Incomplete attempt for ${name}`)
+            continue
+          }
+          const prior = attempts.get(run.id)
+          if (
+            prior?.suite !== previous ||
+            (previous && previous.size !== suite.size)
+          )
+            unknown(`Conflicting suite membership for ${name}`)
+          if (
+            prior &&
+            (prior.name !== run.name || prior.conclusion !== run.conclusion)
+          )
+            unknown(`Conflicting check attempt for ${name}`)
+          attempts.set(run.id, {
+            name: run.name,
+            conclusion: run.conclusion,
+            suite,
+          })
+        }
+        if (incomplete || reasons.length !== beforeSuite)
+          for (const id of suite) disputed.add(id)
+        if (!mandatory && reasons.length === before) optional.add(check.id)
+      } else {
+        if (!statusStates.has(check.state))
+          unknown('Invalid status context state')
+        const key = name.trim().toLowerCase()
+        if (contexts.has(key)) unknown(`Duplicate status context ${name}`)
+        contexts.add(key)
       }
-      const state = 'name' in check ? check.conclusion : check.state
+      if (check.isRequired !== true && name !== 'check') continue
+      const state = job ? check.conclusion : check.state
       if (
         !state ||
+        !(job ? conclusions : statusStates).has(state) ||
         state === 'PENDING' ||
         state === 'EXPECTED' ||
-        ('name' in check && check.status !== 'COMPLETED')
+        (job && check.status !== 'COMPLETED')
       ) {
         pending = true
         unknown(`Incomplete check ${name}`)
       } else if (state !== 'SUCCESS')
-        block(`Required check ${name}: ${state}`, `${url}/checks`)
+        block(
+          `Required check ${name || '(unnamed)'}: ${state}`,
+          `${url}/checks`,
+        )
+    }
+    // A disputed run invalidates every overlapping list, including earlier reports.
+    // Set iteration visits newly disputed IDs. Expand each list only once.
+    const visited = new Set<Set<string>>()
+    for (const id of disputed) {
+      for (const suite of memberships.get(id) ?? []) {
+        if (visited.has(suite)) continue
+        visited.add(suite)
+        for (const member of suite) disputed.add(member)
+      }
+    }
+    // Why: a colliding optional ID cannot excuse a failure until both suites agree.
+    for (const run of retained) {
+      if (optional.has(run.id) && !disputed.has(run.id)) continue
+      if (!run.conclusion) unknown(`Incomplete attempt for ${run.name}`)
+      else
+        block(
+          `Required check ${run.name} also recorded ${run.conclusion}`,
+          run.url,
+        )
+    }
+    // Why: an attempt seen only under another job cannot establish a successful retry.
+    for (const [id, run] of attempts) {
+      if (
+        !optional.has(id) &&
+        !matchedRequiredAttempts.has(id) &&
+        required.has(run.name) &&
+        run.conclusion !== 'SUCCESS'
+      )
+        unknown(`Unverified attempt for ${run.name} in another suite`)
     }
   }
   if (pr.mergeStateStatus === 'BLOCKED' && pending)
@@ -286,10 +492,45 @@ export function observe(page: Page, number: number) {
   )
     unknown('Missing review decision')
   const reviews = read('reviews', pr.reviews)
+  const identities = new Map<string, (typeof reviews)[number]>()
+  const conflicting = new Set<string>()
+  for (const review of reviews) {
+    const prior = identities.get(review.url)
+    if (
+      prior &&
+      (prior.state !== review.state ||
+        prior.author?.__typename !== review.author?.__typename ||
+        prior.author?.id !== review.author?.id ||
+        prior.commit?.oid !== review.commit?.oid ||
+        prior.submittedAt !== review.submittedAt)
+    )
+      conflicting.add(review.url)
+    identities.set(review.url, review)
+  }
+  const prefix = `${url}#pullrequestreview-`
+  if (
+    identities.size !== reviews.length ||
+    reviews.some(
+      (review) =>
+        !identified(review.url) ||
+        (review.url !== url &&
+          !review.url.startsWith(`${url}#`) &&
+          !review.url.startsWith(`${url}/reviews/`)),
+    )
+  )
+    unknown('Missing or duplicate review identity')
   const dismissals = read('dismissal history', {
     totalCount: pr.dismissals?.filteredCount,
     nodes: pr.dismissals?.nodes,
   })
+  function recorded(time: string) {
+    return (
+      typeof time === 'string' &&
+      time <= revision.updatedAt &&
+      Number.isFinite(Date.parse(time)) &&
+      new Date(time).toISOString() === time.replace(/Z$/, '.000Z')
+    )
+  }
   if (
     dismissals.some(
       (event) =>
@@ -306,7 +547,12 @@ export function observe(page: Page, number: number) {
     !page.errors &&
     reviews.length === pr.reviews?.totalCount &&
     reviews.length === pr.reviews?.nodes?.length
-  for (const review of reviews) {
+  // Why: only the offline prediction discounts a disputed objection. Live eligibility keeps it visible.
+  const history =
+    mode === 'prediction'
+      ? reviews.filter((review) => !conflicting.has(review.url))
+      : reviews
+  for (const review of history) {
     if (review.state === 'CHANGES_REQUESTED' || review.state === 'DISMISSED') {
       let state = review.state
       let since = review.submittedAt
@@ -321,7 +567,7 @@ export function observe(page: Page, number: number) {
           !['CHANGES_REQUESTED', 'APPROVED'].includes(
             event.previousReviewState,
           ) ||
-          !(Date.parse(event.createdAt) >= Date.parse(review.submittedAt))
+          !(timestamp(event.createdAt) >= timestamp(review.submittedAt))
         ) {
           unknown('Cannot verify dismissed review')
           continue
@@ -330,15 +576,16 @@ export function observe(page: Page, number: number) {
         since = event.createdAt
       }
       const reapproved =
-        review.author?.id &&
+        review.author &&
+        identified(review.author.id) &&
         ['User', 'Bot'].includes(review.author.__typename) &&
-        reviews.some(
+        history.some(
           (later) =>
             later.state === 'APPROVED' &&
             later.author?.__typename === review.author?.__typename &&
             later.author?.id === review.author?.id &&
             later.commit?.oid === revision.head &&
-            Date.parse(later.submittedAt) > Date.parse(since),
+            timestamp(later.submittedAt) > timestamp(since),
         )
       if (reapproved) continue
       if (state === 'APPROVED')
@@ -354,11 +601,23 @@ export function observe(page: Page, number: number) {
     } else if (!['APPROVED', 'COMMENTED'].includes(review.state) || !review.url)
       unknown('Incomplete review')
   }
+  const threadLinks = new Set<string>()
+  const discussion = `${url}#discussion_r`
   for (const thread of read('review threads', pr.reviewThreads)) {
-    const link = thread.comments?.nodes?.[0]?.url
+    const comments = thread.comments?.nodes
+    const link = comments?.[0]?.url
     if (thread.isResolved === false) block('Unresolved review thread', link)
-    else if (thread.isResolved !== true || !link)
-      unknown('Incomplete review thread')
+    else if (thread.isResolved !== true) unknown('Incomplete review thread')
+    if (
+      !Array.isArray(comments) ||
+      comments.length !== 1 ||
+      typeof link !== 'string' ||
+      !link.startsWith(discussion) ||
+      !/^[1-9]\d*$/.test(link.slice(discussion.length)) ||
+      threadLinks.has(link)
+    )
+      unknown('Missing or duplicate review thread identity')
+    else threadLinks.add(link)
   }
   const authority: 'denied' | 'unknown' = ['READ', 'TRIAGE'].includes(
     repo.viewerPermission,
@@ -377,6 +636,23 @@ export function observe(page: Page, number: number) {
     groups: { work, verification, review },
     authority,
     reviewRequests: pr.reviewRequests?.totalCount,
+    reviewChronology:
+      recorded(revision.updatedAt) &&
+      reviews.every((r) => recorded(r.submittedAt)) &&
+      dismissals.every((event) => recorded(event.createdAt)),
+    canonicalReviews: reviews.every(
+      (r) =>
+        identified(r.url) &&
+        r.url.startsWith(prefix) &&
+        /^[1-9]\d*$/.test(r.url.slice(prefix.length)),
+    ),
+    humanApproval: history.some(
+      (r) =>
+        r.state === 'APPROVED' &&
+        r.author?.__typename === 'User' &&
+        identified(r.author.id) &&
+        r.commit?.oid === revision.head,
+    ),
   }
 }
 
@@ -391,7 +667,12 @@ function supplement(
   const data = JSON.parse(text)
   // Why: JSON.parse silently keeps only the last of two contradictory fields.
   if (JSON.stringify(data) !== text) return
+  return readEvidence(data)
+}
+
+export function readEvidence(data: Evidence): Evidence | undefined {
   if (
+    !data?.revision ||
     Object.keys(data).length !== requirements.length + 1 ||
     !requirements.every((key) =>
       ['passed', 'failed', 'unknown'].includes(data[key]),
@@ -405,6 +686,15 @@ function supplement(
 
 function line(text: string) {
   console.log(text.replace(/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/gu, ' '))
+}
+
+export function printJson(value: unknown) {
+  console.log(
+    JSON.stringify(value).replace(
+      /[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/gu,
+      (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`,
+    ),
+  )
 }
 
 export function github(number: number, timeout?: number) {

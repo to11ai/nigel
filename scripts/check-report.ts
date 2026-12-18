@@ -12,9 +12,211 @@ import {
 import { posix } from 'node:path'
 import { createInterface } from 'node:readline'
 import { stripVTControlCharacters } from 'node:util'
+import { checkpoint } from './checkpoint.ts'
 
 const start = performance.now()
 const args = process.argv.slice(2)
+const actions = args.length === 1 && args[0] === '--actions'
+let checkExit: number | null = null
+let phase = 'check'
+const logs = new Map([
+  ['//#lint', '.turbo/turbo-lint.log'],
+  ['//#test', '.turbo/turbo-test.log'],
+  ['@nigel/engine#typecheck', 'packages/engine/.turbo/turbo-typecheck.log'],
+  ['@nigel/engine#test', 'packages/engine/.turbo/turbo-test.log'],
+])
+let interrupted = false
+let root: number | undefined
+let rootTotal: number | undefined
+let engine: number | undefined
+const started = new Set<string>()
+const finished = new Set<string>()
+
+function progress(event: string) {
+  if (!actions || interrupted || process.stderr.destroyed) return
+  const ms = Math.min(999999999, Math.round(performance.now() - start))
+  console.error(
+    `check ${event} ms=${ms} root=${rootTotal ?? root ?? 'unknown'} engine=${engine ?? 'unknown'}`,
+  )
+}
+
+function finish(task: string) {
+  if (!started.has(task) || finished.has(task)) return
+  finished.add(task)
+  progress(`finish ${task}`)
+}
+
+// Why: Turbo streams task output without a completion footer. Its cache write
+// follows task exit, even for a task with no declared outputs.
+function observe(text: string) {
+  // Why: Node repeats failures with their durations after the total.
+  if (rootTotal === undefined && text.startsWith('//:test: ')) {
+    const total = /^\/\/:test: ℹ tests (\d{1,6})$/.exec(text)
+    if (total) rootTotal = Number(total[1])
+    else if (/^\/\/:test: +[✔✖] .+ \(\d+(?:\.\d+)?ms\)$/.test(text))
+      root = Math.min(999999, (root ?? 0) + 1)
+  } else if (text.startsWith('@nigel/engine:test: ')) {
+    const file =
+      /^@nigel\/engine:test: +✓ [| ](?:pure|database)[| ] .+\.test\.ts \((\d{1,6}) tests?(?: \| (\d{1,6}) skipped)?(?: \| (\d{1,6}) todo)?\) \d+ms$/.exec(
+        text,
+      )
+    if (file) {
+      const completed =
+        Number(file[1]) - Number(file[2] ?? 0) - Number(file[3] ?? 0)
+      if (completed >= 0) engine = Math.min(999999, (engine ?? 0) + completed)
+    }
+  }
+  if (!text.includes('cache') && !text.includes(' ERROR ')) return
+  for (const [task, log] of logs) {
+    if (finished.has(task)) continue
+    if (!started.has(task)) {
+      const prefix = `${task.replace('#', ':')}: `
+      if (!text.startsWith(prefix)) continue
+      const message = text.slice(prefix.length)
+      if (
+        !/^cache (?:miss, executing|hit, replaying logs) [a-f0-9]{16}$/.test(
+          message,
+        )
+      )
+        continue
+      started.add(task)
+      progress(`start ${task}`)
+      if (message.startsWith('cache hit')) finish(task)
+      return
+    }
+    if (
+      (/^\d{4}-\d\d-\d\dT[\d:.+-]+ /.test(text) &&
+        text.endsWith(
+          ` [DEBUG] turborepo_run_cache: caching outputs: outputs: TaskOutputs { inclusions: ["${log}"], exclusions: [] }`,
+        )) ||
+      (text.startsWith(`${task}:`) &&
+        /^ +ERROR +command .+ exited \(\d+\)$/.test(
+          text.slice(task.length + 1),
+        ))
+    )
+      finish(task)
+  }
+}
+
+const timings: object[] = []
+let workers: number | null = null
+let seed: number | null = null
+let omittedCases: number | null = null
+
+function integer(value: unknown) {
+  return typeof value === 'number' && Number.isSafeInteger(value) ? value : null
+}
+
+const waitEvents = new Set([
+  'task.created',
+  'stage.entered',
+  'run.queued',
+  'run.spec',
+  'run.started',
+  'run.tools',
+  'question.asked',
+  'question.answered',
+  'steering.delivered',
+  'run.paused',
+  'run.released',
+  'run.lease_expired',
+  'run.retried',
+  'result.submitted',
+  'result.rejected',
+  'run.ended',
+  'task.finished',
+])
+
+// Why: any test can print a reporter prefix. Rebuild each record from safe fields.
+function collectTiming(text: string) {
+  const match = /^@nigel\/engine:test: nigel-(settings|timing) (.+)$/.exec(text)
+  if (!match?.[2]) return
+  let data: Record<string, unknown>
+  try {
+    data = JSON.parse(match[2])
+  } catch {
+    return
+  }
+  if (!data || typeof data !== 'object') return
+  if (match[1] === 'settings') {
+    workers = integer(data.workers)
+    seed = integer(data.seed)
+    return
+  }
+  if ('omittedCases' in data) {
+    omittedCases = integer(data.omittedCases)
+    return
+  }
+  const { id, state, spans, wait } = data
+  if (
+    timings.length >= 16 ||
+    typeof id !== 'string' ||
+    !/^-?[0-9_]{1,64}$/.test(id) ||
+    (state !== 'passed' && state !== 'failed' && state !== 'pending')
+  )
+    return
+  timings.push({
+    id,
+    state,
+    worker: integer(data.worker),
+    start: integer(data.start),
+    ms: integer(data.ms),
+    omitted: integer(data.omitted),
+    checkpoint: state === 'failed' ? checkpoint(data.checkpoint) : undefined,
+    wait:
+      state === 'failed' &&
+      wait &&
+      typeof wait === 'object' &&
+      'phase' in wait &&
+      (wait.phase === 'initial' || wait.phase === 'completion') &&
+      'events' in wait &&
+      Array.isArray(wait.events)
+        ? {
+            phase: wait.phase,
+            sessions: integer('sessions' in wait && wait.sessions),
+            entered: integer('entered' in wait && wait.entered),
+            returned: integer('returned' in wait && wait.returned),
+            events: wait.events
+              .slice(-16)
+              .filter((type) => waitEvents.has(type)),
+          }
+        : undefined,
+    spans: Array.isArray(spans)
+      ? spans.slice(0, 16).flatMap((span) => {
+          if (
+            ![
+              'setup',
+              'drop',
+              'fold',
+              'scan',
+              'remove',
+              'e2e.review',
+              'e2e.restart',
+              'e2e.plan',
+              'e2e.correction',
+              'e2e.deviations',
+              'e2e.merge',
+              'e2e.outcome',
+            ].includes(span?.phase)
+          )
+            return []
+          return [
+            {
+              phase: span.phase,
+              start: integer(span.start),
+              ms: integer(span.ms),
+              outcome: ['completed', 'interrupted', 'failed'].includes(
+                span.outcome,
+              )
+                ? span.outcome
+                : null,
+            },
+          ]
+        })
+      : null,
+  })
+}
+
 const filter = args.find((arg) => /^--filter=[@a-zA-Z0-9_./*-]+$/.test(arg))
 const optional = args.includes('--optional')
 const reproducer = filter
@@ -251,6 +453,13 @@ function diagnosis(task: Task, log: string) {
 
 async function check() {
   const env = { ...process.env }
+  // Why: the check does not choose what Actions uploads or write runner commands.
+  if (actions) {
+    delete env.GITHUB_OUTPUT
+    delete env.GITHUB_ENV
+    delete env.GITHUB_PATH
+    delete env.GITHUB_STEP_SUMMARY
+  }
   const git = (...args: string[]) =>
     execFileSync('git', args, { env, encoding: 'utf8' }).trim()
   // Why: hooks can export another checkout's index and worktree.
@@ -258,20 +467,21 @@ async function check() {
   for (const key of Object.keys(env))
     if (local.has(key.toUpperCase())) delete env[key]
   revision = git('rev-parse', 'HEAD')
-  if (git('status', '--porcelain')) revision += '-dirty'
+  if (!actions && git('status', '--porcelain')) revision += '-dirty'
   if (
-    (optional && !filter) ||
-    args.some(
-      (arg) => arg !== filter && arg !== '--optional' && arg !== '--json',
-    )
+    !actions &&
+    ((optional && !filter) ||
+      args.some(
+        (arg) => arg !== filter && arg !== '--optional' && arg !== '--json',
+      ))
   )
     throw Error(
       'Usage: node scripts/check-report.ts [--json] [--filter=package [--optional]]',
     )
-  mkdirSync('.turbo', { recursive: true })
+  if (!actions) mkdirSync('.turbo', { recursive: true })
   const path = `.turbo/check-${randomUUID()}.log`
-  const fd = openSync(path, 'wx', 0o600)
-  evidence = path
+  const fd = actions ? null : openSync(path, 'wx', 0o600)
+  if (!actions) evidence = path
   // Why: Windows needs cmd.exe to launch pnpm.cmd. Only the validated filter varies.
   const windows = process.platform === 'win32'
   const child = spawn(
@@ -281,7 +491,7 @@ async function check() {
       'check',
       '--summarize',
       '--log-order=stream',
-      '--continue=dependencies-successful',
+      ...(actions ? ['--verbosity=2'] : ['--continue=dependencies-successful']),
       ...(filter ? [filter] : []),
     ],
     {
@@ -292,8 +502,17 @@ async function check() {
     },
   )
   let reported = false
+  let summaryLine = ''
   for (const input of [child.stdout, child.stderr]) {
     createInterface({ input }).on('line', (line) => {
+      if (fd === null) {
+        if (line.length > 4096) return
+        const text = stripVTControlCharacters(line).trim()
+        observe(text)
+        if (text.startsWith('Summary:')) summaryLine = text
+        else collectTiming(text)
+        return
+      }
       writeFileSync(fd, `${line}\n`)
       if (reported) return
       const message = compact(line)
@@ -307,7 +526,6 @@ async function check() {
       }
     })
   }
-  let interrupted = false
   function interrupt(signal: NodeJS.Signals) {
     interrupted = true
     if (!windows && child.pid) {
@@ -343,17 +561,34 @@ async function check() {
       interrupt(message)
   }
   if (process.channel) process.on('message', cancel)
+  let heartbeat: NodeJS.Timeout | undefined
+  if (actions) {
+    // Why: the Actions log reader can disappear before pnpm exits.
+    process.stderr.on('error', () => process.stderr.destroy())
+    progress('start')
+    child.once('exit', () => progress('child-exit'))
+    let ticks = 0
+    heartbeat = setInterval(() => {
+      progress('elapsed')
+      if (++ticks === 40) clearInterval(heartbeat)
+    }, 15000).unref()
+  }
   const [code, signal] = await once(child, 'close').finally(() => {
+    clearInterval(heartbeat)
     process.off('message', cancel)
-    closeSync(fd)
+    if (fd !== null) closeSync(fd)
   })
+  progress('pipes-closed')
+  checkExit = signal || interrupted ? code || 1 : code
   if (interrupted || signal || interruptedExit(code))
     return {
       status: 'incomplete',
       observed: `Check interrupted (${signal ?? code})`,
     }
   if (code === windowsCommandNotFound) throw Error('pnpm command unavailable')
-  const log = stripVTControlCharacters(readFileSync(path, 'utf8'))
+  const log = actions
+    ? summaryLine
+    : stripVTControlCharacters(readFileSync(path, 'utf8'))
   const summary = log
     .replaceAll('\\', '/')
     .match(/^Summary:\s+.*(\.turbo\/runs\/[\w-]+\.json)\s*$/m)?.[1]
@@ -363,6 +598,12 @@ async function check() {
         'Missing Turbo run summary',
     )
   const { tasks }: { tasks: Task[] } = JSON.parse(readFileSync(summary, 'utf8'))
+  if (actions) {
+    for (const task of tasks)
+      if (typeof task.execution?.exitCode === 'number') finish(task.taskId)
+    const failed = tasks.find((task) => task.execution?.exitCode)
+    if (failed && logs.has(failed.taskId)) phase = failed.taskId
+  }
   selected = tasks.map((task) => task.taskId).sort()
   let failed: ReturnType<typeof diagnosis> | undefined
   for (const task of tasks) {
@@ -413,9 +654,38 @@ const row = {
     observed === result.observed,
 }
 export type CheckReport = typeof row
-if (args.includes('--json')) console.log(JSON.stringify(row))
+if (actions) {
+  const sha = (value?: string) =>
+    value && /^[a-f0-9]{40}$/.test(value) ? value : null
+  const { CHECK_HEAD, CHECK_BASE, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT } =
+    process.env
+  console.log(
+    JSON.stringify({
+      run:
+        GITHUB_RUN_ID && /^\d{1,20}$/.test(GITHUB_RUN_ID)
+          ? GITHUB_RUN_ID
+          : null,
+      attempt:
+        GITHUB_RUN_ATTEMPT && /^[1-9]\d{0,8}$/.test(GITHUB_RUN_ATTEMPT)
+          ? Number(GITHUB_RUN_ATTEMPT)
+          : null,
+      head: sha(CHECK_HEAD),
+      base: sha(CHECK_BASE),
+      integration: sha(revision),
+      exit: checkExit,
+      phase,
+      durationMs: row.durationMs,
+      status: row.status,
+      workers,
+      seed,
+      omittedCases,
+      timings,
+    }),
+  )
+  progress('report-complete')
+} else if (args.includes('--json')) console.log(JSON.stringify(row))
 else
   console.log(
     `${row.check} ${row.status}: ${row.rule} at ${row.revision} (${row.durationMs} ms)\n${row.location ? `${row.location}: ` : ''}${row.observed}\nReproduce: ${row.reproducer}\nEvidence: ${row.evidence ?? 'unavailable'}`,
   )
-process.exitCode = row.status === 'passed' ? 0 : 1
+process.exitCode = actions ? (checkExit ?? 1) : row.status === 'passed' ? 0 : 1

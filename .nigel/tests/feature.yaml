@@ -14,9 +14,33 @@ stages:
   spec_review:
     - findings: [{ severity: medium, detail: Specify the response body. }]
     - findings: [{ severity: low, detail: Name the test by status. }]
-  tickets: [{ exit_code: 0 }]
+  tickets: [{}, {}]
+  check_tickets:
+    - exit_code: 0
+      result:
+        {
+          structural: pass,
+          semanticReview: required,
+          findings: [],
+          summary: { parentBlockers: [], tickets: [{ id: probe }] },
+        }
+    - exit_code: 0
+      result:
+        {
+          structural: pass,
+          semanticReview: required,
+          findings: [],
+          summary:
+            { parentBlockers: [], tickets: [{ id: probe }, { id: verify }] },
+        }
+  publish: [{ exit_code: 0 }]
+outputs:
+  tickets:
+    - breakdown.json: '{"version":1,"tickets":[{"id":"probe"}]}'
+    - breakdown.json: '{"version":1,"tickets":[{"id":"probe"},{"id":"verify"}]}'
 gates:
   spec_approval: [reject, approve]
+  tickets_approval: [reject, approve]
 expect:
   path:
     [
@@ -30,8 +54,15 @@ expect:
       check_spec,
       spec_review,
       spec_approval,
+      ticketing,
       tickets,
+      check_tickets,
+      tickets_approval,
+      tickets,
+      check_tickets,
+      tickets_approval,
+      publish,
     ]
   state: needs_decision
-  stage: tickets
+  stage: publish
   reason: not_passed

@@ -161,7 +161,7 @@ Rules for definitions:
 
   - `env` holds text wherever it stands, in an environment file and on a stage. A value that YAML reads as a number, as true or as false is refused, and the hint says to quote it. **Why.** When every value of `env` was an expression, a fixed text needed two layers of quotes: `GIT_AUTHOR_NAME: "'nigel-agent'"`.
   - `with` hands values of the task to a run. The values of `env` and of `with` both become variables of the run (see [Runs, runners and workspaces](runs-and-sandboxes.md#runs-runners-and-workspaces)), and a name that one stage has in both is refused.
-  - **Producer checks in 0.1.** The reader still refuses [`reads`](tasks-and-process.md#the-process) in public definitions until every route that supplies an agent checks the selection. Validation reports `invalid_reads` at a declaration outside an agent stage or at a name that identifies no agent stage, action or gate. A loop has no result of its own.
+  - **Producer checks from 0.1-alpha.** In v1, [`reads`](tasks-and-process.md#the-process) takes a list of stage names on an agent stage. Validation reports `invalid_reads` at a declaration outside an agent stage or at a name that identifies no agent stage, action or gate. A loop has no result of its own. Repeating a name selects the producer once.
   - A value of `with` that can read an unselected result gets `undeclared_read` at the variable, even for a test of presence or an indirect read. A read of the whole task, the results map or a result whose name only evaluation knows requires the stage to select every producer. **Why.** Even counting results can tell the agent that a hidden stage gave one. A selected result can still be missing, so the usual checks for missing results apply.
   - A value of `with` is text, when the definition is checked and at run time. `nigel validate` refuses a value whose type it knows and that is no text (`type_mismatch`), and the engine evaluates a value as a text, so a value that is no text fails like any expression that cannot be evaluated and is never turned into text in silence. The author writes `string(...)` around another value, such as `string(task.visits.plan)`. **Why.** The value becomes a variable of the run, which is text, and `env` already refuses a number.
   - A `subject` is `task.results.<stage>` or `task.results.<stage>.<field>`.
@@ -171,7 +171,8 @@ Rules for definitions:
   - The [limit per stage](implementation.md#default-numbers) counts every selector, including optional ones. **Why.** At claim the engine compares each selector with the visible paths while it holds the task lock.
   - Each selector must match at least one file unless written as `{ path: 'subtitles/**', optional: true }`. `optional: false` means the same as a plain path. If a required selector matches nothing, the task needs a decision before the stage starts. The thread names the stage and the first such selector in declaration order. A failure to restore a matched file fails the handoff even for an optional selector.
   - Resolve all selectors against one snapshot. Keep each path once in thread order. If two selectors give different versions at one path, refuse the handoff rather than let selector order choose the version.
-  - `approval.files` selects one or more files by path or pattern when the gate opens, alone or alongside a result `subject`. A later stage can write `files: [{ approved_by: approve }]` to receive the [versions approved at the gate](tasks-and-process.md#what-an-approval-binds) named `approve`.
+  - `approval.files` takes a nonempty list of path selectors when the gate opens, alone or alongside a result `subject`. A missing required selector stops the opening with `file_fault`. If all selectors are optional and none matches, report the first selector with the same fault. **Why.** An approval that asks for files must bind at least one version.
+  - An action or agent can write `files: [{ approved_by: approve }]` to receive the [versions approved at the gate](tasks-and-process.md#what-an-approval-binds) named `approve`. The stage must follow that gate, directly or through other stages or loops, and the gate must declare files (`file_selector`). The gate must have passed in this round with an approval at its current entry. Skipping it grants no approval. A missing approval or any missing or hidden member stops the claim with `file_fault` at `approved_by: approve`. Path selectors still match the current versions, so selecting a replacement alongside the approved version stops the claim with `file_fault` too.
 - **Declared files.** An agent stage or an action stage can keep a file from its workspace. An item of `artifacts` names one of `url`, `document` and `file`, for example `artifacts: [{ file: out/report.pdf, title: Report }]`. The title of a file is optional. `nigel validate` checks the path at `file` by the same rules as `add_artifact` (`file_path`, see [What an agent can do](tasks-and-process.md#what-an-agent-can-do)). A stage declares a path once (`file_twice`). Another stage can declare it again.
 - **Names.** The name of a stage is made of letters, digits and `_`, and it starts with a letter. The name of the project, and a name that comes from a file (an agent, an environment, a signal file, a schema, a skill), is made of lower-case letters, digits and `-`. **Why.** An expression reads `task.results.<stage>`, and in `task.results.spec-review` the `-` would be a subtraction.
 - **Durations** are a whole number above 0 and a unit, `ms`, `s`, `m`, `h` or `d`, such as `45m` or `14d`.
@@ -283,6 +284,7 @@ The command checks the definition and all cases before it runs any. It reports e
 - `stages` gives one list per agent or action stage, one value per entry in order. The fakes read `NIGEL_STAGE` and `NIGEL_IDEMPOTENCY_KEY` from the session or command. Only a new key at that stage takes the next value. A new session or attempt of the same entry gets the same value. The fake adapter for the declared harness calls `submit_result` with the agent's value.
 - An action entry gives `exit_code`, a whole number from 0 to 255, and optionally `result`, the JSON object for the result file. Neither the entry nor the file can set `ok`, and the file cannot set `exit_code`. The fake sandbox answers setup and start commands with success without taking an entry. For the action it writes the file if supplied and returns the exit code. The runner derives `ok`. The [ordinary result checks](tasks-and-process.md#the-process) apply: the form must always fit, but only exit 0 checks the file against the declared schema, using `{}` for an absent file.
 - `task.files` maps task paths to the text of initial files. `outputs` gives one list per producing stage, one map of workspace paths to text per entry. Both use inline UTF-8 text within the case file limits. Neither reads a file on the host. The fake sandbox writes the outputs in the workspace. The normal runner collects declared files and the engine selects files and binds approvals as in a real task. Tests of the file handoff check the bytes and the transfer limits.
+  - From 0.1, `task.files: { brief: /etc/hosts }` gives the first run a file named `brief` containing the literal text `/etc/hosts`. An empty map supplies no files. Before any case runs, reject malformed UTF-8, invalid task paths, file and directory conflicts and more than the [task path limit](implementation.md#default-numbers). [Ordinary creation](http-api.md#streamed-task-inputs) records the test person's files as `@input` in case file order before the first stage.
   - Each scripted agent or action that declares a file in `artifacts` needs as many maps in `outputs` as it has values in `stages`. Only paths it declares may appear. An empty map writes nothing, so a required file absent from the workspace gives the ordinary `file_fault`. A new attempt writes the same files again. An unused map fails the case and names the stage and entry.
   - The fake writes paths in the order they appear in the case file. If one output needs a folder where another wrote a file, or a file where another created a folder, the first write stands. The runner reports the other path as `not_regular` during collection.
 - A text in place of either value names a [reason for a failed run](implementation.md#states-and-events). The fake stops without a result. The runner reports the reason at the ordinary end of that attempt, without waiting for a real timeout. For example, `check: [command_killed]` needs a decision at `check` with `expect.reason: run_failed:command_killed`. A case cannot give `could_not_run`, `reported_could_not_run` or an exit code that the action declares with `could_not_run`. **Why.** These ask the engine to try again after a pause. A check that exits with 1 can start another round of `build`; a run that fails with `timeout` needs a decision at once.
@@ -293,29 +295,9 @@ The command checks the definition and all cases before it runs any. It reports e
 
 **Why check the whole path.** A task can finish with the right result even after a change removed an approval. A case that names the approval catches that change.
 
-For example, a writing stage declares `article.md` as an artifact. The editor approves that file and `publish` takes the approved version. The stage result and the file it wrote are separate inputs to the case.
+The [article case](../../packages/engine/test/fixtures/editorial/tests/article.yaml) gives the writer a brief in the task body. The editor rejects the first draft and approves the second. `revise` then replaces `article.md`. The [editorial definition](../../packages/engine/test/fixtures/editorial/project.yaml) gives `publish` the selector `files: [{ approved_by: review }]` because selecting `article.md` by path would deliver the unreviewed copy.
 
-```yaml
-# tests/article.yaml
-task:
-  title: Prepare an article
-  files:
-    brief.txt: Write about renewable energy.
-stages:
-  write: [{ title: Solar energy }]
-  publish: [{ exit_code: 0 }]
-outputs:
-  write:
-    - article.md: |
-        # Solar energy
-
-        Solar panels convert sunlight into electricity.
-gates:
-  editorial_approval: approve
-expect:
-  path: [write, editorial_approval, publish]
-  state: finished
-```
+The case checks the path and final state. The [integration test](../../packages/engine/test/cases/editorial.test.ts) checks the bytes in the publisher's workspace separately. If the approved draft is removed before release, the publisher never starts.
 
 **Running the suite.** The command starts one temporary PostgreSQL instance, applies the definition once and runs one task at a time in order of case name. It ignores `NIGEL_DATABASE_URL` and `NIGEL_TEST_DATABASE_URL`. It uses fake secrets and controlled time. It never advances time to get past an unanswered gate. It cancels any unfinished task before starting the next case and stops the runner and database and removes temporary storage on exit, also after a failure or a handled interruption.
 

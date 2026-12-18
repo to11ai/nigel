@@ -44,6 +44,43 @@ const body = JSON.stringify({
   params: { name: 'post_update', arguments: { text: 'é' } },
 })
 
+it.effect('checks the tool listener host and origin before dispatch', () =>
+  Effect.gen(function* () {
+    const server = yield* ToolServer.http
+    let calls = 0
+    const { address, token } = yield* server.open(() => {
+      calls++
+      return Effect.succeed({ ok: true, message: 'posted' })
+    })
+    const { host, origin } = new URL(address)
+    const send = (Host: string, Origin: string) =>
+      Effect.promise(
+        () =>
+          new Promise<number | undefined>((resolve, reject) => {
+            const req = request(
+              address,
+              {
+                method: 'POST',
+                headers: { ...headers(token), Host, Origin },
+              },
+              (response) => {
+                response.resume()
+                resolve(response.statusCode)
+              },
+            )
+            req.on('error', reject)
+            req.end(body)
+          }),
+      )
+    assert.equal(yield* send('127.0.0.1:1', origin), 403)
+    assert.equal(yield* send(host, 'null'), 403)
+    assert.equal(yield* send(host, 'https://example.org'), 403)
+    assert.equal(calls, 0)
+    assert.equal(yield* send(host, origin), 200)
+    assert.equal(calls, 1)
+  }),
+)
+
 it.effect.each(['Content-Length', 'chunked'])(
   'counts bytes before dispatch with %s',
   (encoding) =>

@@ -30,7 +30,7 @@ const listed: Readonly<Record<string, ReadonlyArray<string>>> = {
     'the document of an artifact, stored without a salt: its reference is a content member of artifact.added, so the digest goes with a removal, which also deletes the content that no other event refers to',
   ],
   'src/engine/create.ts': [
-    'normalized masked task input: removal of task.created clears the comparison digest but keeps the reference',
+    'normalized masked task input and ordered file versions: removing task.created or any input attachment clears the comparison digest but keeps the reference',
   ],
   'src/engine/digest.ts': [
     'the digest of a gate, which gate.opened holds and which stays: it covers the salt of the gate, which the removal that empties the subject empties with it',
@@ -39,6 +39,9 @@ const listed: Readonly<Record<string, ReadonlyArray<string>>> = {
     'the prompt of a run, stored with a salt: run.spec holds the digest outside its content, so it stays, and the salt is deleted with the prompt',
     'the catalogue and selected files share one salt per attempt: run.spec keeps the salted digest, and removal of any catalogue entry deletes both lists and the salt, even for metadata alone',
     'a long value of a variable, stored with a salt: its reference is content of run.spec, and the salt is deleted with the value',
+  ],
+  'src/local/consent.ts': [
+    'local consent for this folder, account and machine: no task content, unaffected by removal',
   ],
   'src/runner/blobs.ts': [
     'the bytes of a task file: removal takes the digest from the event and queues deletion of the last copy under that digest',

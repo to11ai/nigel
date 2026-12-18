@@ -186,15 +186,18 @@ it.effect(
         const second = yield* queuedRun(next.id)
         yield* untilTask(next.id, (t) => t.runs[second]?.state === 'running')
         const stopping = yield* Effect.forkChild(stop)
+        const concurrent = yield* Effect.forkChild(stop)
         yield* untilTask(id, (t) => t.state === 'finished')
         assert.isUndefined(stopping.pollUnsafe())
+        assert.isUndefined(concurrent.pollUnsafe())
         yield* Deferred.succeed(reply, undefined)
         yield* Fiber.join(stopping)
+        yield* Fiber.join(concurrent)
         assert.deepInclude(sessions[0], { interrupts: 1, ended: true })
         assert.lengthOf(sandboxes, 1)
         assert.deepInclude(
           (yield* foldTask(yield* Database, next.id)).runs[second],
-          { state: 'queued', attempt: 1 },
+          { state: 'queued', attempt: 1, lostAttempts: 0 },
         )
       }),
     ),
@@ -518,8 +521,10 @@ it.effect(
         const overrides = yield* losing(yield* inProcess, [
           { call: 'giveBack', when: 'before' },
         ])
+        const reporting = yield* Deferred.make<void>()
+        const release = yield* Deferred.make<void>()
         let closedAtAppend: boolean | undefined
-        const { sessions, sandboxes, stop } = yield* runWithFakes(
+        const { sessions, sandboxes, stop, beats } = yield* runWithFakes(
           [
             {
               type: 'tool_call',
@@ -533,6 +538,12 @@ it.effect(
           {
             overrides: {
               ...overrides,
+              giveBack: (report) =>
+                Effect.gen(function* () {
+                  yield* Deferred.succeed(reporting, undefined)
+                  yield* Deferred.await(release)
+                  return yield* overrides.giveBack(report)
+                }),
               append: (batch) =>
                 Effect.suspend(() => {
                   if (batch.events.some((e) => e.type === 'tool.call'))
@@ -545,7 +556,16 @@ it.effect(
         yield* untilTask(id, () => !!sessions[0]?.messages.length)
         const stopping = yield* Effect.forkChild(stop)
         yield* untilTask(id, () => !!sandboxes[0]?.ended)
+        yield* Deferred.await(reporting)
+        yield* TestClock.adjust(65_000)
+        const count = beats.length
+        yield* untilTask(id, () => beats.length > count)
+        const renewal = beats.at(-1)
+        assert.isDefined(renewal)
+        yield* renewal.settled
+        assert.deepInclude(renewal.attempts[0], { run, attempt: 1 })
         assert.isUndefined(stopping.pollUnsafe())
+        yield* Deferred.succeed(release, undefined)
         yield* untilTask(id, (t) => t.runs[run]?.state === 'queued')
         yield* Fiber.join(stopping)
         assert.isFalse(closedAtAppend)

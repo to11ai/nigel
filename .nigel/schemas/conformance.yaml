@@ -1,0 +1,20 @@
+type: object
+additionalProperties: false
+required: [base, head, entry, round, comparisons]
+properties:
+  base: { type: string }
+  head: { type: string }
+  entry: { type: integer }
+  round: { type: integer }
+  comparisons:
+    type: array
+    minItems: 1
+    items:
+      type: object
+      additionalProperties: false
+      required: [step, status, evidence]
+      properties:
+        step: { type: string, maxLength: 1000, pattern: '\S' }
+        status: { type: string, enum: [matched, deviated, unverified] }
+        evidence: { type: string, maxLength: 1000, pattern: '\S' }
+        justification: { type: string, maxLength: 1000, pattern: '\S' }

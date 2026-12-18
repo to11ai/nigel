@@ -31,6 +31,8 @@ From 0.1-alpha the CLI and scripts use the [authenticated local API](implementat
 | `POST /tasks/:id/gates/:name/signal` | Supply the payload for the inspected opening. |
 | `POST /tasks/:id/retry` | Required `failure` cursor, optional `comment`. Include `run` when queued. A retry of an engine fault rearms the background action without a new run. |
 | `POST /tasks/:id/raise` | `duration_ms` sets the new task time limit. Optional `comment`. |
+| `GET /tasks/:id/recovery` | [Local execution recovery](#local-execution-recovery) for this task, including resolved inspections. No query parameters. |
+| `POST /tasks/:id/accept-risk` | Accept the residual execution risk for one `inspection` cursor. Require a nonblank `note`. |
 | `POST /tasks/:id/cancel` | Optional `comment`. Cancel the task. |
 
 The engine returns evidence from the transaction that made the change. For a human action, return the initiating event's `cursor` and the resulting process `head` when these can differ. Record an accompanying comment in the same transaction. **Why.** Looking up the newest event after committing could return another person's action.
@@ -40,6 +42,14 @@ An answer, skip or redirect returns 200 with `cursor` and `head` (`task`, `curso
 Verification returns 200 even when the [thread does not verify](tasks-and-process.md#what-the-thread-proves). `fits: true` gives the event count and any retention report. `fits: false` identifies the first mismatch by cursor, field and event type when known. A missing or mismatched retained head gives `field: "head"` and no type. An incomplete head gives 422 `invalid_input` on `head`. A bad cursor gives 400 `invalid_cursor` on `head` or `after` as applicable.
 
 Send `{}` to verify without a saved head. On success `events` counts the events and `retention`, when present, lists `run`, `attempt` and `stream_events` for each affected attempt. The client [bounds the reply](implementation.md#default-numbers) separately from health and lets the caller interrupt the read. **Why.** Walking the thread can outlast a health check and the retention report grows with the number of attempts.
+
+## Local execution recovery
+
+From 0.1-alpha `recovery(id)` returns the stable `task` id and `executions` in start order. One snapshot pairs each outstanding obligation or inspected attempt (`run`, `attempt`) with its `scope`, original `policy` (`null` if unrecorded), `termination_pending` and `cleanup_pending`. The latest `inspection` gives its `cursor`, `evidence`, `outcome` and `risk`. A separate `accepted` gives the decision cursor, who accepted (`by`) and the inspection cursor. Each is `null` before its event. Read the decision event for the retained note. A `verified` policy alone proves no stop.
+
+An ended attempt that still has a holder shows both termination and cleanup pending, even before the runner confirms or its lease expires. A live claim alone is not a recovery obligation.
+
+`acceptRisk(id, { inspection, note })` resolves the run and attempt from that task's event. The [execution decision](runs-and-sandboxes.md#runs-runners-and-workspaces) still checks the latest inspection under lock, even after cancellation. A foreign cursor gives 400 `invalid_cursor`. An inspection that no longer allows acceptance, including an occupied group or a repeat, gives 409 `stale_inspection`. Success returns the `execution.risk_accepted` cursor, head and any masking count. It leaves cleanup and outside effects alone.
 
 ## Requests and compatibility
 
@@ -76,6 +86,18 @@ Return errors under `error` with a stable `code` and a safe `message` for a pers
 - **Uncertain commit.** Return 503 `unavailable` for a lost connection during lookup, connection checkout, `BEGIN` or the transaction body. Only a successful body can reach `COMMIT`. If the database gives no answer to `COMMIT`, return 503 `outcome_unknown`. The client reports `OutcomeUnknownError`. Never retry either write automatically.
 - **Typed failures.** `ApiError` carries a structured server error and HTTP status. `ConnectionError` means communication could not be established. `ProtocolError` means an invalid or incompatible reply. For a write that may have committed, a lost or unusable reply gives `OutcomeUnknownError` instead. `IntegrityError` means a gate digest or file failed verification. Cancellation uses Effect interruption.
 
+## Streamed task inputs
+
+From 0.1, send `POST /tasks` with `Content-Type: application/vnd.nigel.task` and no compression. Send a four-byte unsigned big-endian length, that many bytes of UTF-8 JSON, then the raw files in order. The JSON holds `task` (the ordinary creation request) and `files` (a nonempty array of `{ "path": "input/clip", "size": 3 }` entries). The [control limit](implementation.md#default-numbers) applies to the JSON. The typed client takes `files` alongside the task fields, with a `bytes` iterable per entry. It waits for `100 Continue` and checks each source against its size. **Why lengths.** Binary data needs no escaping and the server can stream one file at a time without searching for separators.
+
+Require exactly the declared bytes and end of body. If a local read or size check fails and the client aborts before ending the body, creation cannot commit. Report `IntegrityError` (`invalid_input` in the CLI). Preserve a refusal already arriving from the server. A lost reply after sending the complete body still gives `OutcomeUnknownError`.
+
+Refuse duplicate paths, file/directory conflicts and invalid paths with 422 `invalid_input`. Check the task text, destination paths and raw bytes against one snapshot of masking values. Hold the read lock on secret declarations until creation commits or rolls back. Refuse known secrets in paths or bytes rather than rewriting them. Storage failure gives 503 `unavailable`. Plain JSON creation still accepts no file descriptors.
+
+The API allocates a fresh task id before streaming, without taking a task number. It shares the runner's publication permit for that id through creation. It commits `task.created`, one `artifact.added` per file in request order and the first process steps together. Each attachment names the authenticated actor, has `person` trust and uses `@input` in `stage` throughout the catalogue. **Why.** No stage name can start with `@`. A refused or replayed upload leaves no task under the fresh id. Cleanup and crash recovery discard its unreferenced objects.
+
+After a lost commit reply, a missing task row alone cannot prove rollback. Creation takes a shared transaction advisory lock keyed by the upload id before insertion. If cleanup or recovery finds no task, it waits for the exclusive lock on that key and checks again in a fresh statement. Only a second miss allows deletion. File deletion runs outside the transaction.
+
 ## Creation references
 
 From 0.1-alpha `POST /tasks` accepts an optional `creation_ref`, a UUID v4 in canonical lowercase form. A malformed reference gives 422 `invalid_input` on `creation_ref`. The CLI generates one before sending unless the caller gives `--creation-ref`.
@@ -86,6 +108,8 @@ If the outcome is unknown, the CLI prints the reference. With a project id it ex
 
 After authentication and input checks, resolve the project and compare the normalized input after masking. Use the project id, the exact title and body, labels in order with duplicates, and the sorted distinct ids of the tasks in `needs`. A missing body means `""`, and missing labels or needs mean empty lists. Keep an omitted `start` distinct from an explicit stage. Exclude the reference itself. **Why.** A new definition can change the default start between the creation and its repeat.
 
+For [streamed inputs](#streamed-task-inputs), include each destination, size and SHA-256 in order. Exclude local source names and the fresh upload id. Leave the comparison unchanged for requests without files.
+
 Under the project lock, check the reference before checking the current definition or the states of dependencies. Record a new reference and the comparison digest in the transaction that creates the task. A reference is unique within its project for the [lifetime of the task](../adr/0004-creation-references.md). A concurrent repeat waits for that transaction. A repeat never takes another task number, appends an event, queues a run or changes the task, even if the task has finished or was cancelled.
 
 | Request | Reply |
@@ -93,7 +117,7 @@ Under the project lock, check the reference before checking the current definiti
 | New creation, with or without a reference | 201 with `id`, `number` and `replayed: false` |
 | Same reference and input | 200 with the original `id`, `number` and `replayed: true` |
 | Same reference and different input | 409 `creation_conflict` |
-| Same reference after removal of the `task.created` payload | 409 `creation_input_removed` regardless of input. The reply may identify the task. |
+| Same reference after removal of `task.created` or any input attachment payload | 409 `creation_input_removed` regardless of input. The reply may identify the task. |
 
 The client returns `replayed` and the CLI exits with zero for either success. If secret rotation changes the masked input, the comparison can give `creation_conflict`. Never keep a second digest of the unmasked input to avoid the conflict. The [removal rules](tasks-and-process.md#what-the-thread-proves) govern the comparison digest.
 
@@ -114,7 +138,7 @@ The client reads `task(id)` and `result(id, stage)` under the [inspection limits
 - **Results.** Give the stage, producing visit, source event type and cursor, and the run or gate that supplied each current result. Use `run.ended` for agent, action and manual results (`by_hand` for a manual result), and `gate.answered` for an approval or signal. Never infer the source from equal values or the current visit. **Why.** Visit 3 can still hold the result of visit 2.
 - **Current result.** `GET /tasks/:id/results/:stage` returns the complete current value with that provenance. An unknown task gives 404 `not_found`, an unknown stage 422 `invalid_input` on `stage`, and a stage without a result 404 `result_not_found`. Show an affected stage in task detail but omit its removed result. The result read gives 409 `result_removed` until a new result replaces it. Never fall back to an older value. Read the source event by cursor for an exact historical value.
 - **Usage.** `used` gives `active_ms`, `tokens` by model and kind, `cost_usd` and counts of ended agent attempts by [coverage](tasks-and-process.md#the-event-contract): `complete`, `partial` and `unknown`. Include known partial amounts. Preserve reported zeros, omit missing token kinds, use `null` for missing cost and decimal text for token totals beyond the safe integer range. Show the current attempt's latest measurements separately as provisional. Count them in durable totals only once the attempt ends. Actions contribute no coverage counts.
-- **Steering.** Count queued and pending messages as `outstanding`. Count messages retired without confirmation as `unconfirmed_at_attempt_end`. Exclude removed messages from both. The [per-message read](runs-and-sandboxes.md#runs-runners-and-workspaces) comes with 0.1.
+- **Steering.** Count queued and pending messages as `outstanding`. Count messages retired without confirmation as `unconfirmed_at_attempt_end`. Exclude removed messages from both. From 0.1 return the [same evidence](runs-and-sandboxes.md#runs-runners-and-workspaces) used to compute both counts in `steering.messages`, ordered by run and id. Each entry gives `run`, `id`, `kind`, source cursors in `events` and `state`. Only `delivered` includes `way`. Return no message text and an empty array when there are no messages.
 - **Queue.** `queued_run` is `null` without a queued run. Otherwise give its `id` and `waits_for_place`: `true` when the runner holds every place, `false` when it has capacity and `null` when capacity is unknown. This observation creates no event.
 - **Cost of a read.** In alpha compute usage and steering summaries on demand in the same snapshot, using only the relevant rows and event types and the engine's accounting rules. The work can grow with attempts and messages. Keep no extra counters and do not load the whole thread or return its history.
 - **Waiting.** `GET /tasks/:id/wait` reads only state, reason, open gate names, open question numbers and the process head in one snapshot per check. **Why.** Polling should not repeat the work of task inspection.
@@ -163,7 +187,7 @@ From 0.1-alpha `GET /tasks/:id/gates/:name` returns the complete open gate: `gat
 
 ## Downloading a file version
 
-From 0.1-alpha the `cursor` of `artifact.added` identifies one file version within its task. The catalogue and approval manifest give the path, size, producing stage, cursor and content digest. `GET /tasks/:id/files/:cursor` streams only that committed attachment. Never resolve a download by digest, latest path, provider URL or workspace location.
+From 0.1-alpha the `cursor` of `artifact.added` identifies one file version within its task. The catalogue and approval manifest give the path, size, producing stage, cursor and content digest. `GET /tasks/:id/files/:cursor` streams only that committed attachment. Reject query fields with 422 `invalid_input` before opening storage. Never resolve a download by digest, latest path, provider URL or workspace location.
 
 Return 200 with `application/octet-stream`, exact `Content-Length` (including zero), `Content-Disposition: attachment`, `Cache-Control: private, no-store` and the [board's download headers](people-and-boards.md#boards). Derive a strong `ETag` from the immutable attachment identity and content digest. Release database locks before streaming. Respect backpressure and stop on disconnect.
 

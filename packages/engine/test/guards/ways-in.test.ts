@@ -57,6 +57,7 @@ const noText: Listed = {
     sha256: 'hashes a text without reaching the database',
   },
   'src/store/ids.ts': {
+    newId: 'makes an id from a kind and time without reaching the database',
     decodeId: 'reads an id apart, and asks the database nothing',
     isId: 'checks the kind of an id, and asks the database nothing',
   },
@@ -73,6 +74,9 @@ const noText: Listed = {
   'src/store/structure.ts': {
     isObject: 'checks the shape of a value in memory',
     isRemovalMark: 'recognises a removed payload without reaching the database',
+  },
+  'src/store/snapshots.ts': {
+    maskingDefinitions: 'takes a connection, and no text',
   },
   'src/store/transcripts.ts': {
     unwantedTranscripts: 'takes nothing',

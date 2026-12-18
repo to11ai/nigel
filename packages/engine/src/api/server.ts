@@ -9,6 +9,7 @@ import {
 import { DateTime, Effect, Result, Schema, type SchemaIssue } from 'effect'
 import { type Context, Hono, type MiddlewareHandler } from 'hono'
 import { decideGate, signalGate } from '../engine/answer.ts'
+import type { fileActions } from '../engine/background.ts'
 import { createTask } from '../engine/create.ts'
 import { readGate } from '../engine/gates.ts'
 import {
@@ -21,6 +22,11 @@ import { cancelTask, raiseBudget } from '../engine/move.ts'
 import { retryTask } from '../engine/retry.ts'
 import type { BlobStore } from '../runner/blobs.ts'
 import { Admission } from '../runs/admission.ts'
+import {
+  acceptExecutionRisk,
+  executionRecovery,
+  RecoveryOwner,
+} from '../runs/recovery.ts'
 import { withHalvesReplaced } from '../store/canonical.ts'
 import { readContent } from '../store/content.ts'
 import { Database } from '../store/database.ts'
@@ -30,6 +36,7 @@ import { findTask } from '../store/task.ts'
 import { readEvent, readPage, verifyThread } from '../store/thread.ts'
 import { TransactionClock } from '../store/transaction-clock.ts'
 import {
+  AcceptRisk,
   ActivityQuery,
   Applied,
   Apply,
@@ -37,6 +44,7 @@ import {
   Creation,
   CurrentResult,
   Decision,
+  ExecutionRecovery,
   Failure,
   GateReply,
   Health,
@@ -51,16 +59,23 @@ import {
   SteeringText,
   TaskDetail,
   TaskList,
+  Upload,
+  uploadType,
   Verify,
 } from './contract.ts'
 import { downloads } from './files.ts'
 import { liveReads } from './live.ts'
 import { steer } from './steering.ts'
+import { uploadReader } from './uploads.ts'
 import { trackCommit, type WriteOptions } from './writes.ts'
 
 interface ApiOptions {
+  readonly port?: number
+  readonly closeOn?: AbortSignal
+  readonly ready?: () => boolean
   readonly full?: (() => boolean) | undefined
   readonly blobs?: BlobStore
+  readonly actions?: Effect.Success<typeof fileActions>
   readonly writes?: WriteOptions
 }
 
@@ -79,9 +94,18 @@ export const listenForApi = Effect.fnUntraced(function* (
   options?: ApiOptions,
 ) {
   const listener = createServer()
+  let closed: Promise<unknown[]> | undefined
+  const close = () => {
+    if (closed) return closed
+    closed = once(listener, 'close')
+    listener.close()
+    listener.closeAllConnections()
+    return closed
+  }
   yield* Effect.acquireRelease(
     Effect.tryPromise({
-      try: () => once(listener.listen(0, '127.0.0.1'), 'listening'),
+      try: () =>
+        once(listener.listen(options?.port ?? 0, '127.0.0.1'), 'listening'),
       catch: (cause) =>
         new ApiListenerError({
           message: 'Cannot start the local API.',
@@ -91,10 +115,8 @@ export const listenForApi = Effect.fnUntraced(function* (
     }),
     () =>
       Effect.promise(() => {
-        const closed = once(listener, 'close')
-        listener.close()
-        listener.closeAllConnections()
-        return closed
+        options?.closeOn?.removeEventListener('abort', close)
+        return close()
       }),
   )
   const bound = listener.address()
@@ -107,6 +129,8 @@ export const listenForApi = Effect.fnUntraced(function* (
   )
   listener.on('request', handle)
   listener.on('checkContinue', handle)
+  if (options?.closeOn?.aborted) close()
+  else options?.closeOn?.addEventListener('abort', close, { once: true })
   return bound.port
 })
 
@@ -118,7 +142,7 @@ function failure(code: string, message: string, field?: string) {
 
 type Control = {
   Bindings: HttpBindings | Http2Bindings
-  Variables: { body: unknown }
+  Variables: { body: unknown; upload?: ReturnType<typeof uploadReader> }
 }
 
 function readFailure(
@@ -159,13 +183,20 @@ function invalidField(issue: SchemaIssue.Issue) {
   ).replaceAll('\u0000', '\ufffd')
 }
 
+const isUpload = (c: Context<Control>) =>
+  c.req.path === '/tasks' &&
+  c.req.header('Content-Type')?.toLowerCase() === uploadType
+
 function controlBody(
   limit: number,
   bodyless = false,
 ): MiddlewareHandler<Control> {
   return async (c, next) => {
+    const upload = isUpload(c)
     if (
-      (!bodyless && !jsonType.test(c.req.header('Content-Type') ?? '')) ||
+      (!upload &&
+        !bodyless &&
+        !jsonType.test(c.req.header('Content-Type') ?? '')) ||
       (c.req.header('Content-Encoding') ?? 'identity').toLowerCase() !==
         'identity'
     )
@@ -175,7 +206,8 @@ function controlBody(
       )
     const tooLarge = () =>
       c.json(failure('body_too_large', 'Request exceeds the byte limit.'), 413)
-    if (Number(c.req.header('Content-Length')) > limit) return tooLarge()
+    if (!upload && Number(c.req.header('Content-Length')) > limit)
+      return tooLarge()
     // Why wait: an upload still in flight can obscure an early refusal when the socket closes.
     if (c.req.header('Expect')?.toLowerCase() === '100-continue')
       c.env?.outgoing.writeContinue()
@@ -183,9 +215,30 @@ function controlBody(
     let bytes = 0
     const stream = c.req.raw.body
     if (stream) {
-      // Why leave cleanup to the adapter: cancelling the stream can close the socket before the 413.
+      // Why cancel only on disconnect: cancellation can close the socket before a refusal arrives.
       const reader = stream.getReader()
+      const signal = upload ? c.req.raw.signal : undefined
+      const cancel = () => {
+        void reader.cancel().catch(() => {})
+      }
+      if (signal?.aborted) cancel()
+      else signal?.addEventListener('abort', cancel)
       try {
+        if (upload) {
+          const source = uploadReader(reader)
+          let metadata: Buffer | undefined
+          try {
+            metadata = await source.metadata()
+          } catch {
+            return c.json(
+              failure('invalid_input', 'Incomplete file metadata.'),
+              422,
+            )
+          }
+          if (!metadata) return tooLarge()
+          c.set('upload', source)
+          return await decodeBody(c, next, metadata)
+        }
         while (true) {
           const { value, done } = await reader.read()
           if (done) break
@@ -194,6 +247,7 @@ function controlBody(
           chunks.push(value)
         }
       } finally {
+        signal?.removeEventListener('abort', cancel)
         reader.releaseLock()
       }
     }
@@ -203,31 +257,37 @@ function controlBody(
         failure('invalid_input', 'Skip takes no body.', 'body'),
         422,
       )
-    let raw: unknown
-    try {
-      const text = new TextDecoder('utf-8', { fatal: true }).decode(
-        Buffer.concat(chunks, bytes),
-      )
-      raw = JSON.parse(text)
-    } catch {
-      return c.json(failure('invalid_json', 'Expected valid UTF-8 JSON.'), 400)
-    }
-    const repaired = Effect.runSync(Effect.result(withHalvesReplaced(raw)))
-    if (Result.isFailure(repaired))
-      return c.json(
-        failure('invalid_input', 'Conflicting names or excessive nesting.'),
-        422,
-      )
-    c.set('body', repaired.success)
-    await next()
+    return decodeBody(c, next, Buffer.concat(chunks, bytes))
   }
+}
+
+async function decodeBody(
+  c: Context<Control>,
+  next: () => Promise<void>,
+  bytes: Buffer,
+) {
+  let raw: unknown
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    raw = JSON.parse(text)
+  } catch {
+    return c.json(failure('invalid_json', 'Expected valid UTF-8 JSON.'), 400)
+  }
+  const repaired = Effect.runSync(Effect.result(withHalvesReplaced(raw)))
+  if (Result.isFailure(repaired))
+    return c.json(
+      failure('invalid_input', 'Conflicting names or excessive nesting.'),
+      422,
+    )
+  c.set('body', repaired.success)
+  await next()
 }
 
 export function apiRoutes(
   port: number,
   token: string,
   database: Database['Service'],
-  { full, blobs, writes }: ApiOptions = {},
+  { full, blobs, actions, writes, ready }: ApiOptions = {},
   live = liveReads(database),
 ) {
   const app = new Hono<Control>()
@@ -254,6 +314,16 @@ export function apiRoutes(
         401,
       )
     }
+    if (
+      (ready &&
+        !ready() &&
+        c.req.method !== 'GET' &&
+        c.req.method !== 'HEAD') ||
+      (c.req.method === 'POST' &&
+        isUpload(c) &&
+        (!actions || !blobs || !writes))
+    )
+      return c.json(failure('unavailable', 'Writes are unavailable.'), 503)
     await next()
   })
   app.notFound((c) => c.json(failure('not_found', 'Route not found.'), 404))
@@ -279,6 +349,15 @@ export function apiRoutes(
     await next()
   }
   app.get('/tasks/:id/wait', live.wait)
+  app.get('/tasks/:id/recovery', noQuery, async (c) => {
+    const result = await readTask(c, (task) =>
+      executionRecovery({ task }).pipe(
+        Effect.provideService(Database, database),
+      ),
+    )
+    if (Result.isFailure(result)) return readFailure(c, result.failure)
+    return c.json(Schema.encodeSync(ExecutionRecovery)(result.success))
+  })
   app.get('/tasks/:id/events/stream', live.stream)
   app.get('/tasks/:id/events/:cursor/reads', noQuery, async (c) => {
     const result = await readTask(c, (task) =>
@@ -352,7 +431,8 @@ export function apiRoutes(
         : 'after',
     )
   })
-  if (blobs) app.get('/tasks/:id/files/:cursor', downloads(database, blobs))
+  if (blobs)
+    app.get('/tasks/:id/files/:cursor', noQuery, downloads(database, blobs))
   const inspect = async (
     c: Context<Control>,
     read: Effect.Effect<
@@ -567,6 +647,7 @@ export function apiRoutes(
           ),
           Effect.provideService(Database, commit.database),
           Effect.provideService(TransactionClock, writes.clock),
+          Effect.scoped,
           Effect.result,
         ),
         { signal: c.req.raw.signal },
@@ -606,31 +687,49 @@ export function apiRoutes(
     },
   )
   app.post('/tasks', controlBody(limits.task), noQuery, async (c) => {
-    const decoded = Schema.decodeUnknownResult(CreateTask)(c.var.body, {
-      onExcessProperty: 'error',
-    })
+    const source = c.var.upload
+    const decoded = source
+      ? Schema.decodeUnknownResult(Upload)(c.var.body, {
+          onExcessProperty: 'error',
+        })
+      : Schema.decodeUnknownResult(CreateTask)(c.var.body, {
+          onExcessProperty: 'error',
+        })
     const invalid = (field?: string) =>
       c.json(failure('invalid_input', 'Invalid creation input.', field), 422)
-    if (Result.isFailure(decoded))
+    if (decoded._tag === 'Failure')
       return invalid(invalidField(decoded.failure.issue))
     if (!writes)
       return c.json(failure('unavailable', 'Writes are unavailable.'), 503)
+    const upload = 'files' in decoded.success ? decoded.success : undefined
     const {
       title,
       body = '',
       labels = [],
       keepPossibleSecrets,
       ...input
-    } = decoded.success
+    } = 'task' in decoded.success ? decoded.success.task : decoded.success
     const commit = trackCommit(database)
     const result = await Effect.runPromise(
       Effect.gen(function* () {
-        const { content, masking } = yield* writes.content.check(
-          { title, body, labels },
+        const { content, masking, binary } = yield* writes.content.check(
+          {
+            title,
+            body,
+            labels,
+            paths: upload?.files.map(({ path }) => path),
+          },
           keepPossibleSecrets,
         )
+        const files =
+          source && upload && blobs && actions
+            ? yield* source
+                .receive(upload.files, blobs, actions, binary)
+                .pipe(Effect.provideService(Database, database))
+            : undefined
         const task = yield* createTask({
           ...input,
+          files,
           title: content.title as string,
           body: content.body as string,
           labels,
@@ -641,6 +740,7 @@ export function apiRoutes(
       }).pipe(
         Effect.provideService(Database, commit.database),
         Effect.provideService(TransactionClock, writes.clock),
+        Effect.scoped,
         Effect.result,
       ),
       { signal: c.req.raw.signal },
@@ -649,6 +749,8 @@ export function apiRoutes(
       return c.json(result.success, result.success.replayed ? 200 : 201)
     const error = result.failure
     switch (error._tag) {
+      case 'BlobError':
+        return c.json(failure('unavailable', 'Cannot store input files.'), 503)
       case 'ContentError':
         return c.json(
           failure(error.code, error.message, error.field),
@@ -760,6 +862,7 @@ export function apiRoutes(
             Effect.provideService(Database, commit.database),
             Effect.provideService(TransactionClock, writes.clock),
             Effect.provideService(Admission, writes.admission),
+            Effect.scoped,
             Effect.catchTag('NoAnswerError', () =>
               Effect.succeed(commit.noAnswer()),
             ),
@@ -769,6 +872,7 @@ export function apiRoutes(
     )
   }
   for (const [action, schema] of [
+    ['accept-risk', AcceptRisk],
     ['retry', Retry],
     ['cancel', Recovery],
     ['raise', Raise],
@@ -795,6 +899,43 @@ export function apiRoutes(
         const result = await Effect.runPromise(
           Effect.gen(function* () {
             const task = yield* findTask(commit.database, c.req.param('id'))
+            if ('inspection' in request) {
+              const { content, masking } = yield* writes.content.check(
+                { note: request.note },
+                request.keepPossibleSecrets,
+              )
+              const event = yield* readEvent(
+                commit.database,
+                task,
+                request.inspection,
+              )
+              const receipt =
+                event?.type === 'execution.inspected' &&
+                event.run &&
+                event.attempt &&
+                (yield* acceptExecutionRisk({
+                  run: event.run,
+                  attempt: event.attempt,
+                  cursor: request.inspection,
+                  note: content.note ?? '',
+                }).pipe(
+                  Effect.provideService(RecoveryOwner, {
+                    ...writes.user,
+                    kind: 'user',
+                  }),
+                ))
+              if (!receipt)
+                return c.json(
+                  failure(
+                    'stale_inspection',
+                    'Inspect recovery again. This inspection does not allow acceptance.',
+                  ),
+                  409,
+                )
+              return c.json(
+                Recovered.make({ ...receipt, ...(masking && { masking }) }),
+              )
+            }
             const { content, masking } = yield* writes.content.check(
               request.comment === undefined ? {} : { comment: request.comment },
               request.keepPossibleSecrets,
@@ -824,6 +965,7 @@ export function apiRoutes(
             Effect.provideService(Database, commit.database),
             Effect.provideService(TransactionClock, writes.clock),
             Effect.provideService(Admission, writes.admission),
+            Effect.scoped,
             Effect.result,
           ),
           { signal: c.req.raw.signal },
@@ -831,10 +973,13 @@ export function apiRoutes(
         if (Result.isSuccess(result)) return result.success
         const error = result.failure
         switch (error._tag) {
+          case 'CursorError':
+            return readFailure(c, error, 'inspection')
           case 'NotFoundError':
             return c.json(failure('not_found', 'Task not found.'), 404)
           case 'ContentError':
-            if (error.code === 'invalid_input') return invalid('comment')
+            if (error.code === 'invalid_input')
+              return invalid(action === 'accept-risk' ? 'note' : 'comment')
             return c.json(
               failure(error.code, error.message, error.field),
               error.status,

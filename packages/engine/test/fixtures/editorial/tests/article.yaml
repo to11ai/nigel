@@ -1,0 +1,26 @@
+task:
+  title: Prepare an article
+  body: Explain how solar panels work.
+  files:
+    input/brief.txt: |
+      Énergie ☀
+    "1": /etc/hosts
+stages:
+  write: [{}, {}]
+  revise: [{ exit_code: 0 }]
+  publish: [{ exit_code: 0 }]
+outputs:
+  write:
+    - article.md: Solar energy is renewable.
+      notes.txt: Add an explanation.
+    - article.md: |
+        Solar cells turn sunlight into electricity. ☀
+      notes.txt: Check the illustration.
+  revise:
+    - article.md: Unreviewed copy.
+gates:
+  review: [reject, approve]
+  release: { payload: {} }
+expect:
+  path: [editing, write, review, write, review, revise, release, publish]
+  state: finished

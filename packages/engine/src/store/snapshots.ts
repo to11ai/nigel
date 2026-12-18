@@ -434,6 +434,22 @@ const parsed = recentlyUsed<
   { readonly definition: Definition; readonly read: ReadDefinition }
 >(32)
 
+// A new task uses the active version. An unfinished task can still run with
+// an older one. Select both in one statement before reading immutable versions.
+export const maskingDefinitions = Effect.fnUntraced(function* (on: Statements) {
+  const versions = yield* on.query(
+    `select id as project, active_version as version from projects where active_version is not null
+     union
+     select project, definition_version from tasks where state not in ('finished', 'cancelled')`,
+  )
+  return yield* Effect.forEach(versions, (row) =>
+    Effect.map(
+      loadDefinition(on, String(row.project), Number(row.version)),
+      (snapshot) => snapshot.read,
+    ),
+  )
+})
+
 /** The active snapshot of a project that its id or its name names. */
 export const activeDefinition = storeInput(
   Schema.Struct({ project: Name.project }),

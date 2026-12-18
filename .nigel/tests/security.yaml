@@ -1,0 +1,68 @@
+task:
+  title: Clarify who can grant approval
+  body: "spelling: Use approval in the example."
+stages:
+  triage:
+    - kind: change
+      small: true
+      security: true
+      base: abcdef0123456789abcdef0123456789abcdef01
+  implement: [{ head: bcdef0123456789abcdef0123456789abcdef012 }]
+  check:
+    - exit_code: 0
+      result:
+        classification: passed
+        entry: 1
+        round: 1
+        base: abcdef0123456789abcdef0123456789abcdef01
+        head: bcdef0123456789abcdef0123456789abcdef012
+        tree: cdef0123456789abcdef0123456789abcdef0123
+  measure:
+    - exit_code: 0
+      result:
+        base: abcdef0123456789abcdef0123456789abcdef01
+        head: bcdef0123456789abcdef0123456789abcdef012
+        mergeBase: abcdef0123456789abcdef0123456789abcdef01
+        files:
+          [{ path: README.md, additions: 1, deletions: 1, security: false }]
+        additions: 1
+        deletions: 1
+        small: true
+        security: false
+        specialists: []
+        evaluateSkills: false
+        patchAvailable: true
+  evaluate:
+    - exit_code: 0
+      result:
+        base: abcdef0123456789abcdef0123456789abcdef01
+        head: bcdef0123456789abcdef0123456789abcdef012
+        status: skipped
+        reason: No skill changes
+  standards_review: [{ status: complete, summary: No rule violations. }]
+  requirements_review: [{ status: complete, summary: The example is correct. }]
+  security: [{ status: incomplete, summary: Missing permission policy. }]
+outputs:
+  standards_review:
+    - standards.json: '{"version":2,"source":"standards_review","status":"complete","findings":[]}'
+  requirements_review:
+    - requirements.json: '{"version":2,"source":"requirements_review","status":"complete","findings":[]}'
+  security:
+    - security.json: '{"version":2,"source":"security","status":"incomplete","findings":[]}'
+expect:
+  path:
+    [
+      triage,
+      build,
+      implement,
+      check,
+      measure,
+      evaluate,
+      reviews,
+      standards_review,
+      requirements_review,
+      security,
+    ]
+  state: needs_decision
+  stage: security
+  reason: stopped

@@ -14,6 +14,7 @@ export class BlobError extends Schema.TaggedError<BlobError>()('BlobError', {
 export const Blobs = Context.Service<BlobStore>('@nigel/engine/runner/Blobs')
 
 export interface BlobStore {
+  readonly pruneEmpty: (task: string) => Effect.Effect<void>
   readonly recover: (
     actions: Pick<Effect.Success<typeof fileActions>, 'recover'>,
   ) => Effect.Effect<void>
@@ -48,18 +49,21 @@ const io = <A>(run: () => Promise<A>) =>
       }),
   })
 
-const address = /^[a-f0-9]{64}$/u
-const temporary =
+export const blobDigest = /^[a-f0-9]{64}$/u
+export const temporaryBlob =
   /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u
 
 /** The root is a private directory of the control plane, outside the sandbox. */
-export function localBlobs(root: string): BlobStore {
+export function localBlobs(
+  root: string,
+  preserve?: ReadonlySet<string>,
+): BlobStore {
   const directory = (task: string) => {
     if (!isId('tsk', task)) throw new TypeError('invalid task')
     return join(root, task)
   }
   const path = (task: string, digest: string) => {
-    if (!address.test(digest)) {
+    if (!blobDigest.test(digest)) {
       throw new TypeError('invalid file address')
     }
     return join(directory(task), digest)
@@ -68,14 +72,22 @@ export function localBlobs(root: string): BlobStore {
   const unlink = (file: string) =>
     Effect.uninterruptible(io(() => fs.rm(file, { force: true })))
   const remove = (task: string, digest: string) => unlink(path(task, digest))
+  const pruneEmpty = (task: string) =>
+    io(() => fs.rmdir(directory(task))).pipe(
+      Effect.catch((error) =>
+        error.code === 'ENOTEMPTY' || error.code === 'ENOENT'
+          ? Effect.void
+          : Effect.logError('Could not prune empty upload folder', { task }),
+      ),
+    )
   const scan = Effect.fnUntraced(function* (task: string) {
     const dir = directory(task)
     const files = yield* io(() => fs.readdir(dir, { withFileTypes: true }))
     const digests = new Set<string>()
     for (const file of files) {
       if (!file.isFile()) continue
-      if (address.test(file.name)) digests.add(file.name)
-      else if (temporary.test(file.name))
+      if (blobDigest.test(file.name)) digests.add(file.name)
+      else if (temporaryBlob.test(file.name))
         yield* unlink(join(dir, file.name)).pipe(
           Effect.catch(() =>
             Effect.logError('Could not remove partial file', { task }),
@@ -85,6 +97,7 @@ export function localBlobs(root: string): BlobStore {
     return digests
   })
   return {
+    pruneEmpty,
     recover: (actions) =>
       Effect.gen(function* () {
         const entries = yield* io(() =>
@@ -92,7 +105,8 @@ export function localBlobs(root: string): BlobStore {
         )
         for (const entry of entries) {
           const task = entry.name
-          if (!entry.isDirectory() || !isId('tsk', task)) continue
+          if (!entry.isDirectory() || !isId('tsk', task) || preserve?.has(task))
+            continue
           yield* actions
             .recover(task, scan(task), remove)
             .pipe(

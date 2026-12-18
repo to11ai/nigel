@@ -43,6 +43,45 @@ const stages = '/process/stages'
 const plan = `${stages}/planning/loop/stages/plan`
 const check = `${stages}/build/loop/stages/check`
 
+test('workspace permissions require an exact relative edit path', async () => {
+  const invalid = [
+    '../report',
+    'a/../report',
+    './report',
+    '/report',
+    'a//b',
+    '*.json',
+    'a?',
+    '[ab]',
+    'C:/report',
+    'a\\b',
+  ]
+  const files = await changed(
+    'agents/planner.md',
+    'permissions:',
+    [
+      'permissions:',
+      ...invalid.map(
+        (match) =>
+          `  - { kind: edit, workspace: true, match: '${match}', decision: allow }`,
+      ),
+      '  - { kind: execute, workspace: true, match: report, decision: allow }',
+      '  - { kind: edit, workspace: true, match: report.json, decision: allow }',
+      '  - { kind: edit, match: "*.json", decision: deny }',
+    ].join('\n'),
+  )
+  const { problems } = await changeOnly(files)
+  expect(found(problems)).toEqual(
+    [
+      ...invalid.map(
+        (_, index) =>
+          `error workspace_edit agents/planner.md /permissions/${index}/match`,
+      ),
+      `error workspace_edit agents/planner.md /permissions/${invalid.length}/kind`,
+    ].sort(),
+  )
+})
+
 test('reports invalid capabilities and stage overrides at their keys', async () => {
   const file = 'agents/planner.md'
   const files = await changed(
@@ -111,6 +150,48 @@ test('required delegation needs a qualified harness of the agent’s type', asyn
 })
 
 describe('the files that a stage declares', () => {
+  test('approved_by names an approval with files, even inside a loop', async () => {
+    const files = await changed(
+      'project.yaml',
+      'agent: builder',
+      `agent: builder
+            files: [{ approved_by: plan_approval }, { approved_by: plan }, { approved_by: unknown }]`,
+    )
+    const errors = async () =>
+      (await changeOnly(files)).problems.map((p) => [
+        p.code,
+        p.path.split('/').slice(-2).join('/'),
+      ])
+    expect(await errors()).toEqual(
+      [0, 1, 2].map((i) => ['file_selector', `${i}/approved_by`]),
+    )
+    files['project.yaml'] = String(files['project.yaml']).replace(
+      'timeout: 72h',
+      'timeout: 72h, files: [cut]',
+    )
+    expect(await errors()).toEqual(
+      [1, 2].map((i) => ['file_selector', `${i}/approved_by`]),
+    )
+  })
+
+  test('an approval requires a nonempty list of valid selectors when files is present', async () => {
+    const approval = async (files: string) =>
+      changeOnly(
+        await changed(
+          'project.yaml',
+          'timeout: 72h',
+          `timeout: 72h, files: ${files}`,
+        ),
+      )
+    const path = `${plan}_approval/approval/files`
+    expect(found((await approval("['out/**', '../bad']")).problems)).toEqual([
+      `error file_selector project.yaml ${path}/1`,
+    ])
+    expect((await approval('[]')).problems.map((p) => p.path)).toEqual([
+      `${path}/0`,
+    ])
+  })
+
   test('checks selectors at the path, allowing only component and recursive stars', async () => {
     const { problems } = await changeOnly(
       await changed(
