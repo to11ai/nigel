@@ -733,6 +733,56 @@ describe('approval_needs', () => {
   })
 })
 
+describe('loop_entries', () => {
+  test('five rounds fit and six warn at max without refusing the definition', async () => {
+    const validated = validateDefinition(
+      await changed('project.yaml', [
+        ['planning:\n      loop:', 'planning:\n      loop:\n        max: 5'],
+        [
+          'needs: planning\n      loop:',
+          'needs: planning\n      loop:\n        max: 6',
+        ],
+      ]),
+    )
+    expect(validated.ok).toBe(true)
+    expect(found(validated.problems)).toEqual([
+      `warning loop_entries project.yaml ${stages}/build/loop/max`,
+    ])
+    expect(validated.problems[0]).toMatchObject({
+      line: 31,
+      column: 9,
+      message:
+        'the rounds of "build" (6) can take a stage past the limit of 5 entries per task',
+    })
+  })
+
+  test('only the first crossing warns, counting omitted rounds', async () => {
+    const validated = validateDefinition(
+      await withProcess(`  start: outer
+  stages:
+    outer:
+      loop:
+        max: 2
+        stages:
+          middle:
+            loop:
+              stages:
+                inner:
+                  loop:
+                    max: 8
+                    stages:
+${inLoop(inLoop(inLoop(action('check'))))}`),
+    )
+    expect(validated.ok).toBe(true)
+    expect(found(validated.problems)).toEqual([
+      `warning loop_entries project.yaml ${stages}/outer/loop/stages/middle/loop/max`,
+    ])
+    expect(validated.problems[0]?.message).toBe(
+      'the rounds of "outer" (2) × "middle" (3) can take a stage past the limit of 5 entries per task',
+    )
+  })
+})
+
 describe('start_by_hand', () => {
   test('a stage of the top that needs nothing and that no start names is a warning', async () => {
     const validated = validateDefinition(
