@@ -17,9 +17,10 @@ import {
   currentResult,
   inspectTask,
   recentTasks,
+  TaskFilters,
 } from '../engine/inspection.ts'
-import { cancelTask, raiseBudget } from '../engine/move.ts'
-import { retryTask } from '../engine/retry.ts'
+import { cancelTask, moveTask, raiseBudget } from '../engine/move.ts'
+import { handInResult, retryTask } from '../engine/retry.ts'
 import type { BlobStore } from '../runner/blobs.ts'
 import { Admission } from '../runs/admission.ts'
 import {
@@ -31,6 +32,7 @@ import { withHalvesReplaced } from '../store/canonical.ts'
 import { readContent } from '../store/content.ts'
 import { Database } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
+import { removePayload } from '../store/removal.ts'
 import { applyDefinition } from '../store/snapshots.ts'
 import { findTask } from '../store/task.ts'
 import { readEvent, readPage, verifyThread } from '../store/thread.ts'
@@ -48,12 +50,16 @@ import {
   Failure,
   GateReply,
   Health,
+  ManualResult,
+  Move,
   Opening,
   PageQuery,
   Raise,
   Recovered,
   Recovery,
   Redirect,
+  Removal,
+  RemovePayload,
   Retry,
   Signal,
   SteeringText,
@@ -509,14 +515,33 @@ export function apiRoutes(
       ),
     ),
   )
-  app.get('/tasks', (c) =>
-    inspect(
-      c,
-      recentTasks.pipe(
-        Effect.map((tasks) => c.json(Schema.encodeSync(TaskList)({ tasks }))),
+  app.get('/tasks', async (c) => {
+    const query = new URL(c.req.url).searchParams
+    const decoded = Schema.decodeResult(TaskFilters)(
+      Object.fromEntries(query),
+      { onExcessProperty: 'error' },
+    )
+    if (Result.isFailure(decoded))
+      return c.json(
+        failure(
+          'invalid_input',
+          'Invalid task filter.',
+          invalidField(decoded.failure.issue),
+        ),
+        422,
+      )
+    for (const field of query.keys()) {
+      if (query.getAll(field).length > 1)
+        return c.json(failure('invalid_input', 'Repeated field.', field), 422)
+    }
+    const tasks = await Effect.runPromise(
+      recentTasks(decoded.success).pipe(
+        Effect.provideService(Database, database),
       ),
-    ),
-  )
+      { signal: c.req.raw.signal },
+    )
+    return c.json(Schema.encodeSync(TaskList)({ tasks }))
+  })
   app.get('/tasks/:id', (c) =>
     inspect(
       c,
@@ -875,6 +900,9 @@ export function apiRoutes(
     ['accept-risk', AcceptRisk],
     ['retry', Retry],
     ['cancel', Recovery],
+    ['move', Move],
+    ['result', ManualResult],
+    ['remove-payload', RemovePayload],
     ['raise', Raise],
   ] as const) {
     app.post(
@@ -936,13 +964,69 @@ export function apiRoutes(
                 Recovered.make({ ...receipt, ...(masking && { masking }) }),
               )
             }
+            const actor = { ...writes.user, kind: 'user' as const }
+            if ('reason' in request) {
+              const { content, masking } = yield* writes.content.check(
+                { reason: request.reason },
+                request.keepPossibleSecrets,
+              )
+              const reason = content.reason ?? ''
+              if (
+                !reason.trim() ||
+                Buffer.byteLength(reason) > defaults.comment.textBytes
+              )
+                return invalid('reason')
+              const report = yield* removePayload(
+                task,
+                request.cursor,
+                reason,
+                actor,
+              )
+              if (!report.removed)
+                return report.code === 'already_removed'
+                  ? c.json(
+                      failure(
+                        report.code,
+                        'Payload already removed.',
+                        'cursor',
+                      ),
+                      409,
+                    )
+                  : c.json(
+                      failure(report.code, 'Event not found.', 'cursor'),
+                      404,
+                    )
+              return c.json(
+                Removal.make({
+                  ...report,
+                  cursor: report.head.cursor,
+                  ...(masking && { masking }),
+                }),
+              )
+            }
+            if ('result' in request) {
+              const { content, masking } = yield* writes.content.check(
+                { result: request.result, comment: request.comment },
+                request.keepPossibleSecrets,
+              )
+              const evidence = yield* handInResult({
+                task,
+                actor,
+                stage: request.stage,
+                result: content.result ?? null,
+                comment: content.comment ?? '',
+              })
+              return c.json(
+                Recovered.make({ ...evidence, ...(masking && { masking }) }),
+              )
+            }
             const { content, masking } = yield* writes.content.check(
               request.comment === undefined ? {} : { comment: request.comment },
               request.keepPossibleSecrets,
             )
             const input = {
               task,
-              actor: { ...writes.user, kind: 'user' as const },
+              actor,
               writer: 'person' as const,
               comment: content.comment,
             }
@@ -954,7 +1038,9 @@ export function apiRoutes(
                   })
                 : 'failure' in request
                   ? yield* retryTask({ ...input, failure: request.failure })
-                  : yield* cancelTask(input)
+                  : 'stage' in request
+                    ? yield* moveTask({ ...input, stage: request.stage })
+                    : yield* cancelTask(input)
             return c.json(
               Schema.encodeSync(Recovered)({
                 ...evidence,
@@ -974,12 +1060,24 @@ export function apiRoutes(
         const error = result.failure
         switch (error._tag) {
           case 'CursorError':
-            return readFailure(c, error, 'inspection')
+            return readFailure(
+              c,
+              error,
+              action === 'remove-payload' ? 'cursor' : 'inspection',
+            )
           case 'NotFoundError':
             return c.json(failure('not_found', 'Task not found.'), 404)
           case 'ContentError':
             if (error.code === 'invalid_input')
-              return invalid(action === 'accept-risk' ? 'note' : 'comment')
+              return invalid(
+                action === 'accept-risk'
+                  ? 'note'
+                  : action === 'result'
+                    ? 'result'
+                    : action === 'remove-payload'
+                      ? 'reason'
+                      : 'comment',
+              )
             return c.json(
               failure(error.code, error.message, error.field),
               error.status,

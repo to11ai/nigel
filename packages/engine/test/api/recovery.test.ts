@@ -23,6 +23,7 @@ import {
   succeed,
 } from '../helpers/engine.ts'
 import { claimed, report } from '../helpers/runner.ts'
+import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
 const token = 'local-control'
@@ -32,16 +33,16 @@ it('authenticates every recovery action and refuses unexpected fields before exe
     transaction: () => Effect.die('Unexpected transaction'),
   })
   const headers = { host: '127.0.0.1:4321', 'content-type': 'application/json' }
-  for (const action of ['raise', 'retry', 'cancel', 'accept-risk']) {
+  for (const [action, input] of Object.entries({
+    raise: { duration_ms: 10 },
+    retry: { failure: '1' },
+    cancel: {},
+    'accept-risk': { inspection: 'e7.12345678', note: 'Checked.' },
+    move: { stage: 'plan' },
+    result: { stage: 'plan', result: { plan: 'Go' }, comment: 'Checked' },
+    'remove-payload': { cursor: 'e1.12345678', reason: 'Private' },
+  })) {
     const path = `/tasks/example/${action}`
-    const input =
-      action === 'raise'
-        ? { duration_ms: 10 }
-        : action === 'retry'
-          ? { failure: '1' }
-          : action === 'accept-risk'
-            ? { inspection: 'e7.12345678', note: 'Checked.' }
-            : {}
     const post = (body: object) =>
       app.request(path, {
         method: 'POST',
@@ -57,6 +58,10 @@ it('authenticates every recovery action and refuses unexpected fields before exe
     assert.equal((await reply.json()).error.field, 'actor')
     assert.equal((await post(input)).status, 503)
     if (action === 'retry') assert.equal((await post({})).status, 422)
+    if (action === 'remove-payload')
+      assert.equal((await post({ cursor: 'e1.12345678' })).status, 422)
+    if (action === 'result')
+      assert.equal((await post({ stage: 'plan', result: {} })).status, 422)
     const bad = await post(
       action === 'raise' ? {} : { ...input, duration_ms: 10 },
     )
@@ -89,6 +94,147 @@ const listener = Effect.gen(function* () {
   return port
 })
 const client = Effect.map(listener, (port) => apiClient(port, token))
+
+it.effect(
+  'requires a reason to move past a gate and returns the move before the new entry',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { project } = yield* applyFiles(yield* fixtureFiles)
+        const { id: task } = yield* createTask(newTask(project))
+        yield* succeed(task, { plan: 'Go' })
+        const api = yield* client
+        const before = yield* api.task(task)
+        assert.lengthOf(before.gates, 1)
+        const refused = yield* Effect.flip(api.move(task, { stage: 'plan' }))
+        assert.equal(refused._tag, 'ApiError')
+        if (refused._tag === 'ApiError')
+          assert.include(refused.error, {
+            code: 'invalid_input',
+            field: 'comment',
+          })
+        assert.deepEqual(yield* api.task(task), before)
+        const reply = yield* api.move('issue-to-pr#1', {
+          stage: 'plan',
+          comment: `revise ${token}`,
+        })
+        assert.equal((yield* api.event(task, reply.cursor)).type, 'task.moved')
+        assert.equal(reply.masking?.replacements, 1)
+        const after = yield* api.task(task)
+        assert.deepEqual(after.head, reply.head)
+        assert.isEmpty(after.gates)
+        assert.equal(after.stage, 'plan')
+      }),
+    ),
+)
+
+it.effect(
+  'checks a manual result and its source before resuming the failed stage',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { task } = yield* createProjectAndTask
+        yield* report(yield* claimed, {
+          state: 'failed',
+          reason: 'setup_failed',
+        })
+        yield* TestClock.adjust(1)
+        const api = yield* client
+        const before = yield* api.task(task)
+        const input = {
+          stage: 'plan',
+          result: { plan: `Go ${token}` },
+          comment: `checked ${token}`,
+        }
+        for (const [field, change] of Object.entries({
+          stage: { stage: 'implement' },
+          comment: { comment: ' ' },
+          result: { result: { plan: 1 } },
+        })) {
+          const refused = yield* Effect.flip(
+            api.handInResult(task, { ...input, ...change }),
+          )
+          assert.equal(refused._tag, 'ApiError')
+          if (refused._tag === 'ApiError')
+            assert.include(refused.error, { code: 'invalid_input', field })
+        }
+        assert.deepEqual(yield* api.task(task), before)
+        const reply = yield* api.handInResult(task, input)
+        assert.equal(reply.masking?.replacements, 2)
+        assert.deepInclude(yield* api.result(task, 'plan'), {
+          byHand: true,
+          cursor: reply.cursor,
+          value: { plan: 'Go ***' },
+        })
+        assert.deepEqual((yield* api.task(task)).head, reply.head)
+        const stale = yield* Effect.flip(api.handInResult(task, input))
+        assert.equal(
+          stale._tag === 'ApiError' && stale.error.code,
+          'invalid_state',
+        )
+      }),
+    ),
+)
+
+it.effect(
+  'reports the removed result and equal content without exposing the reason',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { task } = yield* createProjectAndTask
+        yield* report(yield* claimed, {
+          state: 'failed',
+          reason: 'setup_failed',
+        })
+        yield* TestClock.adjust(1)
+        const api = yield* client
+        const { cursor, head, run } = yield* api.handInResult(task, {
+          stage: 'plan',
+          result: { plan: 'Private' },
+          comment: 'Checked',
+        })
+        for (const [input, code] of [
+          [{ cursor, reason: ' ' }, 'invalid_input'],
+          [{ cursor: 'oops', reason: 'Private' }, 'invalid_cursor'],
+        ] as const) {
+          const error = yield* Effect.flip(api.removePayload(task, input))
+          assert.equal(error._tag === 'ApiError' && error.error.code, code)
+        }
+        assert.deepEqual((yield* api.task(task)).head, head)
+        const reply = yield* api.removePayload(task, {
+          cursor,
+          reason: `Private ${token}`,
+        })
+        assert.isDefined(run)
+        assert.deepEqual(reply.emptied, [
+          { what: 'result', stage: 'plan' },
+          { what: 'run_result', run },
+        ])
+        assert.deepEqual(reply.deleted, { contents: 0, transcripts: [] })
+        assert.deepEqual(reply.prompts, [])
+        assert.deepEqual(reply.runs, [])
+        assert.equal(reply.same[0]?.type, 'result.submitted')
+        assert.equal(reply.masking?.replacements, 1)
+        assert.deepEqual(reply.head, (yield* api.task(task)).head)
+        const removal = yield* api.event(task, reply.cursor)
+        assert.equal(removal.type, 'payload.removed')
+        assert.deepInclude(removal.payload, { reason: 'Private ***', cursor })
+        const missing = yield* Effect.flip(api.result(task, 'plan'))
+        assert.equal(
+          missing._tag === 'ApiError' && missing.error.code,
+          'result_removed',
+        )
+        const repeat = yield* Effect.flip(
+          api.removePayload(task, { cursor, reason: 'Private' }),
+        )
+        assert.equal(
+          repeat._tag === 'ApiError' && repeat.error.code,
+          'already_removed',
+        )
+        assert.deepInclude(yield* api.verify(task, head), { fits: true })
+      }),
+    ),
+)
 
 const escalated = Effect.gen(function* () {
   const { task } = yield* createProjectAndTask

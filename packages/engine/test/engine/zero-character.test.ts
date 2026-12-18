@@ -11,6 +11,7 @@ import {
   currentResult,
   inspectTask,
   observeTask,
+  recentTasks,
 } from '../../src/engine/inspection.ts'
 import { cancelTask, moveTask, raiseBudget } from '../../src/engine/move.ts'
 import { answerQuestion, skipQuestion } from '../../src/engine/questions.ts'
@@ -548,6 +549,10 @@ describe('a zero character in text that enters the engine', () => {
           const { id: task } = yield* createTask(newTask(project))
           const [first] = yield* readThread(database, task)
           const of = { run: zero, attempt: 1 }
+          assert.deepInclude(yield* refusalOf(recentTasks({ project: zero })), {
+            _tag: 'NotFoundError',
+            what: 'project',
+          })
           const noTask = [
             ['inspect task', inspectTask({ task: zero })],
             ['execution recovery', executionRecovery({ task: zero })],

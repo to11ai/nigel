@@ -39,7 +39,11 @@ it('requires authentication before rejecting unknown fields on both reads', asyn
     query: () => Effect.die('Unexpected query'),
     transaction: () => Effect.die('Unexpected transaction'),
   })
-  for (const path of ['/tasks/example', '/tasks/example/results/plan']) {
+  for (const path of [
+    '/tasks',
+    '/tasks/example',
+    '/tasks/example/results/plan',
+  ]) {
     const host = '127.0.0.1:4321'
     const url = `${path}?actor=alice`
     assert.equal((await app.request(url, { headers: { host } })).status, 401)
@@ -53,6 +57,27 @@ it('requires authentication before rejecting unknown fields on both reads', asyn
     })
   }
 })
+
+it.effect('filters before taking the newest twenty tasks', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { project, task } = yield* createProjectAndTask
+      yield* TestClock.adjust(1000)
+      for (let i = 0; i < 20; i++)
+        yield* createTask(newTask(project, { needs: [task] }))
+      const api = yield* client()
+      assert.lengthOf((yield* api.listTasks()).tasks, 20)
+      assert.deepEqual(
+        (yield* api.listTasks({
+          project: 'issue-to-pr',
+          state: 'open',
+        })).tasks.map((t) => t.id),
+        [task],
+      )
+      assert.isEmpty((yield* api.listTasks({ project: 'other' })).tasks)
+    }),
+  ),
+)
 
 it.effect(
   'resolves short names and observes dependencies and runner places without writing',
