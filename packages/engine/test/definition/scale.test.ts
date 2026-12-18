@@ -78,6 +78,22 @@ test('a files-only start needs no result and has the same selector limit', async
 })
 
 describe('a process at the limit of its stages', () => {
+  test('warns once for each possible secret across a nearly full file', async () => {
+    const env = `      env: { SERVICE_TOKEN: ${'x'.repeat(850)}, GH: ghp_synthetic }\n`
+    const name = (i: number) => (i ? `s${i}` : 'planning')
+    const chain = Array.from({ length: limit }, (_, i) =>
+      stage(name(i), env + (i ? `      needs: ${name(i - 1)}\n` : '')),
+    ).join('')
+    const { problems, took, bytes } = await validated('planning', chain)
+    expect(bytes).toBeGreaterThan(fileBytes * 0.9)
+    expect(bytes).toBeLessThan(fileBytes)
+    expect(problems.filter((p) => p.level === 'error').slice(0, 3)).toEqual([])
+    expect(problems.filter((p) => p.code === 'secret_in_env')).toHaveLength(
+      2 * limit,
+    )
+    expect(took).toBeLessThan(bound)
+  }, 60_000)
+
   test('accepts a chain with nearly a full file of producer names', async () => {
     const names = Array.from({ length: limit }, (_, i) =>
       i ? `s${i}` : 'planning',
