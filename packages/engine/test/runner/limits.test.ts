@@ -681,11 +681,14 @@ it.effect(
             },
           },
         )
-        yield* untilTask(id, () => !!sessions[0]?.messages.length)
+        yield* waitFor('first prompt', () => !!sessions[0]?.messages.length)
         yield* TestClock.adjust(7000)
         assert.strictEqual(read, 50)
-        yield* TestClock.adjust(14_000)
-        assert.isTrue(sessions[0]?.ended)
+        yield* TestClock.adjust(12_999)
+        assert.isFalse(sessions[0]?.ended, 'before the interrupt deadline')
+        yield* TestClock.adjust(1)
+        assert.isTrue(sessions[0]?.ended, 'at the interrupt deadline')
+        assert.strictEqual(read, 50)
         yield* Deferred.succeed(release, undefined)
         assert.strictEqual((yield* end).reason, 'run_failed:budget_time')
         assert.lengthOf(
