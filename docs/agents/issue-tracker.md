@@ -87,6 +87,20 @@ The caller supplies one compact UTF-8 JSON object (`JSON.stringify` without inde
 
 Only four passes can supplement a clean observation. They cannot remove any GitHub blocker. Eligibility grants no permission. Read and triage access rule out merging. Write access alone leaves the caller's authority `unknown` under the [merge rules](../../AGENTS.md#commits-and-pull-requests).
 
+### When GitHub reports UNSTABLE
+
+Keep the result `unknown` unless the trusted verifier has established **one advisory infrastructure failure and its aggregate**. A job name, a timeout, a green retry or a PR comment proves none of this. Never use a candidate checker to authorize its own landing.
+
+Before issuing the digest, independently verify the workflow against the trusted base, the workflow and job IDs, the checked-out integration on attempt 1, and the complete logs. Establish that infrastructure alone caused the comparison failure and that `Compare verdict` failed solely because of it. Verify the maintainer's identity, authority and still-current clearance for that exact result. Keep the original evidence. If the cause, scope or freshness is uncertain, omit clearance. Never take the attestation or digest from candidate code, artifacts or PR text.
+
+For this case only, include `advisory` in the same trusted object as `revision` and the four outcomes. It attests to those independent checks. Supply exactly:
+
+- `workflowId`: the numeric GitHub workflow ID for `.github/workflows/check.yml`; `run`: its full Actions run URL.
+- `infrastructure` and `aggregate`: each has the GraphQL CheckRun `id`, `name` and `conclusion`. The first names one `Compare` job (static, root, pure, database, smoke or affected) with `CANCELLED`, `TIMED_OUT` or `FAILURE`. The second names `Compare verdict` with `FAILURE`.
+- `attribution`: the full URL of the evidence comment on an issue or PR in this repository; `clearance`: a distinct comment URL on this PR recording the maintainer's decision. The command checks the references' form. The verifier checks their contents and authors.
+
+Live eligibility matches the revision and both failures against the GitHub Actions `pull_request` run, its complete job list and the head's suites and rollup. The required `check` and all remaining comparisons must pass. Missing, extra or retried jobs in that workflow, other failures and pending results prevent clearance. Earlier comparison failures remain visible even if the rollup turns green. The report retains both cleared outcomes under `advisory`. All other gates still apply. Recheck immediately before landing.
+
 ## Pull requests as a triage surface
 
 **PRs as a request surface: no.** _(Set to `yes` if this repo treats external PRs as feature requests; `/triage` reads this flag.)_

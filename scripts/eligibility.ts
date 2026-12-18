@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { parseArgs } from 'node:util'
+import { isDeepStrictEqual, parseArgs } from 'node:util'
 import {
   decide,
   type Evidence,
@@ -22,10 +22,16 @@ const query = `query($owner:String!, $name:String!, $number:Int!) {
       closingIssuesReferences(first:100) { totalCount nodes {
         ...Dependencies parent { ...Dependencies parent { url } }
       } }
-      headRef { target { oid ... on Commit { statusCheckRollup {
+      headRef { target { oid ... on Commit {
+        checkSuites(first:100) { totalCount nodes {
+          id app { databaseId }
+          workflowRun { url event runAttempt workflow { databaseId url } }
+          checkRuns(first:100, filterBy:{checkType:ALL}) { totalCount nodes { id name conclusion url } }
+        } }
+        statusCheckRollup {
         contexts(first:100) { totalCount nodes {
           ... on CheckRun { id name status conclusion isRequired(pullRequestNumber:$number)
-            checkSuite { checkRuns(first:100, filterBy:{checkType:ALL}) {
+            checkSuite { id checkRuns(first:100, filterBy:{checkType:ALL}) {
               totalCount nodes { id name conclusion url }
             } }
           }
@@ -55,10 +61,22 @@ type CheckAttempt = {
   conclusion: string | null
   url: string
 }
+type Suite = {
+  id: string
+  app: { databaseId: number } | null
+  workflowRun: {
+    url: string
+    event: string
+    runAttempt: number
+    workflow: { databaseId: number; url: string }
+  } | null
+  checkRuns: Connection<CheckAttempt>
+}
 type Check =
   | {
       id: string
       checkSuite: {
+        id: string
         checkRuns: Connection<CheckAttempt>
       } | null
       isRequired: boolean
@@ -81,6 +99,7 @@ export type Page = {
         headRef: {
           target:
             | (Commit & {
+                checkSuites: Connection<Suite>
                 statusCheckRollup: { contexts: Connection<Check> } | null
               })
             | null
@@ -179,10 +198,139 @@ export function repositoryName(value: unknown) {
   return typeof value === 'string' && /^[\w.-]+\/[\w.-]+$/.test(value)
 }
 
+type Advisory = {
+  workflowId: number
+  run: string
+  infrastructure: Omit<CheckAttempt, 'url'>
+  aggregate: Omit<CheckAttempt, 'url'>
+  attribution: string
+  clearance: string
+}
+
+const comparisons = new Set([
+  'Compare static',
+  'Compare root',
+  'Compare pure',
+  'Compare database',
+  'Compare smoke',
+  'Compare affected',
+])
+
+function numbered(value: string, prefix: string) {
+  return (
+    typeof value === 'string' &&
+    value.startsWith(prefix) &&
+    /^[1-9]\d*$/.test(value.slice(prefix.length))
+  )
+}
+
+// Why: the rollup alone can omit a whole earlier suite after a retry.
+function matchesAdvisory(page: Page, advisory: Advisory) {
+  const repo = page.data.repository
+  const pr = repo.pullRequest
+  const root = `https://github.com/${repo.nameWithOwner}`
+  const target = pr.headRef?.target
+  const suites = target?.checkSuites
+  const checks = target?.statusCheckRollup?.contexts.nodes
+  if (
+    !suites ||
+    suites.nodes.length !== suites.totalCount ||
+    !checks ||
+    !advisory ||
+    Object.keys(advisory).length !== 6 ||
+    !Number.isSafeInteger(advisory.workflowId) ||
+    advisory.workflowId < 1 ||
+    !numbered(advisory.run, `${root}/actions/runs/`) ||
+    !numbered(advisory.clearance, `${pr.url}#issuecomment-`) ||
+    !advisory.attribution?.startsWith(`${root}/`) ||
+    !/^(issues|pull)\/[1-9]\d*#issuecomment-[1-9]\d*$/.test(
+      advisory.attribution.slice(root.length + 1),
+    ) ||
+    advisory.attribution === advisory.clearance ||
+    !comparisons.has(advisory.infrastructure?.name) ||
+    !['CANCELLED', 'TIMED_OUT', 'FAILURE'].includes(
+      advisory.infrastructure.conclusion ?? '',
+    ) ||
+    advisory.aggregate?.name !== 'Compare verdict' ||
+    advisory.aggregate.conclusion !== 'FAILURE'
+  )
+    return false
+  const jobs = new Map(checks.filter(isJob).map((job) => [job.id, job]))
+  if (checks.some((c) => !isJob(c) && c.state !== 'SUCCESS')) return false
+  const seen = new Set<string>()
+  let found = false
+  for (const suite of suites.nodes) {
+    if (
+      !identified(suite.id) ||
+      seen.has(suite.id) ||
+      suite.checkRuns.nodes.length !== suite.checkRuns.totalCount
+    )
+      return false
+    seen.add(suite.id)
+    const run = suite.workflowRun
+    const selected = run?.url === advisory.run
+    const expected = new Set(['check', ...comparisons, 'Compare verdict'])
+    if (selected) {
+      if (
+        found ||
+        suite.app?.databaseId !== 15368 ||
+        run.event !== 'pull_request' ||
+        run.runAttempt !== 1 ||
+        run.workflow?.databaseId !== advisory.workflowId ||
+        run.workflow.url !== `${root}/actions/workflows/check.yml`
+      )
+        return false
+      found = true
+    }
+    for (const attempt of suite.checkRuns.nodes) {
+      const { id, name, conclusion } = attempt
+      const job = jobs.get(id)
+      if (
+        !job ||
+        job.checkSuite?.id !== suite.id ||
+        job.status !== 'COMPLETED' ||
+        !numbered(attempt.url, `${root}/runs/`) ||
+        job.checkSuite.checkRuns.nodes.length !==
+          suite.checkRuns.nodes.length ||
+        !job.checkSuite.checkRuns.nodes.some((other) =>
+          isDeepStrictEqual(other, attempt),
+        )
+      )
+        return false
+      jobs.delete(id)
+      if (!selected) {
+        if (
+          expected.has(name) ||
+          !['SUCCESS', 'SKIPPED', 'NEUTRAL'].includes(conclusion ?? '')
+        )
+          return false
+        continue
+      }
+      if (!expected.delete(name) || job.isRequired !== (name === 'check'))
+        return false
+      const failure =
+        name === 'Compare verdict'
+          ? advisory.aggregate
+          : name === advisory.infrastructure.name
+            ? advisory.infrastructure
+            : undefined
+      if (
+        failure
+          ? !isDeepStrictEqual(failure, { id, name, conclusion })
+          : conclusion !== 'SUCCESS'
+      )
+        return false
+    }
+    if (selected && expected.size) return false
+  }
+  return found && !jobs.size
+}
+
 export function observe(
   page: Page,
   number: number,
   mode: 'eligibility' | 'prediction' = 'eligibility',
+  trusted?: Evidence & { advisory?: Advisory },
 ) {
   if (!page.data?.repository?.pullRequest)
     throw Error('Incomplete GitHub response')
@@ -291,6 +439,14 @@ export function observe(
   }
   reasons = verification
   let pending = false
+  const comparisonFailures = new Map<string, CheckAttempt>()
+  function retainComparison(attempt: CheckAttempt) {
+    if (
+      (comparisons.has(attempt.name) || attempt.name === 'Compare verdict') &&
+      attempt.conclusion !== 'SUCCESS'
+    )
+      comparisonFailures.set(attempt.id, attempt)
+  }
   const commit = pr.headRef?.target
   if (!commit || commit.oid !== revision.head)
     unknown('Checks do not identify the current head')
@@ -372,6 +528,7 @@ export function observe(
         // Each run belongs to one suite. A repeated list must match the whole prior set.
         const previous = attempts.get(check.id)?.suite
         for (const run of runs) {
+          retainComparison(run)
           if (
             typeof run.name !== 'string' ||
             !run.name.trim() ||
@@ -465,15 +622,43 @@ export function observe(
         unknown(`Unverified attempt for ${run.name} in another suite`)
     }
   }
+  const advisory =
+    pr.mergeStateStatus === 'UNSTABLE' &&
+    trusted?.advisory &&
+    revisionFields.every((key) => revision[key] === trusted.revision[key]) &&
+    !work.length &&
+    !verification.length &&
+    matchesAdvisory(page, trusted.advisory)
+      ? trusted.advisory
+      : undefined
+  if (trusted?.advisory !== undefined && !advisory)
+    unknown(
+      'Cannot verify advisory clearance for this integration and check history',
+    )
+  if (!advisory) {
+    if (commit?.checkSuites)
+      for (const suite of read('check suites', commit.checkSuites))
+        for (const attempt of read('suite history', suite.checkRuns))
+          retainComparison(attempt)
+    for (const attempt of comparisonFailures.values())
+      verification.push({
+        status: 'unknown',
+        reason: `Comparison attempt ${attempt.name}: ${attempt.conclusion ?? 'pending'}`,
+        url: attempt.url,
+      })
+  }
   if (pr.mergeStateStatus === 'BLOCKED' && pending)
     unknown('GitHub reports BLOCKED while checks are pending')
   else if (
     ['BEHIND', 'BLOCKED', 'DIRTY', 'DRAFT'].includes(pr.mergeStateStatus)
   )
     block(`GitHub merge state: ${pr.mergeStateStatus}`)
-  else if (pr.mergeStateStatus === 'UNSTABLE')
-    unknown('GitHub reports UNSTABLE without identifying the cause')
-  else if (pr.mergeStateStatus !== 'CLEAN')
+  else if (pr.mergeStateStatus === 'UNSTABLE') {
+    if (!advisory)
+      unknown(
+        'GitHub reports UNSTABLE without verified advisory infrastructure clearance',
+      )
+  } else if (pr.mergeStateStatus !== 'CLEAN')
     unknown('GitHub has not established a clean merge')
   reasons = review
   if (pr.reviewDecision === 'REVIEW_REQUIRED')
@@ -626,6 +811,7 @@ export function observe(
     : 'unknown'
   return {
     revision,
+    advisory,
     matchingParents:
       parents.length === 2 &&
       merge?.parents?.totalCount === 2 &&
@@ -659,7 +845,7 @@ export function observe(
 function supplement(
   file: string,
   digest: string | undefined,
-): Evidence | undefined {
+): (Evidence & { advisory?: Advisory }) | undefined {
   if (!digest) return
   const bytes = readFileSync(file)
   if (createHash('sha256').update(bytes).digest('hex') !== digest) return
@@ -667,7 +853,8 @@ function supplement(
   const data = JSON.parse(text)
   // Why: JSON.parse silently keeps only the last of two contradictory fields.
   if (JSON.stringify(data) !== text) return
-  return readEvidence(data)
+  const { advisory, ...rest } = data
+  if (readEvidence(rest)) return { ...rest, advisory }
 }
 
 export function readEvidence(data: Evidence): Evidence | undefined {
@@ -746,26 +933,32 @@ if (import.meta.main) {
       throw Error(reason)
     const raw = response ? response.stdout : readFileSync(0, 'utf8')
     reason = 'Malformed or incomplete GitHub response for the requested PR'
-    const observation = observe(JSON.parse(raw), number)
-    let evidence: Evidence | undefined
+    let evidence: ReturnType<typeof supplement>
     if (values.evidence && !values.replay) {
       try {
         evidence = supplement(values.evidence, values['trusted-sha256'])
       } catch {
         evidence = undefined
       }
-      if (!evidence)
-        observation.reasons.push({
-          status: 'unknown',
-          reason: 'Cannot verify supplemental evidence or trusted SHA-256',
-          url: observation.revision.url,
-        })
     }
+    const observation = observe(
+      JSON.parse(raw),
+      number,
+      'eligibility',
+      evidence,
+    )
+    if (values.evidence && !values.replay && !evidence)
+      observation.reasons.push({
+        status: 'unknown',
+        reason: 'Cannot verify supplemental evidence or trusted SHA-256',
+        url: observation.revision.url,
+      })
     const result = decide(observation, evidence)
     if (json)
       console.log(
         JSON.stringify({
           ...result,
+          advisory: observation.advisory,
           reviewRequests: observation.reviewRequests,
         }),
       )
@@ -777,6 +970,10 @@ if (import.meta.main) {
         line(`Open review invitations: ${observation.reviewRequests}`)
       line(`Base ${branch} ${base}; head ${head}`)
       line(`Merge ${merge || 'unknown'}; tree ${tree || 'unknown'}`)
+      if (observation.advisory)
+        line(
+          `UNSTABLE: maintainer cleared advisory infrastructure failure on first attempt ${JSON.stringify(observation.advisory)}`,
+        )
       for (const { status, reason, url } of result.reasons)
         line(`${status}: ${reason} | ${url}`)
     }
