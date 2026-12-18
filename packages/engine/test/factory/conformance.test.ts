@@ -2,6 +2,7 @@ import { resolve } from 'node:path'
 import { assert, it } from '@effect/vitest'
 import { Effect, Latch, Option } from 'effect'
 import { TestClock } from 'effect/testing'
+import { fakeDestination } from '../../../../scripts/fixtures/fake-destination.ts'
 import { stageScript, startCase } from '../../src/cases/agent.ts'
 import { checkSuite, type DefinitionCase } from '../../src/definition/cases.ts'
 import { runAction } from '../../src/engine/background.ts'
@@ -38,14 +39,25 @@ function confirmedResult(gate: { subject: unknown }) {
 const start = Effect.fnUntraced(function* (
   name: string,
   overrides: Partial<RunnerForm> = {},
+  revision?: ReturnType<typeof fakeDestination>['revision'],
 ) {
   const root = resolve(import.meta.dirname, '../../../..')
   const { suite, problems } = yield* checkSuite(resolve(root, '.nigel'), {
     root,
   })
   assert.isDefined(suite, JSON.stringify(problems))
-  const example = suite.cases.find((c) => c.name === name)
-  assert.isDefined(example)
+  const fixture = suite.cases.find((c) => c.name === name)
+  assert.isDefined(fixture)
+  // Why: the small case repeats the checked IDs in stage results and embedded review files.
+  const example: DefinitionCase = revision
+    ? JSON.parse(
+        JSON.stringify(fixture)
+          .replaceAll(base, revision.base)
+          .replaceAll('bcdef0123456789abcdef0123456789abcdef012', revision.head)
+          .replaceAll('cdef0123456789abcdef0123456789abcdef0123', revision.tree)
+          .replaceAll('d'.repeat(40), revision.merge),
+      )
+    : fixture
   const { project } = yield* applyFiles(suite.files)
   const run = yield* startCase(project, example)
   const id = run.id
@@ -188,7 +200,7 @@ it.effect.each([
   'met',
   'unmet',
   'unverifiable',
-  'failed verification',
+  'wrong provenance',
   'wrong tree',
   'wrong revision',
 ])(
@@ -196,9 +208,15 @@ it.effect.each([
   (verdict) =>
     withStore((db) =>
       Effect.gen(function* () {
+        const host = fakeDestination()
+        yield* Effect.addFinalizer(() => Effect.sync(host.close))
         const { id, project, paused, replay, sessions, sandboxes } =
-          yield* start('small')
-        assert.equal((yield* paused).stage, 'merged')
+          yield* start('small', {}, host.revision)
+        const waiting = yield* paused
+        assert.equal(waiting.stage, 'merged')
+        assert.deepInclude(waiting.results.eligibility, {
+          revision: host.revision,
+        })
         const dependent = yield* createTask(newTask(project, { needs: [id] }))
         const unblock = runAction({
           task: dependent.id,
@@ -206,34 +224,19 @@ it.effect.each([
           key: id,
         })
         assert.isFalse(yield* unblock)
-        const landed = 'e'.repeat(40)
-        const report = {
-          number: 7,
-          head: 'bcdef0123456789abcdef0123456789abcdef012',
-          target: 'main',
-          landed,
-        }
-        const failed = verdict === 'failed verification'
+        assert.equal(host.merge('interrupt'), 'interrupted')
+        assert.isFalse(yield* unblock)
+        const failed = verdict === 'wrong provenance'
+        if (failed) host.pull.number = 8
+        const { report, verification } = host.reconcile()
+        const { landed } = report
+        assert.equal(landed, host.tip())
+        assert.equal(verification.result.verified, !failed)
+        if (failed) assert.match(verification.result.reason, /GitHub/)
         const judged = !failed && verdict !== 'wrong tree'
+        if (verdict === 'wrong tree') verification.result.tree = 'f'.repeat(40)
         replay({
-          verify_merge: [
-            failed
-              ? {
-                  exit_code: 1,
-                  result: { verified: false, reason: 'No proof' },
-                }
-              : {
-                  exit_code: 0,
-                  result: {
-                    verified: true,
-                    repository: 'acme/api',
-                    ...report,
-                    tree: judged
-                      ? 'cdef0123456789abcdef0123456789abcdef0123'
-                      : 'f'.repeat(40),
-                  },
-                },
-          ],
+          verify_merge: [verification],
           outcome: [
             {
               landed: verdict === 'wrong revision' ? report.head : landed,
@@ -250,20 +253,20 @@ it.effect.each([
         const met = verdict === 'met'
         assert.equal(end.state, met ? 'finished' : 'needs_decision')
         if (!met) assert.equal(end.stage, judged ? 'outcome' : 'verify_merge')
-        const verification = sandboxes
+        const command = sandboxes
           .flatMap((box) => box.commands)
           .find(
             ({ env }) =>
               env.NIGEL_STAGE === 'verify_merge' && env.NIGEL_RESULT_FILE,
           )
-        assert.deepInclude(verification?.env, {
-          BASE_COMMIT: base,
+        assert.deepInclude(command?.env, {
+          BASE_COMMIT: host.revision.base,
           REPOSITORY: 'acme/api',
           NUMBER: '7',
           HEAD_COMMIT: report.head,
           TARGET: 'main',
           LANDED: landed,
-          TREE: 'cdef0123456789abcdef0123456789abcdef0123',
+          TREE: host.revision.tree,
           GH_TOKEN: 'read-value',
         })
         const judges = sessions.filter((s) => s.env.NIGEL_STAGE === 'outcome')
@@ -397,7 +400,7 @@ const planned = Effect.gen(function* () {
   mark('factory.deviationsStage', deviations)
   assert.equal(deviations.stage, 'deviations')
   clearCheckpoint()
-  return run
+  return { ...run, deviations }
 })
 
 it.effect(
@@ -1366,18 +1369,26 @@ it.effect.each([
   (change) =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, paused, replay } = yield* planned
+        const { id, deviations, replay } = yield* planned
         const second = revision('b'.repeat(40), 2)
         replay({
           ...second,
           conformance: [{ ...second.conformance[0], ...change }],
         })
+        mark('comparison.reject', deviations)
         yield* reject(id, 'deviations')
-        assert.deepInclude(yield* paused, {
-          state: 'needs_decision',
-          stage: 'conformance',
-          reason: 'stopped',
-        })
+        clearCheckpoint()
+        const stopped = yield* untilTask(
+          id,
+          observed('comparison.pause', isPaused),
+        )
+        mark('comparison.state', stopped)
+        assert.equal(stopped.state, 'needs_decision')
+        mark('comparison.stage', stopped)
+        assert.equal(stopped.stage, 'conformance')
+        mark('comparison.reason', stopped)
+        assert.equal(stopped.reason, 'stopped')
+        clearCheckpoint()
       }),
     ),
   20_000,
