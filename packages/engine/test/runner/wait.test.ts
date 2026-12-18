@@ -4363,7 +4363,7 @@ it.effect.each([false, true])(
   (restart) =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, run, waiting } = yield* asking()
+        const { id, run } = yield* asking()
         const { sessions, beats } = yield* runWithFakes(
           (turn) =>
             turn === 1
@@ -4380,8 +4380,15 @@ it.effect.each([false, true])(
             harness: { interrupt: restart },
           },
         )
-        yield* waiting
-        if (restart) yield* untilTask(id, () => beats.length >= 4)
+        yield* untilTask(
+          id,
+          observed('heldWait.waiting', (t) => t.runs[run]?.state === 'waiting'),
+        )
+        if (restart)
+          yield* untilTask(
+            id,
+            observed('heldWait.fourthHeartbeat', () => beats.length >= 4),
+          )
         yield* comment(id, 'Hold this.')
         yield* redirectTask({
           run,
@@ -4390,9 +4397,18 @@ it.effect.each([false, true])(
           writer: 'person',
           text: 'Change direction.',
         })
-        yield* untilTask(id, () => sessions[0]?.messages.length === 2)
+        yield* untilTask(
+          id,
+          observed(
+            'heldWait.secondMessage',
+            () => sessions[0]?.messages.length === 2,
+          ),
+        )
         const sent = yield* Clock.currentTimeMillis
-        const done = yield* untilTask(id, (t) => t.state === 'finished')
+        const done = yield* untilTask(
+          id,
+          observed('heldWait.finished', (t) => t.state === 'finished'),
+        )
         assert.strictEqual(done.runs[run]?.state, 'succeeded')
         assert.isAtLeast(done.runs[run]?.activeMs ?? 0, 5000)
         assert.lengthOf(sessions, 1)
