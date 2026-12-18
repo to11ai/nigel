@@ -1,7 +1,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { performance } from 'node:perf_hooks'
 import { Effect, Exit } from 'effect'
-import type { RunnerPhase, Step } from '../../../../scripts/checkpoint.ts'
+import type {
+  PostgresReason,
+  RunnerPhase,
+  Step,
+} from '../../../../scripts/checkpoint.ts'
 import type { FoldedTask } from '../../src/engine/fold.ts'
 
 type Phase =
@@ -27,6 +31,7 @@ interface Span {
 export interface Timing {
   spans: Span[]
   omitted: number
+  postgres?: { phase: 'initdb' | 'start'; reason: PostgresReason }
   checkpoint?: {
     step: Step
     stage: string | null
