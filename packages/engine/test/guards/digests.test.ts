@@ -22,6 +22,9 @@ const listed: Readonly<Record<string, ReadonlyArray<string>>> = {
   'src/cli/download.ts': [
     'staged bytes: compared with the selected attachment before publication and never kept as a digest',
   ],
+  'src/cases/agent.ts': [
+    'expected case output: compared in memory with the attachment digest and never stored',
+  ],
   'src/definition/run-spec.ts': [
     'each file of a skill, which run.spec records: a file of the definition snapshot, which no removal takes',
     'the instructions of an agent, which run.spec records: a file of the definition snapshot, which no removal takes',
