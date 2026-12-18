@@ -16,7 +16,12 @@ it('keeps started pending cases and ranks passes by overlap before truncating', 
       diagnostic: () => ({ workerId: 1 }),
     },
     result: () => ({ state }),
-    meta: () => ({}),
+    meta: () => ({
+      timing: {
+        spans: [],
+        postgres: { phase: 'initdb', reason: 'storage', text: 'private' },
+      },
+    }),
     attempts: () => (duration === undefined ? [] : [{ duration }]),
     diagnostic: () =>
       startTime === undefined
@@ -51,6 +56,9 @@ it('keeps started pending cases and ranks passes by overlap before truncating', 
     assert.isNull(rows[1].ms)
     assert.equal(rows[2].ms, 0)
     assert.isNull(rows[3].ms)
+    assert.deepEqual(rows[0].postgres, { phase: 'initdb', reason: 'storage' })
+    assert.isUndefined(rows[3].postgres)
+    assert.isUndefined(rows[4].postgres)
   } finally {
     log.mockRestore()
   }

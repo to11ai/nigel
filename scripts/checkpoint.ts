@@ -184,6 +184,25 @@ function progress(step: unknown, value: unknown) {
   }
 }
 
+const reasons = [
+  'bind',
+  'permissions',
+  'configuration',
+  'storage',
+  'lock',
+  'shared-memory',
+  'early-close',
+  'unknown',
+] as const
+export type PostgresReason = (typeof reasons)[number]
+
+export function postgresFailure(value: unknown) {
+  if (!value || typeof value !== 'object') return
+  const { phase, reason } = value as Record<string, unknown>
+  if (phase !== 'initdb' && phase !== 'start') return
+  if (reasons.some((name) => name === reason)) return { phase, reason }
+}
+
 // Why twice: the database reporter also runs alone, and any test can print its prefix.
 export function checkpoint(value: unknown) {
   if (!value || typeof value !== 'object') return

@@ -1,4 +1,12 @@
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
@@ -10,6 +18,44 @@ import { withFolder } from '../../src/local/folder.ts'
 import { startPostgres } from '../../src/local/postgres.ts'
 import { Database } from '../../src/store/database.ts'
 import { migrate, readMigrations } from '../../src/store/migrate.ts'
+import { currentTiming, type Timing } from '../helpers/timing.ts'
+import { observeStartup } from './startup.ts'
+
+it('keeps the first server startup failure after cleanup without the server text', async () => {
+  using _startup = observeStartup()
+  const timing: Timing = { spans: [], omitted: 0 }
+  await currentTiming.run(timing, async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'nigel-private-'))
+    try {
+      const pg = await startPostgres(dir)
+      await pg.stop()
+      assert.isUndefined(timing.postgres)
+      const cluster = join(dir, 'pg')
+      const config = join(cluster, 'postgresql.conf')
+      const original = await readFile(config)
+      await writeFile(config, `private_setting = '${'private'.repeat(1000)}'`)
+      await expect(startPostgres(dir)).rejects.toMatchObject({
+        message: 'PostgreSQL did not start.',
+        cause: undefined,
+      })
+      await writeFile(config, original)
+      await chmod(cluster, 0o755)
+      const other: Timing = { spans: [], omitted: 0 }
+      await currentTiming.run(other, async () => {
+        await expect(startPostgres(dir)).rejects.toThrow(
+          'PostgreSQL did not start.',
+        )
+      })
+      assert.deepEqual(other.postgres, {
+        phase: 'start',
+        reason: 'permissions',
+      })
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+  assert.deepEqual(timing.postgres, { phase: 'start', reason: 'configuration' })
+}, 20000)
 
 it('resumes unpublished credentials and initdb without adopting partial files', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'nigel-local-'))

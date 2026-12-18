@@ -415,6 +415,7 @@ test('Actions masks timing records and preserves the exit without a Turbo report
       console.log('@nigel/engine:test: nigel-timing {malformed')
       for(let i=0;i<100;i++) console.log('@nigel/engine:test: nigel-timing', JSON.stringify({
         file:'fake-secret', id:'-1_2', worker:2, state:i===4?'passed':'failed', start:101, ms:12,
+        postgres: {phase:i===1?'fake-secret':'start', reason:i===2?'fake-secret':'bind', text:'fake-secret'},
         checkpoint: {step:['factory.review','expiry.end','redirect.reminder','fake-secret','expiry.id','factory.stage',
           ...${JSON.stringify(reviews)},'reviews.entry4Stop.fake-secret',['reviews.initialGate']][i],
           stage:i===5 ? 'no_plan' : i ? 'fake-secret' : 'implement', run:i ? 'fake-secret' : 'running',
@@ -438,6 +439,13 @@ test('Actions masks timing records and preserves the exit without a Turbo report
     assert.equal(row.workers, 3)
     assert.equal(row.seed, 731)
     assert.equal(row.timings.length, 16)
+    assert.deepEqual(row.timings[0].postgres, {
+      phase: 'start',
+      reason: 'bind',
+    })
+    assert.equal(row.timings[1].postgres, undefined)
+    assert.equal(row.timings[2].postgres, undefined)
+    assert.equal(row.timings[4].postgres, undefined)
     assert.deepEqual(row.timings[0].checkpoint, {
       step: 'factory.review',
       stage: 'implement',
