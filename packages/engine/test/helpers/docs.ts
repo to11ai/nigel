@@ -44,6 +44,8 @@ function* prose(text: string) {
   }
 }
 
+const linkTarget = /\]\([^)]*\)/g
+
 function anchors(text: string) {
   const used = new Set<string>()
   for (const line of prose(text)) {
@@ -51,7 +53,7 @@ function anchors(text: string) {
     if (!title) continue
     const base = title
       .replace(/\s+#+\s*$/, '')
-      .replace(/\]\([^)]*\)/g, ']')
+      .replace(linkTarget, ']')
       .trim()
       .toLowerCase()
       .replace(/[^\p{L}\p{N}_ -]/gu, '')
@@ -99,10 +101,12 @@ export async function brokenLinks(
   const broken: BrokenLink[] = []
   for (const { path: from, text } of docs) {
     for (const line of prose(text)) {
-      for (const [match] of line.matchAll(/\]\([^)]*\)/g)) {
+      for (const [match] of line.matchAll(linkTarget)) {
         const link = match.slice(2, -1)
         if (/^(https?:\/\/|mailto:)/i.test(link)) continue
-        const [path, fragment] = link.split('#')
+        const hash = link.indexOf('#')
+        const path = hash < 0 ? link : link.slice(0, hash)
+        const fragment = hash < 0 ? '' : link.slice(hash + 1)
         const target = path ? join(dirname(from), path) : from
         const names = headings.get(target)
         if (names) {

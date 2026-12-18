@@ -34,6 +34,16 @@ test('missing files and missing headings have distinct reasons', async () => {
   ])
 })
 
+test('the entire fragment must match a heading', async () => {
+  const docs = [
+    { path: 'a.md', text: '[Good](b.md#two) [Bad](b.md#two#missing)' },
+    { path: 'b.md', text: '## Two' },
+  ]
+  expect(await brokenLinks(broken, docs)).toEqual([
+    { from: 'a.md', link: 'b.md#two#missing', reason: 'heading' },
+  ])
+})
+
 test('a directory above the repository cannot satisfy a link', async () => {
   const docs = [{ path: 'docs/a.md', text: '[Root](../) [Outside](../../)' }]
   expect(await brokenLinks(broken, docs)).toEqual([
