@@ -7,6 +7,7 @@ const pure = [
   'test/api/body.test.ts',
   'test/api/health.test.ts',
   'test/{definition,guards,harness,sandbox}/**/*.test.ts',
+  'test/e2e/scenarios.test.ts',
   'test/effect.test.ts',
   'test/engine/{digest,input}.test.ts',
   'test/local/{consent,folder}.test.ts',

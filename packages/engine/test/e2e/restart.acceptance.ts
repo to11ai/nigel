@@ -127,6 +127,7 @@ test.each(['intact', 'missing'])(
       expect(await readFile(join(home.path, 'published'), 'utf8')).toMatch(
         /^.+\n$/,
       )
+      await held.checkFold()
       console.log(
         JSON.stringify({
           records,
