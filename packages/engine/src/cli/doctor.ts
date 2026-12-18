@@ -2,7 +2,7 @@ import { accessSync, constants, statSync } from 'node:fs'
 import { lstat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
-import { delimiter, join, resolve } from 'node:path'
+import { delimiter, isAbsolute, join, resolve } from 'node:path'
 import { Effect } from 'effect'
 import { claudeInstallationProblem } from '../harness/claude-code.ts'
 import { defaultPath } from '../local/environment.ts'
@@ -62,7 +62,7 @@ async function readMachine(io: CliIo): Promise<MachineFacts> {
   const path = data.trim() ? resolve(data) : data
   const platform = `${process.platform === 'win32' ? 'windows' : process.platform}-${process.arch}`
   const sh = (env.PATH ?? defaultPath).split(delimiter).some((dir) => {
-    if (!dir) return false
+    if (!isAbsolute(dir)) return false
     const shell = join(dir, 'sh')
     try {
       accessSync(shell, constants.X_OK)

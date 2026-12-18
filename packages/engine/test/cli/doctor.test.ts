@@ -7,7 +7,7 @@ import {
   writeFile,
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { expect, test } from 'vitest'
 import { runCli } from '../../src/cli/run.ts'
 
@@ -109,6 +109,11 @@ test('doctor reports local faults without touching data or printing configuratio
   ])
   expect((await inspect({ ...io.env, PATH: '' }))[3].ok).toBe(false)
   expect((await inspect({ ...io.env, PATH: undefined }))[3].ok).toBe(true)
+  const shell = join(home.path, 'sh')
+  await writeFile(shell, '', { mode: 0o700 })
+  expect((await inspect())[3].ok).toBe(true)
+  const local = relative(process.cwd(), home.path)
+  expect((await inspect({ ...io.env, PATH: local }))[3].ok).toBe(false)
   await mkdir(path)
   await chmod(path, 0o755)
   expect((await inspect())[2].ok).toBe(false)
