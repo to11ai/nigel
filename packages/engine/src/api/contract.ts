@@ -160,9 +160,13 @@ export const Move = Schema.Struct({ ...recovery, stage: text }).pipe(
 export const ManualResult = Schema.Struct({
   ...recovery,
   stage: text,
-  comment: Text,
+  comment: text,
   result: Schema.Json,
 }).pipe(Schema.encodeKeys(keep))
+export const ManualReceipt = Schema.Struct({
+  ...Steering.fields,
+  run: Schema.NonEmptyString,
+})
 export const RemovePayload = Schema.Struct({
   cursor: text,
   reason: text,

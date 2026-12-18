@@ -146,11 +146,12 @@ it.effect(
           result: { plan: `Go ${token}` },
           comment: `checked ${token}`,
         }
-        for (const [field, change] of Object.entries({
-          stage: { stage: 'implement' },
-          comment: { comment: ' ' },
-          result: { result: { plan: 1 } },
-        })) {
+        for (const [field, change] of [
+          ['stage', { stage: 'implement' }],
+          ['comment', { comment: ' ' }],
+          ['comment', { comment: 'bad\0' }],
+          ['result', { result: { plan: 1 } }],
+        ] as const) {
           const refused = yield* Effect.flip(
             api.handInResult(task, { ...input, ...change }),
           )
@@ -201,18 +202,19 @@ it.effect(
           assert.equal(error._tag === 'ApiError' && error.error.code, code)
         }
         assert.deepEqual((yield* api.task(task)).head, head)
+        const reader = yield* claimed
         const reply = yield* api.removePayload(task, {
           cursor,
           reason: `Private ${token}`,
         })
-        assert.isDefined(run)
         assert.deepEqual(reply.emptied, [
           { what: 'result', stage: 'plan' },
           { what: 'run_result', run },
         ])
-        assert.deepEqual(reply.deleted, { contents: 0, transcripts: [] })
-        assert.deepEqual(reply.prompts, [])
-        assert.deepEqual(reply.runs, [])
+        const attempt = { run: reader.run, attempt: reader.attempt }
+        assert.deepEqual(reply.deleted, { contents: 1, transcripts: [attempt] })
+        assert.deepEqual(reply.prompts, [attempt])
+        assert.deepEqual(reply.runs, [reader.run])
         assert.equal(reply.same[0]?.type, 'result.submitted')
         assert.equal(reply.masking?.replacements, 1)
         assert.deepEqual(reply.head, (yield* api.task(task)).head)

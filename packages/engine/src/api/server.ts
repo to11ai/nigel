@@ -50,6 +50,7 @@ import {
   Failure,
   GateReply,
   Health,
+  ManualReceipt,
   ManualResult,
   Move,
   Opening,
@@ -1005,6 +1006,7 @@ export function apiRoutes(
               )
             }
             if ('result' in request) {
+              if (request.comment.includes('\0')) return invalid('comment')
               const { content, masking } = yield* writes.content.check(
                 { result: request.result, comment: request.comment },
                 request.keepPossibleSecrets,
@@ -1017,7 +1019,10 @@ export function apiRoutes(
                 comment: content.comment ?? '',
               })
               return c.json(
-                Recovered.make({ ...evidence, ...(masking && { masking }) }),
+                ManualReceipt.make({
+                  ...evidence,
+                  ...(masking && { masking }),
+                }),
               )
             }
             const { content, masking } = yield* writes.content.check(

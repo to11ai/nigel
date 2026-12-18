@@ -25,7 +25,7 @@ import {
   succeed,
 } from '../helpers/engine.ts'
 import { call, claimed, passing, report, submit } from '../helpers/runner.ts'
-import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
+import { applyFiles, fixtureFiles, named } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
 const client = (full?: () => boolean) =>
@@ -34,7 +34,7 @@ const client = (full?: () => boolean) =>
     return apiClient(port, 'local')
   })
 
-it('requires authentication before rejecting unknown fields on both reads', async () => {
+it('requires authentication before rejecting unknown fields on inspection reads', async () => {
   const app = apiRoutes(4321, 'local', {
     query: () => Effect.die('Unexpected query'),
     transaction: () => Effect.die('Unexpected transaction'),
@@ -61,12 +61,33 @@ it('requires authentication before rejecting unknown fields on both reads', asyn
 it.effect('filters before taking the newest twenty tasks', () =>
   withStore(() =>
     Effect.gen(function* () {
-      const { project, task } = yield* createProjectAndTask
+      const { task } = yield* createProjectAndTask
+      yield* TestClock.adjust(1000)
+      const { project } = yield* applyFiles(
+        named(yield* fixtureFiles, 'second'),
+      )
+      const { id } = yield* createTask(newTask(project))
       yield* TestClock.adjust(1000)
       for (let i = 0; i < 20; i++)
-        yield* createTask(newTask(project, { needs: [task] }))
+        yield* createTask(newTask(project, { needs: [id] }))
       const api = yield* client()
       assert.lengthOf((yield* api.listTasks()).tasks, 20)
+      assert.deepEqual(
+        (yield* api.listTasks({ state: 'open' })).tasks.map((t) => t.id),
+        [id, task],
+      )
+      assert.deepEqual(
+        (yield* api.listTasks({ project: 'issue-to-pr' })).tasks.map(
+          (t) => t.id,
+        ),
+        [task],
+      )
+      assert.deepEqual(
+        (yield* api.listTasks({ project: 'second', state: 'open' })).tasks.map(
+          (t) => t.id,
+        ),
+        [id],
+      )
       assert.deepEqual(
         (yield* api.listTasks({
           project: 'issue-to-pr',

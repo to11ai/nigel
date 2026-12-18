@@ -30,6 +30,7 @@ import {
   GateReply,
   Health,
   LateComment,
+  ManualReceipt,
   ManualResult,
   Move,
   Observation,
@@ -483,9 +484,18 @@ export function apiClient(port: number, token: string) {
     if (!started) return yield* invalidReply()
     return result
   })
+  const recoveryTimeout = Effect.timeoutOrElse({
+    duration: defaults.health.timeoutMs,
+    orElse: () =>
+      Effect.fail(
+        new OutcomeUnknownError({
+          message: 'Recovery timed out. The change may have committed.',
+        }),
+      ),
+  })
   const recover = (
     id: string,
-    action: 'raise' | 'retry' | 'cancel' | 'accept-risk' | 'move' | 'result',
+    action: 'raise' | 'retry' | 'cancel' | 'accept-risk' | 'move',
     input: unknown,
     onDispatch?: () => void,
   ) =>
@@ -495,17 +505,7 @@ export function apiClient(port: number, token: string) {
       defaults.health.replyBytes,
       input,
       onDispatch,
-    ).pipe(
-      Effect.timeoutOrElse({
-        duration: defaults.health.timeoutMs,
-        orElse: () =>
-          Effect.fail(
-            new OutcomeUnknownError({
-              message: 'Recovery timed out. The change may have committed.',
-            }),
-          ),
-      }),
-    )
+    ).pipe(recoveryTimeout)
   const question = (
     task: string,
     number: number,
@@ -721,7 +721,13 @@ export function apiClient(port: number, token: string) {
       input: typeof ManualResult.Type,
       onDispatch?: () => void,
     ) =>
-      recover(id, 'result', Schema.encodeSync(ManualResult)(input), onDispatch),
+      write(
+        `${taskPath(id)}/result`,
+        ManualReceipt,
+        defaults.health.replyBytes,
+        Schema.encodeSync(ManualResult)(input),
+        onDispatch,
+      ).pipe(recoveryTimeout),
     removePayload: (
       id: string,
       input: typeof RemovePayload.Type,

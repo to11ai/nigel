@@ -136,6 +136,33 @@ const responder = Effect.fnUntraced(function* (
   return apiClient(address.port, token)
 })
 
+it.effect(
+  'treats a manual result receipt without its run as an uncertain write',
+  () =>
+    Effect.gen(function* () {
+      const client = yield* responder((res) => {
+        res.req.resume()
+        res.req.once('end', () => {
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(
+            JSON.stringify({
+              cursor: 'first',
+              head: { task: 'task', cursor: 'last', hash: 'a'.repeat(64) },
+            }),
+          )
+        })
+      })
+      const error = yield* Effect.flip(
+        client.handInResult('task', {
+          stage: 'plan',
+          result: { plan: 'Go' },
+          comment: 'Checked',
+        }),
+      )
+      assert.equal(error._tag, 'OutcomeUnknownError')
+    }),
+)
+
 it.effect('never repeats an answer on a dropped or unusable reply', () =>
   Effect.gen(function* () {
     for (const status of [0, 200, 409]) {
