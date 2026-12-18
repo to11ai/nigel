@@ -53,7 +53,7 @@ if (import.meta.main) {
     CHECK,
   } = process.env
   const part = process.argv[2]
-  const [commit, tree, first, second] = execFileSync(
+  const [commit, tree, first, second, extra] = execFileSync(
     'git',
     ['show', '-s', '--format=%H %T %P', 'HEAD'],
     { encoding: 'utf8' },
@@ -61,7 +61,14 @@ if (import.meta.main) {
     .trim()
     .split(' ')
   if (commit !== sha || !tree) throw new Error('Wrong integration checkout')
-  if (part) {
+  if (part === '--affected-base') {
+    if (event !== 'pull_request' || !first || !second || extra)
+      throw new Error('Expected a PR merge with exactly two parents')
+    if (second !== head) throw new Error('Second parent differs from PR head')
+    for (const parent of [first, second])
+      execFileSync('git', ['cat-file', '-e', `${parent}^{tree}`])
+    console.log(first)
+  } else if (part) {
     const pins =
       event === 'push'
         ? { base, head: commit, tree }
