@@ -102,7 +102,7 @@ Blast Radius: README example`,
     writes,
     keys,
     reads,
-    restart(visibility: 'complete' | 'unknown') {
+    resetDestinationReads(visibility: 'complete' | 'unknown') {
       history = visibility
       reads.length = 0
     },
@@ -131,7 +131,7 @@ for (const history of ['complete', 'unknown'] as const) {
           const fakes = yield* acceptanceFakes('revision')
           const { project } = yield* applyFiles(fakes.files)
           const { id } = yield* createTask(newTask(project, fakes.task))
-          const { sandbox, pulls, writes, keys, reads, restart } =
+          const { sandbox, pulls, writes, keys, reads, resetDestinationReads } =
             yield* destination(fakes)
           const options = {
             blobs: memoryBlobs(),
@@ -181,7 +181,7 @@ for (const history of ['complete', 'unknown'] as const) {
           yield* untilTask(id, () => dropped !== undefined)
           assert.equal(dropped, run)
           yield* publisher.stop
-          restart(history)
+          resetDestinationReads(history)
           assert.deepStrictEqual(writes, ['create'])
           assert.isUndefined((yield* foldTask(app, id)).results.pull_request)
           yield* runnerGone('runner-1')
@@ -212,7 +212,10 @@ for (const history of ['complete', 'unknown'] as const) {
             cursor,
             note: 'Checked the worker and accepted the remaining risk.',
           })
-          assert.deepInclude(yield* Effect.flip(release), { input: 'actor' })
+          assert.deepInclude(yield* Effect.flip(release), {
+            _tag: 'TaskRefusedError',
+            input: 'actor',
+          })
           assert.deepInclude(yield* replay(id, 'deviations', gate.digest), {
             refused: 'not_open',
           })
