@@ -16,6 +16,11 @@ const steps = [
   'factory.stage',
   'factory.reason',
   'factory.implementVisits',
+  'comparison.reject',
+  'comparison.pause',
+  'comparison.state',
+  'comparison.stage',
+  'comparison.reason',
   'conflict.pullRequest',
   'conflict.round1Deviations',
   'conflict.round2Deviations',
@@ -65,6 +70,17 @@ const steps = [
   'redirect.interrupts',
   'redirect.message',
   'redirect.reminder',
+  'surviving.prompt',
+  'surviving.insert',
+  'surviving.finished',
+  'surviving.active',
+  'surviving.sessions',
+  'surviving.interrupts',
+  'surviving.messages',
+  'surviving.sessionEnded',
+  'surviving.sandboxEnded',
+  'surviving.delivered',
+  'surviving.notice',
   'sameHead.firstAnswer',
   'sameHead.secondGate',
   'sameHead.secondStage',
@@ -134,13 +150,55 @@ const runs = new Set([
   'cancelled',
 ])
 
+const phases = [
+  'claimPending',
+  'received',
+  'executing',
+  'submitting',
+  'returned',
+] as const
+export type RunnerPhase = (typeof phases)[number]
+
+function progress(step: unknown, value: unknown) {
+  if (
+    step !== 'followUps.firstGate' &&
+    step !== 'factory.deviations' &&
+    step !== 'factory.deviationsStage' &&
+    step !== 'reviews.entry2Stop'
+  )
+    return
+  if (!value || typeof value !== 'object') return
+  const { entry, phase, verdict, observation } = value as Record<
+    string,
+    unknown
+  >
+  return {
+    entry:
+      typeof entry === 'number' && Number.isSafeInteger(entry) && entry > 0
+        ? entry
+        : null,
+    phase: phases.find((name) => name === phase) ?? null,
+    verdict: typeof verdict === 'string' && runs.has(verdict) ? verdict : null,
+    observation:
+      observation === 'gate' || observation === 'stop' ? observation : null,
+  }
+}
+
 // Why twice: the database reporter also runs alone, and any test can print its prefix.
 export function checkpoint(value: unknown) {
   if (!value || typeof value !== 'object') return
-  const { step, stage, run, attempt } = value as Record<string, unknown>
+  const {
+    step,
+    stage,
+    run,
+    attempt,
+    progress: sample,
+  } = value as Record<string, unknown>
   if (!steps.some((name) => name === step)) return
+  const facts = progress(step, sample)
   return {
     step,
+    ...(facts && { progress: facts }),
     stage: typeof stage === 'string' && stages.has(stage) ? stage : null,
     run: typeof run === 'string' && runs.has(run) ? run : null,
     attempt:
