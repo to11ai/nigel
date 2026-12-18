@@ -75,7 +75,159 @@ function checkout(t: TestContext) {
   return { cwd, env, git, run, commit, revision: git('rev-parse', 'HEAD') }
 }
 
-test('Actions distinguishes same-head failures at the same stage without payloads', (t) => {
+function actionsChild(t: TestContext, source: string) {
+  const { cwd, env } = checkout(t)
+  writeFileSync(join(cwd, 'child.cjs'), source)
+  writeFileSync(join(cwd, 'pnpm'), '#!/bin/sh\nexec node child.cjs\n', {
+    mode: 0o755,
+  })
+  writeFileSync(join(cwd, 'pnpm.cmd'), '@node child.cjs\r\n')
+  env.PATH = cwd + delimiter + env.PATH
+  const reporter = spawn(
+    process.execPath,
+    [resolve('scripts/check-report.ts'), '--actions'],
+    { cwd, env },
+  )
+  const output = { progress: '', json: '' }
+  reporter.stdout.setEncoding('utf8').on('data', (chunk) => {
+    output.json += chunk
+  })
+  reporter.stderr.setEncoding('utf8').on('data', (chunk) => {
+    output.progress += chunk
+  })
+  return { reporter, output, closed: once(reporter, 'close'), cwd }
+}
+
+test('a closed Actions log cannot replace the check exit', async (t) => {
+  const { reporter, output, closed } = actionsChild(t, 'process.exit(7)')
+  reporter.stderr.destroy()
+  assert.equal((await closed)[0], 7)
+  assert.equal(JSON.parse(output.json).exit, 7)
+})
+
+test('Actions distinguishes silent pnpm exit from inherited pipes before JSON', async (t) => {
+  const { reporter, output, closed, cwd } = actionsChild(
+    t,
+    `
+    require('node:child_process').spawn(process.execPath, ['-e', \`
+      const fs = require('node:fs')
+      setInterval(() => { if (fs.existsSync('release')) process.exit() }, 20)
+      setTimeout(() => process.exit(), 5000)
+    \`], { stdio: 'inherit' }).unref()
+    process.exit(7)
+  `,
+  )
+  let beforeClose = ''
+  reporter.stderr.on('data', () => {
+    if (!beforeClose && output.progress.includes('child-exit')) {
+      beforeClose = output.progress + output.json
+      writeFileSync(join(cwd, 'release'), '')
+    }
+  })
+  assert.equal((await closed)[0], 7)
+  assert.match(
+    beforeClose,
+    /^check start ms=\d+ root=unknown engine=unknown\ncheck child-exit ms=\d+ root=unknown engine=unknown\n$/,
+  )
+  assert.match(output.progress, /pipes-closed .*\ncheck report-complete .*\n$/)
+  assert.equal(JSON.parse(output.json).status, 'infrastructure_error')
+})
+
+test('Actions publishes only bounded task observations and counts, never a verdict', async (t) => {
+  const { output, closed } = actionsChild(
+    t,
+    `
+    console.log('::error:://:test: cache miss, executing 0000000000000000')
+    console.log('@nigel/engine:test:  ✓ |pure| secret.test.ts (999999999999 tests) 1ms')
+    console.log('//:test: ✔ ' + 'x'.repeat(100000) + ' (1ms)')
+    console.log('//:test: ℹ tests 0')
+    console.log('@nigel/engine:test:  ✓ |database| private.test.ts (13 tests) 17ms')
+    console.log('@nigel/engine:test:  ✓ |pure| secret.test.ts (2 tests) 1ms')
+    for (let i = 0; i < 1000; i++) {
+      console.log('//:lint: cache miss, executing 0123456789abcdef')
+      console.log('//#lint:  ERROR  command (/private/) pnpm run lint exited (1)')
+    }
+    process.exitCode = 17
+  `,
+  )
+  assert.equal((await closed)[0], 17)
+  assert.equal(JSON.parse(output.json).status, 'infrastructure_error')
+  assert.deepEqual(
+    output.progress
+      .trim()
+      .split('\n')
+      .map((line) => line.replace(/ms=\d{1,9} /, '')),
+    [
+      'check start root=unknown engine=unknown',
+      'check start //#lint root=0 engine=15',
+      'check finish //#lint root=0 engine=15',
+      'check child-exit root=0 engine=15',
+      'check pipes-closed root=0 engine=15',
+      'check report-complete root=0 engine=15',
+    ],
+  )
+})
+
+test('Actions counts completed cases once across failure recaps and annotated files', async (t) => {
+  const { output, closed } = actionsChild(
+    t,
+    `
+    console.log('//:test: ✔ first (1ms)')
+    console.log('//:test: ✖ second (2ms)')
+    console.log('//:test: ℹ tests 2')
+    console.log('//:test: ✖ second (2ms)')
+    console.log('@nigel/engine:test:  ✓ |pure| a.test.ts (7 tests | 2 skipped | 1 todo) 1ms')
+    console.log('@nigel/engine:test:  ✓ |database| b.test.ts (5 tests | 2 todo) 2ms')
+    console.log('@nigel/engine:test:  ✓ |database| c.test.ts (4 tests | 3 skipped) 3ms')
+    console.log('@nigel/engine:test:  ✓ |pure| d.test.ts (2 tests | 3 skipped) 4ms')
+    console.log('//:lint: cache miss, executing 0123456789abcdef')
+    console.log('@nigel/engine:test:  ✓  database  e.test.ts (57 tests) 15791ms')
+    console.log('@nigel/engine:test:  ✓  pure  f.test.ts (3 tests | 1 skipped) 2ms')
+    process.exitCode = 17
+  `,
+  )
+  assert.equal((await closed)[0], 17)
+  assert.match(output.progress, /start \/\/#lint ms=\d+ root=2 engine=8\n/)
+  assert.match(output.progress, /report-complete ms=\d+ root=2 engine=67\n$/)
+})
+
+test('Actions stops progress and forwards termination before the report', async (t) => {
+  const { reporter, output, closed } = actionsChild(
+    t,
+    `
+    process.on('SIGTERM', () => {
+      console.log('//:lint: cache miss, executing 0123456789abcdef')
+      process.exitCode = 19
+      clearTimeout(timer)
+    })
+    const timer = setTimeout(() => process.exit(9), 5000)
+    console.log('//:test: ✔ private (1.234ms)')
+    console.log('//:test: ▶ parent')
+    console.log('//:test:   ✔ child (0.136226ms)')
+    console.log('//:test:   ✖ second (0.264315ms)')
+    console.log('@nigel/engine:typecheck: cache miss, executing 0123456789abcdef')
+  `,
+  )
+  let before = ''
+  reporter.stderr.on('data', () => {
+    if (!before && output.progress.includes('#typecheck')) {
+      before = output.progress + output.json
+      reporter.kill('SIGTERM')
+    }
+  })
+  const [code] = await closed
+  assert.match(
+    before,
+    /start @nigel\/engine#typecheck ms=\d+ root=3 engine=unknown\n$/,
+  )
+  assert.equal(output.progress, before)
+  if (process.platform !== 'win32') {
+    assert.equal(code, 19)
+    assert.equal(JSON.parse(output.json).status, 'incomplete')
+  }
+})
+
+test('Actions distinguishes same-head and comparison failures without payloads', (t) => {
   const { cwd, run } = checkout(t)
   const path = join(cwd, 'package.json')
   const manifest = JSON.parse(readFileSync(path, 'utf8'))
@@ -91,22 +243,27 @@ test('Actions distinguishes same-head failures at the same stage without payload
     'sameHead.stop',
     'sameHead.state',
     'sameHead.visits',
+    'comparison.reject',
+    'comparison.pause',
+    'comparison.state',
+    'comparison.stage',
+    'comparison.reason',
   ]
   writeFileSync(
     join(cwd, 'lint.js'),
-    `for (const step of [...${JSON.stringify(steps)}, 'sameHead.fake-secret']) {
+    `for (const step of [...${JSON.stringify(steps)}, 'sameHead.fake-secret', 'comparison.fake-secret']) {
       console.log('@nigel/engine:test: nigel-timing', JSON.stringify({
         id:'-362434757_19', worker:1, state:'failed', start:101, ms:12,
-        checkpoint:{step, stage:'standards_review', run:'queued', attempt:1, payload:'fake-secret'}
+        checkpoint:{step, stage:'standards_review', run:'queued', attempt:1, payload:'fake-secret', head:'a'.repeat(40)}
       }))
     }
     process.exitCode = 1`,
   )
   const result = run('--actions')
   assert.equal(result.status, 1)
-  assert.doesNotMatch(result.stdout + result.stderr, /fake-secret/)
+  assert.doesNotMatch(result.stdout + result.stderr, /fake-secret|a{40}/)
   const { timings } = JSON.parse(result.stdout)
-  assert.equal(timings.length, steps.length + 1)
+  assert.equal(timings.length, steps.length + 2)
   for (const [index, step] of steps.entries()) {
     assert.deepEqual(timings[index].checkpoint, {
       step,
@@ -115,6 +272,7 @@ test('Actions distinguishes same-head failures at the same stage without payload
       attempt: 1,
     })
   }
+  assert.equal(timings.at(-2).checkpoint, undefined)
   assert.equal(timings.at(-1).checkpoint, undefined)
 })
 
@@ -138,6 +296,10 @@ test('Actions keeps the check exit and only publishes bounded facts per attempt'
   })
   const first = run('--actions')
   assert.equal(first.status, 17, first.stderr)
+  assert.match(
+    first.stderr,
+    /start \/\/#lint .*\ncheck finish \/\/#lint .*\ncheck child-exit /,
+  )
   assert.doesNotMatch(
     first.stdout + first.stderr,
     /fake-secret|private|::error::/,
@@ -162,6 +324,10 @@ test('Actions keeps the check exit and only publishes bounded facts per attempt'
   env.GITHUB_RUN_ATTEMPT = '2'
   const retry = run('--actions')
   assert.equal(retry.status, 0)
+  assert.match(
+    retry.stderr,
+    /start \/\/#lint .*\ncheck finish \/\/#lint .*\ncheck child-exit /,
+  )
   const later = JSON.parse(retry.stdout)
   assert.equal(later.integration, report.integration)
   assert.equal(later.run, report.run)

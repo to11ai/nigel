@@ -33,7 +33,7 @@ export async function install(home: string) {
   )
 }
 
-export async function notes(home: string) {
+export async function notes(home: string, publish = 'exec sleep 90') {
   const definition = join(home, 'notes')
   await mkdir(join(definition, 'environments'), { recursive: true })
   await writeFile(
@@ -60,7 +60,7 @@ process:
       run: |
         echo receipt > evidence
         pwd >> '${home.replaceAll("'", "'\\''")}/published'
-        exec sleep 90
+        ${publish}
       repeatable: false
 `,
   )
