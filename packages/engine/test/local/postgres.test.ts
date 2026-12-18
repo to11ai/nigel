@@ -1,3 +1,4 @@
+import { rejects } from 'node:assert/strict'
 import {
   chmod,
   mkdir,
@@ -20,6 +21,30 @@ import { Database } from '../../src/store/database.ts'
 import { migrate, readMigrations } from '../../src/store/migrate.ts'
 import { currentTiming, type Timing } from '../helpers/timing.ts'
 import { observeStartup } from './startup.ts'
+
+it('keeps initdb stderr out of the test error and timings', async () => {
+  using _startup = observeStartup()
+  const timing: Timing = { spans: [], omitted: 0 }
+  const dir = await mkdtemp(join(tmpdir(), 'nigel-private-'))
+  try {
+    const pg = new EmbeddedPostgres({
+      databaseDir: dir,
+      initdbFlags: ['--private-probe'],
+      autoRehydrateSymlinks: true,
+      onLog: () => {},
+    })
+    await currentTiming.run(timing, async () => {
+      await rejects(pg.initialise(), (error: Error) => {
+        assert.equal(error.message, 'PostgreSQL initdb failed.')
+        assert.isUndefined(error.cause)
+        return true
+      })
+    })
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+  assert.deepEqual(timing.postgres, { phase: 'initdb', reason: 'unknown' })
+})
 
 it('keeps the first server startup failure after cleanup without the server text', async () => {
   using _startup = observeStartup()

@@ -16,12 +16,15 @@ it('keeps started pending cases and ranks passes by overlap before truncating', 
       diagnostic: () => ({ workerId: 1 }),
     },
     result: () => ({ state }),
-    meta: () => ({
-      timing: {
-        spans: [],
-        postgres: { phase: 'initdb', reason: 'storage', text: 'private' },
-      },
-    }),
+    meta: () =>
+      state === 'failed' && duration === undefined
+        ? {}
+        : {
+            timing: {
+              spans: [],
+              postgres: { phase: 'initdb', reason: 'storage', text: 'private' },
+            },
+          },
     attempts: () => (duration === undefined ? [] : [{ duration }]),
     diagnostic: () =>
       startTime === undefined
@@ -54,6 +57,7 @@ it('keeps started pending cases and ranks passes by overlap before truncating', 
       ['-6_0', '7_0', '8_0', '5_0', '4_0', '3_0'],
     )
     assert.isNull(rows[1].ms)
+    assert.isNull(rows[1].spans)
     assert.equal(rows[2].ms, 0)
     assert.isNull(rows[3].ms)
     assert.deepEqual(rows[0].postgres, { phase: 'initdb', reason: 'storage' })

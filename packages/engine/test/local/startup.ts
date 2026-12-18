@@ -33,7 +33,6 @@ function observe(method: 'initialise' | 'start') {
     .spyOn(EmbeddedPostgres.prototype, method)
     .mockImplementation(async function (this: EmbeddedPostgres) {
       const timing = currentTiming.getStore()
-      if (!timing || timing.postgres) return original.call(this)
       const options = this['options']
       const log = options.onLog
       let reason: PostgresReason | undefined
@@ -44,11 +43,16 @@ function observe(method: 'initialise' | 'start') {
       try {
         await original.call(this)
       } catch (error) {
-        timing.postgres ??= {
-          phase: method === 'start' ? 'start' : 'initdb',
-          reason: reason ?? (error === undefined ? 'early-close' : 'unknown'),
-        }
-        throw error
+        const phase = method === 'start' ? 'start' : 'initdb'
+        if (timing)
+          timing.postgres ??= {
+            phase,
+            reason: reason ?? (error === undefined ? 'early-close' : 'unknown'),
+          }
+        // Why replace library errors even outside timings: initdb includes
+        // all of stderr and Vitest prints nested causes.
+        if (error === undefined) throw error
+        throw new Error(`PostgreSQL ${phase} failed.`)
       } finally {
         options.onLog = log
       }
