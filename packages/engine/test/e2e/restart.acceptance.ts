@@ -114,7 +114,15 @@ test.each(['intact', 'missing'])(
       expect(held.history(pending)).not.toContain('run.started')
       const history = held.history(id)
       expect(history.match(/run\.lease_expired/g)).toHaveLength(1)
-      expect(history.match(/execution\.inspected/g)).toHaveLength(2)
+      const inspections = history
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line))
+        .filter((event) => event.type === 'execution.inspected')
+      expect(inspections).toMatchObject([
+        { run: run.id, attempt: 1, payload: { outcome: 'retry' } },
+        { run: run.id, attempt: 1, payload: { outcome: 'needs_person' } },
+      ])
       expect(history).toContain('outcome_unknown')
       expect(await readFile(join(home.path, 'published'), 'utf8')).toMatch(
         /^.+\n$/,
