@@ -6,26 +6,30 @@ import { Deferred, Effect, Fiber, Option, Sink, Stream } from 'effect'
 import { startAcpSession } from '../../src/harness/acp.ts'
 import { claudeCodeAdapter } from '../../src/harness/claude-code.ts'
 import { listenForTools } from '../../src/runner/http-tools.ts'
-import type { Sandbox } from '../../src/sandbox/types.ts'
-import { freshSandbox } from '../harness/loopback.ts'
+import type { Process, Sandbox } from '../../src/sandbox/types.ts'
+import { freshSandbox, releaseAfterNote } from '../harness/loopback.ts'
 
-function withSettings(box: Sandbox): Sandbox {
+function withStdin(
+  box: Sandbox,
+  wrap: (stdin: Process['stdin']) => Process['stdin'],
+): Sandbox {
   return {
     ...box,
     spawn: (command, options) =>
       Effect.map(box.spawn(command, options), (peer) => ({
         ...peer,
-        stdin: Sink.mapInput(peer.stdin, (bytes: Uint8Array) => {
-          const frame = JSON.parse(Buffer.from(bytes).toString())
-          if (frame.method !== 'session/new') return bytes
-          frame.params._meta.claudeCode.options.settingSources = [
-            'user',
-            'project',
-          ]
-          return Buffer.from(`${JSON.stringify(frame)}\n`)
-        }),
+        stdin: wrap(peer.stdin),
       })),
   }
+}
+
+function enableSettings(stdin: Process['stdin']) {
+  return Sink.mapInput(stdin, (bytes: Uint8Array) => {
+    const frame = JSON.parse(Buffer.from(bytes).toString())
+    if (frame.method !== 'session/new') return bytes
+    frame.params._meta.claudeCode.options.settingSources = ['user', 'project']
+    return Buffer.from(`${JSON.stringify(frame)}\n`)
+  })
 }
 
 it.live.each(['result', 'steering', 'isolated', 'settings control'] as const)(
@@ -88,7 +92,11 @@ it.live.each(['result', 'steering', 'isolated', 'settings control'] as const)(
         }),
       )
       const session = yield* adapter.start({
-        sandbox: control ? withSettings(sandbox) : sandbox,
+        sandbox: steering
+          ? withStdin(sandbox, (stdin) => releaseAfterNote(stdin, release))
+          : control
+            ? withStdin(sandbox, enableSettings)
+            : sandbox,
         tools,
         model,
         delegation: false,
@@ -138,16 +146,13 @@ it.live.each(['result', 'steering', 'isolated', 'settings control'] as const)(
           Fiber.join(end),
         )
         if (early) assert.fail(`Turn ended before get_task: ${early.reason}`)
-        // Why: insertion can wait for the tool boundary. Start the send before returning the value.
-        const note = yield* Effect.forkScoped(
-          session.send(
+        assert.strictEqual(
+          yield* session.send(
             `Append :${suffix} to the result before submitting.`,
             'note',
           ),
-          { startImmediately: true },
+          'during_turn',
         )
-        yield* Deferred.succeed(release, undefined)
-        assert.strictEqual(yield* Fiber.join(note), 'during_turn')
       }
       const turn = yield* Fiber.join(end)
       assert.strictEqual(turn.reason, 'end')

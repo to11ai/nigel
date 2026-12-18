@@ -3,8 +3,35 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import type { Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Effect } from 'effect'
+import { Deferred, Effect, Sink } from 'effect'
 import { localSandboxProvider } from '../../src/sandbox/local.ts'
+import type { Process } from '../../src/sandbox/types.ts'
+
+export function releaseAfterNote(
+  stdin: Process['stdin'],
+  release: Deferred.Deferred<void>,
+): Process['stdin'] {
+  return Sink.fromTransform((pull, scope) => {
+    let note = false
+    // Why: local stdin pulls again only after the write callback succeeds.
+    // The prompt echo itself can wait for the tool to return.
+    return stdin.transform(
+      Effect.gen(function* () {
+        if (note) yield* Deferred.succeed(release, undefined)
+        const frames = yield* pull
+        note = frames.some((bytes) => {
+          const frame = JSON.parse(Buffer.from(bytes).toString())
+          return (
+            frame.method === 'session/prompt' &&
+            frame.params.idempotencyKey === 'note'
+          )
+        })
+        return frames
+      }),
+      scope,
+    )
+  })
+}
 
 export const listen = Effect.fnUntraced(function* (server: Server) {
   yield* Effect.acquireRelease(
