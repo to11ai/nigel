@@ -7,7 +7,11 @@ import { startAcpSession } from '../../src/harness/acp.ts'
 import { claudeCodeAdapter } from '../../src/harness/claude-code.ts'
 import { listenForTools } from '../../src/runner/http-tools.ts'
 import type { Process, Sandbox } from '../../src/sandbox/types.ts'
-import { freshSandbox, releaseAfterNote } from '../harness/loopback.ts'
+import {
+  freshSandbox,
+  qualification,
+  releaseAfterNote,
+} from '../harness/loopback.ts'
 
 function withStdin(
   box: Sandbox,
@@ -36,12 +40,7 @@ it.live.each(['result', 'steering', 'isolated', 'settings control'] as const)(
   'Claude live: %s',
   (scenario) =>
     Effect.gen(function* () {
-      const key = process.env.NIGEL_LIVE_ANTHROPIC_API_KEY
-      const model = process.env.NIGEL_LIVE_CLAUDE_MODEL
-      if (!key || !model)
-        return yield* Effect.die(
-          'Live qualification requires an explicit key and exact model choice.',
-        )
+      const { model, env } = qualification(process.env)
       const sandbox = yield* freshSandbox
       const control = scenario === 'settings control'
       const steering = scenario === 'steering'
@@ -101,7 +100,7 @@ it.live.each(['result', 'steering', 'isolated', 'settings control'] as const)(
         model,
         delegation: false,
         instructions: 'Use only the nigel tools requested by the user.',
-        env: { HOME: sandbox.home, ANTHROPIC_API_KEY: key },
+        env: { HOME: sandbox.home, ...env },
       })
       yield* Effect.forkScoped(Stream.runDrain(session.raw))
       assert.isDefined(session.ready)
