@@ -1,3 +1,4 @@
+import { defaults } from '../../store/defaults.ts'
 import type { ReadDefinition } from '../parse.ts'
 import { type Problem, withHint } from '../problem.ts'
 import { listed, nearWords, quoted } from '../words.ts'
@@ -152,6 +153,33 @@ export const shape: CrossCheck = ({ read }) => {
     }
   }
 
+  // A loop precedes its contents. Only carry a product into them when
+  // every max was read and no enclosing loop has already warned.
+  const limit = defaults.engine.stageEntries
+  const entries = new Map<GraphStage, number>()
+  for (const node of graph.stages) {
+    const { path, loops } = node
+    const max = loopMax(node)
+    if (max === undefined) continue
+    const outer = loops[0] === undefined ? 1 : entries.get(loops[0])
+    if (outer === undefined) continue
+    const product = outer * max
+    if (product <= limit) {
+      entries.set(node, product)
+      continue
+    }
+    const rounds = [node, ...loops]
+      .reverse()
+      .map((loop) => `${quoted(loop.name)} (${loopMax(loop)})`)
+    problems.push({
+      level: 'warning',
+      code: 'loop_entries',
+      file,
+      path: `${path}/loop/max`,
+      message: `the rounds of ${rounds.join(' × ')} can take a stage past the limit of ${limit} entries per task`,
+    })
+  }
+
   // The last stage inside each loop whose result a person should see: an
   // action stage, and not a gate.
   const lastInside = new Map(
@@ -191,6 +219,10 @@ export const shape: CrossCheck = ({ read }) => {
     }
   }
   return problems
+}
+
+function loopMax({ stage }: GraphStage) {
+  return stage.kind === 'loop' ? stage.loop?.max : undefined
 }
 
 // The order of the stages of a level was not checked, because of the first
