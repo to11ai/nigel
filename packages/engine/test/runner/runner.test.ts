@@ -148,19 +148,41 @@ it.effect(
         const { project } = yield* applyProcess(chain)
         const { id } = yield* createTask(newTask(project))
         const run = yield* queuedRun(id)
-        const { sessions } = yield* runWithFakes((turn) =>
-          turn === 1
-            ? [{ type: 'wait', duration: 3000 }]
-            : [
-                { type: 'wait', duration: 3000 },
-                { ...submit, args: { result: { plan: 'Ready.' } } },
-                { type: 'wait', duration: 3000 },
-              ],
+        const endFirstTurn = yield* Deferred.make<void>()
+        const { sessions, beats } = yield* runWithFakes(
+          (turn) =>
+            turn === 1
+              ? []
+              : [
+                  { type: 'wait', duration: 3000 },
+                  { ...submit, args: { result: { plan: 'Ready.' } } },
+                  { type: 'wait', duration: 3000 },
+                ],
+          {
+            adapter: (fake) => ({
+              ...fake,
+              start: (spec) =>
+                Effect.map(fake.start(spec), (session) => ({
+                  ...session,
+                  events: Stream.tap(session.events, (event) =>
+                    event.type === 'turn_end' && event.delivered === 1
+                      ? Deferred.await(endFirstTurn)
+                      : Effect.void,
+                  ),
+                })),
+            }),
+          },
         )
         const comment = (text: string) =>
           commentTask({ task: id, writer: 'person', actor: alice, text })
         yield* untilTask(id, () => sessions[0]?.messages.length === 1)
         yield* comment('Plan it.')
+        // Only a comment the heartbeat has offered can replace the reminder.
+        yield* untilTask(id, () =>
+          beats.some((beat) => beat.steering.some((m) => m.id === 1)),
+        )
+        assert.lengthOf(sessions[0]?.messages ?? [], 1)
+        yield* Deferred.succeed(endFirstTurn, undefined)
         yield* untilTask(id, () => sessions[0]?.messages.length === 2)
         assert.strictEqual(
           sessions[0]?.messages[1],
