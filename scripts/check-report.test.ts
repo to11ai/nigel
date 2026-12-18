@@ -202,6 +202,9 @@ test('Actions stops progress and forwards termination before the report', async 
     })
     const timer = setTimeout(() => process.exit(9), 5000)
     console.log('//:test: ✔ private (1.234ms)')
+    console.log('//:test: ▶ parent')
+    console.log('//:test:   ✔ child (0.136226ms)')
+    console.log('//:test:   ✖ second (0.264315ms)')
     console.log('@nigel/engine:typecheck: cache miss, executing 0123456789abcdef')
   `,
   )
@@ -215,7 +218,7 @@ test('Actions stops progress and forwards termination before the report', async 
   const [code] = await closed
   assert.match(
     before,
-    /start @nigel\/engine#typecheck ms=\d+ root=1 engine=unknown\n$/,
+    /start @nigel\/engine#typecheck ms=\d+ root=3 engine=unknown\n$/,
   )
   assert.equal(output.progress, before)
   if (process.platform !== 'win32') {
@@ -287,6 +290,10 @@ test('Actions keeps the check exit and only publishes bounded facts per attempt'
   })
   const first = run('--actions')
   assert.equal(first.status, 17, first.stderr)
+  assert.match(
+    first.stderr,
+    /start \/\/#lint .*\ncheck finish \/\/#lint .*\ncheck child-exit /,
+  )
   assert.doesNotMatch(
     first.stdout + first.stderr,
     /fake-secret|private|::error::/,

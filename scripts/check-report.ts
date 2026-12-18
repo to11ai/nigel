@@ -53,7 +53,7 @@ function observe(text: string) {
   if (rootTotal === undefined && text.startsWith('//:test: ')) {
     const total = /^\/\/:test: ℹ tests (\d{1,6})$/.exec(text)
     if (total) rootTotal = Number(total[1])
-    else if (/^\/\/:test: [✔✖] .+ \(\d+(?:\.\d+)?ms\)$/.test(text))
+    else if (/^\/\/:test: +[✔✖] .+ \(\d+(?:\.\d+)?ms\)$/.test(text))
       root = Math.min(999999, (root ?? 0) + 1)
   } else if (text.startsWith('@nigel/engine:test: ')) {
     const file =
