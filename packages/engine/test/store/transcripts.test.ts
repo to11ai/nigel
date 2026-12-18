@@ -56,6 +56,23 @@ const statesOf = Effect.gen(function* () {
   )
 })
 
+it.effect('a raw transcript must name the task of its run', () =>
+  withStore(({ app }) =>
+    Effect.gen(function* () {
+      const { project } = yield* applyProcess(chain)
+      const { id: task } = yield* createTask(newTask(project))
+      const { run } = yield* claimed
+      const { id: other } = yield* createTask(newTask(project))
+      const insert = `insert into transcripts (run, attempt, task, state)
+                      values ($1, 2, $2, 'stored')`
+      const error = yield* Effect.flip(app.query(insert, [run, other]))
+      // 23503 is foreign_key_violation.
+      assert.strictEqual(error.code, '23503')
+      yield* app.query(insert, [run, task])
+    }),
+  ),
+)
+
 describe('the raw transcripts that are not wanted', () => {
   it.effect(
     'are given with the runner that holds each attempt, or none when no runner holds it',
