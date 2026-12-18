@@ -9,7 +9,6 @@ import { runAction } from '../../src/engine/background.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { type FoldedTask, foldTask } from '../../src/engine/fold.ts'
 import { moveTask } from '../../src/engine/move.ts'
-import { inProcess, type RunnerForm } from '../../src/runner/api.ts'
 import {
   approve,
   eventsOf,
@@ -18,10 +17,11 @@ import {
   reject,
   signal,
 } from '../helpers/engine.ts'
-import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import { untilTask } from '../helpers/execution.ts'
 import { applyFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
 import { clearCheckpoint, mark, observed } from '../helpers/timing.ts'
+import { factoryRunner } from './progress.ts'
 
 const isPaused = (t: FoldedTask) =>
   t.state === 'waiting' || t.state === 'needs_decision'
@@ -38,7 +38,7 @@ function confirmedResult(gate: { subject: unknown }) {
 
 const start = Effect.fnUntraced(function* (
   name: string,
-  overrides: Partial<RunnerForm> = {},
+  settled?: Latch.Latch,
   revision?: ReturnType<typeof fakeDestination>['revision'],
 ) {
   const root = resolve(import.meta.dirname, '../../../..')
@@ -62,7 +62,7 @@ const start = Effect.fnUntraced(function* (
   const run = yield* startCase(project, example)
   const id = run.id
   let script = { script: run.script, answer: run.answer }
-  const { sessions, sandboxes } = yield* runWithFakes(
+  const { sessions, sandboxes, phases } = yield* factoryRunner(
     (turn, message, session) => {
       const steps = script.script(turn, message, session)
       if (session.env.NIGEL_STAGE !== 'outcome') return steps
@@ -108,7 +108,6 @@ const start = Effect.fnUntraced(function* (
       ]
     },
     {
-      overrides,
       provider: (fake) => ({ ...fake, name: 'local' }),
       secrets: [
         ['ANTHROPIC_API_KEY', 'auth-value'],
@@ -117,6 +116,7 @@ const start = Effect.fnUntraced(function* (
       ],
       answer: (_, command) => script.answer(command),
     },
+    settled,
   )
   // Observe the first review separately from the rest of the build. Each
   // wait covers a bounded stretch of work on the real database.
@@ -137,6 +137,7 @@ const start = Effect.fnUntraced(function* (
     project,
     sessions,
     sandboxes,
+    phases,
     paused,
     replay(
       stages: DefinitionCase['stages'],
@@ -211,7 +212,7 @@ it.effect.each([
         const host = fakeDestination()
         yield* Effect.addFinalizer(() => Effect.sync(host.close))
         const { id, project, paused, replay, sessions, sandboxes } =
-          yield* start('small', {}, host.revision)
+          yield* start('small', undefined, host.revision)
         const waiting = yield* paused
         assert.equal(waiting.stage, 'merged')
         assert.deepInclude(waiting.results.eligibility, {
@@ -395,9 +396,9 @@ const planned = Effect.gen(function* () {
   )
   const deviations = yield* untilTask(
     run.id,
-    observed('factory.deviations', isPaused),
+    observed('factory.deviations', isPaused, run.phases),
   )
-  mark('factory.deviationsStage', deviations)
+  mark('factory.deviationsStage', deviations, run.phases)
   assert.equal(deviations.stage, 'deviations')
   clearCheckpoint()
   return run
@@ -770,14 +771,11 @@ it.effect.each(['prepare_standards', 'review_verdict', 'approved_follow_ups'])(
   (stage) =>
     withStore(() =>
       Effect.gen(function* () {
-        const form = yield* inProcess
         const settled = yield* Latch.make(true)
-        const { id, replay, sandboxes } = yield* start('feedback', {
-          claim: (input) =>
-            Effect.andThen(settled.close, form.claim(input)).pipe(
-              Effect.ensuring(settled.open),
-            ),
-        })
+        const { id, replay, sandboxes, phases } = yield* start(
+          'feedback',
+          settled,
+        )
         const first = yield* untilTask(
           id,
           (task) => {
@@ -786,6 +784,7 @@ it.effect.each(['prepare_standards', 'review_verdict', 'approved_follow_ups'])(
                 ? 'followUps.firstGate'
                 : 'followUps.firstReview',
               task,
+              phases,
             )
             return isPaused(task)
           },
