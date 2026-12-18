@@ -148,9 +148,24 @@ test('PR evidence binds the event base and head to the ordered merge parents', (
         encoding: 'utf8',
       },
     )
-  assert.equal(select().stdout.trim(), base)
+  const selectsBase = () => {
+    const result = select()
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(result.stdout.trim(), base)
+  }
+  selectsBase()
   env.BASE = ancestor
-  assert.equal(select().stdout.trim(), base)
+  assert.throws(() =>
+    git(
+      '-C',
+      shallow,
+      'rev-parse',
+      '--quiet',
+      '--verify',
+      `${ancestor}^{tree}`,
+    ),
+  )
+  selectsBase()
   const rejected = (message: RegExp) => {
     const result = select()
     assert.equal(result.status, 1)
@@ -167,8 +182,13 @@ test('PR evidence binds the event base and head to the ordered merge parents', (
   rejected(/two parents/)
   git('-C', shallow, 'checkout', '-q', merge)
   env.GITHUB_SHA = merge
-  git('-C', shallow, 'fetch', '-q', '--unshallow')
-  assert.equal(select().stdout.trim(), base)
+  git('-C', shallow, 'fetch', '-q', 'origin', ancestor)
+  assert.equal(git('-C', shallow, 'rev-parse', `${ancestor}^{tree}`), tree)
+  assert.equal(
+    git('-C', shallow, 'rev-list', '--count', '--first-parent', 'HEAD'),
+    '2',
+  )
+  selectsBase()
   const extra = git(
     'commit-tree',
     tree,
