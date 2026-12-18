@@ -131,9 +131,11 @@ jobs:
       - name: Affected engine tests
         id: early
         env:
-          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         shell: bash
-        run: pnpm --silent test:affected "$BASE" --early | tee -a "$GITHUB_STEP_SUMMARY"
+        run: |
+          BASE=$(node scripts/ci-verdict.ts --affected-base)
+          pnpm --silent test:affected "$BASE" --early | tee -a "$GITHUB_STEP_SUMMARY"
       - id: record
         if: always()
         env:

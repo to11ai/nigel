@@ -135,7 +135,79 @@ test('PR evidence binds the event base and head to the ordered merge parents', (
     'HEAD',
     git('commit-tree', tree, '-p', base, '-p', head, '-m', 'merge'),
   )
-  const { env, outputs, run } = actions(cwd, 'pull_request', base, head)
+  const shallow = resolve(cwd, 'shallow')
+  git('clone', '-q', '--depth=2', `file://${cwd}`, shallow)
+  const { env, outputs, run } = actions(shallow, 'pull_request', base, head)
+  const select = () =>
+    spawnSync(
+      process.execPath,
+      [resolve('scripts/ci-verdict.ts'), '--affected-base'],
+      {
+        cwd: shallow,
+        env,
+        encoding: 'utf8',
+      },
+    )
+  const selectsBase = () => {
+    const result = select()
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(result.stdout.trim(), base)
+  }
+  selectsBase()
+  env.BASE = ancestor
+  assert.throws(() =>
+    git(
+      '-C',
+      shallow,
+      'rev-parse',
+      '--quiet',
+      '--verify',
+      `${ancestor}^{tree}`,
+    ),
+  )
+  selectsBase()
+  const rejected = (message: RegExp) => {
+    const result = select()
+    assert.equal(result.status, 1)
+    assert.equal(result.stdout, '')
+    assert.match(result.stderr, message)
+  }
+  env.HEAD_SHA = base
+  rejected(/PR head/)
+  env.HEAD_SHA = head
+  const merge = env.GITHUB_SHA
+  env.GITHUB_SHA = base
+  rejected(/Wrong integration checkout/)
+  git('-C', shallow, 'checkout', '-q', base)
+  rejected(/two parents/)
+  git('-C', shallow, 'checkout', '-q', merge)
+  env.GITHUB_SHA = merge
+  git('-C', shallow, 'fetch', '-q', 'origin', ancestor)
+  assert.equal(git('-C', shallow, 'rev-parse', `${ancestor}^{tree}`), tree)
+  assert.equal(
+    git('-C', shallow, 'rev-list', '--count', '--first-parent', 'HEAD'),
+    '2',
+  )
+  selectsBase()
+  const extra = git(
+    'commit-tree',
+    tree,
+    '-p',
+    base,
+    '-p',
+    head,
+    '-p',
+    ancestor,
+    '-m',
+    'extra',
+  )
+  git('-C', shallow, 'fetch', '-q', 'origin', extra)
+  git('-C', shallow, 'checkout', '-q', extra)
+  env.GITHUB_SHA = extra
+  rejected(/two parents/)
+  git('-C', shallow, 'checkout', '-q', merge)
+  env.GITHUB_SHA = merge
+  env.BASE = base
   for (const [part, output] of Object.entries(outputs)) {
     assert.deepEqual(JSON.parse(output), { ...success, part, base, head, tree })
   }
