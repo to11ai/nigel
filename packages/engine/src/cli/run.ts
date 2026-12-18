@@ -4,6 +4,7 @@ import type { Readable } from 'node:stream'
 import { Effect } from 'effect'
 import { runSuite } from '../cases/suite.ts'
 import { checkSuite } from '../definition/cases.ts'
+import type { Deployment } from '../definition/validate.ts'
 import { submitQuestion } from './answer.ts'
 import { applyDefinition } from './apply.ts'
 import { showApproval } from './approval.ts'
@@ -28,6 +29,7 @@ import { retryTask } from './retry.ts'
 import { showTask } from './show.ts'
 import { signalTask } from './signal.ts'
 import { tailTask } from './tail.ts'
+import { up } from './up.ts'
 import { checkLocal, reportValidation, SecretListingError } from './validate.ts'
 import { verifyTask } from './verify.ts'
 import { waitForTask } from './wait.ts'
@@ -37,11 +39,13 @@ export interface CliIo extends Terminal {
   env?: NodeJS.ProcessEnv
   stdin?: Readable
   dataDir?: () => string
+  workingTools?: Deployment['workingTools']
   stdout: (line: string) => void
   stderr: (line: string) => void
   readLine?: (signal: AbortSignal) => Promise<string | undefined>
   writeBytes?: (chunk: Uint8Array) => Promise<void>
   progress?: (line: string) => void
+  foreground?: () => Promise<void>
   errorTty?: boolean
   errorColumns?: number
   signal?: AbortSignal
@@ -106,6 +110,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     io.stdout(json ? jsonLine(release) : `${release.name} ${release.version}`)
     return 0
   }
+  if (parsed.local) return up(parsed, io, out, err)
   if (!showHelp && parsed.creation)
     return createTask(parsed.creation, parsed, io, out, err, usage)
   if (!showHelp && id !== undefined && name === 'tail')
@@ -211,7 +216,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     const top = await realpath(dir)
     const root = await definitionRoot(top)
     if (name === 'validate' || name === 'apply') {
-      const result = await checkLocal(top, root, io.dataDir)
+      const result = await checkLocal(top, root, name, io)
       if (signal?.aborted) return readFailure('interrupted', true)
       if (name === 'apply' && result.definition)
         return applyDefinition(result, project, io, json, out, err)

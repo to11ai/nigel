@@ -1,4 +1,5 @@
 import { parseDuration } from '../definition/duration.ts'
+import { validDestinations } from '../definition/file-path.ts'
 import { stageNamePattern } from '../definition/stage.ts'
 import { didYouMean } from '../definition/words.ts'
 import { defaults } from '../store/defaults.ts'
@@ -577,6 +578,12 @@ const createValues = [
       'Read <path> instead of text. Standard input (-) requires --project and --title.',
   },
   {
+    ...flag('--file', 'Stream a local file to a task path (repeatable)'),
+    type: 'task-path=local-source',
+    repeatable: true,
+    default: null,
+  },
+  {
     ...flag('--label', 'Add a label (repeatable)'),
     type: 'text',
     repeatable: true,
@@ -665,19 +672,57 @@ interface Command {
   examples: string[]
   commands: Command[]
 }
-const root = {
+const apiPort = 4646
+const up = {
+  name: 'up',
+  description:
+    'Run a local deployment in the foreground. Press Ctrl+C to stop.',
+  arguments: [],
+  options: [
+    ...globalOptions,
+    flag(
+      '--trusted-local',
+      'Trust every project to run as your OS user, with access to files, credentials and named environment values',
+    ),
+    {
+      ...flag('--data', 'Use <dir> instead of NIGEL_DATA or ~/.nigel'),
+      type: 'directory',
+      default: null,
+    },
+    {
+      ...flag('--port', `Listen on API port <number> (default: ${apiPort})`),
+      type: 'number',
+      default: apiPort,
+    },
+    {
+      ...flag(
+        '--runs',
+        `Share <number> concurrent runs across projects (default: ${defaults.runner.places})`,
+      ),
+      type: 'number',
+      default: defaults.runner.places,
+    },
+  ],
+  examples: ['nigel up --trusted-local'],
+  commands: [],
+}
+
+const root: Command = {
   name: '',
   description: 'Work with nigel processes',
   arguments: [],
   options: globalOptions,
   examples: ['nigel test --help'],
-  commands: [validate, test, apply, task],
+  commands: [validate, test, up, apply, task],
 }
 
 export function parse(argv: string[], tty = false) {
   const flags = new Set<string>()
   const args: string[] = []
   const switches: string[] = []
+  let data: string | undefined
+  let port = apiPort
+  let capacity: number = defaults.runner.places
   let literal = false
   let error: string | undefined
   let timeout: number | undefined
@@ -692,6 +737,7 @@ export function parse(argv: string[], tty = false) {
   let body: string | undefined
   let start: string | undefined
   let creationRef: string | undefined
+  const mappings: { path: string; source: string }[] = []
   const labels: string[] = []
   const needs: string[] = []
   let lines: number | undefined
@@ -727,6 +773,33 @@ export function parse(argv: string[], tty = false) {
     } else if (arg === '--') literal = true
     else {
       switches.push(arg)
+      if (arg === '--data' || arg === '--port' || arg === '--runs') {
+        if (current !== up) {
+          error ??= `Use ${arg} after up.`
+          continue
+        }
+        const value = argv[i + 1]
+        if (!value?.trim() || value.startsWith('-') || value.includes('\0')) {
+          error ??= `Expected a value after ${arg}.`
+          continue
+        }
+        i++
+        const number = Number(value)
+        if (arg === '--data') data = value
+        else if (
+          !/^\d+$/u.test(value) ||
+          !Number.isSafeInteger(number) ||
+          number < 1 ||
+          (arg === '--port' && number > 65535)
+        )
+          error ??=
+            arg === '--port'
+              ? 'Expected --port from 1 to 65535.'
+              : 'Expected a positive integer after --runs.'
+        else if (arg === '--port') port = number
+        else capacity = number
+        continue
+      }
       if (current === create && createValues.some((o) => o.name === arg)) {
         if (argv[i + 1] === '--') {
           literal = true
@@ -759,6 +832,17 @@ export function parse(argv: string[], tty = false) {
           case '--start':
             start = value
             break
+          case '--file': {
+            const split = value.indexOf('=')
+            if (split < 1 || split === value.length - 1)
+              error ??= 'Expected task-path=local-source after --file.'
+            else
+              mappings.push({
+                path: value.slice(0, split),
+                source: value.slice(split + 1),
+              })
+            break
+          }
           case '--label':
             labels.push(value)
             break
@@ -974,6 +1058,8 @@ export function parse(argv: string[], tty = false) {
     current === resultShow
   const execute = !flags.has('--help') && !flags.has('--version')
   if (current === create) {
+    if (mappings.length > defaults.tools.paths || !validDestinations(mappings))
+      error ??= 'Use distinct, valid task paths within the file limit.'
     if (literal && args.length)
       error ??= 'Put all options before -- and only the final value after it.'
     if (flags.has('--follow') && flags.has('--json'))
@@ -1157,6 +1243,10 @@ export function parse(argv: string[], tty = false) {
     name: current.name,
     flags,
     error,
+    local:
+      current === up && execute && !error
+        ? { data, port, capacity }
+        : undefined,
     help,
     showHelp: current.commands.length > 0 || flags.has('--help'),
     dir:
@@ -1166,7 +1256,17 @@ export function parse(argv: string[], tty = false) {
     walk: walk ? value : undefined,
     creation:
       current === create
-        ? { project, title, body, bodyFile, start, labels, needs, creationRef }
+        ? {
+            project,
+            title,
+            body,
+            bodyFile,
+            start,
+            labels,
+            needs,
+            creationRef,
+            files: mappings,
+          }
         : undefined,
     after,
     lines:

@@ -596,12 +596,125 @@ describe('the matcher for workflows', () => {
   })
 })
 
+test('only the attempt report uploads and a failed upload cannot change the check', () => {
+  const workflow = parse(
+    readFileSync(join(repositoryRoot, '.github/workflows/check.yml'), 'utf8'),
+  )
+  expect(workflow.permissions).toEqual({ contents: 'read' })
+  const job = workflow.jobs.check
+  expect(job.permissions).toBeUndefined()
+  expect(job.steps[0].with['persist-credentials']).toBe(false)
+  const [verify, upload] = job.steps.slice(-2)
+  expect(verify.id).toBe('verify')
+  // Why: the CI baseline uses this step's completion time for successful feedback.
+  expect(verify.name).toBe('Run pnpm check')
+  expect(verify['continue-on-error']).toBeUndefined()
+  expect(verify.run).toContain('node scripts/check-report.ts --actions')
+  expect(upload.uses).toMatch(/^actions\/upload-artifact@/)
+  expect(upload.if).toBe("!cancelled() && steps.verify.outputs.report != ''")
+  expect(upload['continue-on-error']).toBe(true)
+  expect(upload.with).toEqual({
+    name: `check-\${{ github.run_id }}-\${{ github.run_attempt }}`,
+    path: `\${{ steps.verify.outputs.report }}`,
+    'if-no-files-found': 'error',
+    'retention-days': `\${{ steps.verify.outcome == 'success' && 7 || 30 }}`,
+  })
+})
+
+test('the comparison covers both engine projects and root checks without gating check', () => {
+  const { jobs, on } = parse(
+    readFileSync(join(repositoryRoot, '.github/workflows/check.yml'), 'utf8'),
+  )
+  expect(on).toEqual({ pull_request: null, push: { branches: ['main'] } })
+  expect(jobs.check.needs).toBeUndefined()
+  expect(jobs.check['continue-on-error']).toBeUndefined()
+  const comparison = jobs.compare
+  expect(comparison.if).toBeUndefined()
+  expect(comparison['continue-on-error']).toBe(true)
+  expect(comparison['timeout-minutes']).toBe(10)
+  expect(comparison.strategy['fail-fast']).toBe(false)
+  expect(comparison.steps[0].with).toEqual({
+    'persist-credentials': false,
+    'fetch-depth': 2,
+  })
+  expect(comparison.strategy.matrix.part).toEqual([
+    'static',
+    'root',
+    'pure',
+    'database',
+    'smoke',
+  ])
+  const video = jobs.check.steps[3]
+  expect(video.run).toContain('! command -v ffmpeg || ! command -v ffprobe')
+  expect(jobs.affected.steps[3]).toEqual(video)
+  expect(comparison.steps[3]).toEqual({
+    ...video,
+    if: "matrix.part == 'database'",
+  })
+  expect(comparison.steps.slice(5)).toMatchObject([
+    {
+      if: "matrix.part == 'static'",
+      run: 'pnpm exec turbo run lint typecheck --continue --force',
+    },
+    { if: "matrix.part == 'root'", run: 'pnpm test' },
+    {
+      if: "matrix.part == 'pure' || matrix.part == 'database'",
+      run: `pnpm --filter @nigel/engine test --project "\${{ matrix.part }}"`,
+    },
+    {
+      name: 'Verify CLI publication',
+      id: 'smoke',
+      if: "matrix.part == 'smoke'",
+      run: expect.stringContaining(
+        '--project database test/cli/journey.test.ts',
+      ),
+    },
+    {
+      id: 'record',
+      if: 'always()',
+      env: {
+        OUTCOME: expect.stringContaining(
+          "matrix.part == 'smoke' && steps.smoke.outcome",
+        ),
+      },
+      run: expect.stringContaining('ci-verdict.ts'),
+    },
+  ])
+  expect(comparison.outputs.smoke).toBe(`\${{ steps.record.outputs.smoke }}`)
+  expect(Object.keys(comparison.outputs)).toEqual(
+    comparison.strategy.matrix.part,
+  )
+  expect(jobs.affected.if).toBe("github.event_name == 'pull_request'")
+  expect(jobs.affected['continue-on-error']).toBe(true)
+  expect(jobs.affected.steps.at(-2).run).toContain(
+    'test:affected "$BASE" --early',
+  )
+  expect(jobs.affected.steps.at(-1)).toMatchObject({
+    if: 'always()',
+    env: { OUTCOME: `\${{ steps.early.outcome }}` },
+  })
+  expect(jobs.verdict.permissions).toBeUndefined()
+  expect(jobs.verdict).toMatchObject({
+    name: 'Compare verdict',
+    needs: ['check', 'compare', 'affected'],
+    if: 'always()',
+    'continue-on-error': true,
+    'timeout-minutes': 10,
+  })
+  expect(jobs.verdict.steps.at(-1).run).toContain(
+    'ci-verdict.ts | tee -a "$GITHUB_STEP_SUMMARY"',
+  )
+})
+
 test('only PR events and manual refresh run the read-only observer on trusted code', () => {
+  const signal = parse(
+    readFileSync(join(repositoryRoot, '.github/workflows/signal.yml'), 'utf8'),
+  )
   const workflow = parse(
     readFileSync(join(repositoryRoot, '.github/workflows/observe.yml'), 'utf8'),
   )
-  expect(workflow.on).toEqual({
-    pull_request_target: {
+  expect(signal.on).toEqual({
+    pull_request: {
       types: [
         'opened',
         'reopened',
@@ -613,6 +726,21 @@ test('only PR events and manual refresh run the read-only observer on trusted co
         'unlabeled',
       ],
     },
+  })
+  expect(signal).toEqual({
+    name: 'Advisory signal',
+    on: signal.on,
+    permissions: {},
+    jobs: {
+      signal: {
+        'runs-on': 'ubuntu-latest',
+        'timeout-minutes': 1,
+        steps: [{ run: 'echo "Request a current PR snapshot"' }],
+      },
+    },
+  })
+  expect(workflow.on).toEqual({
+    workflow_run: { workflows: [signal.name], types: ['completed'] },
     workflow_dispatch: { inputs: { pr: { type: 'number', required: true } } },
   })
   expect(workflow.permissions).toEqual({
@@ -624,14 +752,20 @@ test('only PR events and manual refresh run the read-only observer on trusted co
   })
   expect(workflow.concurrency).toBeUndefined()
   expect(workflow.jobs.observe.concurrency).toEqual({
-    group: `observe-pr-\${{ github.event.pull_request.number || inputs.pr }}`,
+    group: [
+      `observe-pr-\${{ inputs.pr && format('manual-{0}', inputs.pr) ||`,
+      `(!github.event.workflow_run.pull_requests[1] && github.event.workflow_run.pull_requests[0].number &&`,
+      `format('{0}-{1}-{2}-{3}', github.event.workflow_run.pull_requests[0].number,`,
+      `github.event.workflow_run.pull_requests[0].base.sha, github.event.workflow_run.pull_requests[0].head.sha,`,
+      `github.event.workflow_run.head_sha)) || format('unknown-{0}', github.run_id) }}`,
+    ].join(' '),
     'cancel-in-progress': true,
   })
   expect(Object.keys(workflow.jobs)).toEqual(['observe'])
   const job = workflow.jobs.observe
   expect(job.permissions).toBeUndefined()
   expect(job.if).toBe(
-    "github.event_name == 'pull_request_target' || github.ref == 'refs/heads/main'",
+    "github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.path == '.github/workflows/signal.yml'))",
   )
   expect(job['timeout-minutes']).toBe(3)
   const check = parse(

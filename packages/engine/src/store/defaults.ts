@@ -25,6 +25,7 @@ const runs = {
 } as const
 
 export const defaults = {
+  stopNoticeMs: 10_000,
   cases: { inactivityMs: 30_000 },
   controlBytes: {
     definition: 32 * 1024 * 1024,

@@ -104,10 +104,11 @@ const deletedAmong = Effect.fnUntraced(function* (
   attempts: ReadonlyArray<TranscriptAttempt>,
 ) {
   if (attempts.length === 0) return []
+  // Why bigint: a file name can hold a safe integer beyond the column's range.
   const rows = yield* (yield* Database).query(
     `select run, attempt from transcripts
       where state = 'deleted'
-        and (run, attempt) in (select * from unnest($1::text[], $2::int[]))
+        and (run, attempt) in (select * from unnest($1::text[], $2::bigint[]))
       order by run, attempt`,
     [attempts.map(({ run }) => run), attempts.map(({ attempt }) => attempt)],
   )

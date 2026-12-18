@@ -60,11 +60,52 @@ process:
           spec_approval:
             needs: spec_review
             approval: { who: approver, subject: task.results.spec.document }
-    tickets:
+    ticketing:
       needs: specification
-      description: Ticketing is unavailable. Leave the approved spec for a person.
+      loop:
+        max: 3
+        stages:
+          tickets:
+            agent: ticketer
+            with: { BASE_COMMIT: task.results.grill.base }
+            files: [{ path: breakdown.json, optional: true }]
+            prompt: Split the approved spec into tickets. Address rejection notes without changing the spec.
+            artifacts: [{ file: breakdown.json, title: Ticket breakdown }]
+          check_tickets:
+            needs: tickets
+            environment: local
+            with: { BASE_COMMIT: task.results.grill.base }
+            files: [breakdown.json]
+            run: node scripts/handoffs.ts --proposal < "$NIGEL_FILES/breakdown.json" > "$NIGEL_RESULT_FILE"
+            repeatable: true
+            result:
+              type: object
+              required: [structural, semanticReview, findings]
+              properties:
+                structural: { type: string, enum: [pass, fail] }
+                semanticReview: { type: string, const: required }
+                findings: { type: array, items: { type: string } }
+                summary:
+                  type: object
+                  required: [parentBlockers, tickets]
+                  properties:
+                    parentBlockers: { type: array, items: { type: string } }
+                    tickets:
+                      { type: array, minItems: 1, items: { type: object } }
+            stops: '!result.ok || result.structural != "pass" || result.findings.size() != 0 || !has(result.summary)'
+          tickets_approval:
+            needs: check_tickets
+            description: Check the summary against the full ticket text and dependencies, including blockers of existing issues.
+            approval:
+              who: approver
+              subject: task.results.check_tickets
+              files: [breakdown.json]
+    publish:
+      needs: ticketing
+      description: Publication is unavailable. Leave the approved breakdown for a person.
       environment: stop
-      run: 'echo "Ticketing unavailable"'
+      files: [{ approved_by: tickets_approval }]
+      run: 'echo "Publication unavailable"'
       repeatable: true
       passes: "false"
     triage:
@@ -102,9 +143,38 @@ process:
             prompt: Check the latest plan against the issue and code. Report every finding with its severity and evidence.
             result: review
             passes: 'result.findings.all(f, f.severity != "critical" && f.severity != "high")'
-          plan_approval:
+          plan_identity:
             needs: plan_review
-            approval: { who: approver, subject: task.results.plan }
+            environment: stop
+            files: []
+            with:
+              PLAN: string(task.visits.plan)
+              APPROVAL: string(task.visits.plan_approval + 1)
+            run: printf '{"plan":%s,"approval":%s}' "$PLAN" "$APPROVAL" > plan-identity.json
+            artifacts: [{ file: plan-identity.json }]
+            repeatable: true
+            stops: "!result.ok"
+          plan_approval:
+            needs: plan_identity
+            approval:
+              who: approver
+              subject: task.results.plan
+              files: [plan-identity.json]
+          approved_plan:
+            needs: plan_approval
+            environment: stop
+            files: [{ approved_by: plan_approval }]
+            run: cat "$NIGEL_FILES/plan-identity.json" > "$NIGEL_RESULT_FILE"
+            repeatable: true
+            result:
+              type: object
+              required: [plan, approval]
+              properties:
+                plan: { type: integer, minimum: 1 }
+                approval: { type: integer, minimum: 1 }
+            stops: >-
+              !result.ok || !task.results.plan_approval.approved ||
+              result.plan != task.visits.plan || result.approval != task.visits.plan_approval
     build:
       needs: planning
       loop:
@@ -112,8 +182,18 @@ process:
         stages:
           implement:
             agent: builder
-            with: { BASE_COMMIT: task.results.triage.base }
-            prompt: Implement the issue and any approved plan. Fix regressions using the latest check report and failed output.
+            with:
+              BASE_COMMIT: >-
+                task.visits.build == 1 ? task.results.triage.base :
+                  has(task.results.check) && task.results.check.?entry.orValue(0) == task.visits.build
+                    ? task.results.check.base : "origin/main"
+            prompt: >-
+              Implement the issue and any approved plan. Fix regressions using the latest check report and failed output.
+              If setup prepared changes from main on the task branch, resolve conflicts within the approved approach
+              and commit the correction as usual. Return reason if the approach must change. Only a person merges the pull request.
+              On a correct verdict, read findings.json in NIGEL_FILES and correct the blockers within the approved approach.
+              If disputing all blockers, return the unchanged head with the evidence in post_update. Record unrelated
+              discoveries with add_follow_up. Never open issues or change scope.
             result:
               type: object
               additionalProperties: false
@@ -126,28 +206,45 @@ process:
             needs: implement
             environment: local
             with:
-              BASE_COMMIT: task.results.triage.base
+              BASE_COMMIT: >-
+                task.visits.build == 1 ? task.results.triage.base :
+                  has(task.results.check) && task.results.check.?entry.orValue(0) == task.visits.build
+                    ? task.results.check.base : "origin/main"
               HEAD_COMMIT: task.results.implement.?head.orValue("")
+              BUILD_ENTRY: string(task.visits.build)
+              BUILD_ROUND: >-
+                string(has(task.results.check) && task.results.check.?entry.orValue(0) == task.visits.build
+                  ? task.results.check.round + 1 : 1)
             run: |
-              node scripts/check-integration.ts "$BASE_COMMIT" "$HEAD_COMMIT" --json > "$NIGEL_RESULT_FILE" || {
-                status=$?
-                node -e 'const report = JSON.parse(require("node:fs").readFileSync(process.env.NIGEL_RESULT_FILE, "utf8"));
-                  if (report.classification === "regression") console.log(report.reports.head.tail)' || exit 2
-                exit "$status"
-              }
+              status=0
+              base=$(git rev-parse HEAD) || exit 2
+              node scripts/check-integration.ts "$base" "$HEAD_COMMIT" --json > "$NIGEL_RESULT_FILE" || status=$?
+              node -e 'const fs = require("node:fs");
+                const { NIGEL_RESULT_FILE, BUILD_ENTRY, BUILD_ROUND } = process.env;
+                const report = JSON.parse(fs.readFileSync(NIGEL_RESULT_FILE, "utf8"));
+                if (report.base !== process.argv[1]) process.exit(2);
+                report.entry = Number(BUILD_ENTRY);
+                report.round = Number(BUILD_ROUND);
+                fs.writeFileSync(NIGEL_RESULT_FILE, JSON.stringify(report));
+                if (report.classification === "regression") console.log(report.reports.head.tail)' "$base" || exit 2
+              exit "$status"
             repeatable: true
             result:
               type: object
-              required: [classification, base, head, tree]
+              required: [classification, base, head, tree, entry, round]
               properties:
                 classification: { type: string }
+                entry: { type: integer, minimum: 1 }
+                round: { type: integer, minimum: 1, maximum: 4 }
                 base: { type: string }
                 head: { type: string }
                 tree: { type: string, maxLength: 40, pattern: "^[0-9a-f]{40}$" }
                 reports: { type: object }
             stops: >-
               !has(result.classification) || !has(result.base) || !has(result.head) ||
-              result.base != task.results.triage.base || result.head != task.results.implement.?head.orValue("") ||
+              result.head != task.results.implement.?head.orValue("") ||
+              (result.ok && result.entry != task.visits.build) ||
+              (task.visits.build == 1 && result.base != task.results.triage.base) ||
               !(result.ok && result.classification == "passed" ||
                 result.exit_code == 1 && result.classification == "regression" &&
                 result.?reports.head.tail.orValue("") != "")
@@ -173,6 +270,7 @@ process:
                   security,
                   specialists,
                   evaluateSkills,
+                  patchAvailable,
                 ]
               properties:
                 base: { type: string }
@@ -185,6 +283,7 @@ process:
                 security: { type: boolean }
                 specialists: { type: array, items: { type: string } }
                 evaluateSkills: { type: boolean }
+                patchAvailable: { type: boolean }
             stops: "!result.ok || result.base != task.results.check.base || result.head != task.results.check.head"
           no_plan:
             needs: measure
@@ -214,10 +313,814 @@ process:
               !(task.results.measure.evaluateSkills
                 ? result.status == "complete" && has(result.cases) && has(result.id)
                 : result.status == "skipped" && has(result.reason))
-    standards_review:
+          reviews:
+            needs: evaluate
+            loop:
+              max: 2
+              stages:
+                answer:
+                  when: task.results.?review_verdict.sources.orValue([]).size() > 0
+                  agent: respondent
+                  files: [findings.json]
+                  with:
+                    BASE_COMMIT: task.results.measure.base
+                    HEAD_COMMIT: task.results.measure.head
+                    MERGE_BASE: task.results.measure.mergeBase
+                    PATCH_AVAILABLE: string(task.results.measure.patchAvailable)
+                    BUILD_ENTRY: string(task.visits.build)
+                    CHECK_ENTRY: string(task.results.check.entry)
+                    BUILD_ROUND: string(task.results.check.round)
+                  prompt: Answer every finding in NIGEL_FILES/findings.json against the checked head. Write answers.json.
+                  result:
+                    type: object
+                    additionalProperties: false
+                    required: [status, summary, followUps]
+                    properties:
+                      status: { type: string, enum: [complete, incomplete] }
+                      summary: { type: string, maxLength: 1000, pattern: '\S' }
+                      followUps: { type: boolean }
+                  artifacts: [{ file: answers.json }]
+                  stops: result.status != "complete"
+                confirm_follow_ups:
+                  needs: answer
+                  when: task.results.?review_verdict.sources.orValue([]).size() > 0 && task.results.?answer.followUps.orValue(false)
+                  description: Approve only if every follow_up answer matches a saved follow-up in this task’s thread.
+                  approval:
+                    { who: approver, files: [findings.json, answers.json] }
+                  stops: result.rejected
+                approved_follow_ups:
+                  needs: confirm_follow_ups
+                  when: task.results.?review_verdict.sources.orValue([]).size() > 0 && task.results.?answer.followUps.orValue(false)
+                  environment: stop
+                  files:
+                    [
+                      { approved_by: confirm_follow_ups },
+                      findings.json,
+                      answers.json,
+                    ]
+                  with:
+                    APPROVAL: string(task.visits.confirm_follow_ups)
+                    FINDINGS: string(task.visits.review_verdict)
+                    ANSWERS: string(task.visits.answer)
+                  run: printf '{"approval":%s,"findings":%s,"answers":%s}' "$APPROVAL" "$FINDINGS" "$ANSWERS" > "$NIGEL_RESULT_FILE"
+                  repeatable: true
+                  result:
+                    type: object
+                    required: [approval, findings, answers]
+                    properties:
+                      approval: { type: integer, minimum: 1 }
+                      findings: { type: integer, minimum: 1 }
+                      answers: { type: integer, minimum: 1 }
+                  stops: "!result.ok"
+                prepare_standards:
+                  needs: approved_follow_ups
+                  when: '"standards_review" in task.results.?review_verdict.sources.orValue([])'
+                  environment: local
+                  files: [findings.json, answers.json]
+                  with:
+                    BASE_COMMIT: task.results.measure.base
+                    HEAD_COMMIT: task.results.measure.head
+                    VISIT: string(task.visits.standards_review + 1)
+                    FOLLOW_UPS_CONFIRMED: >-
+                      string(has(task.results.approved_follow_ups) && task.results.approved_follow_ups.ok &&
+                        task.results.approved_follow_ups.approval == task.visits.confirm_follow_ups &&
+                        task.results.approved_follow_ups.findings == task.visits.review_verdict &&
+                        task.results.approved_follow_ups.answers == task.visits.answer)
+                  run: node scripts/factory-verdict.ts > "$NIGEL_RESULT_FILE"
+                  repeatable: true
+                  artifacts: [{ file: standards-handoff.json }]
+                  result: prepared
+                  stops: "!result.ok || !result.valid"
+                prepare_requirements:
+                  needs: prepare_standards
+                  when: '"requirements_review" in task.results.?review_verdict.sources.orValue([])'
+                  environment: local
+                  files: [findings.json, answers.json]
+                  with:
+                    BASE_COMMIT: task.results.measure.base
+                    HEAD_COMMIT: task.results.measure.head
+                    VISIT: string(task.visits.requirements_review + 1)
+                    FOLLOW_UPS_CONFIRMED: >-
+                      string(has(task.results.approved_follow_ups) && task.results.approved_follow_ups.ok &&
+                        task.results.approved_follow_ups.approval == task.visits.confirm_follow_ups &&
+                        task.results.approved_follow_ups.findings == task.visits.review_verdict &&
+                        task.results.approved_follow_ups.answers == task.visits.answer)
+                  run: node scripts/factory-verdict.ts > "$NIGEL_RESULT_FILE"
+                  repeatable: true
+                  artifacts: [{ file: requirements-handoff.json }]
+                  result: prepared
+                  stops: "!result.ok || !result.valid"
+                prepare_adversarial:
+                  needs: prepare_requirements
+                  when: '"adversarial_review" in task.results.?review_verdict.sources.orValue([])'
+                  environment: local
+                  files: [findings.json, answers.json]
+                  with:
+                    BASE_COMMIT: task.results.measure.base
+                    HEAD_COMMIT: task.results.measure.head
+                    VISIT: string(task.visits.adversarial_review + 1)
+                    FOLLOW_UPS_CONFIRMED: >-
+                      string(has(task.results.approved_follow_ups) && task.results.approved_follow_ups.ok &&
+                        task.results.approved_follow_ups.approval == task.visits.confirm_follow_ups &&
+                        task.results.approved_follow_ups.findings == task.visits.review_verdict &&
+                        task.results.approved_follow_ups.answers == task.visits.answer)
+                  run: node scripts/factory-verdict.ts > "$NIGEL_RESULT_FILE"
+                  repeatable: true
+                  artifacts: [{ file: adversarial-handoff.json }]
+                  result: prepared
+                  stops: "!result.ok || !result.valid"
+                prepare_ux:
+                  needs: prepare_adversarial
+                  when: '"ux_review" in task.results.?review_verdict.sources.orValue([])'
+                  environment: local
+                  files: [findings.json, answers.json]
+                  with:
+                    BASE_COMMIT: task.results.measure.base
+                    HEAD_COMMIT: task.results.measure.head
+                    VISIT: string(task.visits.ux_review + 1)
+                    FOLLOW_UPS_CONFIRMED: >-
+                      string(has(task.results.approved_follow_ups) && task.results.approved_follow_ups.ok &&
+                        task.results.approved_follow_ups.approval == task.visits.confirm_follow_ups &&
+                        task.results.approved_follow_ups.findings == task.visits.review_verdict &&
+                        task.results.approved_follow_ups.answers == task.visits.answer)
+                  run: node scripts/factory-verdict.ts > "$NIGEL_RESULT_FILE"
+                  repeatable: true
+                  artifacts: [{ file: ux-handoff.json }]
+                  result: prepared
+                  stops: "!result.ok || !result.valid"
+                prepare_comment:
+                  needs: prepare_ux
+                  when: '"comment_review" in task.results.?review_verdict.sources.orValue([])'
+                  environment: local
+                  files: [findings.json, answers.json]
+                  with:
+                    BASE_COMMIT: task.results.measure.base
+                    HEAD_COMMIT: task.results.measure.head
+                    VISIT: string(task.visits.comment_review + 1)
+                    FOLLOW_UPS_CONFIRMED: >-
+                      string(has(task.results.approved_follow_ups) && task.results.approved_follow_ups.ok &&
+                        task.results.approved_follow_ups.approval == task.visits.confirm_follow_ups &&
+                        task.results.approved_follow_ups.findings == task.visits.review_verdict &&
+                        task.results.approved_follow_ups.answers == task.visits.answer)
+                  run: node scripts/factory-verdict.ts > "$NIGEL_RESULT_FILE"
+                  repeatable: true
+                  artifacts: [{ file: comment-handoff.json }]
+                  result: prepared
+                  stops: "!result.ok || !result.valid"
+                prepare_ci_security:
+                  needs: prepare_comment
+                  when: '"ci_security_review" in task.results.?review_verdict.sources.orValue([])'
+                  environment: local
+                  files: [findings.json, answers.json]
+                  with:
+                    BASE_COMMIT: task.results.measure.base
+                    HEAD_COMMIT: task.results.measure.head
+                    VISIT: string(task.visits.ci_security_review + 1)
+                    FOLLOW_UPS_CONFIRMED: >-
+                      string(has(task.results.approved_follow_ups) && task.results.approved_follow_ups.ok &&
+                        task.results.approved_follow_ups.approval == task.visits.confirm_follow_ups &&
+                        task.results.approved_follow_ups.findings == task.visits.review_verdict &&
+                        task.results.approved_follow_ups.answers == task.visits.answer)
+                  run: node scripts/factory-verdict.ts > "$NIGEL_RESULT_FILE"
+                  repeatable: true
+                  artifacts: [{ file: ci_security-handoff.json }]
+                  result: prepared
+                  stops: "!result.ok || !result.valid"
+                prepare_integrity:
+                  needs: prepare_ci_security
+                  when: '"integrity_review" in task.results.?review_verdict.sources.orValue([])'
+                  environment: local
+                  files: [findings.json, answers.json]
+                  with:
+                    BASE_COMMIT: task.results.measure.base
+                    HEAD_COMMIT: task.results.measure.head
+                    VISIT: string(task.visits.integrity_review + 1)
+                    FOLLOW_UPS_CONFIRMED: >-
+                      string(has(task.results.approved_follow_ups) && task.results.approved_follow_ups.ok &&
+                        task.results.approved_follow_ups.approval == task.visits.confirm_follow_ups &&
+                        task.results.approved_follow_ups.findings == task.visits.review_verdict &&
+                        task.results.approved_follow_ups.answers == task.visits.answer)
+                  run: node scripts/factory-verdict.ts > "$NIGEL_RESULT_FILE"
+                  repeatable: true
+                  artifacts: [{ file: integrity-handoff.json }]
+                  result: prepared
+                  stops: "!result.ok || !result.valid"
+                prepare_security:
+                  needs: prepare_integrity
+                  when: '"security" in task.results.?review_verdict.sources.orValue([])'
+                  environment: local
+                  files: [findings.json, answers.json]
+                  with:
+                    BASE_COMMIT: task.results.measure.base
+                    HEAD_COMMIT: task.results.measure.head
+                    VISIT: string(task.visits.security + 1)
+                    FOLLOW_UPS_CONFIRMED: >-
+                      string(has(task.results.approved_follow_ups) && task.results.approved_follow_ups.ok &&
+                        task.results.approved_follow_ups.approval == task.visits.confirm_follow_ups &&
+                        task.results.approved_follow_ups.findings == task.visits.review_verdict &&
+                        task.results.approved_follow_ups.answers == task.visits.answer)
+                  run: node scripts/factory-verdict.ts > "$NIGEL_RESULT_FILE"
+                  repeatable: true
+                  artifacts: [{ file: security-handoff.json }]
+                  result: prepared
+                  stops: "!result.ok || !result.valid"
+                standards_review:
+                  needs: prepare_security
+                  agent: standards-reviewer
+                  reads:
+                    [
+                      triage,
+                      plan,
+                      plan_approval,
+                      check,
+                      measure,
+                      no_plan,
+                      evaluate,
+                      prepare_standards,
+                    ]
+                  files: [{ path: standards-handoff.json, optional: true }]
+                  with:
+                    HANDOFF: string(task.results.?prepare_standards.visit.orValue(0) == task.visits.standards_review)
+                    BASE_COMMIT: task.results.measure.base
+                    HEAD_COMMIT: task.results.measure.head
+                    MERGE_BASE: task.results.measure.mergeBase
+                    PATCH_AVAILABLE: string(task.results.measure.patchAvailable)
+                    BUILD_ENTRY: string(task.visits.build)
+                    CHECK_ENTRY: string(task.results.check.entry)
+                    BUILD_ROUND: string(task.results.check.round)
+                  prompt: >-
+                    Apply brief.json to the whole patch. Use paths.txt for both trees and verify any handoff.json.
+                    Write standards.json with source standards_review.
+                  result: review-summary
+                  artifacts: [{ file: standards.json }]
+                requirements_review:
+                  needs: standards_review
+                  agent: requirements-reviewer
+                  reads:
+                    [
+                      triage,
+                      plan,
+                      plan_approval,
+                      check,
+                      measure,
+                      no_plan,
+                      evaluate,
+                      prepare_requirements,
+                    ]
+                  files: [{ path: requirements-handoff.json, optional: true }]
+                  with:
+                    HANDOFF: string(task.results.?prepare_requirements.visit.orValue(0) == task.visits.requirements_review)
+                    BASE_COMMIT: task.results.measure.base
+                    HEAD_COMMIT: task.results.measure.head
+                    MERGE_BASE: task.results.measure.mergeBase
+                    PATCH_AVAILABLE: string(task.results.measure.patchAvailable)
+                    BUILD_ENTRY: string(task.visits.build)
+                    CHECK_ENTRY: string(task.results.check.entry)
+                    BUILD_ROUND: string(task.results.check.round)
+                  prompt: >-
+                    Apply brief.json to the whole patch. Use paths.txt for both trees and verify any handoff.json.
+                    Account for every original requirement in coverage, even those the plan omits.
+                    Write requirements.json with source requirements_review.
+                  result: review-summary
+                  artifacts: [{ file: requirements.json }]
+                  stops: >-
+                    !task.results.measure.patchAvailable ||
+                    task.results.standards_review.status != "complete" || result.status != "complete"
+                adversarial_review:
+                  needs: requirements_review
+                  when: >-
+                    "adversarial_review" in task.results.measure.specialists ||
+                    "adversarial_review" in task.results.?review_verdict.sources.orValue([])
+                  agent: adversarial-reviewer
+                  reads:
+                    [
+                      triage,
+                      plan,
+                      plan_approval,
+                      check,
+                      measure,
+                      no_plan,
+                      evaluate,
+                      prepare_adversarial,
+                    ]
+                  files: [{ path: adversarial-handoff.json, optional: true }]
+                  with:
+                    HANDOFF: string(task.results.?prepare_adversarial.visit.orValue(0) == task.visits.adversarial_review)
+                    BASE_COMMIT: task.results.measure.base
+                    HEAD_COMMIT: task.results.measure.head
+                    MERGE_BASE: task.results.measure.mergeBase
+                    PATCH_AVAILABLE: string(task.results.measure.patchAvailable)
+                    BUILD_ENTRY: string(task.visits.build)
+                    CHECK_ENTRY: string(task.results.check.entry)
+                    BUILD_ROUND: string(task.results.check.round)
+                  prompt: >-
+                    Apply brief.json (base/scripts/review-prompts/adversarial_review.md) to the whole patch.
+                    Use paths.txt for both trees and verify any handoff.json.
+                    Write adversarial.json with source adversarial_review.
+                  result: review-summary
+                  artifacts: [{ file: adversarial.json }]
+                  stops: result.status != "complete"
+                ux_review:
+                  needs: adversarial_review
+                  when: >-
+                    "ux_review" in task.results.measure.specialists ||
+                    "ux_review" in task.results.?review_verdict.sources.orValue([])
+                  agent: ux-reviewer
+                  reads:
+                    [
+                      triage,
+                      plan,
+                      plan_approval,
+                      check,
+                      measure,
+                      no_plan,
+                      evaluate,
+                      prepare_ux,
+                    ]
+                  files: [{ path: ux-handoff.json, optional: true }]
+                  with:
+                    HANDOFF: string(task.results.?prepare_ux.visit.orValue(0) == task.visits.ux_review)
+                    BASE_COMMIT: task.results.measure.base
+                    HEAD_COMMIT: task.results.measure.head
+                    MERGE_BASE: task.results.measure.mergeBase
+                    PATCH_AVAILABLE: string(task.results.measure.patchAvailable)
+                    BUILD_ENTRY: string(task.visits.build)
+                    CHECK_ENTRY: string(task.results.check.entry)
+                    BUILD_ROUND: string(task.results.check.round)
+                  prompt: >-
+                    Apply brief.json (base/scripts/review-prompts/ux_review.md) to the whole patch.
+                    Use paths.txt for both trees and verify any handoff.json.
+                    Write ux.json with source ux_review.
+                  result: review-summary
+                  artifacts: [{ file: ux.json }]
+                  stops: result.status != "complete"
+                comment_review:
+                  needs: ux_review
+                  when: >-
+                    "comment_review" in task.results.measure.specialists ||
+                    "comment_review" in task.results.?review_verdict.sources.orValue([])
+                  agent: comment-reviewer
+                  reads:
+                    [
+                      triage,
+                      plan,
+                      plan_approval,
+                      check,
+                      measure,
+                      no_plan,
+                      evaluate,
+                      prepare_comment,
+                    ]
+                  files: [{ path: comment-handoff.json, optional: true }]
+                  with:
+                    HANDOFF: string(task.results.?prepare_comment.visit.orValue(0) == task.visits.comment_review)
+                    BASE_COMMIT: task.results.measure.base
+                    HEAD_COMMIT: task.results.measure.head
+                    MERGE_BASE: task.results.measure.mergeBase
+                    PATCH_AVAILABLE: string(task.results.measure.patchAvailable)
+                    BUILD_ENTRY: string(task.visits.build)
+                    CHECK_ENTRY: string(task.results.check.entry)
+                    BUILD_ROUND: string(task.results.check.round)
+                  prompt: >-
+                    Apply brief.json (base/scripts/review-prompts/comment_review.md) to the whole patch.
+                    Use paths.txt for both trees and verify any handoff.json.
+                    Write comment.json with source comment_review.
+                  result: review-summary
+                  artifacts: [{ file: comment.json }]
+                  stops: result.status != "complete"
+                ci_security_review:
+                  needs: comment_review
+                  when: >-
+                    "ci_security_review" in task.results.measure.specialists ||
+                    "ci_security_review" in task.results.?review_verdict.sources.orValue([])
+                  agent: ci-security-reviewer
+                  reads:
+                    [
+                      triage,
+                      plan,
+                      plan_approval,
+                      check,
+                      measure,
+                      no_plan,
+                      evaluate,
+                      prepare_ci_security,
+                    ]
+                  files: [{ path: ci_security-handoff.json, optional: true }]
+                  with:
+                    HANDOFF: string(task.results.?prepare_ci_security.visit.orValue(0) == task.visits.ci_security_review)
+                    BASE_COMMIT: task.results.measure.base
+                    HEAD_COMMIT: task.results.measure.head
+                    MERGE_BASE: task.results.measure.mergeBase
+                    PATCH_AVAILABLE: string(task.results.measure.patchAvailable)
+                    BUILD_ENTRY: string(task.visits.build)
+                    CHECK_ENTRY: string(task.results.check.entry)
+                    BUILD_ROUND: string(task.results.check.round)
+                  prompt: >-
+                    Apply brief.json (base/scripts/review-prompts/ci_security_review.md) to the whole patch.
+                    Use paths.txt for both trees and verify any handoff.json.
+                    Write ci_security.json with source ci_security_review.
+                  result: review-summary
+                  artifacts: [{ file: ci_security.json }]
+                  stops: result.status != "complete"
+                integrity_review:
+                  needs: ci_security_review
+                  when: >-
+                    "integrity_review" in task.results.measure.specialists ||
+                    "integrity_review" in task.results.?review_verdict.sources.orValue([])
+                  agent: integrity-reviewer
+                  reads:
+                    [
+                      triage,
+                      plan,
+                      plan_approval,
+                      check,
+                      measure,
+                      no_plan,
+                      evaluate,
+                      prepare_integrity,
+                    ]
+                  files: [{ path: integrity-handoff.json, optional: true }]
+                  with:
+                    HANDOFF: string(task.results.?prepare_integrity.visit.orValue(0) == task.visits.integrity_review)
+                    BASE_COMMIT: task.results.measure.base
+                    HEAD_COMMIT: task.results.measure.head
+                    MERGE_BASE: task.results.measure.mergeBase
+                    PATCH_AVAILABLE: string(task.results.measure.patchAvailable)
+                    BUILD_ENTRY: string(task.visits.build)
+                    CHECK_ENTRY: string(task.results.check.entry)
+                    BUILD_ROUND: string(task.results.check.round)
+                  prompt: >-
+                    Apply brief.json (base/scripts/review-prompts/integrity_review.md) to the whole patch.
+                    Use paths.txt for both trees and verify any handoff.json.
+                    Write integrity.json with source integrity_review.
+                  result: review-summary
+                  artifacts: [{ file: integrity.json }]
+                  stops: result.status != "complete"
+                security:
+                  needs: integrity_review
+                  when: >-
+                    task.results.triage.security || task.results.measure.security ||
+                    "security" in task.results.?review_verdict.sources.orValue([]) ||
+                    task.results.?review_verdict.?securityPending.orValue(false) ||
+                    task.results.?check_security.pending.orValue(false)
+                  agent: security-reviewer
+                  reads:
+                    [
+                      triage,
+                      plan,
+                      plan_approval,
+                      check,
+                      measure,
+                      no_plan,
+                      evaluate,
+                      prepare_security,
+                    ]
+                  files: [{ path: security-handoff.json, optional: true }]
+                  with:
+                    HANDOFF: string(task.results.?prepare_security.visit.orValue(0) == task.visits.security)
+                    BASE_COMMIT: task.results.measure.base
+                    HEAD_COMMIT: task.results.measure.head
+                    MERGE_BASE: task.results.measure.mergeBase
+                    PATCH_AVAILABLE: string(task.results.measure.patchAvailable)
+                    BUILD_ENTRY: string(task.visits.build)
+                    CHECK_ENTRY: string(task.results.check.entry)
+                    BUILD_ROUND: string(task.results.check.round)
+                  prompt: >-
+                    Apply brief.json to the whole patch. Use paths.txt for both trees and verify any handoff.json.
+                    Write security.json with source security. Use critical, high, medium or low for each finding.
+                  result: review-summary
+                  artifacts: [{ file: security.json }]
+                  stops: result.status != "complete"
+                check_security:
+                  needs: security
+                  when: >-
+                    task.results.triage.security || task.results.measure.security ||
+                    "security" in task.results.?review_verdict.sources.orValue([]) ||
+                    task.results.?review_verdict.?securityPending.orValue(false) ||
+                    task.results.?check_security.pending.orValue(false)
+                  environment: local
+                  files: [security.json]
+                  with:
+                    REVIEW: string(task.visits.standards_review)
+                    BASE_COMMIT: task.results.measure.base
+                    HEAD_COMMIT: task.results.measure.head
+                    MERGE_BASE: task.results.measure.mergeBase
+                    BUILD_ENTRY: string(task.visits.build)
+                    BUILD_ROUND: string(task.results.check.round)
+                  run: node scripts/check-security.ts > "$NIGEL_RESULT_FILE"
+                  repeatable: true
+                  result:
+                    type: object
+                    required: [valid, pending, review]
+                    properties:
+                      valid: { type: boolean }
+                      pending: { type: boolean }
+                      review: { type: integer }
+                  stops: "!result.ok || !result.valid"
+                review_verdict:
+                  needs: check_security
+                  environment: local
+                  files:
+                    - standards.json
+                    - requirements.json
+                    - { path: adversarial.json, optional: true }
+                    - { path: ux.json, optional: true }
+                    - { path: comment.json, optional: true }
+                    - { path: ci_security.json, optional: true }
+                    - { path: integrity.json, optional: true }
+                    - { path: security.json, optional: true }
+                    - { path: findings.json, optional: true }
+                    - { path: answers.json, optional: true }
+                  with:
+                    BASE_COMMIT: task.results.measure.base
+                    HEAD_COMMIT: task.results.measure.head
+                    MERGE_BASE: task.results.measure.mergeBase
+                    BUILD_ENTRY: string(task.visits.build)
+                    BUILD_ROUND: string(task.results.check.round)
+                    REQUIREMENTS: task.labels[?0].orValue("")
+                    TREE: task.results.check.tree
+                    PLAN: string(task.visits.plan)
+                    CHECK: 'task.results.check.ok ? task.results.check.classification : "failed"'
+                    EVALUATION: 'task.results.evaluate.ok ? task.results.evaluate.status : "failed"'
+                    EVALUATION_REASON: task.results.evaluate.?reason.orValue("")
+                    EVALUATION_ID: task.results.evaluate.?id.orValue("")
+                    SECURITY_REQUIRED: string(task.results.?check_security.review.orValue(0) == task.visits.standards_review)
+                    RETURNING: string(task.results.?review_verdict.sources.orValue([]).size() > 0)
+                    FOLLOW_UPS_CONFIRMED: >-
+                      string(has(task.results.approved_follow_ups) && task.results.approved_follow_ups.ok &&
+                        task.results.approved_follow_ups.approval == task.visits.confirm_follow_ups &&
+                        task.results.approved_follow_ups.findings + 1 == task.visits.review_verdict &&
+                        task.results.approved_follow_ups.answers == task.visits.answer)
+                  run: node scripts/factory-verdict.ts /etc/nigel/reviews > "$NIGEL_RESULT_FILE"
+                  repeatable: true
+                  artifacts: [{ file: findings.json }]
+                  result:
+                    type: object
+                    required: [verdict, sources]
+                    properties:
+                      verdict:
+                        { type: string, enum: [pass, correct, replan, ask] }
+                      sources: { type: array, items: { type: string } }
+                      securityPending: { type: boolean }
+                  stops: >-
+                    !result.ok || result.verdict in ["ask", "replan"] ||
+                    (result.verdict == "pass" && result.sources.size() > 0 &&
+                      task.visits.review_verdict > task.visits.reviews)
+                  passes: 'result.verdict == "correct" || result.sources.size() == 0'
+          correct:
+            needs: reviews
+            when: 'task.results.review_verdict.verdict == "correct"'
+            environment: stop
+            files: []
+            run: 'echo "Correct the findings within the approved approach"'
+            repeatable: true
+            passes: "false"
+          conformance:
+            needs: correct
+            when: task.visits.plan > 0
+            agent: conformance-reviewer
+            reads: [plan, plan_approval, check, measure]
+            files: []
+            with:
+              BASE_COMMIT: task.results.measure.base
+              HEAD_COMMIT: task.results.measure.head
+              MERGE_BASE: task.results.measure.mergeBase
+              PATCH_AVAILABLE: string(task.results.measure.patchAvailable)
+              BUILD_ENTRY: string(task.visits.build)
+              CHECK_ENTRY: string(task.results.check.entry)
+              BUILD_ROUND: string(task.results.check.round)
+            prompt: Compare the measured change with every approved plan step. For each deviation, give a justification explaining why it meets the requirements. If you cannot justify it, mark it unverified.
+            result: conformance
+            stops: >-
+              !has(task.results.plan_approval) || !task.results.plan_approval.approved ||
+              !has(task.results.approved_plan) || task.results.approved_plan.plan != task.visits.plan ||
+              task.results.approved_plan.approval != task.visits.plan_approval ||
+              !has(task.results.plan) || result.comparisons.map(c, c.step) != task.results.plan.steps ||
+              result.comparisons.exists(c, c.status == "unverified" || (c.status == "deviated" && !has(c.justification))) ||
+              result.base != task.results.measure.base || result.head != task.results.measure.head ||
+              result.entry != task.visits.build || result.round != task.results.check.round
+          deviations:
+            needs: conformance
+            when: task.visits.plan > 0 && has(task.results.conformance)
+            description: Confirm the revision, checklist and reports in findings.json together with the plan comparison and each justification.
+            approval:
+              {
+                who: approver,
+                subject: task.results.conformance,
+                files: [findings.json],
+              }
+          confirm_without_plan:
+            needs: deviations
+            when: task.visits.plan == 0
+            description: Confirm this checked revision without a plan after inspecting the checklist and reports in findings.json.
+            approval:
+              {
+                who: approver,
+                subject: task.results.check,
+                files: [findings.json],
+              }
+    pull_request:
       needs: build
-      description: Independent review is unavailable. Leave the task for a person.
-      environment: stop
-      run: 'echo "Independent review unavailable"'
+      environment: local
+      files: [findings.json]
+      with:
+        BASE_COMMIT: task.results.check.base
+        HEAD_COMMIT: task.results.check.head
+        TREE: task.results.check.tree
+        BUILD_ENTRY: string(task.visits.build)
+        BUILD_ROUND: string(task.results.check.round)
+        NO_PLAN: string(task.visits.no_plan)
+        DEVIATIONS: string(task.visits.deviations)
+        WITHOUT_PLAN: string(task.visits.confirm_without_plan)
+        PLAN: string(task.visits.plan)
+        REQUIREMENTS: task.labels[?0].orValue("")
+        CHECK: task.results.check.classification
+        EVALUATE_SKILLS: string(task.results.measure.evaluateSkills)
+        EVALUATION: task.results.evaluate.status
+        EVALUATION_REASON: task.results.evaluate.?reason.orValue("")
+        EVALUATION_ID: task.results.evaluate.?id.orValue("")
+        READY: >-
+          string(task.results.check.ok && task.results.check.classification == "passed" &&
+            task.results.check.entry == task.visits.build && task.results.check.head == task.results.implement.head &&
+            task.results.measure.ok && task.results.measure.head == task.results.check.head &&
+            task.results.measure.base == task.results.check.base && task.results.evaluate.ok &&
+            task.results.evaluate.head == task.results.check.head && task.results.evaluate.base == task.results.check.base &&
+            task.results.review_verdict.ok && task.results.review_verdict.verdict == "pass" &&
+            task.results.review_verdict.sources.size() == 0 &&
+            (task.visits.plan == 0 ? task.results.?confirm_without_plan.approved.orValue(false) &&
+              (task.results.measure.small || task.results.?no_plan.approved.orValue(false)) :
+              has(task.results.plan_approval) && has(task.results.approved_plan) &&
+              has(task.results.conformance) && has(task.results.deviations) &&
+              task.results.plan_approval.approved && task.results.approved_plan.plan == task.visits.plan &&
+              task.results.approved_plan.approval == task.visits.plan_approval &&
+              has(task.results.plan) && task.results.conformance.comparisons.map(c, c.step) == task.results.plan.steps &&
+              task.results.conformance.comparisons.all(c, c.status == "matched" || (c.status == "deviated" && has(c.justification))) &&
+              task.results.conformance.head == task.results.check.head && task.results.conformance.base == task.results.check.base &&
+              task.results.conformance.entry == task.visits.build && task.results.conformance.round == task.results.check.round &&
+              task.visits.deviations == task.visits.conformance && task.results.deviations.approved))
+      run: node scripts/factory-request.ts /etc/nigel/requests > "$NIGEL_RESULT_FILE"
       repeatable: true
-      passes: "false"
+      result:
+        type: object
+        required:
+          [
+            repository,
+            number,
+            ticket,
+            parent,
+            url,
+            target,
+            head,
+            base,
+            tree,
+            entry,
+            round,
+          ]
+        properties:
+          entry: { type: integer, minimum: 1 }
+          round: { type: integer, minimum: 1 }
+          repository: { type: string }
+          number: { type: integer, minimum: 1 }
+          ticket: { type: integer, minimum: 1 }
+          parent: { type: integer, minimum: 1 }
+          url: { type: string }
+          target: { type: string }
+          head: { type: string }
+          base: { type: string }
+          tree: { type: string }
+      stops: >-
+        !result.ok || result.head != task.results.check.head || result.base != task.results.check.base ||
+        result.tree != task.results.check.tree || result.target != "main" ||
+        result.url != "https://github.com/" + result.repository + "/pull/" + string(result.number)
+    eligibility:
+      needs: pull_request
+      environment: local
+      files: []
+      artifacts: [{ url: task.results.pull_request.url, title: Pull request }]
+      with:
+        BASE_COMMIT: task.results.pull_request.base
+        HEAD_COMMIT: task.results.pull_request.head
+        TREE: task.results.pull_request.tree
+        BUILD_ENTRY: string(task.visits.build)
+        BUILD_ROUND: string(task.results.check.round)
+        NO_PLAN: string(task.visits.no_plan)
+        DEVIATIONS: string(task.visits.deviations)
+        WITHOUT_PLAN: string(task.visits.confirm_without_plan)
+        PLAN: string(task.visits.plan)
+        REQUEST: task.results.pull_request.url
+        NUMBER: string(task.results.pull_request.number)
+        TICKET: string(task.results.pull_request.ticket)
+        PARENT: string(task.results.pull_request.parent)
+      run: node scripts/factory-request.ts /etc/nigel/requests > "$NIGEL_RESULT_FILE"
+      repeatable: true
+      result:
+        type: object
+        required: [status, authority, revision, reasons]
+        properties:
+          status: { type: string, enum: [eligible, blocked, unknown] }
+          authority: { type: string, enum: [denied, unknown] }
+          reasons: { type: array, items: { type: object } }
+          revision:
+            type: object
+            required: [url, branch, head, base, tree, merge, updatedAt]
+            properties:
+              url: { type: string }
+              branch: { type: string }
+              head: { type: string }
+              base: { type: string }
+              tree: { type: string }
+              merge: { type: string }
+              updatedAt: { type: string }
+      stops: >-
+        !result.ok || result.status != "eligible" || result.authority != "denied" || result.reasons.size() != 0 ||
+        !task.results.check.ok || task.results.check.classification != "passed" ||
+        !task.results.review_verdict.ok || task.results.review_verdict.verdict != "pass" || task.results.review_verdict.sources.size() != 0 ||
+        task.results.pull_request.entry != task.visits.build || task.results.pull_request.round != task.results.check.round ||
+        result.revision.url != task.results.pull_request.url || result.revision.branch != task.results.pull_request.target ||
+        result.revision.head != task.results.check.head || result.revision.base != task.results.check.base ||
+        result.revision.tree != task.results.check.tree
+    merged:
+      needs: eligibility
+      signal: { who: owner }
+      passes: >-
+        result.payload.?number.orValue(0) == task.results.pull_request.number &&
+        result.payload.?head.orValue("") == task.results.pull_request.head &&
+        result.payload.?target.orValue("") == task.results.pull_request.target &&
+        matches(result.payload.?landed.orValue(""), "^[0-9a-f]{40}$")
+    verify_merge:
+      needs: merged
+      environment: local
+      files: []
+      secrets: [GH_TOKEN]
+      with:
+        BASE_COMMIT: task.results.check.base
+        REPOSITORY: task.results.pull_request.repository
+        NUMBER: string(task.results.pull_request.number)
+        HEAD_COMMIT: task.results.pull_request.head
+        TARGET: task.results.pull_request.target
+        LANDED: task.results.merged.payload.landed
+        TREE: task.results.check.tree
+      run: |
+        node -e 'const {REPOSITORY, NUMBER, HEAD_COMMIT, TARGET, LANDED, TREE} = process.env;
+          console.log(JSON.stringify({repository: REPOSITORY, number: Number(NUMBER),
+            head: HEAD_COMMIT, target: TARGET, landed: LANDED, tree: TREE}))' |
+          node scripts/verify-merge.ts > "$NIGEL_RESULT_FILE"
+      repeatable: true
+      result:
+        type: object
+        required: [verified, repository, number, head, target, landed, tree]
+        properties:
+          verified: { type: boolean }
+          reason: { type: string }
+          repository: { type: string }
+          number: { type: integer }
+          head: { type: string }
+          target: { type: string }
+          landed: { type: string }
+          tree: { type: string }
+      stops: >-
+        !result.ok || !result.verified || result.repository != task.results.pull_request.repository ||
+        result.number != task.results.pull_request.number || result.number != task.results.merged.payload.number ||
+        result.head != task.results.check.head || result.head != task.results.merged.payload.head ||
+        result.target != task.results.pull_request.target || result.target != task.results.merged.payload.target ||
+        result.landed != task.results.merged.payload.landed || result.tree != task.results.check.tree ||
+        !task.results.eligibility.ok || task.results.eligibility.status != "eligible" ||
+        task.results.eligibility.revision.url != task.results.pull_request.url ||
+        task.results.eligibility.revision.tree != task.results.check.tree || task.results.eligibility.revision.head != task.results.check.head
+    outcome:
+      needs: verify_merge
+      agent: outcome-reviewer
+      reads: [verify_merge]
+      files: []
+      with:
+        LANDED: task.results.verify_merge.landed
+        TREE: task.results.verify_merge.tree
+      prompt: Judge the verified revision against the original issue. Give evidence for every requirement.
+      result:
+        type: object
+        additionalProperties: false
+        required: [landed, verdict, evidence]
+        properties:
+          landed: { type: string, maxLength: 40, pattern: "^[0-9a-f]{40}$" }
+          verdict: { type: string, enum: [met, unmet, unverifiable] }
+          evidence: { type: string, minLength: 1, maxLength: 8192 }
+      passes: >-
+        task.results.eligibility.ok && task.results.eligibility.status == "eligible" &&
+        task.results.eligibility.authority == "denied" && task.results.eligibility.reasons.size() == 0 &&
+        task.results.eligibility.revision.url == task.results.pull_request.url &&
+        task.results.eligibility.revision.branch == task.results.pull_request.target &&
+        task.results.eligibility.revision.head == task.results.check.head &&
+        task.results.eligibility.revision.base == task.results.check.base &&
+        task.results.eligibility.revision.tree == task.results.check.tree &&
+        task.results.pull_request.entry == task.visits.build && task.results.pull_request.round == task.results.check.round &&
+        task.results.verify_merge.ok && task.results.verify_merge.verified &&
+        task.results.verify_merge.number == task.results.merged.payload.number &&
+        task.results.verify_merge.head == task.results.merged.payload.head &&
+        task.results.verify_merge.target == task.results.merged.payload.target &&
+        task.results.verify_merge.tree == task.results.check.tree &&
+        task.results.verify_merge.head == task.results.check.head &&
+        task.results.verify_merge.number == task.results.pull_request.number &&
+        task.results.verify_merge.repository == task.results.pull_request.repository &&
+        task.results.verify_merge.target == task.results.pull_request.target &&
+        result.landed == task.results.merged.payload.landed &&
+        result.landed == task.results.verify_merge.landed && result.verdict == "met" && matches(result.evidence, "[^[:space:]]")

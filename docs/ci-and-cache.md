@@ -2,6 +2,51 @@
 
 Keep the [single job](https://github.com/to11ai/nigel/blob/2dd674b301e4de6e272723034dacdbbb7919019e/.github/workflows/check.yml), fresh embedded PostgreSQL and local-only Turbo cache. The hosted job missed the [provisional three-minute objective](https://github.com/to11ai/nigel/issues/390), but installation alone took six seconds. Sharing test results would also share trust across different runtimes. The strongest case for changing anything is to report independent failures together.
 
+## The parallel jobs gave early feedback but disagreed with check
+
+Keep `check` running the full `pnpm check`. On two of the three [#1052](https://github.com/to11ai/nigel/pull/1052) revisions the database job failed while `check` passed. An earlier main run disagreed in the other direction. These are differences in observed failures. Neither a coverage omission nor a common cause is established. The [comparison](design/implementation.md#testing) remains advisory. No change to protection or merge authority follows from these results.
+
+### All three PR runs and the landing on 17 December 2026
+
+Each row pairs jobs in one `check.yml` run, attempt 1, with no retries. To reproduce, read the linked run's Actions jobs and steps with the [baseline command](#hosted-feedback-and-runner-use). Match `check-<run>-1/check.json`'s integration to the checked-out commit, then compare its Git tree and ordered PR parents with the verdict log and the report's base and head. On push compare the previous and pushed commits instead. The last PR merge and the main push share tree `98907a56`, not a commit. All five matrix parts reported on each run. Affected deferred to full projects on all three PRs (211/211, 212/212, 212/212 files). Main explicitly excluded it as PR-only. No expected jobs were missing.
+
+Times are seconds. Queue runs from creation to job start (check / range across parallel inputs including affected). Each side's elapsed times start at its own first job start. Feedback ends at the first verification step completion, excluding affected deferrals. Inputs end at the last parallel input job finish. Verdict ends at job completion, including cleanup. Work sums job durations, including affected and the verdict on the parallel side.
+
+| Run and integration | Queue | Feedback check / parallel | Inputs | Verdict check / parallel | Work check / parallel | Result check / parallel |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| [PR 3a4f3f55](https://github.com/to11ai/nigel/actions/runs/50019239070) | 4 / 4–20 | 597 / 23 | 437 | 600 / 620 | 600 / 834 | pass / fail |
+| [PR 905b97aa](https://github.com/to11ai/nigel/actions/runs/50028488709) | 4 / 3–24 | 510 / 40 | 428 | 514 / 526 | 514 / 804 | pass / fail |
+| [PR 1bd78290](https://github.com/to11ai/nigel/actions/runs/50048869403) | 12 / 4–8 | 586 / 39 | 390 | 589 / 614 | 589 / 743 | pass / pass |
+| [main ad985971](https://github.com/to11ai/nigel/actions/runs/50050976977) | 4 / 4 | 400 / 32 | 343 | 403 / 413 | 403 / 666 | pass / pass |
+
+The [targets](https://github.com/to11ai/nigel/issues/936) are feedback within 60 s and a required verdict at 180 s median, 300 s p95. The first parallel checks met 60 s, but neither database failure surfaced that early. PR median / nearest-rank p95 was 589 / 600 s for `check` and 428 / 437 s even just for parallel inputs. The actual advisory verdict (614 / 620 s) waits for `check` too. It started 3, 3 and 8 s after `check` finished. This does not measure a standalone replacement. Parallel jobs added 2,381 runner seconds to 1,703 for `check` (4,084 together). Three revisions of one PR cannot establish typical latency or tail reliability. The ten-minute job limit is unchanged.
+
+### A separate PR failed only in the required job
+
+On [#1058, attempt 1](https://github.com/to11ai/nigel/actions/runs/50053931184), the [required check](https://github.com/to11ai/nigel/actions/runs/50053931184/job/154307168940) exited 1 in the engine tests. Its report recorded one failed case, `-362434757_19` in factory conformance (9,557 ms). The [parallel verdict](https://github.com/to11ai/nigel/actions/runs/50053931184/job/154312962218) passed on the same merge `9b7312d0` (base `ad985971`, head `e83cf3d6`, tree `dc1b7d16`). All expected jobs reported. Affected deferred all 212 files to the full projects. The eligibility reader blocked the PR. The report does not identify the failing assertion. [#1056](https://github.com/to11ai/nigel/issues/1056) investigates the failure.
+
+Keep this observation outside the #1052 sample. The required job queued for 4 s and ran for 554 s. Parallel inputs queued for 3–8 s and finished in 361 s from first start. The advisory verdict took 565 s from that start, including the wait for `check`. Parallel jobs consumed another 712 runner seconds.
+
+### Failure and rollback controls
+
+- On the first PR revision the [four-round conflict case](https://github.com/to11ai/nigel/actions/runs/50019239070/job/154188174282) did not reach the expected state. On the second the [one-millisecond renewal case](https://github.com/to11ai/nigel/actions/runs/50028488709/job/154219814389) saw 1000, 1501, 1502, missing 1500. Both database failures reached the aggregate despite green workflow conclusions. The third revision clears neither observation.
+- Two historical controls predate smoke. On [main a4dd6a16](https://github.com/to11ai/nigel/actions/runs/50043095223) `check` recorded four failed engine cases and the parallel verdict passed. On [#1043's run](https://github.com/to11ai/nigel/actions/runs/49935809885/job/153910862787) `check` passed but affected failed before selection: merge `69747c69` had first parent `39ab7cb0`, not event base `52497181`. There was no aggregate yet. Exclude that stale pair from timings. The current verdict rejects mismatched parents. It does not repair selection.
+- Local fault injections on `ad985971` held the fake turn for 21 virtual seconds before asking or before submitting in the delayed clock case. With `CI=true`, the filtered engine test both with and without `--project database` failed at `execution.ts:225:5` in each fault, with one session. `initial` ended at `run.tools` without a delayed read. `completion` ended at `steering.delivered` with a 4,000 ms read. Both unheld controls passed quietly. These are targeted controls, not hosted fault runs. The split emits timing lines but does not itself upload the [masked check report](../scripts/check-report.ts).
+- [Verdict tests](../scripts/ci-verdict.test.ts) reject missing, skipped, cancelled, failed, stale and retried inputs and require a reason for the push exclusion. For rollback, replay the [eligibility fixture](../scripts/eligibility.test.ts) with the second PR integration's pins and synthetic confirmations. With or without a green `Compare verdict`, a failed `check` blocked. Advisory alone was unknown. Removing all comparison contexts left a successful `check` eligible only with matching independent evidence. Changing base, head, merge or tree individually made it unknown. This exercises the reader, not live protection. No switch needs reverting.
+
+## Hosted feedback and runner use
+
+On 14 December 2026 UTC, **none of 193 observed PR results arrived within 60 seconds**. The first attempt reached a verdict in 330 seconds at the median and 394 at p95, against advisory targets of 180 and 300. The median queue added only three seconds. These step records cannot tell us when a failure first appeared in a live log or when an author saw it.
+
+Run `node scripts/ci-baseline.ts 2026-12-14` from the repository with `gh` signed in while Actions retains the [records](https://api.github.com/repos/to11ai/nigel/actions/workflows/check.yml/runs?created=2026-12-14). Unlike the [three selected PRs](integration-strategies.md#three-prs-spent-half-their-runner-time-checking-updates), this includes every `check.yml` run created that day. Cells give **sample size, median / p95 in seconds** using the [hosted baseline definitions](design/implementation.md#testing).
+
+| Group | Queue | First feedback | Verdict | Runner time per run | Total runner seconds | Retries (seconds included) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ordinary PR | 194, 3 / 4 | 193, 328 / 389 | 193, 330 / 394 | 194, 337 / 400 | 64,909 | 5 (1,645) |
+| Push to `main` | 55, 3 / 4 | 55, 322 / 377 | 55, 325 / 379 | 55, 325 / 379 | 17,609 | 0 (0) |
+
+First attempts failed on 29 PR runs and six pushes. [One cancelled PR attempt](https://github.com/to11ai/nigel/actions/runs/49393432757/attempts/1) used 615 runner seconds without a result. Its successful retry added 410 seconds. No extended job ran, so extended timing and cost are unavailable. Runner seconds measure work, not billing.
+
 ## The check took 168 of 186 seconds
 
 On 12 December 2026, [main at 2dd674b](https://github.com/to11ai/nigel/actions/runs/49031276043) ran the same four tasks as the local trials. Node 24.22.3 downloaded all 73 packages. Turbo missed four times. The eight root tests and 3,051 engine tests in 135 files passed. Vitest took 165.50 s inside `pnpm check`. Even a free install would leave 180 s before any cache transfer.

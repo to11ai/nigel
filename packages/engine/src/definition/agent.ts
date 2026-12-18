@@ -89,6 +89,12 @@ export const AgentFile = Schema.Struct({
         description:
           'The text that the tool call must match, as text, such as "rm -rf*".',
       }),
+      workspace: Schema.optionalKey(
+        Schema.Literal(true).annotate({
+          description:
+            'For edit only: match one exact relative path or its absolute spelling in this workspace.',
+        }),
+      ),
       decision: Schema.Literals(['allow', 'deny', 'ask']).annotate({
         description: 'What the rule answers: allow, deny, or ask a person.',
       }),

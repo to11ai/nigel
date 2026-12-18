@@ -311,12 +311,21 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
   if (claim.kind === 'agent' && claim.harness.auth !== undefined)
     runSecrets.add(claim.harness.auth)
   const values = new Map<string, string>()
-  let missing: string | undefined
+  let secretFault: string | undefined
   for (const name of new Set([...claim.environment.secrets, ...runSecrets])) {
-    const value = yield* Effect.raceFirst(secrets.get(name), stop)
-    if (Deferred.isDoneUnsafe(held.stop)) return 'giveBack' as const
-    if (value === undefined) missing ??= name
-    else values.set(name, value)
+    const result = yield* Effect.raceFirst(
+      Effect.result(secrets.get(name)),
+      stop,
+    )
+    if (!result || Deferred.isDoneUnsafe(held.stop)) return 'giveBack' as const
+    if (Result.isFailure(result))
+      secretFault ??=
+        result.failure === 'invalid'
+          ? 'Invalid secret name'
+          : `Cannot read secret: ${name}`
+    else if (result.success === undefined)
+      secretFault ??= `Missing secret: ${name}`
+    else values.set(name, result.success)
   }
   const masker = maskerOf(values.values())
   const attemptScope = yield* Effect.scope
@@ -324,8 +333,8 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
     append(harnessNotice(masker, text).slice(0, 1))
   const fault = (text: string, reason: FailureReason = 'could_not_run') =>
     Effect.as(notice(text), failed(reason))
-  if (missing !== undefined)
-    return yield* fault(`Missing secret: ${missing}`, 'secret_missing')
+  if (secretFault !== undefined)
+    return yield* fault(secretFault, 'secret_missing')
   const conflict = handoffConflict(claim.files)
   if (conflict) return yield* fault(conflict, 'setup_failed')
   let kept = false
@@ -1694,7 +1703,10 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               : spec.permissions.findIndex(
                   (rule) =>
                     (rule.kind === '*' || rule.kind === kind) &&
-                    matches(rule.match, subject),
+                    (rule.workspace
+                      ? subject === rule.match ||
+                        subject === `${sandbox.workspace}/${rule.match}`
+                      : matches(rule.match, subject)),
                 )
             const decision =
               !ambiguous &&
@@ -2125,6 +2137,7 @@ export const startRunner = Effect.fn('startRunner')(function* (
   runner: string,
   environment: BaseEnvironment,
   places: number = defaults.runner.places,
+  initialized: Effect.Effect<void> = Effect.void,
 ) {
   const api = yield* RunnerApi
   const transcripts = yield* Transcripts
@@ -2341,18 +2354,27 @@ export const startRunner = Effect.fn('startRunner')(function* (
   })
   const blobs = yield* Blobs
   const recovery = yield* Effect.forkScoped(
-    Effect.repeat(
-      blobs.recover(yield* FileActions),
-      Schedule.spaced(defaults.runner.recoverMs),
+    Effect.andThen(
+      initialized,
+      Effect.repeat(
+        blobs.recover(yield* FileActions),
+        Schedule.spaced(defaults.runner.recoverMs),
+      ),
     ),
   )
   const beats = yield* Effect.forkScoped(
-    Effect.repeat(heartbeat, Schedule.fixed(defaults.runner.heartbeatMs)),
+    Effect.andThen(
+      initialized,
+      Effect.repeat(heartbeat, Schedule.fixed(defaults.runner.heartbeatMs)),
+    ),
   )
   const claims = yield* Effect.forkScoped(
-    Effect.repeat(
-      claiming.withPermit(claim),
-      Schedule.fixed(defaults.runner.claimMs),
+    Effect.andThen(
+      initialized,
+      Effect.repeat(
+        claiming.withPermit(claim),
+        Schedule.fixed(defaults.runner.claimMs),
+      ),
     ),
   )
   const stop = Effect.gen(function* () {
