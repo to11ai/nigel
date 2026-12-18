@@ -529,6 +529,36 @@ test('Actions keeps only the fixed conflict and blocked read waits', (t) => {
   )
 })
 
+test('Actions keeps only fixed held-comment redirect waits on failure', (t) => {
+  const { cwd, run } = checkout(t)
+  const path = join(cwd, 'package.json')
+  const manifest = JSON.parse(readFileSync(path, 'utf8'))
+  manifest.scripts.check = 'node lint.js'
+  writeFileSync(path, JSON.stringify(manifest))
+  const steps = [
+    'heldWait.waiting',
+    'heldWait.fourthHeartbeat',
+    'heldWait.secondMessage',
+    'heldWait.finished',
+  ]
+  writeFileSync(
+    join(cwd, 'lint.js'),
+    `for (const step of [...${JSON.stringify(steps)}, 'heldWait.secondMessage.fake-secret']) {
+      console.log('@nigel/engine:test: nigel-timing', JSON.stringify({id:'-1_2', state:'failed', checkpoint:{step, payload:'fake-secret'}}))
+    }
+    process.exitCode = 23`,
+  )
+  const result = run('--actions')
+  assert.equal(result.status, 23)
+  assert.doesNotMatch(result.stdout + result.stderr, /fake-secret/)
+  assert.deepEqual(
+    JSON.parse(result.stdout).timings.map(
+      (row: { checkpoint?: { step: string } }) => row.checkpoint?.step,
+    ),
+    [...steps, undefined],
+  )
+})
+
 test('Actions keeps only the nine fixed replacement correction waits', (t) => {
   const { cwd, run } = checkout(t)
   const path = join(cwd, 'package.json')
