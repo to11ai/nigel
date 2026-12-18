@@ -99,6 +99,22 @@ test('init checks and writes the same folder across a link and ..', async () => 
   expect(JSON.parse(lines.join('')).name).toBe('other')
 })
 
+test('init separates deployment data from the starter in both terminals', async () => {
+  await using home = await mkdtempDisposable(join(tmpdir(), 'starter-'))
+  const dir = join(home.path, '.nigel')
+  const lines: string[] = []
+  expect(
+    await runCli(['init', dir], {
+      dataDir: () => dir,
+      stdout: (s) => lines.push(s),
+      stderr: (s) => lines.push(s),
+    }),
+  ).toBe(0)
+  expect(lines.join('\n')).toContain('in both terminals')
+  expect(lines).toContain('  export NIGEL_DATA="$HOME/.nigel-data"')
+  expect(await readdir(home.path)).toEqual(['.nigel'])
+})
+
 test('interrupted setup does not create a starter or report success', async () => {
   await using home = await mkdtempDisposable(join(tmpdir(), 'starter-'))
   const io = {

@@ -1,5 +1,6 @@
 import { mkdir, readdir, realpath, writeFile } from 'node:fs/promises'
-import { basename, dirname, join } from 'node:path'
+import { homedir } from 'node:os'
+import { basename, dirname, join, resolve } from 'node:path'
 import { jsonLine, plain } from './render.ts'
 import type { CliIo } from './run.ts'
 
@@ -78,6 +79,7 @@ function projectName(root: string) {
 
 export async function init(dir: string, io: CliIo, json: boolean) {
   const { signal } = io
+  let root: string
   let name: string
   let files: string[]
   function fail(message: string) {
@@ -88,7 +90,7 @@ export async function init(dir: string, io: CliIo, json: boolean) {
   try {
     signal?.throwIfAborted()
     await mkdir(dir, { recursive: true })
-    const root = await realpath(dir)
+    root = await realpath(dir)
     if ((await readdir(root)).length)
       return fail(
         `${dir} is not empty. nigel init writes into a new or an empty folder.`,
@@ -111,9 +113,21 @@ export async function init(dir: string, io: CliIo, json: boolean) {
   }
   if (json) io.stdout(jsonLine({ dir, name, files }))
   else {
+    const data =
+      io.env?.NIGEL_DATA ?? io.dataDir?.() ?? join(homedir(), '.nigel')
+    const destination = await realpath(resolve(data)).catch(() => undefined)
+    if (signal?.aborted) return signal.reason === 'SIGTERM' ? 143 : 130
     for (const file of files)
       io.stdout(`wrote ${plain(dir.replace(/\/+$/u, ''))}/${file}`)
     io.stdout('next:')
+    if (destination === root) {
+      const folder =
+        basename(root) === '.nigel-data' ? '.nigel-data-2' : '.nigel-data'
+      io.stdout(
+        '  The starter occupies the data folder. Set a separate, unused folder in both terminals:',
+      )
+      io.stdout(`  export NIGEL_DATA="$HOME/${folder}"`)
+    }
     const path = /^[a-zA-Z0-9_./-]+$/u.test(dir)
       ? dir
       : `'${plain(dir).replaceAll("'", "'\\''")}'`
