@@ -269,6 +269,9 @@ function matchesAdvisory(page: Page, advisory: Advisory) {
     seen.add(suite.id)
     const run = suite.workflowRun
     const selected = run?.url === advisory.run
+    // Why: reopening a PR can start a new first attempt on the same head.
+    if (!selected && run?.workflow?.databaseId === advisory.workflowId)
+      return false
     const expected = new Set(['check', ...comparisons, 'Compare verdict'])
     if (selected) {
       if (
@@ -440,7 +443,19 @@ export function observe(
   reasons = verification
   let pending = false
   const comparisonFailures = new Map<string, CheckAttempt>()
-  function retainComparison(attempt: CheckAttempt) {
+  function retainComparison(attempt: CheckAttempt, suite?: Suite) {
+    // Why: the affected job runs only on pull requests, never on pushes to main.
+    if (
+      attempt.name === 'Compare affected' &&
+      attempt.conclusion === 'SKIPPED' &&
+      suite?.app?.databaseId === 15368 &&
+      suite.workflowRun?.event === 'push' &&
+      suite.workflowRun.workflow?.url ===
+        `https://github.com/${repo.nameWithOwner}/actions/workflows/check.yml`
+    ) {
+      comparisonFailures.delete(attempt.id)
+      return
+    }
     if (
       (comparisons.has(attempt.name) || attempt.name === 'Compare verdict') &&
       attempt.conclusion !== 'SUCCESS'
@@ -621,6 +636,40 @@ export function observe(
       )
         unknown(`Unverified attempt for ${run.name} in another suite`)
     }
+    if (mode === 'eligibility') {
+      const history = new Set<string>()
+      for (const suite of read('check suites', commit.checkSuites)) {
+        for (const run of read('suite history', suite.checkRuns)) {
+          retainComparison(run, suite)
+          const current = attempts.get(run.id)
+          if (
+            !identified(run.id) ||
+            history.has(run.id) ||
+            typeof run.name !== 'string' ||
+            !run.name.trim() ||
+            (run.conclusion !== null && !conclusions.has(run.conclusion)) ||
+            (current &&
+              (current.name !== run.name ||
+                current.conclusion !== run.conclusion))
+          )
+            unknown('Incomplete or conflicting suite history')
+          history.add(run.id)
+          if (
+            !current &&
+            required.has(run.name) &&
+            run.conclusion !== 'SUCCESS'
+          )
+            verification.push({
+              status: 'unknown',
+              reason: `Earlier attempt for ${run.name}: ${run.conclusion ?? 'pending'}`,
+              url: run.url,
+            })
+        }
+      }
+      for (const id of attempts.keys())
+        if (!history.has(id))
+          unknown('Check attempt missing from suite history')
+    }
   }
   const advisory =
     pr.mergeStateStatus === 'UNSTABLE' &&
@@ -636,10 +685,6 @@ export function observe(
       'Cannot verify advisory clearance for this integration and check history',
     )
   if (!advisory) {
-    if (commit?.checkSuites)
-      for (const suite of read('check suites', commit.checkSuites))
-        for (const attempt of read('suite history', suite.checkRuns))
-          retainComparison(attempt)
     for (const attempt of comparisonFailures.values())
       verification.push({
         status: 'unknown',

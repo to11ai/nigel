@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { resolve } from 'node:path'
-import { test } from 'node:test'
+import { type TestContext, test } from 'node:test'
 import { fakeDestination } from './fixtures/fake-destination.ts'
 import { noHarness } from './fixtures/no-harness.ts'
 import {
@@ -2145,13 +2145,10 @@ test('a hold blocks eligibility and incomplete labels cannot clear it', () => {
   )
 })
 
-test('live mode asks gh only for a query and agrees with offline replay without credentials', (t) => {
+function liveFixture(t: TestContext) {
   mkdirSync('.amp/in/orb-backup', { recursive: true })
   const dir = resolve(mkdtempSync('.amp/in/orb-backup/eligibility-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
-  const input = page({ isDraft: true })
-  input.data.repository.viewerPermission = 'READ'
-  writeFileSync(`${dir}/response`, JSON.stringify(input))
   writeFileSync(
     `${dir}/gh`,
     `#!/bin/sh
@@ -2160,17 +2157,6 @@ exec /bin/cat "$PATH/response"
 `,
     { mode: 0o755 },
   )
-  const result = spawnSync(
-    process.execPath,
-    ['scripts/eligibility.ts', '7', '--json'],
-    { encoding: 'utf8', env: { PATH: dir } },
-  )
-  assert.equal(result.stdout, replay(input, '--json').stdout)
-  assert.equal(JSON.parse(result.stdout).authority, 'denied')
-  const calls = readFileSync(`${dir}/calls`, 'utf8')
-  assert.match(calls, /^api\ngraphql\n.*number=7.*query=query/s)
-  assert.doesNotMatch(calls, /mutation|\napi\n/i)
-
   const file = `${dir}/evidence.json`
   function supply(value: unknown) {
     const bytes = JSON.stringify(value)
@@ -2193,14 +2179,116 @@ exec /bin/cat "$PATH/response"
     assert.equal(run.status, report.status === 'eligible' ? 0 : 1)
     return report
   }
-  const clean = page()
-  assert.equal(live(clean).status, 'eligible')
-  const held = live(page({ labels: connection({ name: 'hOlD' }) }))
-  assert.equal(held.status, 'blocked')
-  const released = live(page({ labels: connection({ name: 'holder' }) }))
-  assert.equal(released.status, 'eligible')
-  assert.equal(released.authority, held.authority)
+  return { dir, file, digest, live, supply }
+}
+
+test('live mode asks gh only for a query and agrees with offline replay without credentials', (t) => {
+  const { dir } = liveFixture(t)
+  const input = page({ isDraft: true })
+  input.data.repository.viewerPermission = 'READ'
+  writeFileSync(`${dir}/response`, JSON.stringify(input))
+  const result = spawnSync(
+    process.execPath,
+    ['scripts/eligibility.ts', '7', '--json'],
+    { encoding: 'utf8', env: { PATH: dir } },
+  )
+  assert.equal(result.stdout, replay(input, '--json').stdout)
+  assert.equal(JSON.parse(result.stdout).authority, 'denied')
+  const calls = readFileSync(`${dir}/calls`, 'utf8')
+  assert.match(calls, /^api\ngraphql\n.*number=7.*query=query/s)
+  assert.doesNotMatch(calls, /mutation|\napi\n/i)
   assert.match(calls, /labels\(first:100\)\s*{\s*totalCount\s+nodes\s*{\s*name/)
+  assert.match(
+    calls,
+    /checkSuites\(first:100\).*workflowRun.*runAttempt.*checkType:ALL/s,
+  )
+})
+
+test('a green rollup needs complete history across suites', (t) => {
+  const { live } = liveFixture(t)
+  for (const checkSuites of [
+    undefined,
+    null,
+    connection(),
+    { nodes: [], totalCount: 1 },
+  ]) {
+    const input = page()
+    Object.assign(input.data.repository.pullRequest.headRef.target, {
+      checkSuites,
+    })
+    assert.equal(live(input).status, 'unknown')
+  }
+})
+
+test('an earlier required failure survives a successful replacement suite', (t) => {
+  const { live } = liveFixture(t)
+  const first = {
+    ...attempt,
+    id: 'old',
+    conclusion: 'FAILURE',
+    url: `${url}/checks/1`,
+  }
+  const input = page()
+  input.data.repository.pullRequest.headRef.target.checkSuites = connection(
+    { checkRuns: connection(first) },
+    check.checkSuite,
+  )
+  const result = live(input)
+  assert.notEqual(result.status, 'eligible')
+  assert.equal(result.reasons[0].url, first.url)
+})
+
+test('only a push of the check workflow expects Compare affected to skip', (t) => {
+  const { live } = liveFixture(t)
+  function report(
+    event: string,
+    conclusion: string,
+    isRequired = false,
+    includeCheck = true,
+  ) {
+    const job = {
+      ...attempt,
+      id: 'affected',
+      name: 'Compare affected',
+      conclusion,
+      url: `${url}/checks/3`,
+    }
+    const suite = {
+      id: 'push',
+      app: { databaseId: 15368 },
+      workflowRun: {
+        event,
+        workflow: {
+          url: 'https://github.com/acme/api/actions/workflows/check.yml',
+        },
+      },
+      checkRuns: connection(job),
+    }
+    const input = page(
+      {},
+      connection(...(includeCheck ? [check] : []), {
+        ...job,
+        status: 'COMPLETED',
+        isRequired,
+        checkSuite: suite,
+      }),
+    )
+    input.data.repository.pullRequest.headRef.target.checkSuites = connection(
+      ...(includeCheck ? [check.checkSuite] : []),
+      suite,
+    )
+    return live(input).status
+  }
+  assert.equal(report('push', 'SKIPPED'), 'eligible')
+  assert.equal(report('push', 'SKIPPED', false, false), 'unknown')
+  assert.equal(report('push', 'SKIPPED', true), 'blocked')
+  assert.equal(report('pull_request', 'SKIPPED', true), 'blocked')
+  assert.equal(report('pull_request', 'SKIPPED'), 'unknown')
+  assert.equal(report('push', 'FAILURE'), 'unknown')
+})
+
+test('live eligibility requires scoped clearance for the complete advisory failure set', (t) => {
+  const { live, digest, supply } = liveFixture(t)
   const unstable = { mergeStateStatus: 'UNSTABLE' }
   const repo = 'https://github.com/acme/api'
   const run = `${repo}/actions/runs/41`
@@ -2277,10 +2365,6 @@ exec /bin/cat "$PATH/response"
   assert.equal(allowed.status, 'eligible')
   assert.deepEqual(allowed.advisory, advisory)
   assert.equal(allowed.authority, 'unknown')
-  assert.match(
-    calls,
-    /checkSuites\(first:100\).*workflowRun.*runAttempt.*checkType:ALL/s,
-  )
   assert.equal(live(comparison(), digest).status, 'unknown')
   for (const change of [
     { clearance: undefined },
@@ -2339,6 +2423,41 @@ exec /bin/cat "$PATH/response"
   }
   const extra = failing('Compare static')
   assert.equal(live(extra, trusted).status, 'unknown')
+  const green = jobs.map((job) => ({
+    ...job,
+    id: `retry-${job.id}`,
+    url: `${job.url}0`,
+    conclusion: 'SUCCESS',
+  }))
+  for (const rerun of [green, []]) {
+    const replacement = {
+      ...suite,
+      id: 'replacement',
+      workflowRun: { ...suite.workflowRun, url: `${repo}/actions/runs/51` },
+      checkRuns: connection(...rerun),
+    }
+    for (const suites of [
+      [replacement, suite],
+      [suite, replacement],
+    ]) {
+      const reopened = comparison()
+      const target = reopened.data.repository.pullRequest.headRef.target
+      target.checkSuites = connection(...suites)
+      target.statusCheckRollup.contexts = connection(
+        ...target.statusCheckRollup.contexts.nodes,
+        ...rerun.map((job) => ({
+          ...job,
+          status: 'COMPLETED',
+          isRequired: job.name === 'check',
+          checkSuite: replacement,
+        })),
+      )
+      const report = live(reopened, trusted)
+      assert.equal(report.status, 'unknown')
+      assert.match(JSON.stringify(report), /Compare database.*CANCELLED/)
+      assert.match(JSON.stringify(report), /Compare verdict.*FAILURE/)
+    }
+  }
   const incomplete = comparison({ count: 2 })
   assert.equal(live(incomplete, trusted).status, 'unknown')
   const unexplained = failing(infrastructure.name)
@@ -2354,7 +2473,18 @@ exec /bin/cat "$PATH/response"
   assert.match(JSON.stringify(history), /Compare verdict.*FAILURE/)
   const hidden = page({}, connection({ ...check, checkSuite: suite }))
   assert.equal(live(hidden).status, 'unknown')
-  supply(evidence)
+})
+
+test('trusted live evidence cannot override missing checks or other gates', (t) => {
+  const { live, supply, file } = liveFixture(t)
+  const clean = page()
+  assert.equal(live(clean).status, 'eligible')
+  const held = live(page({ labels: connection({ name: 'hOlD' }) }))
+  assert.equal(held.status, 'blocked')
+  const released = live(page({ labels: connection({ name: 'holder' }) }))
+  assert.equal(released.status, 'eligible')
+  assert.equal(released.authority, held.authority)
+  const unstable = { mergeStateStatus: 'UNSTABLE' }
   for (const state of ['FAILURE', 'PENDING']) {
     const checks = connection(check, {
       context: 'preview',
