@@ -8,8 +8,16 @@
 
 import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { existsSync, rmSync } from 'node:fs'
-import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises'
+import { constants, existsSync, rmSync } from 'node:fs'
+import {
+  access,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  statfs,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Effect } from 'effect'
@@ -34,6 +42,26 @@ declare module 'vitest' {
 
 let server: TestServer | undefined
 
+// Why: parallel template copies compete with the other checks for disk writes.
+// Leave room for PostgreSQL's WAL and the copies on small runners.
+async function serverDirectory() {
+  if (
+    process.env.CI === 'true' &&
+    process.platform === 'linux' &&
+    tmpdir() === '/tmp'
+  ) {
+    const memory = '/dev/shm'
+    try {
+      await access(memory, constants.R_OK | constants.W_OK | constants.X_OK)
+      const { bavail, bsize } = await statfs(memory)
+      if (bavail * bsize >= 2 * 1024 ** 3) return memory
+    } catch {
+      // A container need not provide a writable shared memory mount.
+    }
+  }
+  return tmpdir()
+}
+
 export async function setup(project: TestProject): Promise<void> {
   // Why `||` and not `??`: an empty value starts the embedded server, and
   // does not turn the driver to the server that the machine has by default.
@@ -45,7 +73,7 @@ export async function setup(project: TestProject): Promise<void> {
       ? 'nigel_migrated'
       : null
   if (ownerAddress === undefined) {
-    server = await startServer()
+    server = await startServer({ directory: await serverDirectory() })
     ownerAddress = server.address
   }
   const appPassword = randomBytes(16).toString('hex')
