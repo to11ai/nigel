@@ -177,7 +177,7 @@ it.effect(
           commentTask({ task: id, writer: 'person', actor: alice, text })
         yield* untilTask(id, () => sessions[0]?.messages.length === 1)
         yield* comment('Plan it.')
-        // Only a comment the heartbeat has offered can replace the reminder.
+        // Why. Only a comment the heartbeat has offered can replace the reminder.
         yield* untilTask(id, () =>
           beats.some((beat) => beat.steering.some((m) => m.id === 1)),
         )
