@@ -42,24 +42,23 @@ declare module 'vitest' {
 
 let server: TestServer | undefined
 
-// Why: parallel template copies compete with the other checks for disk writes.
-// Leave room for PostgreSQL's WAL and the copies on small runners.
-async function serverDirectory() {
-  if (
-    process.env.CI === 'true' &&
-    process.platform === 'linux' &&
-    tmpdir() === '/tmp'
-  ) {
-    const memory = '/dev/shm'
-    try {
-      await access(memory, constants.R_OK | constants.W_OK | constants.X_OK)
-      const { bavail, bsize } = await statfs(memory)
-      if (bavail * bsize >= 2 * 1024 ** 3) return memory
-    } catch {
-      // A container need not provide a writable shared memory mount.
-    }
+// Why sweep both before measuring: a killed server can itself leave too
+// little space for the next run, even if that run will use disk anyway.
+export async function serverDirectory(directory: string, memory?: string) {
+  await removeDeadFolders(directory)
+  if (!memory || memory === directory) return directory
+  try {
+    await access(memory, constants.R_OK | constants.W_OK | constants.X_OK)
+  } catch {
+    // A container need not provide a writable shared memory mount.
+    return directory
   }
-  return tmpdir()
+  await removeDeadFolders(memory)
+  if (process.env.CI === 'true' && directory === '/tmp') {
+    const space = await statfs(memory).catch(() => undefined)
+    if (space && space.bavail * space.bsize >= 2 * 1024 ** 3) return memory
+  }
+  return directory
 }
 
 export async function setup(project: TestProject): Promise<void> {
@@ -73,7 +72,7 @@ export async function setup(project: TestProject): Promise<void> {
       ? 'nigel_migrated'
       : null
   if (ownerAddress === undefined) {
-    server = await startServer({ directory: await serverDirectory() })
+    server = await startServer()
     ownerAddress = server.address
   }
   const appPassword = randomBytes(16).toString('hex')
@@ -136,8 +135,12 @@ export interface TestServer {
 export async function startServer(
   options: { directory?: string; port?: number } = {},
 ): Promise<TestServer> {
-  const directory = options.directory ?? tmpdir()
-  await removeDeadFolders(directory)
+  const directory = await serverDirectory(
+    options.directory ?? tmpdir(),
+    options.directory === undefined && process.platform === 'linux'
+      ? '/dev/shm'
+      : undefined,
+  )
   const port = options.port ?? (await freePort())
   // Why a random password: the library would start the server with a
   // password that everyone knows.

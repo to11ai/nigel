@@ -16,7 +16,7 @@ import { type AddressInfo, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest'
-import { removeDeadFolders, startServer } from './database.ts'
+import { removeDeadFolders, serverDirectory, startServer } from './database.ts'
 
 let directory: string
 let servers: ChildProcess[]
@@ -119,11 +119,18 @@ describe('before a run starts a server', () => {
   it('stops the server of a run that has ended and removes its folder', async () => {
     const path = await folder(`nigel-test-${deadPid()}-running-server`)
     const server = await fakeServer(path)
+    const memory = await folder('memory')
+    const abandoned = join(memory, `nigel-test-${deadPid()}-running-server`)
+    await mkdir(abandoned)
+    const other = await fakeServer(abandoned)
 
-    await removeDeadFolders(directory)
+    // Either location can hold a killed run, even when the next run uses the other.
+    await serverDirectory(directory, memory)
 
     assert.isTrue(await hasEnded(server.pid ?? 0, 5000), 'the server runs')
-    assert.deepStrictEqual(await readdir(directory), [])
+    assert.isTrue(await hasEnded(other.pid ?? 0, 5000), 'the other server runs')
+    assert.deepStrictEqual(await readdir(memory), [])
+    assert.deepStrictEqual(await readdir(directory), ['memory'])
   })
 
   it('skips a folder that it cannot remove and goes on', async () => {
