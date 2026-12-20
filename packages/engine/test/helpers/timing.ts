@@ -3,6 +3,7 @@ import { performance } from 'node:perf_hooks'
 import { Effect, Exit } from 'effect'
 import type {
   PostgresReason,
+  RunnerClaims,
   RunnerPhase,
   Step,
 } from '../../../../scripts/checkpoint.ts'
@@ -37,6 +38,7 @@ export interface Timing {
     stage: string | null
     run: string | null
     attempt: number | null
+    runnerClaims?: RunnerClaims
     progress?: {
       entry: number | null
       phase: RunnerPhase | null
