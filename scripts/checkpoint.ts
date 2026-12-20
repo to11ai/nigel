@@ -207,6 +207,27 @@ export function postgresFailure(value: unknown) {
   if (reasons.some((name) => name === reason)) return { phase, reason }
 }
 
+function runnerClaims(value: unknown) {
+  if (!value || typeof value !== 'object') return
+  const { polls, pendingAtFirst, started, pending, empty } = value as Record<
+    string,
+    unknown
+  >
+  if (
+    typeof polls === 'number' &&
+    Number.isInteger(polls) &&
+    polls > 0 &&
+    polls <= 200 &&
+    typeof pendingAtFirst === 'boolean' &&
+    typeof started === 'boolean' &&
+    typeof pending === 'boolean' &&
+    typeof empty === 'boolean'
+  )
+    return { polls, pendingAtFirst, started, pending, empty }
+}
+
+export type RunnerClaims = NonNullable<ReturnType<typeof runnerClaims>>
+
 // Why twice: the database reporter also runs alone, and any test can print its prefix.
 export function checkpoint(value: unknown) {
   if (!value || typeof value !== 'object') return
@@ -216,11 +237,19 @@ export function checkpoint(value: unknown) {
     run,
     attempt,
     progress: sample,
+    runnerClaims: activity,
   } = value as Record<string, unknown>
   if (!steps.some((name) => name === step)) return
   const facts = progress(step, sample)
+  const claims =
+    step === 'factory.review' &&
+    stage === 'evaluate' &&
+    run === 'queued' &&
+    attempt === null &&
+    runnerClaims(activity)
   return {
     step,
+    ...(claims && { runnerClaims: claims }),
     ...(facts && { progress: facts }),
     stage: typeof stage === 'string' && stages.has(stage) ? stage : null,
     run: typeof run === 'string' && runs.has(run) ? run : null,
