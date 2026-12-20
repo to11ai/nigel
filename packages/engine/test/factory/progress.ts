@@ -3,6 +3,39 @@ import type { RunnerPhase } from '../../../../scripts/checkpoint.ts'
 import { inProcess, type RunnerForm } from '../../src/runner/api.ts'
 import { Admission } from '../../src/runs/admission.ts'
 import { runWithFakes } from '../helpers/execution.ts'
+import { currentTiming, observed } from '../helpers/timing.ts'
+
+interface Claims {
+  starts: number
+  empty: number
+  pending: boolean
+}
+
+export function reviewWait(claims: Claims) {
+  let first: Claims | undefined
+  let polls = 0
+  return observed('factory.review', (task) => {
+    const sample = currentTiming.getStore()?.checkpoint
+    if (
+      sample?.stage === 'evaluate' &&
+      sample.run === 'queued' &&
+      sample.attempt === null
+    ) {
+      first ??= { ...claims }
+      sample.runnerClaims = {
+        polls: ++polls,
+        pendingAtFirst: first.pending,
+        started: claims.starts > first.starts,
+        pending: claims.pending,
+        empty: claims.empty > first.empty,
+      }
+    } else {
+      first = undefined
+      polls = 0
+    }
+    return task.visits.standards_review === 1
+  })
+}
 
 export const factoryRunner = Effect.fnUntraced(function* (
   steps: Parameters<typeof runWithFakes>[0],
@@ -10,6 +43,7 @@ export const factoryRunner = Effect.fnUntraced(function* (
   settled?: Latch.Latch,
 ) {
   const phases = new Map<string, RunnerPhase>()
+  const claims: Claims = { starts: 0, empty: 0, pending: false }
   const admission = yield* Admission
   const tracked = Admission.of({
     ...admission,
@@ -37,10 +71,22 @@ export const factoryRunner = Effect.fnUntraced(function* (
   const overrides: Partial<RunnerForm> = {
     ...options.overrides,
     claim(input) {
-      const reply = Effect.map(form.claim(input), (claim) => {
-        if (claim) phases.set(`${claim.run}:${claim.attempt}`, 'received')
-        return claim
-      })
+      // The runner serializes claim calls. Only a nonempty reply names an attempt.
+      const reply = Effect.suspend(() => {
+        claims.starts++
+        claims.pending = true
+        return Effect.map(form.claim(input), (claim) => {
+          if (claim) phases.set(`${claim.run}:${claim.attempt}`, 'received')
+          else claims.empty++
+          return claim
+        })
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            claims.pending = false
+          }),
+        ),
+      )
       return settled
         ? Effect.andThen(settled.close, reply).pipe(
             Effect.ensuring(settled.open),
@@ -61,5 +107,5 @@ export const factoryRunner = Effect.fnUntraced(function* (
     Admission,
     tracked,
   )
-  return { ...runner, phases }
+  return { ...runner, phases, claims }
 })

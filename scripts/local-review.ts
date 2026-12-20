@@ -123,7 +123,6 @@ async function claude(
               HOME,
               PATH,
               CLAUDE_CODE_SAFE_MODE: '1',
-              CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST: '1',
               CLAUDE_CODE_SKIP_PROMPT_HISTORY: '1',
               DISABLE_AUTO_COMPACT: '1',
             },
@@ -152,6 +151,7 @@ async function claude(
     !loggedIn ||
     auth.loggedIn !== true ||
     auth.authMethod !== 'claude.ai' ||
+    auth.apiProvider !== 'firstParty' ||
     !['pro', 'max', 'team', 'enterprise'].includes(auth.subscriptionType)
   )
     return
