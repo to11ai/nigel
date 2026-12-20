@@ -3760,29 +3760,52 @@ it.effect.each(['silent', 'visible'])(
     withStore(() =>
       Effect.gen(function* () {
         const { id, waiting, answer } = yield* asking()
-        const { sessions, beats } = yield* runWithFakes((turn) =>
-          turn === 1
-            ? [
-                ask,
-                { type: 'idle', background: ['build'], after: 100 },
-                ...(mode === 'visible'
-                  ? [{ type: 'say' as const, text: 'Build complete.' }]
-                  : []),
-                { type: 'wait', duration: 3000 },
-                ask,
-              ]
-            : mode === 'silent' && turn === 2
-              ? []
-              : [submit],
+        const askAgain = yield* Deferred.make<void>()
+        let asks = 0
+        const { sessions, beats } = yield* runWithFakes(
+          (turn) =>
+            turn === 1
+              ? [
+                  ask,
+                  { type: 'idle', background: ['build'], after: 100 },
+                  ...(mode === 'visible'
+                    ? [{ type: 'say' as const, text: 'Build complete.' }]
+                    : []),
+                  ask,
+                ]
+              : mode === 'silent' && turn === 2
+                ? []
+                : [submit],
+          {
+            server: {
+              open: (call) =>
+                ToolServer.inProcess.open((name, args) =>
+                  name === 'ask' && ++asks === 2
+                    ? Effect.andThen(Deferred.await(askAgain), call(name, args))
+                    : call(name, args),
+                ),
+            },
+          },
         )
         yield* waiting
-        yield* TestClock.adjust(500)
+        yield* untilTask(id, () => asks === 2)
         yield* answer
+        // Why queue first: once the runner learns of question two it holds
+        // unqueued answers until they cover both questions.
+        yield* untilTask(
+          id,
+          () =>
+            beats.some((b) => b.steering.some((m) => m.kind === 'answers')) &&
+            (mode === 'visible' || sessions[0]?.attempts.length === 2),
+        )
+        assert.lengthOf(sessions[0]?.messages ?? [], 1)
+        yield* Deferred.succeed(askAgain, undefined)
         yield* untilTask(id, (t) => t.questions[2]?.state === 'open')
         yield* TestClock.adjust(2000)
-        assert.isTrue(
-          beats.some((b) => b.steering.some((m) => m.kind === 'answers')),
-        )
+        if (mode === 'silent') {
+          yield* untilTask(id, () => sessions[0]?.messages.length === 2, 'hold')
+          assert.include(sessions[0]?.messages[1], '8080.')
+        }
         assert.lengthOf(sessions[0]?.messages ?? [], mode === 'silent' ? 2 : 1)
         yield* answerQuestion({
           task: id,
