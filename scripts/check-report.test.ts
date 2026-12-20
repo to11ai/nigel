@@ -75,6 +75,56 @@ function checkout(t: TestContext) {
   return { cwd, env, git, run, commit, revision: git('rev-parse', 'HEAD') }
 }
 
+test('Actions keeps runner activity only for failed queued evaluate samples', (t) => {
+  const { cwd, run } = checkout(t)
+  const path = join(cwd, 'package.json')
+  const manifest = JSON.parse(readFileSync(path, 'utf8'))
+  manifest.scripts.check = 'node lint.js'
+  writeFileSync(path, JSON.stringify(manifest))
+  writeFileSync(
+    join(cwd, 'lint.js'),
+    `for (const mode of ['pending','empty','committed','invalid','passed']) {
+      const committed = mode === 'committed'
+      console.log('@nigel/engine:test: nigel-timing', JSON.stringify({
+        id:'-1_2', state:mode === 'passed' ? 'passed' : 'failed',
+        checkpoint:{step:'factory.review', stage:'evaluate', run:committed?'running':'queued', attempt:committed?1:null,
+          runnerClaims:{polls:mode === 'invalid'?201:180, pendingAtFirst:false, started:true,
+            pending:mode === 'pending', empty:mode === 'empty', error:'fake-secret'}}
+      }))
+    }
+    process.exitCode = 1`,
+  )
+  const result = run('--actions')
+  assert.equal(result.status, 1)
+  assert.doesNotMatch(result.stdout + result.stderr, /fake-secret/)
+  const { timings } = JSON.parse(result.stdout)
+  assert.deepEqual(
+    timings.map(
+      (row: { checkpoint?: { runnerClaims: unknown } }) =>
+        row.checkpoint?.runnerClaims,
+    ),
+    [
+      {
+        polls: 180,
+        pendingAtFirst: false,
+        started: true,
+        pending: true,
+        empty: false,
+      },
+      {
+        polls: 180,
+        pendingAtFirst: false,
+        started: true,
+        pending: false,
+        empty: true,
+      },
+      undefined,
+      undefined,
+      undefined,
+    ],
+  )
+})
+
 test('Actions keeps only bounded factory progress on a failed wait', (t) => {
   const { cwd, run } = checkout(t)
   const path = join(cwd, 'package.json')
