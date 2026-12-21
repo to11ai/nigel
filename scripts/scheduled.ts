@@ -42,6 +42,15 @@ function timestamp(text: string) {
   return time
 }
 
+function completed(run: Attempt) {
+  return (
+    run.repository?.full_name === 'to11ai/nigel' &&
+    run.head_repository?.full_name === 'to11ai/nigel' &&
+    run.path === '.github/workflows/deterministic.yml' &&
+    run.status === 'completed'
+  )
+}
+
 export function scheduled(workflow: number, expected: unknown) {
   if (
     !Number.isSafeInteger(workflow) ||
@@ -58,6 +67,7 @@ export function scheduled(workflow: number, expected: unknown) {
   if (pages.some((page) => page.total_count !== runs.length))
     throw new Error('Incomplete workflow history')
   const ids = new Set<number>()
+  const candidates = new Map<number, string>()
   const attempts: Attempt[] = []
   for (const [index, run] of runs
     .sort((a, b) => a.run_number - b.run_number)
@@ -71,7 +81,18 @@ export function scheduled(workflow: number, expected: unknown) {
     )
       throw new Error('Ambiguous workflow history')
     ids.add(run.id)
-    if (run.event === 'workflow_dispatch' || run.event === 'push') continue
+    if (run.event === 'workflow_dispatch') continue
+    if (run.event === 'push') {
+      if (
+        completed(run) &&
+        run.run_attempt === 1 &&
+        run.conclusion === 'success' &&
+        typeof run.head_branch === 'string' &&
+        /^v[^/]*-rc[^/]*$/.test(run.head_branch)
+      )
+        candidates.set(run.id, run.head_sha)
+      continue
+    }
     if (
       !Number.isSafeInteger(run.run_attempt) ||
       run.run_attempt < 1 ||
@@ -87,15 +108,12 @@ export function scheduled(workflow: number, expected: unknown) {
         attempt.run_attempt !== n ||
         attempt.run_number !== run.run_number ||
         attempt.workflow_id !== workflow ||
-        attempt.repository?.full_name !== 'to11ai/nigel' ||
-        attempt.head_repository?.full_name !== 'to11ai/nigel' ||
-        attempt.path !== '.github/workflows/deterministic.yml' ||
+        !completed(attempt) ||
         attempt.event !== 'schedule' ||
         attempt.head_branch !== 'main' ||
         typeof attempt.head_sha !== 'string' ||
         !/^[a-f0-9]{40}$/.test(attempt.head_sha) ||
         attempt.head_sha !== run.head_sha ||
-        attempt.status !== 'completed' ||
         !['success', 'failure', 'cancelled', 'timed_out', 'skipped'].includes(
           attempt.conclusion,
         )
@@ -124,5 +142,5 @@ export function scheduled(workflow: number, expected: unknown) {
     else if (attempt.run_attempt === 1)
       passes.set(attempt.id, { revision: attempt.head_sha, started })
   }
-  return { failures, passes }
+  return { failures, passes, candidates }
 }

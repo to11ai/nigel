@@ -574,25 +574,55 @@ test('candidate recovery must be a real later first-attempt success on Actions',
     scenario: 'issue',
     recovery: { id: 27, revision, report: passing('schedule', revision) },
   }
-  const resolved = { candidate, incidents: [{ ...open, decision }] }
-  assert.equal(assess(resolved, main).status, 1)
-  const read = (run = recovered) => ({
+  const tag = {
+    ...recovered,
+    id: 28,
+    run_number: 3,
+    event: 'push',
+    head_branch: 'v0.1.0-rc.1',
+  }
+  const resolved = {
+    candidate,
+    candidateRun: 28,
+    incidents: [{ ...open, decision }],
+  }
+  const read = (run = recovered, push = tag) => ({
     ...main,
     PAGES: JSON.stringify(
-      [run, scheduled].map((item) => ({
-        total_count: 2,
+      [push, run, scheduled].map((item) => ({
+        total_count: 3,
         workflow_runs: [item],
       })),
     ),
   })
   const schedule = [...record.schedule, [27, 1, revision, 'success']]
   const current = { ...resolved, schedule }
-  assert.equal(assess({ candidate, schedule }, read()).status, 1)
+  assert.equal(assess({ ...current, incidents: [open] }, read()).status, 1)
   assert.equal(assess({ ...current, candidate: null }, read()).status, 1)
   assert.equal(assess({ ...current, humanHold: true }, read()).status, 1)
   const pass = assess(current, read())
   assert.equal(pass.status, 0, pass.stderr)
   assert.match(pass.stdout, /#71: issue recovered/)
+  for (const change of [
+    { run_attempt: 2 },
+    { conclusion: 'failure' },
+    { status: 'queued' },
+    { head_sha: env.BASE },
+    { head_branch: 'main' },
+    { event: 'workflow_dispatch' },
+    { head_repository: { full_name: 'acme/api' } },
+    { path: '.github/workflows/other.yml' },
+    { id: 29 },
+  ])
+    assert.equal(
+      assess(current, read(recovered, { ...tag, ...change })).status,
+      1,
+      JSON.stringify(change),
+    )
+  assert.equal(
+    assess({ ...current, candidateRun: undefined }, read()).status,
+    1,
+  )
   assert.equal(
     assess(current, read({ ...recovered, updated_at: scheduled.updated_at }))
       .status,
@@ -619,19 +649,21 @@ test('candidate recovery must be a real later first-attempt success on Actions',
     ).status,
     1,
   )
+  const withoutRecovery = (run = scheduled) => ({
+    ...main,
+    PAGES: JSON.stringify([
+      { total_count: 2, workflow_runs: [{ ...tag, run_number: 2 }, run] },
+    ]),
+  })
+  assert.equal(assess(resolved, withoutRecovery()).status, 1)
   const retry = { ...scheduled, run_attempt: 2, conclusion: 'success' }
   const afterRetry = [
     ...record.schedule,
     [25, 2, scheduled.head_sha, 'success'],
   ]
   assert.equal(
-    assess(
-      { candidate, schedule: afterRetry },
-      {
-        ...main,
-        PAGES: JSON.stringify([{ total_count: 1, workflow_runs: [retry] }]),
-      },
-    ).status,
+    assess({ ...resolved, schedule: afterRetry }, withoutRecovery(retry))
+      .status,
     1,
   )
 })

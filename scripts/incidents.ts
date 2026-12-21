@@ -34,6 +34,7 @@ type Snapshot = {
   verification: 'sound' | 'compromised' | 'unknown'
   humanHold: boolean
   incidents: Incident[]
+  candidateRun?: number
   candidate?: Report
 }
 
@@ -163,6 +164,12 @@ export function checkIncidents(
     ? scheduled(snapshot.workflow, snapshot.schedule)
     : undefined
   if (history) {
+    if (
+      !pr &&
+      (!snapshot.candidateRun ||
+        history.candidates.get(snapshot.candidateRun) !== commit)
+    )
+      throw new Error('Unverified candidate tag run')
     const classified = new Set<string>()
     const issues = new Set<number>()
     for (const { journal } of snapshot.incidents) {
