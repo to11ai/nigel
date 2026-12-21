@@ -1122,6 +1122,7 @@ start: [fetch, checkout]`,
         assert.strictEqual(beats[1]?.attempts[0]?.activeMs, 0)
         assert.isBelow(task.runs[run]?.activeMs ?? Infinity, 3000)
         const events = yield* eventsOf(id)
+        assert.notMatch(JSON.stringify(events), /(?:setup|agent|auth)-value/)
         assert.deepStrictEqual(
           events.filter((e) => e.type === 'setup.output').map((e) => e.payload),
           [

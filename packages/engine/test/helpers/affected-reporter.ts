@@ -1,7 +1,8 @@
 import { writeFileSync } from 'node:fs'
 import type { Reporter } from 'vitest/node'
 
-// Case ids distinguish repeated names without keeping messages or stacks.
+// Why pair pure names with ids: only the database inventory requires unique
+// full names, and a positional id alone cannot reveal a rename between runs.
 export default class AffectedReporter implements Reporter {
   onTestRunEnd: Reporter['onTestRunEnd'] = (modules, errors, reason) => {
     const output = process.env.NIGEL_AFFECTED_RESULTS
@@ -9,6 +10,8 @@ export default class AffectedReporter implements Reporter {
     const ran: string[] = []
     const excluded: string[] = []
     const failures: string[] = []
+    const database: { file: string; name: string; projectName: string }[] = []
+    const tiers = process.env.NIGEL_AFFECTED_TIERS === '1'
     let incomplete = reason === 'interrupted' || errors.length > 0
     for (const module of modules) {
       const file = module.relativeModuleId
@@ -16,9 +19,22 @@ export default class AffectedReporter implements Reporter {
         failures.push(file)
         incomplete = true
       }
+      if (tiers) {
+        for (const suite of module.children.allSuites()) {
+          if (!suite.errors().length) continue
+          failures.push(`${file}#suite:${suite.id}:${suite.fullName}`)
+          incomplete = true
+        }
+      }
+      const named = tiers && module.project.name === 'database'
       for (const test of module.children.allTests()) {
         const state = test.result().state
-        const id = `${file}#${test.id}`
+        const key = named
+          ? test.fullName
+          : tiers
+            ? `${test.id}:${test.fullName}`
+            : test.id
+        const id = `${file}#${key}`
         // A contributor's server decides its own settings and logins.
         if (
           state === 'skipped' &&
@@ -34,13 +50,25 @@ export default class AffectedReporter implements Reporter {
           incomplete = true
           continue
         }
+        if (named)
+          database.push({
+            file: module.moduleId,
+            name: test.fullName,
+            projectName: module.project.name,
+          })
         ran.push(id)
         if (state === 'failed') failures.push(id)
       }
     }
     writeFileSync(
       output,
-      JSON.stringify({ ran, excluded, failures, incomplete }),
+      JSON.stringify({
+        ran,
+        excluded,
+        failures,
+        incomplete,
+        database: tiers ? database : undefined,
+      }),
     )
   }
 }

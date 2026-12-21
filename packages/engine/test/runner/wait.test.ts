@@ -20,7 +20,13 @@ import { Database } from '../../src/store/database.ts'
 import { eventTypeOf } from '../../src/store/event-types.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
-import { eventsOf, newTask, queuedRun, withProcess } from '../helpers/engine.ts'
+import {
+  applyProcess,
+  eventsOf,
+  newTask,
+  queuedRun,
+  withProcess,
+} from '../helpers/engine.ts'
 import { runWithFakes, untilTask } from '../helpers/execution.ts'
 import { claimed, passing, report } from '../helpers/runner.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
@@ -730,7 +736,16 @@ it.effect.each(['same heartbeat', 'held', 'pending'])(
   (timing) =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, run } = yield* asking()
+        const { project } = yield* applyProcess(`process:
+  start: plan
+  stages:
+    plan:
+      agent: planner
+      prompt: Write a short plan.
+      result: { type: object, required: [plan], properties: { plan: { type: string } } }
+`)
+        const { id } = yield* createTask(newTask(project))
+        const run = yield* queuedRun(id)
         const form = yield* inProcess
         const tools = yield* Deferred.make<EngineTools>()
         const release = yield* Deferred.make<void>()
@@ -738,8 +753,11 @@ it.effect.each(['same heartbeat', 'held', 'pending'])(
         const redirected = yield* Deferred.make<void>()
         const insert = yield* Deferred.make<'insert' | 'reject' | 'cancel'>()
         const { sessions, beats } = yield* runWithFakes(
-          (turn) =>
-            turn === 1 ? [{ type: 'hang' }] : turn === 2 ? [] : [submit],
+          (turn) => {
+            if (turn === 1) return [{ type: 'hang' }]
+            if (turn === 2) return []
+            return [{ ...submit, args: { result: { plan: 'replacement' } } }]
+          },
           {
             injectMidTurn: true,
             harness: {
@@ -799,12 +817,15 @@ it.effect.each(['same heartbeat', 'held', 'pending'])(
           )
         }
         yield* Effect.forkChild(
-          (yield* Deferred.await(tools)).call(submit.name, submit.args),
+          (yield* Deferred.await(tools)).call(submit.name, {
+            result: { plan: 'obsolete' },
+          }),
         )
-        yield* untilTask(
+        const original = yield* untilTask(
           id,
           observed('redirect.result', (t) => t.runs[run]?.result != null),
         )
+        assert.deepStrictEqual(original.runs[run]?.result, { plan: 'obsolete' })
         if (timing !== 'pending') yield* comment(id, 'Keep it small.')
         if (timing === 'same heartbeat')
           yield* untilTask(
@@ -830,6 +851,7 @@ it.effect.each(['same heartbeat', 'held', 'pending'])(
           id,
           observed('redirect.interrupt', () => sessions[0]?.interrupts === 1),
         )
+        assert.isNull(interrupted.runs[run]?.result)
         mark('redirect.steering', interrupted)
         assert.deepStrictEqual(
           beats.find((b) => b.steering.length)?.steering.map((m) => m.kind),
@@ -858,9 +880,20 @@ it.effect.each(['same heartbeat', 'held', 'pending'])(
         )
         mark('redirect.run', done)
         assert.strictEqual(done.runs[run]?.state, 'succeeded')
+        assert.deepStrictEqual(done.runs[run]?.result, { plan: 'replacement' })
         mark('redirect.delivered', done)
+        const events = yield* eventsOf(id)
         assert.deepStrictEqual(
-          (yield* eventsOf(id))
+          events
+            .map((e) => e.type)
+            .filter(
+              (type) =>
+                type === 'result.submitted' || type === 'steering.delivered',
+            ),
+          ['result.submitted', 'steering.delivered', 'result.submitted'],
+        )
+        assert.deepStrictEqual(
+          events
             .filter((e) => e.type === 'steering.delivered')
             .map((e) => e.payload),
           [

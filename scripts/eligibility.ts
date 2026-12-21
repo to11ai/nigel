@@ -225,7 +225,7 @@ function numbered(value: string, prefix: string) {
 }
 
 // Why: the rollup alone can omit a whole earlier suite after a retry.
-function matchesAdvisory(page: Page, advisory: Advisory) {
+function matchesAdvisory(page: Page, advisory: Advisory, forced: boolean) {
   const repo = page.data.repository
   const pr = repo.pullRequest
   const root = `https://github.com/${repo.nameWithOwner}`
@@ -272,7 +272,15 @@ function matchesAdvisory(page: Page, advisory: Advisory) {
     // Why: reopening a PR can start a new first attempt on the same head.
     if (!selected && run?.workflow?.databaseId === advisory.workflowId)
       return false
-    const expected = new Set(['check', ...comparisons, 'Compare verdict'])
+    const expected = new Set([
+      'check',
+      'ordinary',
+      'selection',
+      'extended',
+      'crash',
+      ...comparisons,
+      'Compare verdict',
+    ])
     if (selected) {
       if (
         found ||
@@ -311,6 +319,8 @@ function matchesAdvisory(page: Page, advisory: Advisory) {
       }
       if (!expected.delete(name) || job.isRequired !== (name === 'check'))
         return false
+      // Only a passing check can confirm the selection excluded this job.
+      if (name === 'extended' && !forced && conclusion === 'SKIPPED') continue
       const failure =
         name === 'Compare verdict'
           ? advisory.aggregate
@@ -677,7 +687,7 @@ export function observe(
     revisionFields.every((key) => revision[key] === trusted.revision[key]) &&
     !work.length &&
     !verification.length &&
-    matchesAdvisory(page, trusted.advisory)
+    matchesAdvisory(page, trusted.advisory, labels.has('test:extended'))
       ? trusted.advisory
       : undefined
   if (trusted?.advisory !== undefined && !advisory)
