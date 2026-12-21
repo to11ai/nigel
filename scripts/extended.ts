@@ -61,12 +61,17 @@ if (import.meta.main) {
     (!base ||
       !head ||
       extra ||
-      base !== BASE ||
+      !/^[0-9a-f]{40}$/.test(BASE ?? '') ||
       head !== HEAD_SHA ||
       !['true', 'false'].includes(FORCED ?? ''))
   )
     throw new Error('Expected current PR merge parents and label state')
   if (!pr && GITHUB_EVENT_NAME !== 'push') throw new Error('Unexpected event')
+  const mismatch =
+    pr && base !== BASE
+      ? `Event base ${BASE} differs from merge base ${base}`
+      : ''
+  if (mismatch) console.error(mismatch)
   const forced = FORCED === 'true'
   const { names, reason } = pr
     ? impact(
@@ -110,6 +115,8 @@ if (import.meta.main) {
       console.log(`- ${name}: ${required ? 'required' : 'excluded'} (${why})`)
     }
     if (pr) {
+      if (mismatch)
+        console.log(`\n${mismatch}. The live PR must match both merge parents.`)
       const current = JSON.parse(CURRENT ?? '')
       if (
         current.base !== base ||

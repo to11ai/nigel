@@ -147,15 +147,38 @@ test('required verdict recomputes both sides of a rename and rejects stale or mi
     { EXTENDED: 'failure' },
     { CURRENT: env.CURRENT.replace('false', 'true') },
     { GITHUB_RUN_ATTEMPT: '2' },
-    { BASE: env.HEAD_SHA },
+    { BASE: '' },
+    { GITHUB_SHA: env.BASE },
+    { HEAD_SHA: env.BASE },
   ])
     assert.notEqual(run('check', change).status, 0, JSON.stringify(change))
 
+  const older = env.BASE
   git('rm', '-q', 'README.md')
   integrate('delete documentation')
   env.EXTENDED = 'skipped'
   env.RECEIPT = ''
   assert.equal(run('check').status, 0)
+  // The older event includes the tool deletion. Only the merge's first parent
+  // gives the documentation-only change that the current PR introduces.
+  const first = env.BASE
+  env.BASE = older
+  const selection = run('select')
+  assert.equal(selection.status, 0, selection.stderr)
+  assert.equal(selection.stdout, `plan=${env.PLAN}\nrun=false\n`)
+  const current = run('check')
+  assert.equal(current.status, 0, current.stderr)
+  assert.ok(
+    current.stdout.includes(
+      `Event base ${older} differs from merge base ${first}`,
+    ),
+  )
+  for (const tip of [first, env.HEAD_SHA]) {
+    assert.equal(
+      run('check', { CURRENT: env.CURRENT.replace(tip, older) }).status,
+      1,
+    )
+  }
   assert.equal(run('check', { ORDINARY: 'skipped' }).status, 1)
   assert.equal(
     run('check', { CURRENT: env.CURRENT.replace('false', 'true') }).status,
