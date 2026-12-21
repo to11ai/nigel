@@ -4,6 +4,7 @@ import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
 import { foldTask } from '../../src/engine/fold.ts'
 import { moveTask } from '../../src/engine/move.ts'
+import { fakeHarnessAdapter } from '../../src/harness/fake.ts'
 import { inProcess } from '../../src/runner/api.ts'
 import { memoryTranscripts } from '../../src/runner/transcripts.ts'
 import { Admission } from '../../src/runs/admission.ts'
@@ -12,11 +13,11 @@ import { runnerGone } from '../../src/runs/leases.ts'
 import { inspectExecution } from '../../src/runs/recovery.ts'
 import { Database } from '../../src/store/database.ts'
 import { defaults } from '../../src/store/defaults.ts'
-import { verifyThread } from '../../src/store/thread.ts'
+import { readThread, verifyThread } from '../../src/store/thread.ts'
 import { acceptanceFakes } from '../helpers/acceptance.ts'
 import { memoryBlobs } from '../helpers/blobs.ts'
 import { destination } from '../helpers/destination.ts'
-import { approve, eventsOf, newTask, signal } from '../helpers/engine.ts'
+import { approve, newTask, signal } from '../helpers/engine.ts'
 import { runWithFakes } from '../helpers/execution.ts'
 import { applyFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
@@ -33,14 +34,24 @@ function journey(points: string[], dropAfter?: number) {
     withStore(({ app }) =>
       Effect.gen(function* () {
         const fakes = yield* acceptanceFakes()
+        // The runner can flush output after submission, before reporting files.
+        const harness = yield* fakeHarnessAdapter({
+          name: 'claude-code',
+          script(turn, message, session) {
+            const steps = fakes.script(turn, message, session)
+            if (session.env.NIGEL_STAGE === 'standards_review')
+              steps.push({ type: 'say', text: 'Review complete.' })
+            return steps
+          },
+        })
         const remote = yield* destination(fakes)
         const blobs = memoryBlobs()
         const transcripts = memoryTranscripts()
-        let rechecked = false
+        let rechecked: string | undefined
         const start = Effect.gen(function* () {
           const db = yield* Database
           const [kept] = yield* db.query(
-            'select stage from runs where holder is not null and result is not null',
+            'select id, attempt, stage, result from runs where holder is not null and result is not null',
           )
           const missing = kept && files[String(kept.stage)]
           yield* runnerGone('runner-1')
@@ -95,12 +106,23 @@ function journey(points: string[], dropAfter?: number) {
                 state.state === 'needs_decision' &&
                 state.reason === 'file_fault'
               ) {
-                assert.isFalse(rechecked)
-                assert.equal(points.at(-1), 'result.submitted')
+                assert.isUndefined(rechecked)
                 const stage = String(state.stage)
-                assert.equal(stage, kept?.stage)
+                assert.isDefined(kept)
+                assert.equal(stage, kept.stage)
                 assert.isString(missing)
-                const decision = (yield* eventsOf(id)).findLast(
+                const events = yield* readThread(db, id)
+                const submitted = events.findLast(
+                  (e) => e.type === 'result.submitted',
+                )
+                assert.isDefined(submitted)
+                assert.strictEqual(submitted.run, kept.id)
+                assert.strictEqual(submitted.attempt, kept.attempt)
+                assert.deepStrictEqual(submitted.payload, {
+                  stage,
+                  result: kept.result,
+                })
+                const decision = events.findLast(
                   (e) => e.type === 'task.needs_decision',
                 )
                 assert.deepStrictEqual(decision?.payload, {
@@ -110,7 +132,7 @@ function journey(points: string[], dropAfter?: number) {
                 })
                 assert.isEmpty(remote.writes)
                 fakes.recheck(state.visits, stage)
-                rechecked = true
+                rechecked = stage
                 yield* moveTask({
                   task: id,
                   stage: 'check',
@@ -142,7 +164,7 @@ function journey(points: string[], dropAfter?: number) {
                 transcripts,
                 places: 1,
                 secrets: fakes.secrets,
-                adapter: () => guarded(fakes.harness),
+                adapter: () => guarded(harness),
                 provider: () => guarded(remote.sandbox),
                 overrides: {
                   end: (input) =>
@@ -183,6 +205,10 @@ function journey(points: string[], dropAfter?: number) {
           number: fakes.merged.number,
         })
         assert.deepStrictEqual(fakes.problems(), [])
+        if (rechecked)
+          console.info(
+            `Recovered ${rechecked} file_fault at commit ${dropAfter} (${points.at(-1)})`,
+          )
       }),
     ),
   )
@@ -195,6 +221,13 @@ it.effect(
       const baseline: string[] = []
       yield* journey(baseline)
       assert.isAbove(baseline.length, 20)
+      assert.lengthOf(
+        baseline.filter(
+          (point, i) =>
+            point === 'agent.message' && baseline[i - 1] === 'result.submitted',
+        ),
+        2,
+      )
       const only = process.env.NIGEL_CRASH_POINT
       const cases =
         only === undefined ? baseline.map((_, i) => i + 1) : [Number(only)]
