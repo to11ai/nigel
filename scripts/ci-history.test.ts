@@ -12,6 +12,7 @@ import { join } from 'node:path'
 import { type TestContext, test } from 'node:test'
 import { baseline } from './ci-baseline.ts'
 import { compare, refresh } from './ci-history.ts'
+import { recommendations } from './ci-recommendations.ts'
 
 type Sample = {
   duration: number
@@ -133,6 +134,47 @@ test('ordinary budgets need a complete week and enough verdicts for each rank, n
     rmSync(join(dir, '2026-02-01.json'))
     assert.equal(report()?.medianBudget, 'insufficient-data')
     assert.equal(report()?.p95Budget, 'insufficient-data')
+  }
+})
+
+test('advice retains distinct triggers and counts recovery only in a fresh complete week', (t) => {
+  const dir = fullHistory(t)
+  const samples = (duration: number) =>
+    Array.from({ length: 100 }, (_, i) => ({
+      duration,
+      integration: i.toString(16).padStart(40, '0'),
+    }))
+  refresh(dir, replay('2026-01-31', samples(100)))
+  refresh(dir, replay('2026-02-01', samples(310)))
+  const first = compare(dir, '2026-02-08')
+  refresh(dir, replay('2026-02-08', samples(90)))
+  const overlap = compare(dir, '2026-02-09')
+  const gap = compare(dir, '2026-02-15')
+  for (let i = 9; i <= 14; i++)
+    refresh(dir, replay(`2026-02-${String(i).padStart(2, '0')}`, []))
+  const fresh = compare(dir, '2026-02-15')
+  const report = (history: (typeof first)[]) =>
+    recommendations({ baselines: [], history })
+  assert.ok(report([first, overlap, gap]).every((r) => !r.recovery.length))
+  assert.throws(
+    () =>
+      report([{ ...first, recent: { ...first.recent, through: 'PRIVATE' } }]),
+    /Invalid/,
+  )
+  const rows = report([fresh, first, first, overlap])
+  assert.deepEqual(rows.map((r) => r.cause).sort(), [
+    'medianBudget',
+    'medianIncrease',
+    'p95Budget',
+    'workIncrease',
+  ])
+  for (const row of rows) {
+    assert.equal(row.occurrences, 1)
+    assert.equal(row.first.seconds, 310)
+    assert.deepEqual(
+      row.recovery.map((r) => r.seconds),
+      [90],
+    )
   }
 })
 

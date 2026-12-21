@@ -148,7 +148,11 @@ export function refresh(dir: string, report: ReturnType<typeof baseline>) {
 
 type Window = ReturnType<typeof pool> | null
 
-function advisory(workload: Group['workload'], week: Window, month: Window) {
+export function advisory(
+  workload: Group['workload'],
+  week: Window,
+  month: Window,
+) {
   function latency(window: Window, rank: 'median' | 'p95') {
     if (
       !window ||

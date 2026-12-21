@@ -218,6 +218,8 @@ function measure(
     ) ?? 'unknown'
   return {
     runnerClass,
+    startedAt: Number.isFinite(start) ? new Date(start).toISOString() : null,
+    timeoutJobs: [...new Set(timedOut.map((job) => job.id))],
     queue: seconds(Date.parse(run.created_at), start),
     feedbackQueue: seconds(Date.parse(run.created_at), execution),
     run: run.id,
@@ -459,7 +461,7 @@ export function baseline(
   }
 }
 
-const workloads = ['ordinary', 'extended', 'main', 'stress'] as const
+export const workloads = ['ordinary', 'extended', 'main', 'stress'] as const
 export const cohorts = workloads.flatMap((workload) =>
   runnerClasses.map((runnerClass) => ({ workload, runnerClass })),
 )
