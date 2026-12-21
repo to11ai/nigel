@@ -10,17 +10,13 @@ import { join } from 'node:path'
 import {
   aggregate,
   type baseline,
+  cohorts,
   feedbackTiming,
   hostedBaseline,
   pool,
-  runnerClasses,
   utcDate,
 } from './ci-baseline.ts'
 
-const workloads = ['ordinary', 'extended', 'main', 'stress'] as const
-const cohorts = workloads.flatMap((workload) =>
-  runnerClasses.map((runnerClass) => ({ workload, runnerClass })),
-)
 type Group = (typeof cohorts)[number] & {
   data: ReturnType<typeof aggregate>
 }
@@ -150,6 +146,61 @@ export function refresh(dir: string, report: ReturnType<typeof baseline>) {
   }
 }
 
+type Window = ReturnType<typeof pool> | null
+
+function advisory(workload: Group['workload'], week: Window, month: Window) {
+  function latency(window: Window, rank: 'median' | 'p95') {
+    if (
+      !window ||
+      window.verdict.n !== window.availability.delivered ||
+      window.verdict.n < (rank === 'median' ? 20 : 100)
+    )
+      return null
+    return window.verdict[rank]
+  }
+  function budget(value: number | null, limit: number) {
+    if (workload !== 'ordinary') return 'not-applicable'
+    if (value === null) return 'insufficient-data'
+    return value > limit ? 'optimize' : 'below-trigger'
+  }
+  const median = latency(week, 'median')
+  const prior = latency(month, 'median')
+  function medianIncrease() {
+    if (median === null || prior === null || prior <= 0)
+      return 'insufficient-data'
+    // Why: an even sample can give half milliseconds. Compare integers at equality.
+    const before = Math.round(prior * 2000)
+    const after = Math.round(median * 2000)
+    return after * 5 >= before * 6 && after - before >= 30000
+      ? 'optimize'
+      : 'below-trigger'
+  }
+  function workIncrease() {
+    const before = month?.runner
+    const after = week?.runner
+    if (
+      !before?.total ||
+      after?.total == null ||
+      !before.verifiedIntegrations ||
+      before.verifiedIntegrations < 20 ||
+      !after.verifiedIntegrations ||
+      after.verifiedIntegrations < 20
+    )
+      return 'insufficient-data'
+    // Why: comparing rounded rates can lose an exact 20% increase.
+    return Math.round(after.total * 1000) * before.verifiedIntegrations * 5 >=
+      Math.round(before.total * 1000) * after.verifiedIntegrations * 6
+      ? 'investigate'
+      : 'below-trigger'
+  }
+  return {
+    medianBudget: budget(median, 180),
+    p95Budget: budget(latency(week, 'p95'), 300),
+    medianIncrease: medianIncrease(),
+    workIncrease: workIncrease(),
+  }
+}
+
 export function compare(dir: string, asOf = today()) {
   const end = utcDate(asOf)
   if (asOf > today()) throw new Error('Cannot compare future days')
@@ -179,15 +230,22 @@ export function compare(dir: string, asOf = today()) {
         .map((g) => g.data)
     const current = select(recent.groups)
     const prior = select(preceding.groups)
-    if (current.length || prior.length)
-      groups.push({
+    if (!current.length && !prior.length) continue
+    const week = pool(current)
+    const month = pool(prior)
+    const known = runnerClass !== 'unknown'
+    groups.push({
+      workload,
+      runnerClass,
+      comparable: known && current.length > 0 && prior.length > 0,
+      recent: week,
+      preceding: month,
+      advisory: advisory(
         workload,
-        runnerClass,
-        comparable:
-          runnerClass !== 'unknown' && current.length > 0 && prior.length > 0,
-        recent: pool(current),
-        preceding: pool(prior),
-      })
+        known && !recent.dates.missingDates.length ? week : null,
+        known && !preceding.dates.missingDates.length ? month : null,
+      ),
+    })
   }
   return {
     asOf,
