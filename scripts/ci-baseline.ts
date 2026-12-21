@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 
-type Report = {
+export type Report = {
   run: string
   attempt: number
   head: string
@@ -9,7 +9,7 @@ type Report = {
   integration: string
 }
 
-type Run = {
+export type Run = {
   id: number
   event: string
   head_branch: string
@@ -23,7 +23,7 @@ type Step = {
   completed_at: string
   conclusion: string | null
 }
-type Job = Step & {
+export type Job = Step & {
   id: number
   run_id?: number
   head_sha?: string
@@ -142,7 +142,7 @@ function comparison(run: Run, first: Job[]) {
   return { run: run.id, event: run.event, jobs }
 }
 
-function measure(
+export function measure(
   run: Run,
   all: Job[],
   first: Job[],
@@ -242,7 +242,7 @@ function distribution(samples: (number | null)[]) {
   }
 }
 
-function summary(rows: ReturnType<typeof measure>[]) {
+export function summary(rows: ReturnType<typeof measure>[]) {
   const eligible = rows.filter((row) => !row.superseded)
   const verdicts = eligible.filter((row) => row.delivered)
   const delivered = verdicts.length

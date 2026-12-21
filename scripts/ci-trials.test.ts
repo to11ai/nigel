@@ -1,0 +1,330 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { trials } from './ci-trials.ts'
+
+const pins = {
+  base: 'a'.repeat(40),
+  head: 'b'.repeat(40),
+  integration: 'c'.repeat(40),
+  tree: 'd'.repeat(40),
+}
+const control = {
+  runnerClass: 'ubuntu-latest',
+  runtime: 'node-24.22.3',
+  cache: 'cold',
+  workers: 4,
+  strategy: 'full',
+}
+const candidate = { ...control, strategy: 'balanced' }
+const cases = ['root', 'database']
+
+function sample(
+  id: number,
+  verdict: number,
+  feedback: number,
+  fault: string | null = null,
+) {
+  const side = id % 2 ? 'control' : 'candidate'
+  const settings = side === 'control' ? control : candidate
+  const time = (s: number) => new Date((id * 1000 + s) * 1000).toISOString()
+  const run = {
+    id,
+    head_sha: pins.head,
+    event: 'pull_request',
+    head_branch: 'topic',
+    created_at: time(-5),
+    run_attempt: 1,
+  }
+  const conclusion = fault ? 'failure' : 'success'
+  function job(
+    n: number,
+    name: string,
+    start: number,
+    end: number,
+    result: string,
+    step?: string,
+  ) {
+    return {
+      id: id * 10 + n,
+      run_id: id,
+      head_sha: pins.head,
+      run_attempt: 1,
+      name,
+      created_at: time(start),
+      started_at: time(start),
+      completed_at: time(end),
+      conclusion: result,
+      steps: step
+        ? [{ name: step, completed_at: time(end - 2), conclusion: result }]
+        : [],
+    }
+  }
+  return {
+    side,
+    run,
+    settings: { ...settings },
+    fault,
+    fresh: true,
+    report: {
+      ...pins,
+      run: String(id),
+      attempt: 1,
+      workers: settings.workers,
+      status: fault ? 'failed' : 'passed',
+      exit: fault ? 1 : 0,
+    },
+    jobs: [
+      job(1, 'ordinary', 0, verdict - 10, conclusion, 'Run pnpm check'),
+      job(
+        2,
+        'check',
+        verdict - 10,
+        verdict,
+        conclusion,
+        'Verify ordinary and extended results',
+      ),
+      job(3, 'Compare static', 0, feedback + 2, 'success', 'Verify static'),
+    ],
+    ran: [...cases],
+    failures: fault ? [fault] : [],
+  }
+}
+
+function replay() {
+  return {
+    pins,
+    variable: 'strategy',
+    control,
+    candidate,
+    jobs: [
+      { name: 'ordinary', step: 'Run pnpm check' },
+      { name: 'check', step: 'Verify ordinary and extended results' },
+      { name: 'Compare static', step: 'Verify static' },
+    ],
+    cases,
+    repetitions: 2,
+    faults: ['database'],
+    samples: [
+      sample(1, 200, 60),
+      sample(2, 180, 50),
+      sample(3, 220, 70),
+      sample(4, 190, 60),
+      sample(5, 120, 40, 'database'),
+      sample(6, 110, 30, 'database'),
+    ],
+  }
+}
+
+test('fresh alternating checks report speed, availability, work and separate fault controls', () => {
+  const result = trials(replay())
+  assert.equal(result.recommendation, 'qualified')
+  assert.deepEqual(result.control.verdict, {
+    n: 2,
+    unavailable: 0,
+    median: 210,
+    p95: 220,
+  })
+  assert.equal(result.candidate.feedback.median, 55)
+  assert.equal(result.candidate.attempts[0]?.feedbackSource, 'Compare static')
+  assert.equal(result.candidate.availability.rate, 1)
+  assert.equal(result.control.runner.total, 554)
+  assert.equal(result.candidate.runner.verifiedIntegrations, 1)
+  assert.equal(result.candidate.runner.perVerifiedIntegration, 484)
+  assert.equal(result.extraSeconds, -70)
+  assert.deepEqual(result.observations[5]?.failures, ['database'])
+})
+
+test('a faster candidate cannot trade a missed injected failure for speed', () => {
+  const input = replay()
+  input.samples[5] = { ...sample(6, 50, 10), fault: 'database' }
+  const result = trials(input)
+  assert.equal(result.recommendation, 'rejected')
+  assert.deepEqual(result.observations[5]?.missed, ['database'])
+  assert.equal(result.observations[4]?.attempt.failure, true)
+  assert.equal(result.observations[5]?.attempt.failure, false)
+})
+
+test('compare every case, including failures unrelated to the planned injection', () => {
+  const input = replay()
+  input.samples[4]?.failures.push('root')
+  input.samples[5]?.ran.splice(0, 1, 'other', 'database')
+  const result = trials(input)
+  assert.equal(result.recommendation, 'rejected')
+  const row = result.observations[5]
+  assert.deepEqual(row?.missed, ['root'])
+  assert.deepEqual(row?.cases, {
+    missing: ['root'],
+    duplicate: ['database'],
+    unexpected: ['other'],
+  })
+})
+
+test('a claim needs repeated, ordered pairs, the planned fault and exactly one declared variable', () => {
+  const input = replay()
+  for (const changes of [
+    { repetitions: 1, samples: input.samples.slice(2) },
+    { samples: input.samples.slice(0, 4) },
+    { faults: [], samples: input.samples.slice(0, 4) },
+    { samples: input.samples.toReversed() },
+    { samples: input.samples.with(1, sample(2, 180, 50, 'database')) },
+    { samples: input.samples.with(3, sample(2, 190, 60)) },
+    { samples: input.samples.with(0, sample(1, 1100, 50)) },
+    { variable: 'workers' },
+    { candidate: { ...candidate, runtime: 'node-26' } },
+    { cases: [...cases, 'root'] },
+  ])
+    assert.equal(
+      trials({ ...input, ...changes }).recommendation,
+      'inconclusive',
+    )
+})
+
+test('even matched stale checkouts, cached checks and drift within an arm cannot qualify', () => {
+  for (const change of [
+    { base: pins.head },
+    { head: pins.integration },
+    { integration: pins.tree },
+    { tree: pins.base },
+    { attempt: 2 },
+    { run: '3' },
+    { workers: 2 },
+  ]) {
+    const input = replay()
+    for (const row of input.samples) Object.assign(row.report, change)
+    assert.equal(trials(input).recommendation, 'inconclusive')
+  }
+  for (const change of [
+    { runnerClass: 'large' },
+    { cache: 'warm' },
+    { runtime: '' },
+    { workers: 1 },
+    { strategy: 'other' },
+  ]) {
+    const input = replay()
+    Object.assign(input.samples[3]?.settings ?? {}, change)
+    assert.equal(trials(input).recommendation, 'inconclusive')
+  }
+  const input = replay()
+  for (const row of input.samples) row.fresh = false
+  assert.equal(trials(input).recommendation, 'inconclusive')
+})
+
+test('a verified restore can vary dependency cache state without reusing test results', () => {
+  const input = replay()
+  input.variable = 'cache'
+  input.candidate = { ...control, cache: 'warm' }
+  for (const row of input.samples)
+    if (row.side === 'candidate') row.settings = input.candidate
+  assert.equal(trials(input).recommendation, 'qualified')
+})
+
+test('keep cancellations, retries and first failures without claiming savings', () => {
+  const input = replay()
+  const row = sample(2, 180, 50)
+  input.samples[1] = row
+  const [ordinary, check] = row.jobs
+  assert.ok(ordinary && check)
+  ordinary.conclusion = 'cancelled'
+  check.conclusion = 'failure'
+  const result = trials(input)
+  assert.equal(result.recommendation, 'inconclusive')
+  assert.equal(result.candidate.availability.rate, 0.5)
+  assert.equal(result.candidate.cancelledSeconds, 170)
+  assert.equal(result.candidate.runner.total, 484)
+  assert.equal(result.extraSeconds, null)
+
+  const failed = sample(2, 180, 50, 'root')
+  input.samples[1] = { ...failed, fault: null }
+  failed.run.run_attempt = 2
+  failed.jobs.push({
+    ...ordinary,
+    id: 29,
+    run_attempt: 2,
+    conclusion: 'success',
+  })
+  const retry = trials(input)
+  assert.equal(retry.recommendation, 'inconclusive')
+  assert.equal(retry.candidate.failures, 1)
+  assert.equal(retry.candidate.retrySeconds, 170)
+  assert.deepEqual(retry.observations[1]?.failures, ['root'])
+})
+
+test('a green aggregate cannot hide missing, duplicate, stale, late or failed work', () => {
+  const row = sample(2, 180, 50)
+  const [ordinary, check, advisory] = row.jobs
+  assert.ok(ordinary && check && advisory)
+  for (const jobs of [
+    [ordinary, check],
+    [ordinary, check, advisory, { ...advisory, id: 24 }],
+    [ordinary, check, { ...advisory, id: 11 }],
+    [ordinary, check, { ...advisory, run_id: 3 }],
+    [ordinary, check, { ...advisory, head_sha: pins.base }],
+    [ordinary, check, { ...advisory, conclusion: 'timed_out' }],
+    [ordinary, check, { ...advisory, conclusion: 'cancelled' }],
+    [ordinary, check, { ...advisory, completed_at: '' }],
+    [ordinary, check, { ...advisory, steps: [] }],
+    [
+      ordinary,
+      check,
+      { ...advisory, steps: [...advisory.steps, ...advisory.steps] },
+    ],
+    [
+      ordinary,
+      check,
+      {
+        ...advisory,
+        steps: [
+          {
+            name: 'Checkout',
+            conclusion: 'success',
+            completed_at: advisory.completed_at,
+          },
+        ],
+      },
+    ],
+    [
+      ordinary,
+      check,
+      {
+        ...advisory,
+        steps: advisory.steps.map((step) => ({
+          ...step,
+          conclusion: 'failure',
+        })),
+      },
+    ],
+    [{ ...ordinary, steps: [] }, check, advisory],
+    [{ ...ordinary, completed_at: check.completed_at }, check, advisory],
+    [ordinary, { ...check, conclusion: 'failure' }, advisory],
+  ]) {
+    const input = replay()
+    input.samples[1] = { ...row, jobs }
+    const result = trials(input)
+    assert.notEqual(result.recommendation, 'qualified', JSON.stringify(jobs))
+    assert.equal(result.control.failures, 0)
+  }
+})
+
+test('a faster verdict must pay for overlapping work, even one additional second', () => {
+  const input = replay()
+  input.samples[1] = sample(2, 180, 120)
+  assert.equal(trials(input).recommendation, 'qualified')
+  input.samples[1] = sample(2, 180, 121)
+  const costly = trials({ ...input, ...{ approved: true } })
+  assert.equal(costly.extraSeconds, 1)
+  assert.equal(costly.recommendation, 'rejected')
+  assert.ok(costly.reasons.includes('additional runner work'))
+  input.samples[1] = sample(2, 200, 60)
+  input.samples[3] = sample(4, 220, 70)
+  assert.deepEqual(trials(input).reasons, ['no faster median'])
+})
+
+test('a missing report or case record leaves the other failures visible', () => {
+  for (const field of ['report', 'ran', 'failures', 'settings', 'jobs']) {
+    const input = replay()
+    Reflect.deleteProperty(input.samples[3] ?? {}, field)
+    const result = trials(input)
+    assert.equal(result.recommendation, 'inconclusive')
+    assert.deepEqual(result.observations[4]?.failures, ['database'])
+  }
+})
