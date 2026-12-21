@@ -205,6 +205,25 @@ Run `pnpm --filter @nigel/engine test test/store/database.test.ts -t '^(?!.*the 
 
 The kept server even got its 0.66 s startup free. It migrates each database, cannot serve concurrent runs that reset the same role, and omits embedded-only checks. The filter excludes those checks on both sides. An earlier synchronous driver stalled on the second kept run and was stopped after 76 s (other trials 8.18, 11.02 and 7.91 s). That driver blocked the parent event loop. The stall's cause is unknown. This sample covers one file only.
 
+## Scheduling the media journeys missed a failure
+
+**Reject this partition.** A fault in the PostgreSQL thread reader failed the video conversion case in the full run. The proposed schedule omitted it despite a direct import of the changed file. Three other cases caught the same injection, so comparing only the two failing exits would have hidden the miss. Keep the complete PR check, including all five media journeys, the affected candidates and every mandatory case. Any coverage change needs separate human approval.
+
+These historical comparisons used `f200ca24` with the [database shadow command](design/implementation.md#testing) added. They cannot verify a later integration. Each row ran all 219 engine files, then the candidate on the same input, with Node 26.15.1, Vitest 5.1.2, four workers, no Vitest cache and fresh embedded PostgreSQL on one Linux x64 orb. The full run had 4,309 cases: 2,308 pure and 2,001 database (1,663 mandatory, 333 affected, five scheduled). Times in seconds include setup and teardown. Work sums both sequential runs.
+
+| Input | Candidate cases | Full | Candidate | Full minus candidate | Work | Failures full / candidate |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Transcript 1 | 4,183 | 308.670 | 312.582 | −3.912 | 621.252 | 0 / 0 |
+| Transcript 2 | 4,183 | 307.944 | 305.670 | 2.274 | 613.614 | 0 / 0 |
+| Thread read | 4,290 | 311.507 | 307.342 | 4.165 | 618.849 | 4 / 3 |
+| Migration lock | 4,280 | 317.095 | 315.858 | 1.237 | 632.953 | 1 / 1 |
+
+Both timing pairs increased the repeated prefix in `test/runner/transcripts.test.ts` from 32,768 to 32,769 characters. The candidate kept that file, all 118 mandatory or mixed files and all 89 pure files. The 126 omissions match the [reviewed cases](../scripts/database-inventory.json) in 11 whole files: `api/content` (7), CLI `answer` (12), `download` (32), `retry` (8), `show` (13), `wait` (17), `walk` (18), `runner/timings` (7) and `setup/timing` (7) had no import path. The schedule deferred CLI `content-factory` (2) and `video-converter` (3). Across both pairs the candidate took 618.252 s against 616.614 s full, 1.638 s more. Two opposite differences cannot establish a speedup, a tail or hosted runner savings.
+
+Each fault started from the original input. In `src/store/thread.ts`, excluding `artifact.added` rows with a `path` ending in `.mp4` from `rowsAfter` left one of two attachments in `video-converter without a harness: conversion`. Both runs failed the two runner artifact transports and the run tool's file replacement case. The candidate omitted only the media journeys and the two timing files.
+
+In `src/store/migrate.ts`, replacing `pg_advisory_xact_lock` with `pg_try_advisory_xact_lock` without checking its answer let two migrations race. Both runs failed the concurrent migration case with PostgreSQL 23505. This selection also omitted `api/content` and `runner/transcripts`. No pair had unexpected, duplicate or missing cases beyond its declared omissions. These injections do not establish detection for the other deferred cases or for dependencies the import graph cannot see.
+
 ## Local results do not establish equivalence across machines
 
 The first local frozen install downloaded 73 packages (pnpm reported 9.6 s). The second clone's `pnpm install --offline --frozen-lockfile` reused all 73 (847 ms reported by pnpm). This changes network mode and excludes cache transfer. It measures local provisioning, not a hosted saving.

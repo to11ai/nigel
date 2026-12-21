@@ -8,9 +8,9 @@ type Family = {
   cases: readonly string[]
 }
 
-type Case = { file: string; name: string; projectName: string }
+export type DatabaseCase = { file: string; name: string; projectName: string }
 
-export function reconcile(collection: Case[], families: Family[]) {
+export function reconcile(collection: DatabaseCase[], families: Family[]) {
   const counts = { mandatory: 0, affected: 0, scheduled: 0 }
   const reviewed = new Map<string, Family['tier']>()
   const overlaps = new Set<string>()
@@ -67,6 +67,32 @@ export function reconcile(collection: Case[], families: Family[]) {
     overlaps: [...overlaps].sort(),
     duplicates: duplicates.sort(),
   }
+}
+
+// Why whole files: the affected graph follows file imports. A mixed file
+// must keep its mandatory cases even without a known path to the edit.
+export function databaseTiers(collection: DatabaseCase[]) {
+  const files = new Map<string, Family['tier']>()
+  let families: Family[]
+  let review: ReturnType<typeof reconcile>
+  try {
+    families = JSON.parse(
+      readFileSync('scripts/database-inventory.json', 'utf8'),
+    )
+    review = reconcile(collection, families)
+  } catch {
+    return { files, review: null }
+  }
+  if (review.complete) {
+    for (const { tier, cases } of families) {
+      for (const id of cases) {
+        const file = `test/${id.split(' > ')[0]}`
+        const prior = files.get(file)
+        files.set(file, prior && prior !== tier ? 'mandatory' : tier)
+      }
+    }
+  }
+  return { files, review }
 }
 
 if (import.meta.main) {
