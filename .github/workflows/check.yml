@@ -138,6 +138,19 @@ jobs:
           OUTCOME: ${{ matrix.part == 'static' && steps.static.outcome || matrix.part == 'root' && steps.root.outcome || matrix.part == 'smoke' && steps.smoke.outcome || steps.engine.outcome }}
         run: node scripts/ci-verdict.ts "${{ matrix.part }}" >> "$GITHUB_OUTPUT"
 
+  crash:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - *integration
+      - *pnpm
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - *install
+      - run: pnpm test:crash
+
   affected:
     name: Compare affected
     if: github.event_name == 'pull_request'
