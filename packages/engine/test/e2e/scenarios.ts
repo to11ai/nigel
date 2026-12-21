@@ -75,6 +75,8 @@ const scenarios = new Map<string, [string, string, ...string[]]>([
   ],
 ])
 
+export const scenarioNames = [...scenarios.keys()]
+
 export function select(names: string[]) {
   return [...new Set(names.length ? names : scenarios.keys())].flatMap(
     (scenario) => {

@@ -2315,6 +2315,11 @@ test('live eligibility requires scoped clearance for the complete advisory failu
     attempt,
     infrastructure,
     aggregate,
+    ...['ordinary', 'selection', 'extended'].map((name) => ({
+      id: name,
+      name,
+      conclusion: 'SUCCESS',
+    })),
     ...['static', 'root', 'pure', 'smoke', 'affected'].map((part) => ({
       id: part,
       name: `Compare ${part}`,
@@ -2423,6 +2428,23 @@ test('live eligibility requires scoped clearance for the complete advisory failu
   }
   const extra = failing('Compare static')
   assert.equal(live(extra, trusted).status, 'unknown')
+  for (const name of ['ordinary', 'selection', 'extended']) {
+    assert.equal(live(failing(name), trusted).status, 'unknown')
+    const missing = comparison({
+      runs: jobs.filter((job) => job.name !== name),
+    })
+    assert.equal(live(missing, trusted).status, 'unknown')
+  }
+  const docs = comparison({
+    runs: jobs.map((job) =>
+      job.name === 'extended' ? { ...job, conclusion: 'SKIPPED' } : job,
+    ),
+  })
+  assert.equal(live(docs, trusted).status, 'eligible')
+  docs.data.repository.pullRequest.labels = connection({
+    name: 'test:extended',
+  })
+  assert.equal(live(docs, trusted).status, 'unknown')
   const green = jobs.map((job) => ({
     ...job,
     id: `retry-${job.id}`,
