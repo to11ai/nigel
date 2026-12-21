@@ -1,13 +1,15 @@
 import { spawnSync } from 'node:child_process'
 import { isDeepStrictEqual } from 'node:util'
 import { scenarios } from '../packages/engine/test/e2e/scenarios.ts'
-import type { Journal } from './investigations.ts'
+import { type Journal, parseOccurrence } from './investigations.ts'
 import { scheduled } from './scheduled.ts'
 
 type Report = {
   event: string
   revision: string
   attempt: number
+  executionMs: number
+  scheduleDelayMs: number | null
   passed: boolean
   scenarios: Record<string, string>
 }
@@ -47,6 +49,12 @@ function passed(report: Report | undefined, event: string, revision: string) {
     report?.event === event &&
     report.revision === revision &&
     report.attempt === 1 &&
+    Number.isSafeInteger(report.executionMs) &&
+    report.executionMs >= 0 &&
+    (report.scheduleDelayMs === null ||
+      (event === 'schedule' &&
+        Number.isSafeInteger(report.scheduleDelayMs) &&
+        report.scheduleDelayMs >= 0)) &&
     report.passed === true &&
     isDeepStrictEqual(report.scenarios, passes)
   )
@@ -80,16 +88,15 @@ function disposition(
     journal.pending !== null ||
     !Array.isArray(journal.evidence) ||
     !journal.evidence.length ||
-    !journal.evidence.every(
-      (entry) =>
-        typeof entry === 'string' &&
-        /^Run [1-9]\d* attempt [1-9]\d* at [a-f0-9]{40}$/.test(entry),
-    ) ||
     decision.number !== journal.number ||
     decision.scenario !== scenario ||
     !isDeepStrictEqual(decision.evidence, journal.evidence)
   )
     return 'held'
+  const occurrences = journal.evidence
+    .map(parseOccurrence)
+    .filter((item) => item !== undefined)
+  if (occurrences.length !== journal.evidence.length) return 'held'
   if ('merge' in decision)
     return base && decision.merge === commit && !('recovery' in decision)
       ? 'corrective'
@@ -108,21 +115,19 @@ function disposition(
     return 'held'
   if (history) {
     const pass = history.passes.get(recovery.id)
-    if (!pass || pass.head_sha !== recovery.revision) return 'held'
-    const started = Date.parse(pass.run_started_at)
+    if (!pass || pass.revision !== recovery.revision) return 'held'
     if (
       !journal.evidence.every(
-        (entry) => started > (history.failures.get(entry) ?? Infinity),
+        (entry) => pass.started > (history.failures.get(entry) ?? Infinity),
       )
     )
       return 'held'
   }
-  for (const entry of journal.evidence) {
-    const failed = entry.slice(-40)
+  for (const failed of occurrences) {
     if (
-      entry.startsWith(`Run ${recovery.id} `) ||
-      failed === recovery.revision ||
-      !ancestor(failed, recovery.revision)
+      failed.id === String(recovery.id) ||
+      failed.revision === recovery.revision ||
+      !ancestor(failed.revision, recovery.revision)
     )
       return 'held'
   }

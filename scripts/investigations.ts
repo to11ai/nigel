@@ -26,6 +26,14 @@ export function occurrence(run: Run) {
   return `Run ${run.id} attempt ${run.run_attempt} at ${run.head_sha}`
 }
 
+export function parseOccurrence(entry: string) {
+  if (typeof entry !== 'string') return
+  const match = /^Run ([1-9]\d*) attempt [1-9]\d* at ([a-f0-9]{40})$/.exec(
+    entry,
+  )
+  if (match?.[2]) return { id: match[1], revision: match[2] }
+}
+
 export type Journal = {
   number: number | null
   evidence: string[]

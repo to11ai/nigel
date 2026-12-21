@@ -3,6 +3,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -55,8 +56,11 @@ test('shared infrastructure, unknown inputs and common product dependencies run 
 })
 
 function integration(t: TestContext) {
-  const cwd = mkdtempSync(join(tmpdir(), 'extended-'))
-  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  const parent = mkdtempSync(join(tmpdir(), 'extended-'))
+  t.after(() => rmSync(parent, { recursive: true, force: true }))
+  // Trimming the checkout path would put its own approval record outside it.
+  const cwd = join(parent, 'event ')
+  mkdirSync(cwd)
   const env = {
     BASE: '',
     HEAD_SHA: '',
@@ -88,6 +92,17 @@ function integration(t: TestContext) {
       input: typeof snapshot === 'string' ? snapshot : JSON.stringify(snapshot),
       encoding: 'utf8',
     })
+  function select(overrides = {}) {
+    const selection = run('select', overrides)
+    assert.equal(selection.status, 0, selection.stderr)
+    const plan = /^plan=(.+)$/m.exec(selection.stdout)?.[1]
+    assert.ok(plan)
+    return plan
+  }
+  function mainPush() {
+    const push = { GITHUB_EVENT_NAME: 'push', EXTENDED: 'skipped', RECEIPT: '' }
+    return { ...push, PLAN: select(push) }
+  }
   function integrate(message: string) {
     env.BASE = git('rev-parse', 'HEAD')
     git('commit', '-qm', message)
@@ -109,16 +124,12 @@ function integration(t: TestContext) {
       head: env.HEAD_SHA,
       forced: false,
     })
-    const selection = run('select')
-    assert.equal(selection.status, 0, selection.stderr)
-    const plan = /^plan=(.+)$/m.exec(selection.stdout)?.[1]
-    assert.ok(plan)
-    env.PLAN = plan
-    return plan
+    env.PLAN = select()
+    return env.PLAN
   }
   git('mv', 'tool.ts', 'README.md')
   const plan = integrate('rename')
-  return { cwd, env, git, run, integrate, plan }
+  return { cwd, env, git, run, integrate, plan, mainPush }
 }
 
 test('required verdict recomputes both sides of a rename and rejects stale or missing evidence', (t) => {
@@ -307,6 +318,8 @@ function passing(event: string, revision: string) {
     event,
     revision,
     attempt: 1,
+    executionMs: 1000,
+    scheduleDelayMs: null,
     passed: true,
     scenarios: {
       issue: 'PP',
@@ -323,18 +336,13 @@ function passing(event: string, revision: string) {
 }
 
 test('candidate qualification needs a verified recovery, even after a corrective merge or a passing retry', (t) => {
-  const { env, git, run, integrate } = integration(t)
+  const { env, git, run, integrate, mainPush } = integration(t)
   const open = investigation(env.BASE)
   git('rm', '-q', 'README.md')
   integrate('candidate')
   const first = env.BASE
   const snapshot = { ...clear, revision: env.GITHUB_SHA, incidents: [open] }
-  const push = { GITHUB_EVENT_NAME: 'push', EXTENDED: 'skipped' }
-  const selectionOnMain = run('select', push)
-  const main = {
-    ...push,
-    PLAN: /^plan=(.+)$/m.exec(selectionOnMain.stdout)?.[1],
-  }
+  const main = mainPush()
   const candidate = passing('push', env.GITHUB_SHA)
   const qualify = (changes = {}, overrides = {}) =>
     run(
@@ -383,6 +391,8 @@ test('candidate qualification needs a verified recovery, even after a corrective
     assert.equal(qualify(resolved({ revision, report })).status, 1)
   }
   for (const change of [
+    { executionMs: null },
+    { scheduleDelayMs: undefined },
     { attempt: 2 },
     { revision: env.GITHUB_SHA },
     { passed: false },
@@ -415,6 +425,7 @@ function assessment(t: TestContext) {
     id: 25,
     status: 'completed',
     conclusion: 'failure',
+    run_started_at: '2026-01-01T00:55:00Z',
     updated_at: '2026-01-01T01:00:00Z',
   }
   const open = investigation(env.BASE)
@@ -545,12 +556,8 @@ test('assessment reads every scheduled attempt and refuses unclassified or missi
 })
 
 test('candidate recovery must be a real later first-attempt success on Actions', (t) => {
-  const { assess, scheduled, record, open, env, run } = assessment(t)
-  const push = { GITHUB_EVENT_NAME: 'push', EXTENDED: 'skipped', RECEIPT: '' }
-  const main = {
-    ...push,
-    PLAN: /^plan=(.+)$/m.exec(run('select', push).stdout)?.[1],
-  }
+  const { assess, scheduled, record, open, env, mainPush } = assessment(t)
+  const main = mainPush()
   const revision = env.GITHUB_SHA
   const candidate = passing('push', revision)
   const recovered = {
@@ -560,6 +567,7 @@ test('candidate recovery must be a real later first-attempt success on Actions',
     head_sha: revision,
     conclusion: 'success',
     run_started_at: '2026-01-01T06:30:00Z',
+    updated_at: '2026-01-01T06:35:00Z',
   }
   const decision = {
     ...open.journal,
@@ -585,6 +593,25 @@ test('candidate recovery must be a real later first-attempt success on Actions',
   const pass = assess(current, read())
   assert.equal(pass.status, 0, pass.stderr)
   assert.match(pass.stdout, /#71: issue recovered/)
+  assert.equal(
+    assess(current, read({ ...recovered, updated_at: scheduled.updated_at }))
+      .status,
+    1,
+  )
+  assert.equal(
+    assess(
+      current,
+      read({ ...recovered, run_started_at: 'Jan 1 2026 06:00 UTC' }),
+    ).status,
+    1,
+  )
+  assert.equal(
+    assess(
+      { ...current, candidate: { ...candidate, executionMs: null } },
+      read(),
+    ).status,
+    1,
+  )
   assert.equal(
     assess(
       current,

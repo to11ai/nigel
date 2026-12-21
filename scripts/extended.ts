@@ -30,10 +30,13 @@ export function impact(paths: string[], forced: boolean) {
   return { names, reason: 'engine source' }
 }
 
-function approvedRecord(root: string) {
+function approvedRecord(toplevel: string) {
   const [file, flag, digest, extra] = process.argv.slice(3)
   if (!file || flag !== '--trusted-sha256' || !digest || extra !== undefined)
     throw new Error('Expected assess <record> --trusted-sha256 <digest>')
+  const root = process.cwd()
+  if (toplevel !== `${root}\n`)
+    throw new Error('Expected the event checkout root')
   for (const path of [file, import.meta.filename]) {
     if (!relative(root, realpathSync(path)).startsWith(`..${sep}`))
       throw new Error('Keep the reader and approval outside the event checkout')
@@ -171,7 +174,7 @@ if (import.meta.main) {
       )
       checkIncidents(
         assess
-          ? approvedRecord(git('rev-parse', '--show-toplevel').trim())
+          ? approvedRecord(git('rev-parse', '--show-toplevel'))
           : readFileSync(0, 'utf8'),
         commit,
         pr && base ? { base, names } : null,

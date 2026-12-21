@@ -32,6 +32,16 @@ function get(path: string, paginate = false) {
   throw new Error('Cannot read scheduled results from GitHub Actions')
 }
 
+function timestamp(text: string) {
+  const time = Date.parse(text)
+  if (
+    !Number.isFinite(time) ||
+    new Date(time).toISOString().replace('.000Z', 'Z') !== text
+  )
+    throw new Error('Invalid scheduled attempt timestamp')
+  return time
+}
+
 export function scheduled(workflow: number, expected: unknown) {
   if (
     !Number.isSafeInteger(workflow) ||
@@ -103,11 +113,16 @@ export function scheduled(workflow: number, expected: unknown) {
   if (!observed.length || !isDeepStrictEqual(observed, expected))
     throw new Error('Stale or missing schedule evidence')
   const failures = new Map<string, number>()
-  const passes = new Map<number, Attempt>()
+  const passes = new Map<number, { revision: string; started: number }>()
   for (const attempt of attempts) {
+    const started = timestamp(attempt.run_started_at)
+    const updated = timestamp(attempt.updated_at)
+    if (started > updated)
+      throw new Error('Inconsistent scheduled attempt times')
     if (attempt.conclusion !== 'success')
-      failures.set(occurrence(attempt), Date.parse(attempt.updated_at))
-    else if (attempt.run_attempt === 1) passes.set(attempt.id, attempt)
+      failures.set(occurrence(attempt), updated)
+    else if (attempt.run_attempt === 1)
+      passes.set(attempt.id, { revision: attempt.head_sha, started })
   }
   return { failures, passes }
 }
