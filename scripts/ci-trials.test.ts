@@ -27,15 +27,17 @@ function sample(
   const side = id % 2 ? 'control' : 'candidate'
   const settings = side === 'control' ? control : candidate
   const time = (s: number) => new Date((id * 1000 + s) * 1000).toISOString()
+  const conclusion = fault ? 'failure' : 'success'
   const run = {
     id,
+    status: 'completed',
+    conclusion,
     head_sha: pins.head,
     event: 'pull_request',
     head_branch: 'topic',
     created_at: time(-5),
     run_attempt: 1,
   }
-  const conclusion = fault ? 'failure' : 'success'
   function job(
     n: number,
     name: string,
@@ -140,8 +142,16 @@ test('a faster candidate cannot trade a missed injected failure for speed', () =
   const result = trials(input)
   assert.equal(result.recommendation, 'rejected')
   assert.deepEqual(result.observations[5]?.missed, ['database'])
-  assert.equal(result.observations[4]?.attempt.failure, true)
-  assert.equal(result.observations[5]?.attempt.failure, false)
+  assert.equal(result.observations[4]?.attempt?.failure, true)
+  assert.equal(result.observations[5]?.attempt?.failure, false)
+})
+
+test('an inventory change alone disqualifies a faster candidate', () => {
+  for (const ran of [['root'], [...cases, 'extra'], [...cases, 'database']]) {
+    const input = replay()
+    input.samples[1] = { ...sample(2, 180, 50), ran }
+    assert.equal(trials(input).recommendation, 'rejected')
+  }
 })
 
 test('compare every case, including failures unrelated to the planned injection', () => {
@@ -320,11 +330,66 @@ test('a faster verdict must pay for overlapping work, even one additional second
 })
 
 test('a missing report or case record leaves the other failures visible', () => {
-  for (const field of ['report', 'ran', 'failures', 'settings', 'jobs']) {
+  for (const field of [
+    'run',
+    'report',
+    'ran',
+    'failures',
+    'settings',
+    'jobs',
+  ]) {
     const input = replay()
     Reflect.deleteProperty(input.samples[3] ?? {}, field)
     const result = trials(input)
     assert.equal(result.recommendation, 'inconclusive')
     assert.deepEqual(result.observations[4]?.failures, ['database'])
   }
+})
+
+test('contradictory workflow outcomes and impossible timings cannot qualify', () => {
+  for (const change of [
+    { conclusion: 'cancelled' },
+    { conclusion: 'failure' },
+    { status: 'in_progress' },
+  ]) {
+    const input = replay()
+    Object.assign(input.samples[1]?.run ?? {}, change)
+    assert.equal(trials(input).recommendation, 'inconclusive')
+  }
+  for (const field of ['created_at', 'started_at']) {
+    const input = replay()
+    const job = input.samples[1]?.jobs[2]
+    assert.ok(job)
+    if (field === 'created_at') job.created_at = job.completed_at
+    else Object.assign(job.steps[0] ?? {}, { started_at: job.completed_at })
+    assert.equal(trials(input).recommendation, 'inconclusive')
+  }
+})
+
+test('cancelled work retains the baseline distinction between supersessions and timeouts', () => {
+  const input = replay()
+  const row = sample(2, 180, 50)
+  row.run.conclusion = 'cancelled'
+  const job = row.jobs[0]
+  assert.ok(job)
+  job.conclusion = 'cancelled'
+  const withReason = (reason: string) => {
+    const cancelled = { ...row, annotations: { [job.id]: [reason] } }
+    input.samples[1] = cancelled
+    const result = trials(input)
+    assert.equal(result.recommendation, 'inconclusive')
+    return result.candidate
+  }
+  const superseded = withReason(
+    'Canceling since a higher priority waiting request for check-pr-topic exists',
+  )
+  assert.equal(superseded.superseded, 1)
+  assert.equal(superseded.availability.eligible, 1)
+  assert.equal(superseded.runner.total, 484)
+  const timeout = withReason(
+    'The job has exceeded the maximum execution time of 10m0s',
+  )
+  assert.equal(timeout.timeouts, 1)
+  assert.equal(timeout.availability.rate, 0.5)
+  assert.equal(timeout.unknownCancellations, 0)
 })

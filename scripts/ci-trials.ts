@@ -17,7 +17,8 @@ type Settings = {
 type Pins = Pick<Report, 'base' | 'head' | 'integration'> & { tree: string }
 type Sample = {
   side: string
-  run: Run
+  run: Run & { status: string; conclusion: string | null }
+  annotations?: Record<string, string[]>
   jobs?: Job[]
   report?: Report & Pins & { status: string; exit: number; workers: number }
   settings: Settings
@@ -100,6 +101,11 @@ function workGaps(
     report.exit !== (failed ? 1 : 0)
   )
     gaps.push('check report disagrees with cases')
+  if (
+    run.status !== 'completed' ||
+    run.conclusion !== (failed ? 'failure' : 'success')
+  )
+    gaps.push(`unexpected workflow result: ${run.status}/${run.conclusion}`)
   if (run.run_attempt !== 1) gaps.push('retried run')
   for (const job of jobs) {
     if (
@@ -112,10 +118,15 @@ function workGaps(
     )
       gaps.push(`${job.name}: stale or repeated job`)
     ids.add(job.id)
+    const created = Date.parse(job.created_at)
     const start = Date.parse(job.started_at)
     const end = Date.parse(job.completed_at)
     if (
-      !(Date.parse(run.created_at) <= start && start <= end) ||
+      !(
+        Date.parse(run.created_at) <= created &&
+        created <= start &&
+        start <= end
+      ) ||
       (check &&
         ['ordinary', 'selection', 'extended'].includes(job.name) &&
         end > Date.parse(check.started_at))
@@ -129,9 +140,11 @@ function workGaps(
     if (
       steps?.filter((step) => step.name === required).length !== 1 ||
       steps.some((step) => {
+        const began =
+          step.started_at === undefined ? start : Date.parse(step.started_at)
         const time = Date.parse(step.completed_at)
         return (
-          !(start <= time && time <= end) ||
+          !(start <= began && began <= time && time <= end) ||
           step.conclusion !== (step.name === required ? result : 'success')
         )
       })
@@ -183,8 +196,42 @@ export function trials(trial: Trial) {
   const ids = new Set<number>()
   let previousEnd = -Infinity
   const observations = trial.samples.map((sample, i) => {
-    const { side, run, report, fault, failures } = sample
-    const jobs = sample.jobs ?? []
+    const { side, run, report, fault } = sample ?? {}
+    const failures = Array.isArray(sample?.failures) ? sample.failures : null
+    const ran = Array.isArray(sample?.ran) ? sample.ran : null
+    if (!ran || !failures) gaps.push(`sample ${i + 1}: missing case evidence`)
+    const cases = inventory(expected, ran ?? [])
+    const problems: string[] = []
+    if (Object.values(cases).some((ids) => ids.length))
+      problems.push('case inventory differs')
+    const full = side === 'candidate' ? trial.samples[i - 1]?.failures : []
+    const detected = new Set(failures)
+    const missed = Array.isArray(full)
+      ? full.filter((id) => !detected.has(id))
+      : []
+    if (missed.length) problems.push('lost detection')
+    if (
+      fault === null
+        ? failures?.length
+        : failures?.length !== 1 || failures[0] !== fault
+    )
+      problems.push('unexpected case outcome')
+    const evidence = { side, fault, failures, cases, missed, problems }
+    if (
+      !run ||
+      !Array.isArray(sample.jobs) ||
+      sample.jobs.some(
+        (job) =>
+          !named(job?.name) ||
+          (job.steps != null &&
+            (!Array.isArray(job.steps) ||
+              job.steps.some((step) => !named(step?.name)))),
+      )
+    ) {
+      gaps.push(`sample ${i + 1}: missing run or malformed jobs`)
+      return { ...evidence, attempt: null }
+    }
+    const jobs = sample.jobs
     const planned = i % 2 ? 'candidate' : 'control'
     const pair = Math.floor(i / 2)
     if (
@@ -221,7 +268,16 @@ export function trials(trial: Trial) {
     const first = jobs.filter(
       (job) => job.run_attempt === 1 && job.conclusion !== 'skipped',
     )
-    const attempt = measure(run, jobs, first, () => [], report)
+    const attempt = measure(
+      run,
+      jobs,
+      first,
+      (id) => {
+        const messages = sample.annotations?.[id]
+        return Array.isArray(messages) ? messages.filter(named) : []
+      },
+      report,
+    )
     for (const gap of workGaps(sample, expectedJobs, ids))
       gaps.push(`sample ${i + 1}: ${gap}`)
     if (
@@ -230,29 +286,13 @@ export function trials(trial: Trial) {
       attempt.runner === null
     )
       gaps.push(`sample ${i + 1}: incomplete timing`)
-    if (!Array.isArray(sample.ran) || !Array.isArray(failures))
-      gaps.push(`sample ${i + 1}: missing case evidence`)
-    const cases = inventory(expected, sample.ran ?? [])
-    const problems: string[] = []
-    if (Object.values(cases).some((ids) => ids.length))
-      problems.push('case inventory differs')
-    const full = side === 'candidate' ? trial.samples[i - 1]?.failures : []
-    const detected = new Set(failures)
-    const missed = [...new Set(full)].filter((id) => !detected.has(id))
-    if (missed.length) problems.push('lost detection')
-    if (
-      fault === null
-        ? failures?.length
-        : failures?.length !== 1 || failures[0] !== fault
-    )
-      problems.push('unexpected case outcome')
-    return { side, fault, failures, attempt, cases, missed, problems }
+    return { ...evidence, attempt }
   })
   const clean = (side: string) =>
     summary(
       observations
         .filter((row) => row.side === side && row.fault === null)
-        .map((row) => row.attempt),
+        .flatMap((row) => row.attempt ?? []),
     )
   const control = clean('control')
   const candidate = clean('candidate')
