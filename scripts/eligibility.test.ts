@@ -2315,7 +2315,7 @@ test('live eligibility requires scoped clearance for the complete advisory failu
     attempt,
     infrastructure,
     aggregate,
-    ...['ordinary', 'selection', 'extended'].map((name) => ({
+    ...['ordinary', 'selection', 'extended', 'crash'].map((name) => ({
       id: name,
       name,
       conclusion: 'SUCCESS',
@@ -2428,13 +2428,31 @@ test('live eligibility requires scoped clearance for the complete advisory failu
   }
   const extra = failing('Compare static')
   assert.equal(live(extra, trusted).status, 'unknown')
-  for (const name of ['ordinary', 'selection', 'extended']) {
+  const unexpected = comparison({
+    runs: [
+      ...jobs,
+      {
+        id: 'extra',
+        name: 'extra',
+        url: `${repo}/runs/99`,
+        conclusion: 'SUCCESS',
+      },
+    ],
+  })
+  assert.equal(live(unexpected, trusted).status, 'unknown')
+  for (const name of ['ordinary', 'selection', 'extended', 'crash']) {
     assert.equal(live(failing(name), trusted).status, 'unknown')
     const missing = comparison({
       runs: jobs.filter((job) => job.name !== name),
     })
     assert.equal(live(missing, trusted).status, 'unknown')
   }
+  const skipped = comparison({
+    runs: jobs.map((job) =>
+      job.name === 'crash' ? { ...job, conclusion: 'SKIPPED' } : job,
+    ),
+  })
+  assert.equal(live(skipped, trusted).status, 'unknown')
   const docs = comparison({
     runs: jobs.map((job) =>
       job.name === 'extended' ? { ...job, conclusion: 'SKIPPED' } : job,

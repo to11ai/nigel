@@ -156,8 +156,8 @@ function journey(points: string[], dropAfter?: number) {
               }
               continue
             }
-            // Advance only between attempts. A heartbeat racing an end would
-            // change which commit a reproduction number names.
+            // Why advance only between attempts: a heartbeat racing an end
+            // would change which commit a reproduction number names.
             if (!started) {
               yield* runWithFakes([], {
                 blobs,
@@ -204,6 +204,15 @@ function journey(points: string[], dropAfter?: number) {
           head: fakes.merged.head,
           number: fakes.merged.number,
         })
+        const reviews = harness.record.filter(
+          ({ env }) => env.NIGEL_STAGE === 'requirements_review',
+        )
+        assert.equal(reviews.at(-1)?.env.HEAD_COMMIT, fakes.merged.head)
+        for (const { env } of reviews)
+          assert.equal(
+            env.HANDOFF,
+            String(env.HEAD_COMMIT === fakes.merged.head),
+          )
         assert.deepStrictEqual(fakes.problems(), [])
         if (rechecked)
           console.info(

@@ -277,6 +277,7 @@ function matchesAdvisory(page: Page, advisory: Advisory, forced: boolean) {
       'ordinary',
       'selection',
       'extended',
+      'crash',
       ...comparisons,
       'Compare verdict',
     ])

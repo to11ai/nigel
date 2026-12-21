@@ -3,7 +3,7 @@ import { Effect, Predicate, type Schema } from 'effect'
 import { stageScript } from '../../src/cases/agent.ts'
 import { readDefinitionDir } from '../../src/definition/read.ts'
 import { fakeHarnessAdapter } from '../../src/harness/fake.ts'
-import { fakeSandboxProvider } from '../../src/sandbox/fake.ts'
+import { type Command, fakeSandboxProvider } from '../../src/sandbox/fake.ts'
 
 const root = resolve(import.meta.dirname, '../../../..')
 const base = 'a'.repeat(40)
@@ -139,9 +139,7 @@ export const acceptanceFakes = Effect.fnUntraced(function* (
           followUps: false,
         },
       ],
-      prepare_requirements: [
-        { exit_code: 0, result: { valid: true, visit: 2 } },
-      ],
+      prepare_requirements: [{ exit_code: 0, result: { valid: true } }],
       conformance: [
         {
           ...revised,
@@ -265,8 +263,20 @@ function issueScript(
   results: Record<string, Array<Record<string, Schema.Json>>>,
   outputs: Record<string, Array<Array<[string, string]>>>,
 ) {
+  const stages = stageScript(results, outputs)
   return {
-    ...stageScript(results, outputs),
+    ...stages,
+    answer(command: Command) {
+      const answer = stages.answer(command)
+      const { NIGEL_STAGE, VISIT } = command.env
+      if (
+        NIGEL_STAGE !== 'prepare_requirements' ||
+        typeof answer.result !== 'object' ||
+        answer.result === null
+      )
+        return answer
+      return { ...answer, result: { ...answer.result, visit: Number(VISIT) } }
+    },
     recheck(visits: Readonly<Record<string, number>>, stage: string) {
       const round = visits.check
       if (round !== 1 && round !== 2) throw new Error('Unexpected check')

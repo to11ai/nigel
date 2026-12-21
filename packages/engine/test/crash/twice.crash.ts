@@ -25,6 +25,7 @@ import {
 import { claimed, passing } from '../helpers/runner.ts'
 import { applyFixture } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
+import { taskLock } from './monitor.ts'
 
 const solo = `process:
   start: plan
@@ -85,7 +86,7 @@ function duplicate(app: Database['Service'], selection: RegExp) {
   const wrap = (on: Statements): Statements => ({
     query: (sql, args) =>
       Effect.map(on.query(sql, args), (rows) => {
-        if (/from tasks\b.*for update/is.test(sql)) locks++
+        if (taskLock.test(sql)) locks++
         if (!selection.test(sql) || !rows.length) return rows
         assert.lengthOf(rows, 1)
         return [...rows, ...rows]
@@ -96,7 +97,7 @@ function duplicate(app: Database['Service'], selection: RegExp) {
       ...wrap(app),
       transaction: (body) => app.transaction((tx) => body(wrap(tx))),
     }),
-    delivered: () => locks,
+    taskLockCount: () => locks,
   }
 }
 
@@ -110,14 +111,14 @@ for (const reason of ['deadline', 'runner_gone']) {
           yield* passing(defaults.lease.leaseMs - defaults.lease.checkMs)
           yield* TestClock.adjust(defaults.lease.checkMs)
         }
-        const { db, delivered } = duplicate(
+        const { db, taskLockCount } = duplicate(
           app,
           /select id, task, attempt from runs/,
         )
         yield* (
           reason === 'deadline' ? checkLeases() : runnerGone('runner-1')
         ).pipe(Effect.provideService(Database, db))
-        assert.equal(delivered(), 2)
+        assert.equal(taskLockCount(), 2)
         assert.deepStrictEqual(
           yield* app.query('select state,lost_attempts from runs where id=$1', [
             run,
@@ -148,7 +149,7 @@ it.effect('repeat retention and deletion of the same unwanted transcript', () =>
         ),
         1,
       )
-      assert.equal(retention.delivered(), 2)
+      assert.equal(retention.taskLockCount(), 2)
       assert.lengthOf(
         (yield* typesOf(id)).filter((t) => t === 'retention.applied'),
         1,
@@ -177,7 +178,7 @@ it.effect('repeat retention and deletion of the same unwanted transcript', () =>
       )
       yield* Deferred.succeed(ready, undefined)
       yield* Deferred.await(swept)
-      assert.equal(deletion.delivered(), 2)
+      assert.equal(deletion.taskLockCount(), 2)
       assert.equal(deletes, 2)
       assert.isUndefined(store.read(row))
       assert.deepStrictEqual(

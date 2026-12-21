@@ -1,5 +1,15 @@
-import { Context, Deferred, Effect, Fiber, Semaphore, Stream } from 'effect'
+import {
+  Context,
+  Deferred,
+  Effect,
+  Fiber,
+  Semaphore,
+  Sink,
+  Stream,
+} from 'effect'
 import { Database } from '../../src/store/database.ts'
+
+export const taskLock = /from tasks\b.*for update/is
 
 const lock = Context.Reference<{ task?: string } | undefined>('test/taskLock', {
   defaultValue: () => undefined,
@@ -14,10 +24,28 @@ export function guarded<T extends object>(plugin: T): T {
         if (task) throw new Error(`${String(key)} under lock of ${task}`)
       }
       function watch(result: unknown) {
-        if (Effect.isEffect(result))
-          return Effect.andThen(Effect.sync(check), result)
+        if (Effect.isEffect(result)) {
+          const checked = Effect.andThen(Effect.sync(check), result)
+          if (
+            key === 'start' ||
+            key === 'create' ||
+            key === 'spawn' ||
+            key === 'prepareTaskFiles'
+          )
+            return Effect.map(checked, (child) => {
+              if (!child || typeof child !== 'object')
+                throw new Error(`Missing ${key} result`)
+              return guarded(child)
+            })
+          return checked
+        }
         if (Stream.isStream(result))
           return Stream.suspend(() => {
+            check()
+            return result
+          })
+        if (Sink.isSink(result))
+          return Sink.suspend(() => {
             check()
             return result
           })
@@ -26,17 +54,7 @@ export function guarded<T extends object>(plugin: T): T {
       if (typeof value !== 'function') return watch(value)
       return (...args: unknown[]) => {
         check()
-        const result = Reflect.apply(value, target, args)
-        if (key === 'start' || key === 'create')
-          return Effect.map(
-            Effect.andThen(Effect.sync(check), result),
-            (child) => {
-              if (!child || typeof child !== 'object')
-                throw new Error(`Missing ${key} result`)
-              return guarded(child)
-            },
-          )
-        return watch(result)
+        return watch(Reflect.apply(value, target, args))
       }
     },
   })
@@ -48,8 +66,8 @@ export const monitor = Effect.fnUntraced(function* (
 ) {
   const points: string[] = []
   const dropped = yield* Deferred.make<void>()
-  // Serialize the test connection so no other commit can escape between
-  // the selected commit and interruption of the runner's scope.
+  // Why serialize: no other commit may escape between the selected commit
+  // and interruption of the runner's scope.
   const connection = Semaphore.makeUnsafe(1)
   const db = Database.of({
     query: (sql, args) => db.transaction((tx) => tx.query(sql, args)),
@@ -67,7 +85,7 @@ export const monitor = Effect.fnUntraced(function* (
                   first ||= sql.trim().split(/\s+/).slice(0, 3).join(' ')
                   if (sql.startsWith('insert into events'))
                     events.push(String(args?.[4]))
-                  if (/from tasks\b.*for update/is.test(sql))
+                  if (taskLock.test(sql))
                     return Effect.tap(tx.query(sql, args), (rows) =>
                       Effect.sync(() => {
                         if (rows[0]) held.task = String(rows[0].id)
