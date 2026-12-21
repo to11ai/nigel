@@ -266,6 +266,72 @@ test('a failed-only rerun copies a success but simultaneous executions both coun
   assert.equal(ordinary.runner.total, 155)
 })
 
+test('cancelled and repeated work counts against distinct first-attempt verdicts', () => {
+  const runs = [
+    { ...run, run_attempt: 2 },
+    ...[2, 3, 4].map((id) => ({ ...run, id })),
+  ]
+  const jobs = [
+    job(1, 3, 618, 'cancelled'),
+    { ...job(2, 3, 103), name: 'Compare static' },
+    { ...job(3, 700, 1110), run_attempt: 2 },
+    { ...job(4, 700, 720, 'cancelled'), name: 'Compare root', run_attempt: 2 },
+    { ...job(5, 1200, 1300), run_id: 2 },
+    { ...job(6, 1400, 1500), run_id: 3 },
+    { ...job(7, 1600, 1650, 'failure'), run_id: 4 },
+  ]
+  const { ordinary } = baseline(
+    day,
+    (path) => {
+      if (path.startsWith('workflows/'))
+        return [{ total_count: runs.length, workflow_runs: runs }]
+      const sample = jobs.filter(
+        (job) => path === `runs/${job.run_id}/jobs?filter=all`,
+      )
+      return [{ total_count: sample.length, jobs: sample }]
+    },
+    undefined,
+    ['e', 'c', 'c', 'd'].map((merge, index) => ({
+      run: String(index + 1),
+      attempt: 1,
+      head: run.head_sha,
+      base: 'b'.repeat(40),
+      integration: merge.repeat(40),
+    })),
+  )
+  assert.equal(ordinary.availability.delivered, 3)
+  assert.equal(ordinary.retrySeconds, 430)
+  assert.equal(ordinary.cancelledSeconds, 635)
+  assert.equal(ordinary.runner.total, 1395)
+  assert.equal(ordinary.runner.verifiedIntegrations, 2)
+  assert.equal(ordinary.runner.perVerifiedIntegration, 697.5)
+})
+
+test('a missing merge identity leaves the denominator unknown even with another verified merge', () => {
+  const { ordinary } = baseline(
+    day,
+    (path) => {
+      if (path.startsWith('workflows/'))
+        return [{ total_count: 2, workflow_runs: [run, { ...run, id: 2 }] }]
+      const id = Number(path.split('/')[1])
+      return [{ total_count: 1, jobs: [{ ...job(id, 1, 51), run_id: id }] }]
+    },
+    undefined,
+    [
+      {
+        run: '1',
+        attempt: 1,
+        head: run.head_sha,
+        base: 'b'.repeat(40),
+        integration: 'c'.repeat(40),
+      },
+    ],
+  )
+  assert.equal(ordinary.runner.total, 100)
+  assert.equal(ordinary.runner.verifiedIntegrations, null)
+  assert.equal(ordinary.runner.perVerifiedIntegration, null)
+})
+
 test('missing steps and cancellations keep observed work without inventing feedback or a verdict', () => {
   const { ordinary } = baseline(day, (path) => {
     if (path.startsWith('workflows/'))
@@ -382,6 +448,26 @@ test('a failed aggregate after a required timeout supplies no verdict', () => {
   assert.equal(ordinary.failures, 0)
   assert.equal(ordinary.availability.delivered, 0)
   assert.equal(ordinary.verdict.n, 0)
+  assert.equal(ordinary.runner.total, 610)
+  assert.equal(ordinary.runner.verifiedIntegrations, 0)
+  assert.equal(ordinary.runner.perVerifiedIntegration, null)
+})
+
+test('a missing advisory duration prevents pricing a verified push', () => {
+  const push = { ...run, event: 'push', head_branch: 'main' }
+  const jobs = [
+    job(1, 5, 105),
+    { ...job(2, 5, 45, 'cancelled'), name: 'Compare pure', completed_at: '' },
+  ]
+  const { main } = baseline(day, (path) =>
+    path.includes('/jobs')
+      ? [{ total_count: jobs.length, jobs }]
+      : [{ total_count: 1, workflow_runs: [push] }],
+  )
+  assert.equal(main.runner.verifiedIntegrations, 1)
+  assert.equal(main.cancelledSeconds, null)
+  assert.equal(main.runner.total, null)
+  assert.equal(main.runner.perVerifiedIntegration, null)
 })
 
 test('missing attempts and absent cohorts have no measured runner total', () => {
