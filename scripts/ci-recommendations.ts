@@ -322,7 +322,8 @@ function attempts({ baselines, progress = [], timing = [] }: Snapshot) {
       !sha(integration) ||
       match.row.integration !== integration ||
       typeof passed !== 'boolean' ||
-      (match.row.startedAt && startedAt < match.row.startedAt)
+      !stamp(match.row.executionStartedAt) ||
+      startedAt < match.row.executionStartedAt
     )
       throw new Error('Invalid timing observation')
     entries.push({

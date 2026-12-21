@@ -10,13 +10,7 @@ const time = (seconds: number) =>
   new Date(Date.parse(day) + seconds * 1000).toISOString()
 const head = 'a'.repeat(40)
 
-function sample(
-  id: number,
-  start: number,
-  conclusion = 'timed_out',
-  label = 'ubuntu-latest',
-  extended?: string,
-) {
+function fixture(id: number, start: number, conclusion: string, label: string) {
   const run = {
     id,
     head_sha: head,
@@ -37,6 +31,17 @@ function sample(
     completed_at: time(start + 600),
     conclusion,
   }
+  return { run, job }
+}
+
+function sample(
+  id: number,
+  start: number,
+  conclusion = 'timed_out',
+  label = 'ubuntu-latest',
+  extended?: string,
+) {
+  const { run, job } = fixture(id, start, conclusion, label)
   const retry = {
     ...job,
     id: job.id + 1,
@@ -51,6 +56,12 @@ function sample(
       name: 'extended',
       conclusion: extended,
     })
+  return report(run, jobs)
+}
+
+type Fixture = ReturnType<typeof fixture>
+function report(run: Fixture['run'], jobs: Fixture['job'][]) {
+  const { id } = run
   return baseline(
     day,
     (path) =>
@@ -285,6 +296,36 @@ function observation(run: number, passed: boolean) {
     seconds: passed ? 2 : 11,
   }
 }
+
+test('a verified case can run before the gate starts but not before any job starts', () => {
+  const timing = observation(1, false)
+  const { run, job } = fixture(1, 0, 'success', 'ubuntu-latest')
+  const first = report({ ...run, run_attempt: 1 }, [
+    { ...job, started_at: time(100), completed_at: time(300) },
+    {
+      ...job,
+      id: 11,
+      name: 'Compare database',
+      started_at: time(10),
+      conclusion: 'failure',
+    },
+  ])
+  const baselines = [first]
+  const [finding] = recommendations({ baselines, timing: [timing] })
+  assert.equal(finding?.first.at, time(31))
+  assert.throws(
+    () =>
+      recommendations({
+        baselines,
+        timing: [{ ...timing, startedAt: time(9) }],
+      }),
+    /Invalid timing/,
+  )
+  const row = first.ordinary.attempts[0]
+  assert.equal(row?.startedAt, time(100))
+  assert.equal(row?.queue, 100)
+  assert.equal(row?.verdict, 200)
+})
 
 test('an unrelated extended failure does not repeat a timing fault in a passing case', () => {
   const baselines = [

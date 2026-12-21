@@ -219,6 +219,9 @@ function measure(
   return {
     runnerClass,
     startedAt: Number.isFinite(start) ? new Date(start).toISOString() : null,
+    executionStartedAt: Number.isFinite(execution)
+      ? new Date(execution).toISOString()
+      : null,
     timeoutJobs: [...new Set(timedOut.map((job) => job.id))],
     queue: seconds(Date.parse(run.created_at), start),
     feedbackQueue: seconds(Date.parse(run.created_at), execution),
