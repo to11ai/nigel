@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { relative } from 'node:path'
+import { relative, sep } from 'node:path'
 
 type Family = {
   tier: 'mandatory' | 'affected' | 'scheduled'
@@ -30,7 +30,7 @@ export function reconcile(collection: Case[], families: Family[]) {
   }
   const seen = new Map<string, number>()
   for (const { file, name, projectName } of collection) {
-    const path = relative('packages/engine/test', file)
+    const path = relative('packages/engine/test', file).split(sep).join('/')
     if (
       projectName !== 'database' ||
       typeof name !== 'string' ||
