@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { text } from 'node:stream/consumers'
 import { fileURLToPath } from 'node:url'
 import { assert, expect, it } from '@effect/vitest'
-import { Effect } from 'effect'
+import { Clock, Effect } from 'effect'
 import { apiClient } from '../../src/api/client.ts'
 import { ContentCheck } from '../../src/api/content.ts'
 import { listenForApi } from '../../src/api/server.ts'
@@ -16,6 +16,7 @@ import type { Step } from '../../src/harness/fake.ts'
 import { localBlobs } from '../../src/runner/blobs.ts'
 import { Admission } from '../../src/runs/admission.ts'
 import { localSandboxProvider } from '../../src/sandbox/local.ts'
+import { TaskState } from '../../src/store/task.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { TransactionClock } from '../../src/store/transaction-clock.ts'
 import { memoryBlobs } from '../helpers/blobs.ts'
@@ -256,18 +257,54 @@ it.effect(
           draft('Hello!\n'),
           draft(greeting),
         ]
-        const { sessions } = yield* runWithFakes(() => turns.shift() ?? [], {
-          blobs,
-        })
-        const waiting = untilTask(id, (task) => task.state === 'waiting')
-        yield* waiting
+        const { sessions, beats } = yield* runWithFakes(
+          () => turns.shift() ?? [],
+          { blobs },
+        )
+        const waiting = (
+          checkpoint: 'question' | 'first review' | 'revised review',
+        ) => {
+          let polls = 0
+          let state = 'unobserved'
+          let stage = 'unobserved'
+          return untilTask(id, (task) => {
+            polls++
+            state = TaskState.literals.includes(task.state)
+              ? task.state
+              : 'unknown'
+            stage =
+              ['editing', 'draft', 'review', 'published'].find(
+                (name) => name === task.stage,
+              ) ?? (task.stage === null ? 'none' : 'unknown')
+            return task.state === 'waiting'
+          }).pipe(
+            Effect.tapCause(() =>
+              Effect.gen(function* () {
+                const clockMs = yield* Clock.currentTimeMillis
+                const messages = sessions.reduce(
+                  (n, s) => n + s.messages.length,
+                  0,
+                )
+                const steering = beats.reduce(
+                  (n, b) => n + b.steering.length,
+                  0,
+                )
+                // Why stderr: the smoke reporters do not show the test logger.
+                console.error(
+                  `Waiting for ${checkpoint}: state=${state}, stage=${stage}, polls=${polls}, clockMs=${clockMs}, sessions=${sessions.length}, messages=${messages}, heartbeats=${beats.length}, steering=${steering}`,
+                )
+              }),
+            ),
+          )
+        }
+        yield* waiting('question')
         const [question] = (yield* json('show', id)).questions
         assert.equal(question.text, 'Who should I greet?')
         assert.include(
           yield* run('task', 'answer', id, String(question.number), 'Alice'),
           'Answered',
         )
-        yield* waiting
+        yield* waiting('first review')
         assert.include(sessions[0]?.messages[1] ?? '', 'Alice')
         const inspect = ['approval', 'show', id, 'review']
         const first = yield* json(...inspect)
@@ -278,7 +315,7 @@ it.effect(
         )
         assert.include(lost.stderr, 'outcome_unknown')
         assert.equal(lost.stdout, '')
-        yield* waiting
+        yield* waiting('revised review')
         const current = yield* json(...inspect)
         assert.notEqual(current.digest, first.digest)
         assert.deepEqual(current.subject, { greeting })
