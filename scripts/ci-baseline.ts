@@ -98,9 +98,14 @@ function work(jobs: Job[]) {
   )
 }
 
+function outsideGate(job: Job) {
+  return job.name.startsWith('Compare ') || job.name === 'crash'
+}
+
 function verification(step: Step) {
   return (
     step.name === 'Run pnpm check' ||
+    step.name === 'Run pnpm test:crash' ||
     step.name === 'Run node scripts/extended.ts run' ||
     step.name === 'Verify static' ||
     step.name === 'Verify root and definitions' ||
@@ -144,7 +149,7 @@ function measure(
   messages: typeof annotations,
   report: Report | undefined,
 ) {
-  const jobs = first.filter((job) => !job.name.startsWith('Compare '))
+  const jobs = first.filter((job) => !outsideGate(job))
   const complete =
     new Set(all.map((job) => job.run_attempt)).size === run.run_attempt
   const earliest = (group: Job[]) =>
@@ -335,8 +340,7 @@ export function baseline(
       (job) => job.run_attempt === 1 && job.conclusion !== 'skipped',
     )
     const row = measure(run, jobs, first, messages, report)
-    if (first.some((job) => job.name.startsWith('Compare ')))
-      comparisons.push(comparison(run, first))
+    if (first.some(outsideGate)) comparisons.push(comparison(run, first))
     const ran = (name: string) => first.some((job) => job.name === name)
     if (ran('stress')) groups.stress.push(row)
     else if (run.event === 'push' && run.head_branch === 'main')

@@ -180,6 +180,40 @@ test('a missing aggregate gives no verdict and a short late aggregate includes t
   assert.equal(finished.advisory.p95Within300, false)
 })
 
+test('the separate crash suite supplies feedback and work without deciding the gate', () => {
+  for (const conclusion of ['success', 'failure', 'cancelled']) {
+    const crash = {
+      ...job(1, 3, 230, conclusion),
+      name: 'crash',
+      steps: [
+        { name: 'Run pnpm test:crash', completed_at: time(43), conclusion },
+      ],
+    }
+    const { ordinary, comparisons } = baseline(day, (path) =>
+      path.includes('/jobs')
+        ? [{ total_count: 2, jobs: [crash, job(2, 10, 210)] }]
+        : [{ total_count: 1, workflow_runs: [run] }],
+    )
+    assert.equal(ordinary.queue.median, 10)
+    assert.equal(ordinary.verdict.median, 200)
+    assert.equal(ordinary.availability.delivered, 1)
+    assert.equal(ordinary.failures, 0)
+    assert.equal(ordinary.runner.total, 427)
+    assert.equal(
+      ordinary.firstFailure.median,
+      conclusion === 'failure' ? 40 : null,
+    )
+    assert.equal(
+      ordinary.attempts[0]?.feedbackSource,
+      conclusion === 'cancelled' ? 'check' : 'crash',
+    )
+    assert.equal(
+      comparisons[0]?.jobs[0]?.feedback,
+      conclusion === 'cancelled' ? null : 43,
+    )
+  }
+})
+
 test('overlapping jobs count twice for work but only once for elapsed time', () => {
   const { ordinary } = baseline(day, (path) =>
     path.includes('/jobs')

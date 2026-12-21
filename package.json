@@ -16,6 +16,7 @@
     "eligibility": "node scripts/eligibility.ts",
     "test:affected": "node scripts/affected.ts",
     "test:flake": "node scripts/flake.ts",
+    "test:crash": "pnpm --filter @nigel/engine run test:crash",
     "test:e2e": "pnpm --filter @nigel/engine exec node test/e2e/run.ts",
     "test:journey": "pnpm --filter @nigel/engine exec vitest run --config test/e2e/acceptance.config.ts",
     "test:harness": "pnpm --filter @nigel/engine exec vitest run --config test/harness/acceptance.config.ts",
