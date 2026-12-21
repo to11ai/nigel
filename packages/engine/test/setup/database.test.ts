@@ -1,7 +1,7 @@
 // Tests of the test server itself: what a run leaves behind and what it shows.
 
 import { ChildProcess, spawn, spawnSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { constants, existsSync, promises } from 'node:fs'
 import {
   chmod,
   mkdir,
@@ -12,6 +12,7 @@ import {
   utimes,
   writeFile,
 } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { type AddressInfo, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -92,6 +93,41 @@ async function fakeServer(folder: string): Promise<ChildProcess> {
 }
 
 describe('before a run starts a server', () => {
+  it('uses memory only for default CI storage with at least 2 GiB available', async () => {
+    const memory = await folder('memory')
+    const space = await promises.statfs(memory)
+    const boundary = { ...space, bsize: 4096, bavail: 524288 }
+    // Keep the sweep away from real runs in the shared temporary folder.
+    const list = vi.spyOn(promises, 'readdir').mockResolvedValue([])
+    const capacity = vi.spyOn(promises, 'statfs').mockResolvedValue(boundary)
+    const access = vi.spyOn(promises, 'access')
+    syncBuiltinESMExports()
+    try {
+      vi.stubEnv('CI', 'true')
+      assert.equal(await serverDirectory('/tmp', memory), memory)
+      expect(access).toHaveBeenCalledWith(
+        memory,
+        constants.R_OK | constants.W_OK | constants.X_OK,
+      )
+      expect(capacity).toHaveBeenCalledWith(memory)
+      capacity.mockResolvedValueOnce({ ...boundary, bavail: 524287 })
+      assert.equal(await serverDirectory('/tmp', memory), '/tmp')
+      capacity.mockRejectedValueOnce(new Error('unknown capacity'))
+      assert.equal(await serverDirectory('/tmp', memory), '/tmp')
+      access.mockRejectedValueOnce(new Error('permission denied'))
+      assert.equal(await serverDirectory('/tmp', memory), '/tmp')
+      assert.equal(await serverDirectory(directory, memory), directory)
+      vi.stubEnv('CI', 'false')
+      assert.equal(await serverDirectory('/tmp', memory), '/tmp')
+    } finally {
+      vi.unstubAllEnvs()
+      list.mockRestore()
+      capacity.mockRestore()
+      access.mockRestore()
+      syncBuiltinESMExports()
+    }
+  })
+
   it('removes the folders of runs that have ended', async () => {
     const run = deadPid()
     await folder(`nigel-test-${run}-dead-server`, { server: deadPid() })
