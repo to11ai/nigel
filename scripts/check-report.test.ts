@@ -230,6 +230,37 @@ test('Actions distinguishes silent pnpm exit from inherited pipes before JSON', 
   assert.equal(JSON.parse(output.json).status, 'infrastructure_error')
 })
 
+test('Actions bounds setup, individual case and cleanup observations before upload', async (t) => {
+  const { output, closed } = actionsChild(
+    t,
+    `
+    console.log('@nigel/engine:test: cache miss, executing 0123456789abcdef')
+    for (let i = 0; i < 500; i++) {
+      for (const phase of ['database-start','database-ready','tests-start','case','cleanup-start','cleanup-end','private'])
+        console.log('@nigel/engine:test: nigel-progress ' + phase)
+    }
+    process.exitCode = 7
+  `,
+  )
+  assert.equal((await closed)[0], 7)
+  assert.doesNotMatch(output.progress, /private/)
+  assert.deepEqual(
+    [
+      ...output.progress.matchAll(
+        /^check (database-\w+|tests-start|cleanup-\w+|case) ms=/gm,
+      ),
+    ].map((m) => m[1]),
+    [
+      'database-start',
+      'database-ready',
+      'tests-start',
+      'case',
+      'cleanup-start',
+      'cleanup-end',
+    ],
+  )
+})
+
 test('Actions publishes only bounded task observations and counts, never a verdict', async (t) => {
   const { output, closed } = actionsChild(
     t,
