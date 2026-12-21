@@ -1,5 +1,5 @@
 import { resolve } from 'node:path'
-import { Effect } from 'effect'
+import { Effect, Predicate, type Schema } from 'effect'
 import { stageScript } from '../../src/cases/agent.ts'
 import { readDefinitionDir } from '../../src/definition/read.ts'
 import { fakeHarnessAdapter } from '../../src/harness/fake.ts'
@@ -58,7 +58,7 @@ export const acceptanceFakes = Effect.fnUntraced(function* (
   const attempts = revision
     ? [{ ...first, head: '9'.repeat(40), round: 1 }, ...builds]
     : builds
-  const stages = stageScript(
+  const stages = issueScript(
     {
       triage: [{ kind: 'change', small: false, security: false, base }],
       plan: [plan, { ...plan, steps: [...plan.steps, 'Name HTTP 410'] }],
@@ -248,6 +248,7 @@ export const acceptanceFakes = Effect.fnUntraced(function* (
     merged,
     script: stages.script,
     answer: stages.answer,
+    recheck: stages.recheck,
     problems: stages.problems,
     task: issue,
     secrets: [
@@ -257,3 +258,46 @@ export const acceptanceFakes = Effect.fnUntraced(function* (
     ] as const,
   }
 })
+
+// A move back to check starts a new build entry on the same head. Repeat
+// only the work already seen in this round, with fresh idempotency keys.
+function issueScript(
+  results: Record<string, Array<Record<string, Schema.Json>>>,
+  outputs: Record<string, Array<Array<[string, string]>>>,
+) {
+  return {
+    ...stageScript(results, outputs),
+    recheck(visits: Readonly<Record<string, number>>, stage: string) {
+      const round = visits.check
+      if (round !== 1 && round !== 2) throw new Error('Unexpected check')
+      const repeat = ['check', 'measure', 'evaluate']
+      if (round === 2) repeat.push('answer')
+      if (stage !== 'answer') {
+        if (round === 2) repeat.push('prepare_requirements')
+        repeat.push('standards_review')
+        if (stage === 'requirements_review') repeat.push(stage)
+      }
+      for (const name of repeat) {
+        const count = visits[name] ?? 0
+        function copy<T>(entries: T[] | undefined) {
+          if (!entries) return
+          const prior = entries[count - 1]
+          if (!prior) throw new Error(`Missing ${name} entry ${count}`)
+          entries.splice(count, 0, structuredClone(prior))
+        }
+        copy(results[name])
+        copy(outputs[name])
+      }
+      let nextRound = 0
+      for (const check of results.check?.slice(round) ?? []) {
+        if (!Predicate.isObject(check.result))
+          throw new Error('Missing check result')
+        Object.assign(check.result, { entry: 2, round: ++nextRound })
+      }
+      const comparison = results.conformance?.[0]
+      if (!comparison) throw new Error('Missing comparison')
+      comparison.entry = 2
+      comparison.round = nextRound
+    },
+  }
+}
