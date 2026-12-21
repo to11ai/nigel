@@ -8,8 +8,16 @@
 
 import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { existsSync, rmSync } from 'node:fs'
-import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises'
+import { constants, existsSync, rmSync } from 'node:fs'
+import {
+  access,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  stat,
+  statfs,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Effect } from 'effect'
@@ -33,6 +41,25 @@ declare module 'vitest' {
 }
 
 let server: TestServer | undefined
+
+// Why sweep both before measuring: a killed server can itself leave too
+// little space for the next run, even if that run will use disk anyway.
+export async function serverDirectory(directory: string, memory?: string) {
+  await removeDeadFolders(directory)
+  if (!memory || memory === directory) return directory
+  try {
+    await access(memory, constants.R_OK | constants.W_OK | constants.X_OK)
+  } catch {
+    // A container need not provide a writable shared memory mount.
+    return directory
+  }
+  await removeDeadFolders(memory)
+  if (process.env.CI === 'true' && directory === '/tmp') {
+    const space = await statfs(memory).catch(() => undefined)
+    if (space && space.bavail * space.bsize >= 2 * 1024 ** 3) return memory
+  }
+  return directory
+}
 
 export async function setup(project: TestProject): Promise<void> {
   // Why `||` and not `??`: an empty value starts the embedded server, and
@@ -108,8 +135,12 @@ export interface TestServer {
 export async function startServer(
   options: { directory?: string; port?: number } = {},
 ): Promise<TestServer> {
-  const directory = options.directory ?? tmpdir()
-  await removeDeadFolders(directory)
+  const directory = await serverDirectory(
+    options.directory ?? tmpdir(),
+    options.directory === undefined && process.platform === 'linux'
+      ? '/dev/shm'
+      : undefined,
+  )
   const port = options.port ?? (await freePort())
   // Why a random password: the library would start the server with a
   // password that everyone knows.

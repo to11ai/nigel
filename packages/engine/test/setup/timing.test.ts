@@ -3,6 +3,39 @@ import { assert, it, vi } from 'vitest'
 import type { TestModule } from 'vitest/node'
 import TimingReporter from '../helpers/timing-reporter.ts'
 
+it.each([
+  ['clean', '1 passed'],
+  ['repeated', 'Repeated test file:'],
+  ['missing', 'Unfinished test files:'],
+  ['unexpected', 'Unexpected test result:'],
+])(
+  'checks the file inventory exit status: %s',
+  (inventory, message) => {
+    const run = spawnSync(
+      process.execPath,
+      [
+        'node_modules/vitest/vitest.mjs',
+        'run',
+        '--config',
+        'test/setup/inventory-run/vitest.config.ts',
+      ],
+      {
+        encoding: 'utf8',
+        timeout: 10000,
+        env: {
+          PATH: process.env.PATH,
+          HOME: process.env.HOME,
+          INVENTORY: inventory,
+        },
+      },
+    )
+    const output = run.stdout + run.stderr
+    assert.equal(run.status, inventory === 'clean' ? 0 : 1, output)
+    assert.include(output, message)
+  },
+  15000,
+)
+
 it('keeps started pending cases and ranks passes by overlap before truncating', async () => {
   const sample = (
     id: string,
@@ -16,7 +49,15 @@ it('keeps started pending cases and ranks passes by overlap before truncating', 
       diagnostic: () => ({ workerId: 1 }),
     },
     result: () => ({ state }),
-    meta: () => ({}),
+    meta: () =>
+      state === 'failed' && duration === undefined
+        ? {}
+        : {
+            timing: {
+              spans: [],
+              postgres: { phase: 'initdb', reason: 'storage', text: 'private' },
+            },
+          },
     attempts: () => (duration === undefined ? [] : [{ duration }]),
     diagnostic: () =>
       startTime === undefined
@@ -49,8 +90,12 @@ it('keeps started pending cases and ranks passes by overlap before truncating', 
       ['-6_0', '7_0', '8_0', '5_0', '4_0', '3_0'],
     )
     assert.isNull(rows[1].ms)
+    assert.isNull(rows[1].spans)
     assert.equal(rows[2].ms, 0)
     assert.isNull(rows[3].ms)
+    assert.deepEqual(rows[0].postgres, { phase: 'initdb', reason: 'storage' })
+    assert.isUndefined(rows[3].postgres)
+    assert.isUndefined(rows[4].postgres)
   } finally {
     log.mockRestore()
   }

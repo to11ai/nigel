@@ -74,6 +74,11 @@ class LocalPostgres extends EmbeddedPostgres {
     }
   }
 
+  async selectPort(apiPort?: number) {
+    this.options.port = await freePort(0, apiPort)
+    return this.options.port
+  }
+
   override async stop() {
     const child = Reflect.get(this, 'process')
     if (child && (child.exitCode !== null || child.signalCode !== null)) return
@@ -319,11 +324,9 @@ export async function startPostgres(folder: Folder | string, apiPort?: number) {
   }
   const { owner, app } = await readCredentials(file)
   if (!fresh && state !== 'temporary') await recover(databaseDir, owner)
-  const port = await freePort(0, apiPort)
   const launch = state === 'temporary' ? null : randomBytes(16).toString('hex')
   const pg = new LocalPostgres({
     databaseDir,
-    port,
     ...owner,
     authMethod: 'scram-sha-256',
     persistent: true,
@@ -345,6 +348,7 @@ export async function startPostgres(folder: Folder | string, apiPort?: number) {
         }),
       ),
     )
+  const port = await pg.selectPort(apiPort)
   await pg.start().catch((cause) => {
     throw new LocalError('PostgreSQL did not start.', { cause })
   })

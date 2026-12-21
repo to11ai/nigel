@@ -1,4 +1,16 @@
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { rejects } from 'node:assert/strict'
+import { once } from 'node:events'
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  mkdtempDisposable,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises'
+import { Server } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
@@ -7,9 +19,102 @@ import { Effect } from 'effect'
 import EmbeddedPostgres from 'embedded-postgres'
 import { vi } from 'vitest'
 import { withFolder } from '../../src/local/folder.ts'
-import { startPostgres } from '../../src/local/postgres.ts'
+import { freePort, startPostgres } from '../../src/local/postgres.ts'
 import { Database } from '../../src/store/database.ts'
 import { migrate, readMigrations } from '../../src/store/migrate.ts'
+import { currentTiming, type Timing } from '../helpers/timing.ts'
+import { observeStartup } from './startup.ts'
+
+it('starts once when another listener takes a candidate port during initdb', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'nigel-local-'))
+  await using competitor = new Server()
+  const candidate = await freePort()
+  const listen = Server.prototype.listen
+  using _probe = vi
+    .spyOn(Server.prototype, 'listen')
+    .mockImplementation(function (this: Server, ...args: unknown[]) {
+      if (!competitor.listening && args[0] === 0 && args[1] === '127.0.0.1')
+        args[0] = candidate
+      return Reflect.apply(listen, this, args)
+    })
+  const initialise = EmbeddedPostgres.prototype.initialise
+  using _init = vi
+    .spyOn(EmbeddedPostgres.prototype, 'initialise')
+    .mockImplementationOnce(async function (this: EmbeddedPostgres) {
+      competitor.listen(candidate, '127.0.0.1')
+      await once(competitor, 'listening')
+      await initialise.call(this)
+    })
+  using start = vi.spyOn(EmbeddedPostgres.prototype, 'start')
+  const pg = await startPostgres(dir.path)
+  try {
+    expect(competitor.listening).toBe(true)
+    expect(pg.port).not.toBe(candidate)
+    expect(start).toHaveBeenCalledTimes(1)
+  } finally {
+    await pg.stop()
+  }
+}, 20000)
+
+it('keeps initdb stderr out of the test error and timings', async () => {
+  using _startup = observeStartup()
+  const timing: Timing = { spans: [], omitted: 0 }
+  const dir = await mkdtemp(join(tmpdir(), 'nigel-private-'))
+  try {
+    const pg = new EmbeddedPostgres({
+      databaseDir: dir,
+      initdbFlags: ['--private-probe'],
+      autoRehydrateSymlinks: true,
+      onLog: () => {},
+    })
+    await currentTiming.run(timing, async () => {
+      await rejects(pg.initialise(), (error: Error) => {
+        assert.equal(error.message, 'PostgreSQL initdb failed.')
+        assert.isUndefined(error.cause)
+        return true
+      })
+    })
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+  assert.deepEqual(timing.postgres, { phase: 'initdb', reason: 'unknown' })
+})
+
+it('keeps the first server startup failure after cleanup without the server text', async () => {
+  using _startup = observeStartup()
+  const timing: Timing = { spans: [], omitted: 0 }
+  await currentTiming.run(timing, async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'nigel-private-'))
+    try {
+      const pg = await startPostgres(dir)
+      await pg.stop()
+      assert.isUndefined(timing.postgres)
+      const cluster = join(dir, 'pg')
+      const config = join(cluster, 'postgresql.conf')
+      const original = await readFile(config)
+      await writeFile(config, `private_setting = '${'private'.repeat(1000)}'`)
+      await expect(startPostgres(dir)).rejects.toMatchObject({
+        message: 'PostgreSQL did not start.',
+        cause: undefined,
+      })
+      await writeFile(config, original)
+      await chmod(cluster, 0o755)
+      const other: Timing = { spans: [], omitted: 0 }
+      await currentTiming.run(other, async () => {
+        await expect(startPostgres(dir)).rejects.toThrow(
+          'PostgreSQL did not start.',
+        )
+      })
+      assert.deepEqual(other.postgres, {
+        phase: 'start',
+        reason: 'permissions',
+      })
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+  assert.deepEqual(timing.postgres, { phase: 'start', reason: 'configuration' })
+}, 20000)
 
 it('resumes unpublished credentials and initdb without adopting partial files', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'nigel-local-'))
