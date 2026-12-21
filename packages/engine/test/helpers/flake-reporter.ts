@@ -31,6 +31,7 @@ export default class FlakeReporter implements Reporter {
       line: test.location?.line,
       id: test.id,
       state: result.state,
+      matrix: test.meta().matrix,
       errors: result.errors?.map((error) => ({
         assertion: error.name === 'AssertionError',
         actual: numericAssertionValue(error.actual),
@@ -48,6 +49,10 @@ export default class FlakeReporter implements Reporter {
     record({
       event: 'complete',
       reason,
+      count: modules.reduce(
+        (sum, module) => sum + [...module.children.allTests()].length,
+        0,
+      ),
       unhandledErrors: errors.length,
       files: [...this.ran],
       tiedTime: this.tiedTime,

@@ -223,9 +223,15 @@ function journey(points: string[], dropAfter?: number) {
   )
 }
 
+declare module 'vitest' {
+  interface TaskMeta {
+    matrix?: { drops: number; firstFailedDrop: number | null }
+  }
+}
+
 it.effect(
   'restart after every writing commit of the issue journey',
-  () =>
+  ({ task }) =>
     Effect.gen(function* () {
       const baseline: string[] = []
       yield* journey(baseline)
@@ -241,6 +247,7 @@ it.effect(
       const cases =
         only === undefined ? baseline.map((_, i) => i + 1) : [Number(only)]
       const failures: string[] = []
+      let firstFailedDrop: number | null = null
       for (const n of cases) {
         assert.isTrue(Number.isSafeInteger(n) && n > 0 && n <= baseline.length)
         const points: string[] = []
@@ -250,7 +257,10 @@ it.effect(
           failures.push(`${label}: ${Cause.pretty(result.cause)}`)
         else if (points.some((point, i) => point !== baseline[i]))
           failures.push(`${label}: different commit sequence`)
+        if (failures.length) firstFailedDrop ??= n
       }
+      if (only === undefined)
+        task.meta.matrix = { drops: cases.length, firstFailedDrop }
       console.info(`Exercised ${cases.length} of ${baseline.length} commits`)
       assert.deepStrictEqual(failures, [])
     }),
