@@ -193,7 +193,9 @@ export function measure(
     )
       timedOut.push(job)
   const timeout = timedOut.length > 0
-  const end = Math.min(...timedOut.map((job) => Date.parse(job.completed_at)))
+  const ends = timedOut.map((job) => Date.parse(job.completed_at))
+  const end = Math.min(...ends)
+  const timed = Number.isFinite(end) && end >= Date.parse(run.created_at)
   const superseded =
     !timeout &&
     reasons.some(({ message }) =>
@@ -242,10 +244,8 @@ export function measure(
       : null,
     cancelled: cancelled.length > 0,
     timeout,
-    timeoutAt:
-      Number.isFinite(end) && end >= Date.parse(run.created_at)
-        ? new Date(end).toISOString()
-        : null,
+    timeoutAt: timed ? new Date(end).toISOString() : null,
+    lastTimeoutAt: timed ? new Date(Math.max(...ends)).toISOString() : null,
     superseded,
     delivered: decided,
     failure: decided && checks.some((job) => job.conclusion === 'failure'),

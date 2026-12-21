@@ -73,6 +73,7 @@ type Observation = {
   phase: string
   cause: string
   title?: string
+  lastTimeoutAt?: string | null
   action: 'flag' | 'investigate' | 'optimize' | 'pass'
   evidence: Evidence
 }
@@ -140,9 +141,16 @@ function symptoms(row: Attempt, observations: Map<number, Progress>) {
       ]
     })
   })
-  const active = activity.filter((sample) => !sample.closed)
-  if (active.length) return active
-  const latest = activity.sort((a, b) => b.last.localeCompare(a.last))[0]
+  activity.sort(
+    (a, b) => b.last.localeCompare(a.last) || a.phase.localeCompare(b.phase),
+  )
+  const active = new Map<string, (typeof activity)[number]>()
+  for (const sample of activity) {
+    const key = `${sample.phase}/${sample.state}`
+    if (!sample.closed && !active.has(key)) active.set(key, sample)
+  }
+  if (active.size) return [...active.values()]
+  const latest = activity[0]
   return [
     {
       phase: 'unknown',
@@ -288,6 +296,8 @@ function attempts({ baselines, progress = [], timing = [] }: Snapshot) {
           runnerClass,
           phase,
           cause: `timeout:${state}`,
+          lastTimeoutAt:
+            row.timeoutJobs.length === 1 ? at : (row.lastTimeoutAt ?? null),
           action: investigate ? 'investigate' : 'flag',
           evidence: {
             run,
@@ -472,7 +482,20 @@ export function recommendations(snapshot: Snapshot) {
     const latest = failures.at(-1)
     if (!first || !latest) continue
     const { workload, runnerClass, phase, cause } = first
-    const after = latest.evidence.at
+    // Why: the first run to time out can have the last job to finish.
+    let after = latest.evidence.at
+    for (const { lastTimeoutAt, evidence } of failures) {
+      if (lastTimeoutAt === undefined) continue
+      if (
+        !stamp(lastTimeoutAt) ||
+        !evidence.at ||
+        lastTimeoutAt < evidence.at
+      ) {
+        after = null
+        break
+      }
+      if (after && lastTimeoutAt > after) after = lastTimeoutAt
+    }
     const passes = cause.startsWith('timeout:')
       ? (groups.get(`${workload}/${runnerClass}/all/timeout`) ?? [])
       : [...runs.values()]

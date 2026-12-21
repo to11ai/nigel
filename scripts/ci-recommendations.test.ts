@@ -179,6 +179,70 @@ test('measure only later successful first attempts in the same class, after the 
   )
 })
 
+function overlappingTimeouts() {
+  const { run, job } = fixture(1, 0, 'timed_out', 'ubuntu-latest')
+  return report({ ...run, run_attempt: 1 }, [
+    { ...job, name: 'ordinary' },
+    {
+      ...job,
+      id: 11,
+      name: 'extended',
+      started_at: time(120),
+      completed_at: time(720),
+    },
+    {
+      ...job,
+      id: 12,
+      conclusion: 'failure',
+      started_at: time(721),
+      completed_at: time(722),
+    },
+  ])
+}
+
+test('count each run at its first timeout but measure recovery after every timed-out job', () => {
+  const pass = (id: number, start: number) =>
+    sample(id, start, 'success', 'ubuntu-latest', 'success')
+  const first = overlappingTimeouts()
+  const baselines = [
+    first,
+    sample(2, 30, 'failure', 'ubuntu-latest', 'timed_out'),
+    pass(3, 660),
+    pass(4, 720),
+    pass(5, 721),
+  ]
+  const [finding] = recommendations({ baselines })
+  assert.equal(finding?.occurrences, 2)
+  assert.equal(finding?.first.at, time(600))
+  assert.equal(finding?.latest.at, time(630))
+  assert.equal(finding?.latest.count24h, 2)
+  assert.deepEqual(
+    finding?.recovery.map((r) => r.run),
+    [5],
+  )
+  const incomplete = JSON.parse(JSON.stringify(baselines))
+  delete incomplete[0].extended.attempts[0].lastTimeoutAt
+  assert.deepEqual(recommendations({ baselines: incomplete })[0]?.recovery, [])
+})
+
+test('two jobs with the same symptom count once with the latest activity', () => {
+  const baselines = [overlappingTimeouts()]
+  const progress = [activity(1, 0), { ...activity(1, 120), job: 11 }]
+  const rows = recommendations({ baselines, progress })
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0]?.occurrences, 1)
+  assert.equal(rows[0]?.first.last, time(130))
+  assert.deepEqual(
+    recommendations({ baselines, progress: progress.reverse() }),
+    rows,
+  )
+  assert.throws(
+    () =>
+      recommendations({ baselines, progress: [...progress, activity(1, 1)] }),
+    /Conflicting/,
+  )
+})
+
 test('a slow suite and a suspected stall do not establish the same fault', () => {
   const moving = activity(1, 0)
   moving.phases.tests.last = time(590)
