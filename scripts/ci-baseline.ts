@@ -30,6 +30,7 @@ export type Job = Step & {
   created_at: string
   started_at: string
   run_attempt: number
+  labels?: string[]
   steps?: Step[]
 }
 type Page = { total_count: number; workflow_runs?: Run[]; jobs?: Job[] }
@@ -142,6 +143,13 @@ function comparison(run: Run, first: Job[]) {
   return { run: run.id, event: run.event, jobs }
 }
 
+export const runnerClasses = [
+  'ubuntu-latest',
+  'ubuntu-24.04',
+  'ubuntu-22.04',
+  'unknown',
+] as const
+
 export function measure(
   run: Run,
   all: Job[],
@@ -194,7 +202,17 @@ export function measure(
     jobs.every(
       (job) => job.conclusion === 'success' || job.conclusion === 'failure',
     )
+  const executed = all.filter((job) => job.conclusion !== 'skipped')
+  const runnerClass =
+    runnerClasses.find(
+      (label) =>
+        executed.length &&
+        executed.every(
+          (job) => job.labels?.length === 1 && job.labels[0] === label,
+        ),
+    ) ?? 'unknown'
   return {
+    runnerClass,
     queue: seconds(Date.parse(run.created_at), start),
     feedbackQueue: seconds(Date.parse(run.created_at), execution),
     run: run.id,
@@ -218,6 +236,11 @@ export function measure(
     delivered: decided,
     failure: decided && checks.some((job) => job.conclusion === 'failure'),
     retries: run.run_attempt - 1,
+    jobWork: executed.map((job) => ({
+      attempt: job.run_attempt,
+      id: job.id,
+      seconds: work([job]),
+    })),
     retrySeconds: complete
       ? work(all.filter((job) => job.run_attempt > 1))
       : null,
@@ -242,44 +265,66 @@ function distribution(samples: (number | null)[]) {
   }
 }
 
-export function summary<T extends (ReturnType<typeof measure> | null)[]>(
-  rows: T,
-) {
+export function aggregate(rows: (ReturnType<typeof measure> | null)[]) {
   const eligible = rows.filter((row) => !row?.superseded)
-  const verdicts = eligible.flatMap((row) =>
+  const integrations = eligible.flatMap((row) =>
     row?.delivered ? [row.integration] : [],
   )
-  const delivered = verdicts.length
-  const integrations = new Set(verdicts)
-  const verifiedIntegrations = integrations.has(null) ? null : integrations.size
-  const work = rows.map((r) => r?.runner ?? null)
-  const runnerSeconds = rows.length ? total(work) : null
   return {
-    attempts: rows,
     runs: rows.length,
     superseded: rows.length - eligible.length,
     timeouts: rows.filter((row) => row?.timeout).length,
     unknownCancellations: eligible.filter(
       (row) => row?.cancelled && !row.timeout,
     ).length,
-    availability: {
-      eligible: eligible.length,
-      delivered,
-      missing: eligible.length - delivered,
-      rate: eligible.length ? delivered / eligible.length : null,
-    },
+    delivered: integrations.length,
+    integrations,
     cancelled: rows.filter((r) => r?.cancelled).length,
     failures: rows.filter((r) => r?.failure).length,
     retries: total(rows.map((r) => r?.retries ?? null)),
     retrySeconds: total(rows.map((r) => r?.retrySeconds ?? null)),
     cancelledSeconds: total(rows.map((r) => r?.cancelledSeconds ?? null)),
-    queue: distribution(eligible.map((r) => r?.queue ?? null)),
-    feedbackQueue: distribution(eligible.map((r) => r?.feedbackQueue ?? null)),
-    feedback: distribution(eligible.map((r) => r?.feedback ?? null)),
-    firstFailure: distribution(eligible.map((r) => r?.firstFailure ?? null)),
-    verdict: distribution(eligible.map((r) => r?.verdict ?? null)),
+    queue: eligible.map((r) => r?.queue ?? null),
+    feedbackQueue: eligible.map((r) => r?.feedbackQueue ?? null),
+    feedback: eligible.map((r) => r?.feedback ?? null),
+    firstFailure: eligible.map((r) => r?.firstFailure ?? null),
+    verdict: eligible.map((r) => r?.verdict ?? null),
+    runner: rows.map((r) => r?.runner ?? null),
+  }
+}
+
+export function pool(days: ReturnType<typeof aggregate>[]) {
+  const runs = days.reduce((n, day) => n + day.runs, 0)
+  const superseded = days.reduce((n, day) => n + day.superseded, 0)
+  const eligible = runs - superseded
+  const delivered = days.reduce((n, day) => n + day.delivered, 0)
+  const integrations = new Set(days.flatMap((day) => day.integrations))
+  const verifiedIntegrations = integrations.has(null) ? null : integrations.size
+  const runner = days.flatMap((day) => day.runner)
+  const runnerSeconds = runs ? total(runner) : null
+  return {
+    runs,
+    superseded,
+    timeouts: total(days.map((d) => d.timeouts)),
+    unknownCancellations: total(days.map((d) => d.unknownCancellations)),
+    availability: {
+      eligible,
+      delivered,
+      missing: eligible - delivered,
+      rate: eligible ? delivered / eligible : null,
+    },
+    cancelled: total(days.map((d) => d.cancelled)),
+    failures: total(days.map((d) => d.failures)),
+    retries: total(days.map((d) => d.retries)),
+    retrySeconds: total(days.map((d) => d.retrySeconds)),
+    cancelledSeconds: total(days.map((d) => d.cancelledSeconds)),
+    queue: distribution(days.flatMap((d) => d.queue)),
+    feedbackQueue: distribution(days.flatMap((d) => d.feedbackQueue)),
+    feedback: distribution(days.flatMap((d) => d.feedback)),
+    firstFailure: distribution(days.flatMap((d) => d.firstFailure)),
+    verdict: distribution(days.flatMap((d) => d.verdict)),
     runner: {
-      ...distribution(work),
+      ...distribution(runner),
       total: runnerSeconds,
       verifiedIntegrations,
       perVerifiedIntegration:
@@ -288,6 +333,12 @@ export function summary<T extends (ReturnType<typeof measure> | null)[]>(
           : null,
     },
   }
+}
+
+export function summary<T extends (ReturnType<typeof measure> | null)[]>(
+  rows: T,
+) {
+  return { attempts: rows, ...pool([aggregate(rows)]) }
 }
 
 function collect<T extends Run | Job>(
@@ -304,18 +355,26 @@ function collect<T extends Run | Job>(
   return rows
 }
 
-export function baseline(
-  day: string,
-  read = pages,
-  messages: typeof annotations = () => [],
-  reports: Report[] = [],
-) {
+export function utcDate(day: string) {
   if (
     !/^\d{4}-\d{2}-\d{2}$/.test(day) ||
     !Number.isFinite(Date.parse(day)) ||
     new Date(day).toISOString().slice(0, 10) !== day
   )
     throw new Error('Expected a UTC date: YYYY-MM-DD')
+  return Date.parse(day)
+}
+
+export const feedbackTiming =
+  'Step completion proxy, not diagnostic or notification time'
+
+export function baseline(
+  day: string,
+  read = pages,
+  messages: typeof annotations = () => [],
+  reports: Report[] = [],
+) {
+  utcDate(day)
   const runs = collect(
     read(`workflows/check.yml/runs?created=${day}`),
     (page) => page.workflow_runs,
@@ -372,8 +431,7 @@ export function baseline(
   const { median, p95 } = ordinary.verdict
   return {
     day,
-    feedbackTiming:
-      'Step completion proxy, not diagnostic or notification time',
+    feedbackTiming,
     comparisons,
     ordinary,
     extended: summary(groups.extended),
@@ -396,13 +454,15 @@ export function baseline(
   }
 }
 
+export function hostedBaseline(day: string, paths: string[]) {
+  const reports = paths.map((path) => JSON.parse(readFileSync(path, 'utf8')))
+  return baseline(day, pages, annotations, reports)
+}
+
 if (import.meta.main) {
-  const reports = process.argv
-    .slice(3)
-    .map((path) => JSON.parse(readFileSync(path, 'utf8')))
   console.log(
     JSON.stringify(
-      baseline(process.argv[2] ?? '', pages, annotations, reports),
+      hostedBaseline(process.argv[2] ?? '', process.argv.slice(3)),
       null,
       2,
     ),

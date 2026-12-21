@@ -78,6 +78,7 @@ function valid(settings: Settings) {
     !!settings &&
     Object.keys(settings).length === fields.length &&
     named(settings.runnerClass) &&
+    settings.runnerClass !== 'unknown' &&
     named(settings.runtime) &&
     named(settings.strategy) &&
     ['cold', 'warm'].includes(settings.cache) &&
@@ -260,6 +261,13 @@ export function trials(trial: Trial) {
     gaps.push('invalid job plan')
   const runs = new Set<number>()
   const ids = new Set<number>()
+  const labeled = trial.samples.some(
+    (sample) =>
+      Array.isArray(sample?.jobs) &&
+      sample.jobs.some(
+        (job) => job?.conclusion !== 'skipped' && job?.labels !== undefined,
+      ),
+  )
   let previousEnd = -Infinity
   const observations = trial.samples.map((sample, i) => {
     const { side, run, report, fault } = sample ?? {}
@@ -348,6 +356,8 @@ export function trials(trial: Trial) {
       },
       report,
     )
+    if (labeled && attempt.runnerClass !== sample.settings?.runnerClass)
+      gaps.push(`sample ${i + 1}: runner labels disagree with settings`)
     const diff = inventory(
       new Set(expectedJobs.keys()),
       first.map((job) => job.name),

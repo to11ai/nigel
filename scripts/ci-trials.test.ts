@@ -380,6 +380,24 @@ test('even matched stale checkouts, cached checks and drift within an arm cannot
   assert.equal(trials(input).recommendation, 'inconclusive')
 })
 
+test('hosted runner labels must agree with the matched settings', () => {
+  const input = replay()
+  for (const row of input.samples)
+    for (const job of row.jobs)
+      Object.assign(job, { labels: ['ubuntu-latest'] })
+  assert.equal(trials(input).recommendation, 'qualified')
+  const row = input.samples[1]
+  assert.ok(row)
+  const first = row.jobs[0]
+  assert.ok(first)
+  Object.assign(first, { labels: ['ubuntu-22.04'] })
+  assert.equal(trials(input).recommendation, 'inconclusive')
+  for (const job of row.jobs) Object.assign(job, { labels: ['ubuntu-22.04'] })
+  assert.equal(trials(input).recommendation, 'inconclusive')
+  for (const job of row.jobs) Reflect.deleteProperty(job, 'labels')
+  assert.equal(trials(input).recommendation, 'inconclusive')
+})
+
 test('a verified restore can vary dependency cache state without reusing test results', () => {
   const input = replay()
   input.variable = 'cache'
