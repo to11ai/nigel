@@ -9,12 +9,15 @@ const run = {
   id: 1,
   event: 'pull_request',
   head_branch: 'topic',
+  head_sha: 'a'.repeat(40),
   created_at: time(0),
   run_attempt: 1,
 }
 function job(id: number, start: number, end: number, conclusion = 'success') {
   return {
     id,
+    run_id: run.id,
+    head_sha: run.head_sha,
     name: 'check',
     run_attempt: 1,
     created_at: time(start - 1),
@@ -66,6 +69,149 @@ test('comparison failures and delays do not change required timing or status', (
     result: 'failure',
     feedback: 237,
   })
+})
+
+test('an early setup failure is distinct from verification before the gate starts', () => {
+  const jobs = [
+    job(1, 90, 200),
+    {
+      ...job(2, 3, 10, 'failure'),
+      name: 'Compare pure',
+      steps: [
+        { name: 'Checkout', completed_at: time(8), conclusion: 'failure' },
+      ],
+    },
+    {
+      ...job(3, 5, 70),
+      name: 'Compare static',
+      steps: [
+        {
+          name: 'Verify static',
+          completed_at: time(64),
+          conclusion: 'success',
+        },
+      ],
+    },
+  ]
+  const { ordinary, advisory } = baseline(day, (path) =>
+    path.includes('/jobs')
+      ? [{ total_count: jobs.length, jobs }]
+      : [{ total_count: 1, workflow_runs: [run] }],
+  )
+  assert.equal(ordinary.firstFailure.median, 5)
+  assert.equal(ordinary.feedbackQueue.median, 3)
+  assert.equal(ordinary.feedback.median, 61)
+  assert.equal(advisory.feedbackWithin60, 0)
+})
+
+test('split verification times advisory feedback, assertion and final failure separately', () => {
+  const jobs = [
+    { ...job(1, 10, 170, 'failure'), name: 'ordinary' },
+    { ...job(2, 170, 190, 'failure'), steps: [] },
+    { ...job(3, 11, 22), name: 'selection', steps: [] },
+    {
+      ...job(4, 15, 73),
+      name: 'Compare static',
+      steps: [
+        {
+          name: 'Verify static',
+          completed_at: time(70),
+          conclusion: 'success',
+        },
+      ],
+    },
+    {
+      ...job(5, 11, 30),
+      name: 'Compare affected',
+      steps: [
+        {
+          name: 'Affected engine tests',
+          completed_at: time(25),
+          conclusion: 'success',
+        },
+      ],
+    },
+    { ...job(6, 200, 320), name: 'extended', run_attempt: 2 },
+  ]
+  const { ordinary, advisory, comparisons } = baseline(day, (path) =>
+    path.includes('/jobs')
+      ? [{ total_count: jobs.length, jobs }]
+      : [{ total_count: 1, workflow_runs: [{ ...run, run_attempt: 2 }] }],
+  )
+  assert.equal(ordinary.feedback.median, 60)
+  assert.equal(ordinary.firstFailure.median, 157)
+  assert.equal(ordinary.verdict.median, 180)
+  assert.equal(ordinary.attempts[0]?.feedbackSource, 'Compare static')
+  assert.equal(ordinary.attempts[0]?.failureSource, 'ordinary')
+  assert.equal(comparisons[0]?.jobs[4]?.feedback, null)
+  assert.equal(advisory.feedbackWithin60, 1)
+})
+
+test('a missing aggregate gives no verdict and a short late aggregate includes the wait', () => {
+  const jobs = [
+    { ...job(1, 17, 25), name: 'selection', steps: [] },
+    { ...job(2, 24, 410), name: 'ordinary' },
+    {
+      ...job(3, 7, 38),
+      name: 'Compare static',
+      steps: [
+        {
+          name: 'Verify static',
+          completed_at: time(36),
+          conclusion: 'success',
+        },
+      ],
+    },
+  ]
+  const replay = () =>
+    baseline(day, (path) =>
+      path.includes('/jobs')
+        ? [{ total_count: jobs.length, jobs }]
+        : [{ total_count: 1, workflow_runs: [run] }],
+    )
+  const pending = replay()
+  assert.equal(pending.ordinary.availability.missing, 1)
+  assert.equal(pending.ordinary.feedback.median, 29)
+  assert.equal(pending.ordinary.verdict.n, 0)
+  jobs.push({ ...job(4, 415, 430), steps: [] })
+  const finished = replay()
+  assert.equal(finished.comparisons[0]?.jobs[3]?.runner, 15)
+  assert.equal(finished.ordinary.verdict.median, 413)
+  assert.equal(finished.advisory.p95Within300, false)
+})
+
+test('the separate crash suite supplies feedback and work without deciding the gate', () => {
+  for (const conclusion of ['success', 'failure', 'cancelled']) {
+    const crash = {
+      ...job(1, 3, 230, conclusion),
+      name: 'crash',
+      steps: [
+        { name: 'Run pnpm test:crash', completed_at: time(43), conclusion },
+      ],
+    }
+    const { ordinary, comparisons } = baseline(day, (path) =>
+      path.includes('/jobs')
+        ? [{ total_count: 2, jobs: [crash, job(2, 10, 210)] }]
+        : [{ total_count: 1, workflow_runs: [run] }],
+    )
+    assert.equal(ordinary.queue.median, 10)
+    assert.equal(ordinary.verdict.median, 200)
+    assert.equal(ordinary.availability.delivered, 1)
+    assert.equal(ordinary.failures, 0)
+    assert.equal(ordinary.runner.total, 427)
+    assert.equal(
+      ordinary.firstFailure.median,
+      conclusion === 'failure' ? 40 : null,
+    )
+    assert.equal(
+      ordinary.attempts[0]?.feedbackSource,
+      conclusion === 'cancelled' ? 'check' : 'crash',
+    )
+    assert.equal(
+      comparisons[0]?.jobs[0]?.feedback,
+      conclusion === 'cancelled' ? null : 43,
+    )
+  }
 })
 
 test('overlapping jobs count twice for work but only once for elapsed time', () => {
@@ -127,7 +273,7 @@ test('missing steps and cancellations keep observed work without inventing feedb
         { total_count: 2, workflow_runs: [run] },
         { total_count: 2, workflow_runs: [{ ...run, id: 2 }] },
       ]
-    const cancelled = job(2, 9, 59, 'cancelled')
+    const cancelled = { ...job(2, 9, 59, 'cancelled'), run_id: 2 }
     return [
       {
         total_count: 1,
@@ -161,7 +307,7 @@ test('only ordinary PRs count towards the advisory targets', () => {
     if (path.startsWith('workflows/'))
       return [{ total_count: runs.length, workflow_runs: runs }]
     const id = Number(path.split('/')[1])
-    const check = job(id, 1, id === 20 ? 501 : 44 + id)
+    const check = { ...job(id, 1, id === 20 ? 501 : 44 + id), run_id: id }
     if (id === 22) check.name = 'extended'
     return [{ total_count: 1, jobs: [check] }]
   })
@@ -177,7 +323,65 @@ test('only ordinary PRs count towards the advisory targets', () => {
     feedbackWithin60: 19,
     medianWithin180: true,
     p95Within300: true,
+    availabilityAtLeast99: true,
   })
+})
+
+test('only confirmed supersession leaves the denominator, even at the timeout boundary', () => {
+  const runs = Array.from({ length: 5 }, (_, i) => ({ ...run, id: i + 1 }))
+  const result = baseline(
+    day,
+    (path) => {
+      if (path.startsWith('workflows/'))
+        return [{ total_count: 5, workflow_runs: runs }]
+      const id = Number(path.split('/')[1])
+      const check = {
+        ...job(id, 4, 604, id === 1 ? 'failure' : 'cancelled'),
+        run_id: id,
+      }
+      if (id === 5) check.name = 'stress'
+      return [{ total_count: 1, jobs: [check] }]
+    },
+    (id) =>
+      id === 2
+        ? ['The job has exceeded the maximum execution time of 10m0s']
+        : id === 3
+          ? [
+              'Canceling since a higher priority waiting request for check-pr-topic exists',
+              'The operation was canceled.',
+            ]
+          : ['The operation was canceled.'],
+  )
+  assert.equal(result.stress.runs, 1)
+  assert.equal(result.ordinary.timeouts, 1)
+  assert.equal(result.ordinary.superseded, 1)
+  assert.equal(result.ordinary.queue.n, 3)
+  assert.equal(result.ordinary.runner.n, 4)
+  assert.equal(result.ordinary.unknownCancellations, 1)
+  assert.deepEqual(result.ordinary.availability, {
+    eligible: 3,
+    delivered: 1,
+    missing: 2,
+    rate: 1 / 3,
+  })
+  assert.equal(result.ordinary.verdict.median, 600)
+  assert.equal(result.advisory.availabilityAtLeast99, false)
+  assert.equal(result.main.availability.rate, null)
+})
+
+test('a failed aggregate after a required timeout supplies no verdict', () => {
+  const jobs = [
+    { ...job(1, 4, 604, 'timed_out'), name: 'ordinary' },
+    job(2, 610, 620, 'failure'),
+  ]
+  const { ordinary } = baseline(day, (path) =>
+    path.includes('/jobs')
+      ? [{ total_count: 2, jobs }]
+      : [{ total_count: 1, workflow_runs: [run] }],
+  )
+  assert.equal(ordinary.failures, 0)
+  assert.equal(ordinary.availability.delivered, 0)
+  assert.equal(ordinary.verdict.n, 0)
 })
 
 test('missing attempts and absent cohorts have no measured runner total', () => {
@@ -191,6 +395,57 @@ test('missing attempts and absent cohorts have no measured runner total', () => 
   assert.equal(ordinary.verdict.n, 0)
   assert.equal(ordinary.runner.total, null)
   assert.equal(extended.runner.total, null)
+})
+
+test('the attempt report supplies the merge identity, never a retry or stale job', () => {
+  const report = {
+    run: '1',
+    attempt: 1,
+    head: run.head_sha,
+    base: 'b'.repeat(40),
+    integration: 'c'.repeat(40),
+  }
+  const read =
+    (head = run.head_sha) =>
+    (path: string) =>
+      path.includes('/jobs')
+        ? [
+            {
+              total_count: 1,
+              jobs: [{ ...job(1, 10, 100), run_id: 1, head_sha: head }],
+            },
+          ]
+        : [{ total_count: 1, workflow_runs: [run] }]
+  assert.equal(
+    baseline(day, read(), undefined, [report]).ordinary.attempts[0]
+      ?.integration,
+    report.integration,
+  )
+  assert.equal(baseline(day, read()).ordinary.attempts[0]?.integration, null)
+  assert.throws(
+    () => baseline(day, read(), undefined, [report, report]),
+    /Duplicate/,
+  )
+  assert.throws(() => baseline(day, read(report.base)), /Stale/)
+  assert.throws(
+    () =>
+      baseline(day, (path) =>
+        path.includes('/jobs')
+          ? [
+              {
+                total_count: 1,
+                jobs: [{ ...job(1, 10, 100), run_id: undefined }],
+              },
+            ]
+          : [{ total_count: 1, workflow_runs: [run] }],
+      ),
+    /Stale/,
+  )
+  for (const stale of [{ attempt: 2 }, { head: report.base }, { run: '2' }])
+    assert.throws(
+      () => baseline(day, read(), undefined, [{ ...report, ...stale }]),
+      /Stale/,
+    )
 })
 
 test('incomplete or repeated pages cannot produce a partial sample', () => {
