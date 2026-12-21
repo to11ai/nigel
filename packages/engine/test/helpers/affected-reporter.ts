@@ -9,6 +9,8 @@ export default class AffectedReporter implements Reporter {
     const ran: string[] = []
     const excluded: string[] = []
     const failures: string[] = []
+    const database: { file: string; name: string; projectName: string }[] = []
+    const tiers = process.env.NIGEL_AFFECTED_TIERS === '1'
     let incomplete = reason === 'interrupted' || errors.length > 0
     for (const module of modules) {
       const file = module.relativeModuleId
@@ -18,7 +20,8 @@ export default class AffectedReporter implements Reporter {
       }
       for (const test of module.children.allTests()) {
         const state = test.result().state
-        const id = `${file}#${test.id}`
+        const named = tiers && module.project.name === 'database'
+        const id = `${file}#${named ? test.fullName : test.id}`
         // A contributor's server decides its own settings and logins.
         if (
           state === 'skipped' &&
@@ -34,13 +37,25 @@ export default class AffectedReporter implements Reporter {
           incomplete = true
           continue
         }
+        if (named)
+          database.push({
+            file: module.moduleId,
+            name: test.fullName,
+            projectName: module.project.name,
+          })
         ran.push(id)
         if (state === 'failed') failures.push(id)
       }
     }
     writeFileSync(
       output,
-      JSON.stringify({ ran, excluded, failures, incomplete }),
+      JSON.stringify({
+        ran,
+        excluded,
+        failures,
+        incomplete,
+        database: tiers ? database : undefined,
+      }),
     )
   }
 }

@@ -10,7 +10,7 @@ import {
 import { dirname, resolve } from 'node:path'
 import { type TestContext, test } from 'node:test'
 
-function checkout(t: TestContext) {
+function checkout(t: TestContext, tiers = false) {
   mkdirSync('.amp/in/orb-backup', { recursive: true })
   const cwd = mkdtempSync('.amp/in/orb-backup/affected-')
   t.after(() => rmSync(cwd, { recursive: true }))
@@ -35,6 +35,36 @@ for (const name of ['first', 'second']) test(name, () => {
   expect(readFileSync('src/value.ts', 'utf8')).toContain('= 1')
 })`,
   )
+  if (tiers) {
+    put('vitest.config.ts', `export default { test: { name: 'database' } }`)
+    put(
+      'test/mixed.test.ts',
+      `import { test } from 'vitest'
+test('transaction', () => {})
+test('parser', () => {})`,
+    )
+    const families = [
+      { tier: 'mandatory', cases: ['mixed.test.ts > transaction'] },
+      {
+        tier: 'affected',
+        cases: ['use.test.ts > unchanged', 'mixed.test.ts > parser'],
+      },
+      {
+        tier: 'scheduled',
+        cases: ['other.test.ts > first', 'other.test.ts > second'],
+      },
+    ]
+    put(
+      '../../scripts/database-inventory.json',
+      JSON.stringify(
+        families.map((family) => ({
+          ...family,
+          reason: 'fixture',
+          fault: 'wrong value',
+        })),
+      ),
+    )
+  }
   const env = { ...process.env }
   for (const name of Object.keys(env))
     if (name.startsWith('GIT_')) delete env[name]
@@ -133,6 +163,58 @@ test('both runs catch the dependent and the complete run exposes every missed fa
   assert.equal(result.completeRun.failures.length, 3)
   assert.equal(result.misses.length, 2)
   assert.equal(result.savedMs, result.completeRun.ms - result.selectedRun.ms)
+})
+
+test('database shadow keeps mandatory and affected files and rejects every lost detection', (t) => {
+  const { put, run } = checkout(t, true)
+  put('src/value.ts', 'export const value = 2')
+  const result = run('--database-tiers')
+  assert.equal(result.status, 1)
+  assert.equal(result.result, 'rejected')
+  assert.deepEqual(result.selected, ['test/mixed.test.ts', 'test/use.test.ts'])
+  assert.deepEqual(result.deferred, ['test/other.test.ts'])
+  assert.deepEqual(result.misses.sort(), [
+    'test/other.test.ts#first',
+    'test/other.test.ts#second',
+  ])
+  assert.deepEqual(result.selectedRun.failures, ['test/use.test.ts#unchanged'])
+  assert.equal(result.selectedRun.cases, 3)
+  assert.equal(result.completeRun.cases, 5)
+  assert.equal(result.savedMs, result.completeRun.ms - result.selectedRun.ms)
+  assert.equal(result.workMs, result.completeRun.ms + result.selectedRun.ms)
+})
+
+test('database shadow never narrows shared, unknown or absent impact', (t) => {
+  for (const file of ['', 'test/helpers/shared.ts', 'unknown']) {
+    const { put, run } = checkout(t, true)
+    if (file) put(file, `export { value } from '../../src/value.ts'\n`)
+    const result = run('--database-tiers')
+    assert.deepEqual(result.deferred, [])
+    assert.ok(result.broaden.length)
+    assert.equal(result.selectedRun.cases, 5)
+    assert.equal(result.completeRun.cases, 5)
+    assert.equal(result.status, file ? 0 : 1)
+  }
+})
+
+test('an unreadable review or a new database case forces full runs without claiming savings', (t) => {
+  for (const invalid of [true, false]) {
+    const { put, run } = checkout(t, true)
+    if (invalid) put('../../scripts/database-inventory.json', '{')
+    else
+      put(
+        'test/new.test.ts',
+        `import { test } from 'vitest'; test('new', () => {})`,
+      )
+    const result = run('--database-tiers')
+    assert.equal(result.status, 1)
+    assert.equal(result.result, 'inconclusive')
+    assert.deepEqual(result.deferred, [])
+    assert.equal(result.savedMs, null)
+    assert.equal(result.selectedRun.cases, invalid ? 5 : 6)
+    assert.equal(result.completeRun.cases, invalid ? 5 : 6)
+    if (!invalid) assert.deepEqual(result.review.added, ['new.test.ts > new'])
+  }
 })
 
 test('a contributor database excludes only the embedded server suite', (t) => {

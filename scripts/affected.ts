@@ -3,15 +3,20 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { affected, engine } from './affected-graph.ts'
 import { checkout } from './checkout.ts'
+import { inventory } from './ci-trials.ts'
+import { type DatabaseCase, databaseTiers } from './database-inventory.ts'
 
 const [base, mode] = process.argv.slice(2)
+const tiers = mode === '--database-tiers'
 if (
   !base ||
   base.startsWith('-') ||
-  (mode && mode !== '--compare' && mode !== '--early') ||
+  (mode && mode !== '--compare' && mode !== '--early' && !tiers) ||
   process.argv.length > 4
 )
-  throw new Error('Usage: pnpm test:affected BASE [--compare|--early]')
+  throw new Error(
+    'Usage: pnpm test:affected BASE [--compare|--early|--database-tiers]',
+  )
 
 const { git, env } = checkout()
 const tree = git(
@@ -59,7 +64,11 @@ function run(expected: string[], output: string, filters: string[]) {
     {
       cwd: engine,
       stdio: ['ignore', 2, 2],
-      env: { ...env, NIGEL_AFFECTED_RESULTS: resolve(output) },
+      env: {
+        ...env,
+        NIGEL_AFFECTED_RESULTS: resolve(output),
+        NIGEL_AFFECTED_TIERS: tiers ? '1' : '0',
+      },
     },
   )
   const ms = Math.round(performance.now() - start)
@@ -68,6 +77,7 @@ function run(expected: string[], output: string, filters: string[]) {
     excluded: string[]
     failures: string[]
     incomplete: boolean
+    database?: DatabaseCase[]
   } = existsSync(output)
     ? JSON.parse(readFileSync(output, 'utf8'))
     : { ran: [], excluded: [], failures: [], incomplete: true }
@@ -79,27 +89,110 @@ function run(expected: string[], output: string, filters: string[]) {
     files.size !== expected.length ||
     result.status !== (data.failures.length ? 1 : 0)
   return {
-    ms,
-    status: result.status,
-    cases: data.ran.length,
-    excluded: data.excluded,
-    incomplete,
-    missing,
-    failures: data.failures,
-    output,
+    ran: data.ran,
+    database: data.database ?? [],
+    summary: {
+      ms,
+      status: result.status,
+      cases: data.ran.length,
+      excluded: data.excluded,
+      incomplete,
+      missing,
+      failures: data.failures,
+      output,
+    },
   }
 }
 
-function runSelection() {
+function resultsFolder() {
   mkdirSync('.amp/out', { recursive: true })
-  const folder = mkdtempSync('.amp/out/affected-')
+  return mkdtempSync('.amp/out/affected-')
+}
+
+function runSelection() {
+  const folder = resultsFolder()
   const selectedRun = report.empty
     ? null
-    : run(selected, `${folder}/selected.json`, selected)
+    : run(selected, `${folder}/selected.json`, selected).summary
   return { folder, selectedRun }
 }
 
-if (mode === '--early') {
+if (tiers) {
+  const folder = resultsFolder()
+  const full = run(tests, `${folder}/complete.json`, [])
+  const completeRun = full.summary
+  const { files, review } = databaseTiers(full.database)
+  if (report.empty) broaden.push('No affected selection')
+  for (const edit of changed)
+    if (edit.startsWith(`${engine}/test/helpers/`))
+      broaden.push(`Shared test helper: ${edit}`)
+  if (!review?.complete || completeRun.incomplete)
+    broaden.push('Incomplete full run or database inventory')
+  const reasons: Record<string, string> = {}
+  const deferred = new Set<string>()
+  for (const file of tests) {
+    const tier = files.get(file)
+    if (broaden.length) reasons[file] = 'full'
+    else if (tier === 'scheduled' || (tier === 'affected' && !paths[file])) {
+      reasons[file] = tier === 'scheduled' ? tier : 'no import path'
+      deferred.add(file)
+    } else reasons[file] = tier ?? 'pure'
+  }
+  const keep = tests.filter((file) => !deferred.has(file))
+  const candidate = run(
+    keep,
+    `${folder}/selected.json`,
+    deferred.size ? keep : [],
+  )
+  const selectedRun = candidate.summary
+  const expected = new Set<string>()
+  const omitted: string[] = []
+  for (const id of full.ran) {
+    if (deferred.has(id.split('#')[0] ?? '')) omitted.push(id)
+    else expected.add(id)
+  }
+  const differences = inventory(expected, candidate.ran)
+  const misses = completeRun.failures.filter(
+    (id) => !selectedRun.failures.includes(id),
+  )
+  const incomplete =
+    report.empty ||
+    !review?.complete ||
+    completeRun.incomplete ||
+    selectedRun.incomplete ||
+    expected.size + omitted.length !== full.ran.length ||
+    Object.values(differences).some((ids) => ids.length)
+  const result = misses.length
+    ? 'rejected'
+    : incomplete
+      ? 'inconclusive'
+      : completeRun.status || selectedRun.status
+        ? 'failed'
+        : 'observed'
+  console.log(
+    JSON.stringify(
+      {
+        ...report,
+        selected: keep,
+        reasons,
+        deferred: [...deferred],
+        omitted,
+        review,
+        completeRun,
+        selectedRun,
+        differences,
+        misses,
+        result,
+        incomplete,
+        savedMs: incomplete ? null : completeRun.ms - selectedRun.ms,
+        workMs: completeRun.ms + selectedRun.ms,
+      },
+      null,
+      2,
+    ),
+  )
+  if (result !== 'observed') process.exitCode = 1
+} else if (mode === '--early') {
   const counts = { selected: selected.length, total: tests.length }
   if (report.empty || selected.length === tests.length) {
     console.log(
@@ -122,7 +215,7 @@ if (mode === '--early') {
   }
 } else if (mode === '--compare') {
   const { folder, selectedRun } = runSelection()
-  const completeRun = run(tests, `${folder}/complete.json`, [])
+  const completeRun = run(tests, `${folder}/complete.json`, []).summary
   const misses = completeRun.failures.filter(
     (id) => !selectedRun?.failures.includes(id),
   )
