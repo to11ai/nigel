@@ -1,7 +1,33 @@
 import { spawnSync } from 'node:child_process'
 import { assert, it, vi } from 'vitest'
-import type { TestModule } from 'vitest/node'
+import type { TestCase, TestModule } from 'vitest/node'
 import TimingReporter from '../helpers/timing-reporter.ts'
+
+it('samples completed cases without identifying them or counting skips', () => {
+  const reporter = new TimingReporter(false)
+  const sample = (state: string) =>
+    ({ name: 'private', result: () => ({ state }) }) as unknown as TestCase
+  const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(0)
+  try {
+    reporter.onTestCaseReady?.(sample('pending'))
+    reporter.onTestCaseResult?.(sample('skipped'))
+    assert.deepEqual(log.mock.calls, [['nigel-progress tests-start']])
+    reporter.onTestCaseResult?.(sample('passed'))
+    clock.mockReturnValue(9999)
+    reporter.onTestCaseResult?.(sample('passed'))
+    clock.mockReturnValue(10000)
+    reporter.onTestCaseResult?.(sample('failed'))
+    assert.deepEqual(log.mock.calls, [
+      ['nigel-progress tests-start'],
+      ['nigel-progress case'],
+      ['nigel-progress case'],
+    ])
+  } finally {
+    clock.mockRestore()
+    log.mockRestore()
+  }
+})
 
 it.each([
   ['clean', '1 passed'],

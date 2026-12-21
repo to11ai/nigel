@@ -35,8 +35,27 @@ function record(test: TestCase) {
 
 export default class TimingReporter implements Reporter {
   readonly local: boolean
+  private started = false
+  private nextCase = 0
+  private samples = 0
   constructor(local: boolean) {
     this.local = local
+  }
+
+  onTestCaseReady: Reporter['onTestCaseReady'] = () => {
+    if (this.local || this.started) return
+    this.started = true
+    console.log('nigel-progress tests-start')
+  }
+
+  onTestCaseResult: Reporter['onTestCaseResult'] = (test) => {
+    if (this.local || this.samples >= 60 || test.result().state === 'skipped')
+      return
+    const now = performance.now()
+    if (now < this.nextCase) return
+    this.samples++
+    this.nextCase = now + 10000
+    console.log('nigel-progress case')
   }
 
   onInit: Reporter['onInit'] = (vitest) => {
