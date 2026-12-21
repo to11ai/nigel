@@ -193,7 +193,9 @@ export function measure(
     )
       timedOut.push(job)
   const timeout = timedOut.length > 0
-  const end = Math.min(...timedOut.map((job) => Date.parse(job.completed_at)))
+  const ends = timedOut.map((job) => Date.parse(job.completed_at))
+  const end = Math.min(...ends)
+  const timed = Number.isFinite(end) && end >= Date.parse(run.created_at)
   const superseded =
     !timeout &&
     reasons.some(({ message }) =>
@@ -218,6 +220,11 @@ export function measure(
     ) ?? 'unknown'
   return {
     runnerClass,
+    startedAt: Number.isFinite(start) ? new Date(start).toISOString() : null,
+    executionStartedAt: Number.isFinite(execution)
+      ? new Date(execution).toISOString()
+      : null,
+    timeoutJobs: [...new Set(timedOut.map((job) => job.id))],
     queue: seconds(Date.parse(run.created_at), start),
     feedbackQueue: seconds(Date.parse(run.created_at), execution),
     run: run.id,
@@ -237,10 +244,8 @@ export function measure(
       : null,
     cancelled: cancelled.length > 0,
     timeout,
-    timeoutAt:
-      Number.isFinite(end) && end >= Date.parse(run.created_at)
-        ? new Date(end).toISOString()
-        : null,
+    timeoutAt: timed ? new Date(end).toISOString() : null,
+    lastTimeoutAt: timed ? new Date(Math.max(...ends)).toISOString() : null,
     superseded,
     delivered: decided,
     failure: decided && checks.some((job) => job.conclusion === 'failure'),
@@ -463,7 +468,7 @@ export function baseline(
   }
 }
 
-const workloads = ['ordinary', 'extended', 'main', 'stress'] as const
+export const workloads = ['ordinary', 'extended', 'main', 'stress'] as const
 export const cohorts = workloads.flatMap((workload) =>
   runnerClasses.map((runnerClass) => ({ workload, runnerClass })),
 )
