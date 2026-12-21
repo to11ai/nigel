@@ -39,15 +39,18 @@ for (const name of ['first', 'second']) test(name, () => {
     put('vitest.config.ts', `export default { test: { name: 'database' } }`)
     put(
       'test/mixed.test.ts',
-      `import { test } from 'vitest'
+      `import { describe, test } from 'vitest'
 test('transaction', () => {})
-test('parser', () => {})`,
+describe('outer', () => describe('inner', () => test('parser', () => {})))`,
     )
     const families = [
       { tier: 'mandatory', cases: ['mixed.test.ts > transaction'] },
       {
         tier: 'affected',
-        cases: ['use.test.ts > unchanged', 'mixed.test.ts > parser'],
+        cases: [
+          'use.test.ts > unchanged',
+          'mixed.test.ts > outer > inner > parser',
+        ],
       },
       {
         tier: 'scheduled',
@@ -195,6 +198,114 @@ test('database shadow never narrows shared, unknown or absent impact', (t) => {
     assert.equal(result.completeRun.cases, 5)
     assert.equal(result.status, file ? 0 : 1)
   }
+})
+
+test('database shadow keeps scheduled dependents of shared support outside helpers', (t) => {
+  const { put, run } = checkout(t, true)
+  put('test/cli/media.ts', 'export const names = ["first", "second"]')
+  put(
+    'test/other.test.ts',
+    `import { test } from 'vitest'
+import { names } from './cli/media.ts'
+for (const name of names) test(name, () => {})`,
+  )
+  const result = run('--database-tiers')
+  assert.equal(result.status, 0)
+  assert.deepEqual(result.deferred, [])
+  assert.match(result.broaden.join(' '), /test\/cli\/media.ts/)
+  assert.equal(result.selectedRun.cases, 5)
+})
+
+test('database shadow defers scheduled files even with a path and affected files without one', (t) => {
+  const { put, run } = checkout(t, true)
+  put(
+    'test/other.test.ts',
+    `import { test } from 'vitest'
+test('first', () => {})
+test('second', () => { throw new Error() })`,
+  )
+  const result = run('--database-tiers')
+  assert.equal(result.result, 'rejected')
+  assert.deepEqual(result.paths['test/other.test.ts'], ['test/other.test.ts'])
+  assert.equal(result.paths['test/use.test.ts'], undefined)
+  assert.deepEqual(result.reasons, {
+    'test/mixed.test.ts': 'mandatory',
+    'test/other.test.ts': 'scheduled',
+    'test/use.test.ts': 'no import path',
+  })
+  assert.deepEqual(result.misses, ['test/other.test.ts#second'])
+})
+
+test('database shadow reports nested hook failures alongside a shared assertion failure', (t) => {
+  const { put, run } = checkout(t, true)
+  put(
+    'test/mixed.test.ts',
+    `import { afterAll, describe, test } from 'vitest'
+test('transaction', () => { throw new Error() })
+describe('outer', () => describe('inner', () => {
+  afterAll(() => {
+    if (process.env.NIGEL_AFFECTED_RESULTS.endsWith('complete.json')) throw new Error()
+  })
+  test('parser', () => {})
+}))`,
+  )
+  const result = run('--database-tiers')
+  assert.equal(result.review.complete, true)
+  assert.deepEqual(result.selectedRun.failures, [
+    'test/mixed.test.ts#transaction',
+  ])
+  assert.equal(result.misses.length, 1)
+  assert.match(result.misses[0], /^test\/mixed.test.ts#suite:.*outer > inner$/)
+  assert.equal(result.completeRun.incomplete, true)
+  assert.equal(result.savedMs, null)
+  assert.equal(result.result, 'rejected')
+})
+
+test('database shadow refuses candidate-only inventory drift after a complete control', (t) => {
+  const { put, run } = checkout(t, true)
+  put(
+    'test/use.test.ts',
+    `import { test } from 'vitest'
+test('unchanged', () => {})
+if (process.env.NIGEL_AFFECTED_RESULTS.endsWith('selected.json')) test('extra', () => {})`,
+  )
+  const result = run('--database-tiers')
+  assert.equal(result.review.complete, true)
+  assert.equal(result.status, 1)
+  assert.equal(result.result, 'inconclusive')
+  assert.equal(result.savedMs, null)
+  assert.deepEqual(result.differences.unexpected, ['test/use.test.ts#extra'])
+})
+
+test('database shadow distinguishes pure failures renamed in the same position', (t) => {
+  const { put, run } = checkout(t, true)
+  put(
+    'vitest.config.ts',
+    `export default { test: { projects: [
+      { test: { name: 'database', include: ['test/{mixed,use,other}.test.ts'] } },
+      { test: { name: 'pure', include: ['test/pure.test.ts'] } }
+    ] } }`,
+  )
+  put(
+    'test/pure.test.ts',
+    `import { describe, test } from 'vitest'
+const full = process.env.NIGEL_AFFECTED_RESULTS.endsWith('complete.json')
+describe(full ? 'before' : 'after', () => test('value', () => { throw new Error() }))`,
+  )
+  const result = run('--database-tiers')
+  assert.equal(result.result, 'rejected')
+  assert.equal(result.savedMs, null)
+  assert.deepEqual(result.differences.missing, result.misses)
+  assert.equal(result.misses.length, 1)
+  assert.match(result.misses[0], /before > value$/)
+  assert.equal(result.differences.unexpected.length, 1)
+  assert.match(result.differences.unexpected[0], /after > value$/)
+  const legacy = run('--compare')
+  assert.deepEqual(legacy.misses, [])
+  assert.match(
+    legacy.completeRun.failures[0],
+    /^test\/pure.test.ts#-?\d+(_\d+)+$/,
+  )
 })
 
 test('an unreadable review or a new database case forces full runs without claiming savings', (t) => {

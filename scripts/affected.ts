@@ -124,8 +124,8 @@ if (tiers) {
   const { files, review } = databaseTiers(full.database)
   if (report.empty) broaden.push('No affected selection')
   for (const edit of changed)
-    if (edit.startsWith(`${engine}/test/helpers/`))
-      broaden.push(`Shared test helper: ${edit}`)
+    if (edit.startsWith(`${engine}/test/`) && !edit.endsWith('.test.ts'))
+      broaden.push(`Shared test support: ${edit}`)
   if (!review?.complete || completeRun.incomplete)
     broaden.push('Incomplete full run or database inventory')
   const reasons: Record<string, string> = {}
