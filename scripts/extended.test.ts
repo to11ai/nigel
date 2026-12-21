@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import {
   existsSync,
   mkdtempSync,
@@ -301,22 +302,10 @@ test('an incident holds the affected merge except for a checked correction and n
   assert.equal(replay({ humanHold: true }).status, 1)
 })
 
-test('candidate qualification needs a verified recovery, even after a corrective merge or a passing retry', (t) => {
-  const { env, git, run, integrate } = integration(t)
-  const open = investigation(env.BASE)
-  git('rm', '-q', 'README.md')
-  integrate('candidate')
-  const first = env.BASE
-  const snapshot = { ...clear, revision: env.GITHUB_SHA, incidents: [open] }
-  const push = { GITHUB_EVENT_NAME: 'push', EXTENDED: 'skipped' }
-  const selectionOnMain = run('select', push)
-  const main = {
-    ...push,
-    PLAN: /^plan=(.+)$/m.exec(selectionOnMain.stdout)?.[1],
-  }
-  const candidate = {
-    event: 'push',
-    revision: env.GITHUB_SHA,
+function passing(event: string, revision: string) {
+  return {
+    event,
+    revision,
     attempt: 1,
     passed: true,
     scenarios: {
@@ -331,6 +320,22 @@ test('candidate qualification needs a verified recovery, even after a corrective
       isolation: 'PP',
     },
   }
+}
+
+test('candidate qualification needs a verified recovery, even after a corrective merge or a passing retry', (t) => {
+  const { env, git, run, integrate } = integration(t)
+  const open = investigation(env.BASE)
+  git('rm', '-q', 'README.md')
+  integrate('candidate')
+  const first = env.BASE
+  const snapshot = { ...clear, revision: env.GITHUB_SHA, incidents: [open] }
+  const push = { GITHUB_EVENT_NAME: 'push', EXTENDED: 'skipped' }
+  const selectionOnMain = run('select', push)
+  const main = {
+    ...push,
+    PLAN: /^plan=(.+)$/m.exec(selectionOnMain.stdout)?.[1],
+  }
+  const candidate = passing('push', env.GITHUB_SHA)
   const qualify = (changes = {}, overrides = {}) =>
     run(
       'candidate',
@@ -388,4 +393,218 @@ test('candidate qualification needs a verified recovery, even after a corrective
       qualify(resolved({ report: { ...recovery.report, ...change } })).status,
       1,
     )
+})
+
+function assessment(t: TestContext) {
+  const fixture = integration(t)
+  const { cwd, env, plan } = fixture
+  env.RECEIPT = plan
+  const outside = mkdtempSync(join(tmpdir(), 'approval-'))
+  t.after(() => rmSync(outside, { recursive: true, force: true }))
+  const file = join(outside, 'record.json')
+  const scheduled = {
+    repository: { full_name: 'to11ai/nigel' },
+    head_repository: { full_name: 'to11ai/nigel' },
+    workflow_id: 97,
+    path: '.github/workflows/deterministic.yml',
+    event: 'schedule',
+    head_branch: 'main',
+    head_sha: env.BASE,
+    run_number: 1,
+    run_attempt: 1,
+    id: 25,
+    status: 'completed',
+    conclusion: 'failure',
+    updated_at: '2026-01-01T01:00:00Z',
+  }
+  const open = investigation(env.BASE)
+  const record = {
+    ...clear,
+    revision: env.GITHUB_SHA,
+    workflow: 97,
+    schedule: [[25, 1, env.BASE, 'failure']],
+    incidents: [open],
+  }
+  writeFileSync(
+    join(outside, 'gh'),
+    `#!/bin/sh
+case "$*" in
+  'api --hostname github.com --method GET --paginate --slurp repos/to11ai/nigel/actions/workflows/deterministic.yml/runs?per_page=100') echo "$PAGES" ;;
+  'api --hostname github.com --method GET repos/to11ai/nigel/actions/runs/25/attempts/1') echo "$FIRST" ;;
+  *) exit 1 ;;
+esac`,
+    { mode: 0o755 },
+  )
+  const pages = [{ total_count: 1, workflow_runs: [scheduled] }]
+  function assess(changes = {}, overrides = {}, path = file, digest?: string) {
+    const bytes = JSON.stringify({ ...record, ...changes })
+    writeFileSync(path, bytes)
+    return spawnSync(
+      process.execPath,
+      [
+        resolve('scripts/extended.ts'),
+        'assess',
+        path,
+        '--trusted-sha256',
+        digest ?? createHash('sha256').update(bytes).digest('hex'),
+      ],
+      {
+        cwd,
+        env: {
+          ...env,
+          PATH: `${outside}:${env.PATH}`,
+          PAGES: JSON.stringify(pages),
+          FIRST: JSON.stringify(scheduled),
+          ...overrides,
+        },
+        encoding: 'utf8',
+      },
+    )
+  }
+  return { ...fixture, assess, scheduled, record, open, file }
+}
+
+test('assessment requires a separately approved correction and every required result', (t) => {
+  const { assess, env, open, cwd, file } = assessment(t)
+  const correction = {
+    ...open,
+    decision: { ...open.journal, scenario: 'issue', merge: env.GITHUB_SHA },
+  }
+  const corrected = { incidents: [correction] }
+  const result = assess(corrected)
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /#71: issue corrective/)
+  assert.equal(assess().status, 1)
+  assert.equal(assess(corrected, {}, join(cwd, 'record')).status, 1)
+  assert.equal(assess(corrected, {}, file, '0'.repeat(64)).status, 1)
+  assert.equal(assess({ ...corrected, humanHold: true }).status, 1)
+  assert.equal(assess(corrected, { ORDINARY: 'cancelled' }).status, 1)
+  assert.equal(assess(corrected, { RECEIPT: '' }).status, 1)
+  assert.equal(assess({ incidents: [correction, correction] }).status, 1)
+  correction.decision.merge = env.HEAD_SHA
+  assert.equal(assess(corrected).status, 1)
+})
+
+test('assessment reads every scheduled attempt and refuses unclassified or missing history even for documentation', (t) => {
+  const { git, env, integrate, assess, scheduled, open, record } = assessment(t)
+  git('rm', '-q', 'README.md')
+  integrate('docs')
+  env.EXTENDED = 'skipped'
+  env.RECEIPT = ''
+  const retry = { ...scheduled, run_attempt: 2, conclusion: 'success' }
+  const read = (run = retry, total_count = 1) => ({
+    PAGES: JSON.stringify([{ total_count, workflow_runs: [run] }]),
+  })
+  const revision = env.GITHUB_SHA
+  const reviewed = {
+    revision,
+    schedule: [...record.schedule, [25, 2, scheduled.head_sha, 'success']],
+  }
+  assert.equal(assess({ ...reviewed, incidents: [] }, read()).status, 1)
+  assert.equal(assess({ revision }, read()).status, 1)
+  const unrelated = assess(reviewed, read())
+  assert.equal(unrelated.status, 0, unrelated.stderr)
+  assert.match(unrelated.stdout, /#71: issue unrelated/)
+  const lost = { ...open, journal: { ...open.journal, number: null } }
+  assert.equal(assess({ ...reviewed, incidents: [lost] }, read()).status, 0)
+  const cancelled = { ...scheduled, conclusion: 'cancelled' }
+  const classified = {
+    revision,
+    schedule: [[25, 1, scheduled.head_sha, 'cancelled']],
+  }
+  assert.equal(assess(classified, read(cancelled)).status, 0)
+  assert.equal(
+    assess({ ...classified, incidents: [] }, read(cancelled)).status,
+    1,
+  )
+  assert.equal(
+    assess({ ...reviewed, verification: 'compromised' }, read()).status,
+    1,
+  )
+  for (const change of [
+    { PAGES: '' },
+    { PAGES: '[]' },
+    read(retry, 2),
+    read({ ...retry, run_number: 2 }),
+    read({ ...retry, status: 'queued' }),
+    read({ ...retry, workflow_id: 98 }),
+    read({ ...retry, head_branch: 'feature' }),
+    read({ ...retry, path: '.github/workflows/other.yml' }),
+    read({ ...retry, event: 'workflow_dispatch' }),
+    { FIRST: '' },
+    { FIRST: JSON.stringify({ ...scheduled, id: 24 }) },
+    { FIRST: JSON.stringify({ ...scheduled, conclusion: 'cancelled' }) },
+    { FIRST: JSON.stringify({ ...scheduled, head_sha: revision }) },
+    { FIRST: JSON.stringify({ ...scheduled, repository: null }) },
+  ])
+    assert.equal(
+      assess(reviewed, { ...read(), ...change }).status,
+      1,
+      JSON.stringify(change),
+    )
+})
+
+test('candidate recovery must be a real later first-attempt success on Actions', (t) => {
+  const { assess, scheduled, record, open, env, run } = assessment(t)
+  const push = { GITHUB_EVENT_NAME: 'push', EXTENDED: 'skipped', RECEIPT: '' }
+  const main = {
+    ...push,
+    PLAN: /^plan=(.+)$/m.exec(run('select', push).stdout)?.[1],
+  }
+  const revision = env.GITHUB_SHA
+  const candidate = passing('push', revision)
+  const recovered = {
+    ...scheduled,
+    id: 27,
+    run_number: 2,
+    head_sha: revision,
+    conclusion: 'success',
+    run_started_at: '2026-01-01T06:30:00Z',
+  }
+  const decision = {
+    ...open.journal,
+    scenario: 'issue',
+    recovery: { id: 27, revision, report: passing('schedule', revision) },
+  }
+  const resolved = { candidate, incidents: [{ ...open, decision }] }
+  assert.equal(assess(resolved, main).status, 1)
+  const read = (run = recovered) => ({
+    ...main,
+    PAGES: JSON.stringify(
+      [run, scheduled].map((item) => ({
+        total_count: 2,
+        workflow_runs: [item],
+      })),
+    ),
+  })
+  const schedule = [...record.schedule, [27, 1, revision, 'success']]
+  const current = { ...resolved, schedule }
+  assert.equal(assess({ candidate, schedule }, read()).status, 1)
+  assert.equal(assess({ ...current, candidate: null }, read()).status, 1)
+  assert.equal(assess({ ...current, humanHold: true }, read()).status, 1)
+  const pass = assess(current, read())
+  assert.equal(pass.status, 0, pass.stderr)
+  assert.match(pass.stdout, /#71: issue recovered/)
+  assert.equal(
+    assess(
+      current,
+      read({ ...recovered, run_started_at: scheduled.updated_at }),
+    ).status,
+    1,
+  )
+  const retry = { ...scheduled, run_attempt: 2, conclusion: 'success' }
+  const afterRetry = [
+    ...record.schedule,
+    [25, 2, scheduled.head_sha, 'success'],
+  ]
+  assert.equal(
+    assess(
+      { candidate, schedule: afterRetry },
+      {
+        ...main,
+        PAGES: JSON.stringify([{ total_count: 1, workflow_runs: [retry] }]),
+      },
+    ).status,
+    1,
+  )
 })

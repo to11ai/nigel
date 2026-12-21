@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process'
 import { isDeepStrictEqual } from 'node:util'
 import { scenarios } from '../packages/engine/test/e2e/scenarios.ts'
 import type { Journal } from './investigations.ts'
+import { scheduled } from './scheduled.ts'
 
 type Report = {
   event: string
@@ -25,6 +26,8 @@ type Incident = {
 
 type Snapshot = {
   revision: string
+  workflow: number
+  schedule: unknown
   complete: boolean
   verification: 'sound' | 'compromised' | 'unknown'
   humanHold: boolean
@@ -65,6 +68,7 @@ function ancestor(before: string, after: string) {
 function disposition(
   { scenario, journal, decision }: Incident,
   commit: string,
+  history: ReturnType<typeof scheduled> | undefined,
   base?: string,
 ) {
   // Why: another occurrence under the same issue invalidates the decision.
@@ -102,6 +106,17 @@ function disposition(
     !ancestor(recovery.revision, base ?? commit)
   )
     return 'held'
+  if (history) {
+    const pass = history.passes.get(recovery.id)
+    if (!pass || pass.head_sha !== recovery.revision) return 'held'
+    const started = Date.parse(pass.run_started_at)
+    if (
+      !journal.evidence.every(
+        (entry) => started > (history.failures.get(entry) ?? Infinity),
+      )
+    )
+      return 'held'
+  }
   for (const entry of journal.evidence) {
     const failed = entry.slice(-40)
     if (
@@ -118,6 +133,7 @@ export function checkIncidents(
   input: string,
   commit: string,
   pr: { base: string; names: string[] } | null,
+  assess: boolean,
 ) {
   let snapshot: Snapshot
   try {
@@ -138,6 +154,25 @@ export function checkIncidents(
   if (!pr && !passed(snapshot.candidate, 'push', commit))
     throw new Error('Missing or stale candidate results')
 
+  const history = assess
+    ? scheduled(snapshot.workflow, snapshot.schedule)
+    : undefined
+  if (history) {
+    const classified = new Set<string>()
+    const issues = new Set<number>()
+    for (const { journal } of snapshot.incidents) {
+      if (!Array.isArray(journal?.evidence) || !journal.evidence.length)
+        throw new Error('Missing scheduled occurrence')
+      if (journal.number !== null) {
+        if (issues.has(journal.number)) throw new Error('Split investigation')
+        issues.add(journal.number)
+      }
+      for (const entry of journal.evidence) classified.add(entry)
+    }
+    if (!isDeepStrictEqual(new Set(history.failures.keys()), classified))
+      throw new Error('Unclassified or stale scheduled failures')
+  }
+
   let held = false
   for (const incident of snapshot.incidents) {
     const { scenario, journal } = incident
@@ -152,7 +187,7 @@ export function checkIncidents(
       !pr ||
       (scenario === 'suite' ? pr.names.length > 0 : pr.names.includes(scenario))
     const result = affected
-      ? disposition(incident, commit, pr?.base)
+      ? disposition(incident, commit, history, pr?.base)
       : 'unrelated'
     console.log(`${issue}: ${scenario} ${result}`)
     if (result === 'held') held = true
