@@ -105,6 +105,43 @@ test('a blocked first case and blocked teardown have separate clocks', () => {
   assert.equal(phases.runnerCleanup.last, time(602))
 })
 
+test('engine exit stops unfinished database phases without inventing completion', () => {
+  for (const phase of ['database', 'cleanup'] as const) {
+    const log = [
+      line(100, `${phase}-start`),
+      line(110, 'finish @nigel/engine#test'),
+      line(590, 'finish //#test'),
+      line(599, 'elapsed'),
+    ]
+    const { phases } = progress([check], log.join('\n'))
+    assert.deepEqual(phases[phase], {
+      start: time(100),
+      last: time(100),
+      closed: true,
+      state: 'insufficient_evidence',
+    })
+    assert.equal(
+      phases[phase === 'database' ? 'cleanup' : 'database'].closed,
+      false,
+    )
+  }
+})
+
+test('report completion without task exits cannot establish a stall or a pass', () => {
+  const { phases } = progress(
+    [check],
+    [
+      line(100, 'database-start'),
+      line(101, 'tests-start'),
+      line(599, 'report-complete'),
+    ].join('\n'),
+  )
+  for (const phase of [phases.root, phases.database, phases.tests]) {
+    assert.equal(phase.closed, true)
+    assert.equal(phase.state, 'insufficient_evidence')
+  }
+})
+
 test('replayed counts after Turbo cache hits cannot start or reopen execution', () => {
   const { phases } = progress(
     [check],

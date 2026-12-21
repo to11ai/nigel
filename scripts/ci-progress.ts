@@ -15,10 +15,11 @@ class Phase {
   start = NaN
   last = NaN
   closed = false
+  stopped = false
   until = NaN
 
   observe(at: number, closed = false) {
-    if (!Number.isFinite(at) || at < this.last) return
+    if (this.stopped || !Number.isFinite(at) || at < this.last) return
     if (!Number.isFinite(this.start)) this.start = at
     this.last = at
     this.closed = closed
@@ -37,7 +38,7 @@ class Phase {
   summary(end = this.until, live = true) {
     const state =
       !Number.isFinite(this.last) ||
-      (!this.closed && (!live || !Number.isFinite(end)))
+      (!this.closed && (this.stopped || !live || !Number.isFinite(end)))
         ? 'insufficient_evidence'
         : !this.closed && end - this.last > 60000
           ? 'suspected_stall'
@@ -47,7 +48,7 @@ class Phase {
     return {
       start: iso(this.start),
       last: iso(this.last),
-      closed: this.closed && Number.isFinite(this.last),
+      closed: (this.closed || this.stopped) && Number.isFinite(this.last),
       state,
     }
   }
@@ -85,6 +86,7 @@ export function progress(steps: Step[], log: string | null) {
   let reporter = NaN
   let lastEvent: string | null = null
   let reportComplete = NaN
+  let pipesClosed = false
   let roots = 0
   let cases = 0
   for (const line of log?.split('\n') ?? []) {
@@ -100,6 +102,7 @@ export function progress(steps: Step[], log: string | null) {
     if (!(at >= start && at < end + 1000) || at < reporter) continue
     reporter = at
     lastEvent = event ?? null
+    if (event === 'pipes-closed') pipesClosed = true
     if (event === 'report-complete') reportComplete = at
     // Why: a cache hit finishes before Turbo replays the counts.
     if (
@@ -126,6 +129,15 @@ export function progress(steps: Step[], log: string | null) {
       tests.closed = true
     if (event === 'cleanup-start' || event === 'cleanup-end')
       cleanup.observe(at, event === 'cleanup-end')
+    // Why: task exit ends an interrupted phase without supplying its missing marker.
+    if (event === 'finish @nigel/engine#test') {
+      database.stopped = true
+      cleanup.stopped = true
+    }
+  }
+  // Why: the Turbo summary can supply task finishes after the pipes close.
+  if (pipesClosed || Number.isFinite(reportComplete)) {
+    for (const phase of [root, database, tests, cleanup]) phase.stopped = true
   }
   const live = end - reporter <= 30000
   return {
@@ -152,12 +164,17 @@ if (import.meta.main) {
   const job = JSON.parse(
     execFileSync('gh', ['api', path], { encoding: 'utf8' }),
   )
+  const steps: Step[] = job.steps ?? []
+  const legacy =
+    job.name === 'check' && steps.some((step) => step.name === 'Run pnpm check')
   if (
-    job.name !== 'check' ||
+    (job.name !== 'ordinary' && !legacy) ||
     job.workflow_name !== 'check' ||
     job.status !== 'completed'
   )
-    throw new Error('Expected a completed check job')
+    throw new Error(
+      'Expected a completed ordinary job or a legacy pnpm check job',
+    )
   let log = null
   try {
     log = execFileSync(
@@ -178,7 +195,7 @@ if (import.meta.main) {
         job: job.id,
         run: job.run_id,
         attempt: job.run_attempt,
-        ...progress(job.steps ?? [], log),
+        ...progress(steps, log),
       },
       null,
       2,
