@@ -5,6 +5,7 @@ import {
   outsideGate,
   type Report,
   type Run,
+  runnerClasses,
   summary,
 } from './ci-baseline.ts'
 
@@ -77,7 +78,7 @@ function valid(settings: Settings) {
   return (
     !!settings &&
     Object.keys(settings).length === fields.length &&
-    named(settings.runnerClass) &&
+    runnerClasses.some((label) => label === settings.runnerClass) &&
     settings.runnerClass !== 'unknown' &&
     named(settings.runtime) &&
     named(settings.strategy) &&

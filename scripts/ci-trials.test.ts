@@ -380,6 +380,19 @@ test('even matched stale checkouts, cached checks and drift within an arm cannot
   assert.equal(trials(input).recommendation, 'inconclusive')
 })
 
+test('without job labels, matched settings still need a known runner class', () => {
+  for (const runnerClass of ['ubuntu-24.04', 'unknown', 'large']) {
+    const input = replay()
+    input.control = { ...control, runnerClass }
+    input.candidate = { ...candidate, runnerClass }
+    for (const row of input.samples) row.settings.runnerClass = runnerClass
+    assert.equal(
+      trials(input).recommendation,
+      runnerClass === 'ubuntu-24.04' ? 'qualified' : 'inconclusive',
+    )
+  }
+})
+
 test('hosted runner labels must agree with the matched settings', () => {
   const input = replay()
   for (const row of input.samples)
