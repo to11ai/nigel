@@ -7,7 +7,7 @@ import { stageScript, startCase } from '../../src/cases/agent.ts'
 import { checkSuite, type DefinitionCase } from '../../src/definition/cases.ts'
 import { runAction } from '../../src/engine/background.ts'
 import { createTask } from '../../src/engine/create.ts'
-import { type FoldedTask, foldTask } from '../../src/engine/fold.ts'
+import { type FoldedTask, foldEvents, foldTask } from '../../src/engine/fold.ts'
 import { moveTask } from '../../src/engine/move.ts'
 import {
   approve,
@@ -20,8 +20,14 @@ import {
 import { untilTask } from '../helpers/execution.ts'
 import { applyFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
-import { clearCheckpoint, mark, observed } from '../helpers/timing.ts'
-import { factoryRunner } from './progress.ts'
+import {
+  clearCheckpoint,
+  currentTiming,
+  mark,
+  observed,
+  type Timing,
+} from '../helpers/timing.ts'
+import { factoryRunner, reviewWait } from './progress.ts'
 
 const isPaused = (t: FoldedTask) =>
   t.state === 'waiting' || t.state === 'needs_decision'
@@ -62,7 +68,7 @@ const start = Effect.fnUntraced(function* (
   const run = yield* startCase(project, example)
   const id = run.id
   let script = { script: run.script, answer: run.answer }
-  const { sessions, sandboxes, phases } = yield* factoryRunner(
+  const { sessions, sandboxes, phases, claims } = yield* factoryRunner(
     (turn, message, session) => {
       const steps = script.script(turn, message, session)
       if (session.env.NIGEL_STAGE !== 'outcome') return steps
@@ -138,6 +144,7 @@ const start = Effect.fnUntraced(function* (
     sessions,
     sandboxes,
     phases,
+    claims,
     paused,
     replay(
       stages: DefinitionCase['stages'],
@@ -390,10 +397,7 @@ const planned = Effect.gen(function* () {
   assert.equal(approval.stage, 'plan_approval')
   clearCheckpoint()
   yield* approve(run.id, 'plan_approval')
-  yield* untilTask(
-    run.id,
-    observed('factory.review', (t) => t.visits.standards_review === 1),
-  )
+  yield* untilTask(run.id, reviewWait(run.claims))
   const deviations = yield* untilTask(
     run.id,
     observed('factory.deviations', isPaused, run.phases),
@@ -1392,3 +1396,73 @@ it.effect.each([
     ),
   20_000,
 )
+
+it('the review wait samples runner calls only across consecutive queued polls', () => {
+  const task: FoldedTask = {
+    ...foldEvents([]),
+    stage: 'evaluate',
+    runs: {
+      current: {
+        stage: 'evaluate',
+        entry: 1,
+        kind: 'action',
+        state: 'queued',
+        attempt: null,
+        reason: null,
+        activeMs: 0,
+        result: null,
+        over: false,
+        holder: null,
+        usage: null,
+        lostAttempts: 0,
+        giveBacks: 0,
+        nextTry: null,
+        timeLimitOf: null,
+        retried: false,
+      },
+    },
+  }
+  const timing: Timing = { spans: [], omitted: 0 }
+  currentTiming.run(timing, () => {
+    const claims = { starts: 3, empty: 2, pending: false }
+    const poll = reviewWait(claims)
+    const sample = () => timing.checkpoint?.runnerClaims
+    assert.isFalse(poll(task))
+    const idle = {
+      polls: 1,
+      pendingAtFirst: false,
+      started: false,
+      pending: false,
+      empty: false,
+    }
+    assert.deepStrictEqual(sample(), idle)
+    claims.starts++
+    claims.pending = true
+    poll(task)
+    assert.deepStrictEqual(sample(), {
+      ...idle,
+      polls: 2,
+      started: true,
+      pending: true,
+    })
+    poll({ ...task, stage: 'measure' })
+    assert.isUndefined(sample())
+    poll(task)
+    claims.pending = false
+    claims.empty++
+    assert.deepStrictEqual(sample(), {
+      ...idle,
+      pendingAtFirst: true,
+      pending: true,
+    })
+    poll(task)
+    assert.deepStrictEqual(sample(), {
+      ...idle,
+      polls: 2,
+      pendingAtFirst: true,
+      empty: true,
+    })
+    assert.isTrue(poll({ ...task, visits: { standards_review: 1 } }))
+    assert.isUndefined(timing.checkpoint)
+  })
+})
