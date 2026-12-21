@@ -1,7 +1,9 @@
 import { execFileSync } from 'node:child_process'
 import { appendFileSync } from 'node:fs'
-import { scenarioNames, select } from '../packages/engine/test/e2e/scenarios.ts'
+import { scenarios } from '../packages/engine/test/e2e/scenarios.ts'
 import { affected } from './affected-graph.ts'
+
+const scenarioNames = [...scenarios.keys()]
 
 // The installed product and CLI subprocesses are not visible in the import graph.
 const executable = ['issue', 'restart', 'questions']
@@ -19,11 +21,9 @@ export function impact(paths: string[], forced: boolean) {
   const { paths: imports, broaden } = affected(edits)
   if (broaden.length)
     return { names: scenarioNames, reason: 'shared or unknown dependency' }
-  const names = scenarioNames.filter(
-    (name) =>
-      executable.includes(name) ||
-      select([name]).some(({ file }) => imports[file]),
-  )
+  const names = [...scenarios]
+    .filter(([name, [file]]) => executable.includes(name) || imports[file])
+    .map(([name]) => name)
   return { names, reason: 'engine source' }
 }
 
