@@ -179,7 +179,7 @@ function measure(
   const superseded =
     !timeout &&
     reasons.some((message) =>
-      /^Canceling since a higher priority waiting request for .+ is in progress\.?$/.test(
+      /^Canceling since a higher priority waiting request for .+ exists$/.test(
         message,
       ),
     )

@@ -313,9 +313,10 @@ test('only confirmed supersession leaves the denominator, even at the timeout bo
         ? ['The job has exceeded the maximum execution time of 10m0s']
         : id === 3
           ? [
-              'Canceling since a higher priority waiting request for check is in progress',
+              'Canceling since a higher priority waiting request for check-pr-topic exists',
+              'The operation was canceled.',
             ]
-          : [],
+          : ['The operation was canceled.'],
   )
   assert.equal(result.stress.runs, 1)
   assert.equal(result.ordinary.timeouts, 1)
