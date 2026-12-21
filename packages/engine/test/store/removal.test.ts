@@ -24,7 +24,7 @@ import { payloadHash, sha256 } from '../../src/store/hash.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { loadDefinition } from '../../src/store/snapshots.ts'
 import { withStructure } from '../../src/store/structure.ts'
-import { readThread, verifyThread } from '../../src/store/thread.ts'
+import { readThread, threadHead, verifyThread } from '../../src/store/thread.ts'
 import { type NewEvent, withTask } from '../../src/store/with-task.ts'
 import { memoryBlobs } from '../helpers/blobs.ts'
 import { testTransactionClock } from '../helpers/clock.ts'
@@ -289,8 +289,13 @@ describe('removePayload', () => {
           yield* comment(task, 'after')
           yield* TestClock.adjust('1 minute')
           const reply = yield* remove(task, target.cursor)
+          const head = yield* threadHead(yield* Database, task)
+          assert.isDefined(head)
           assert.deepStrictEqual(reply, {
             removed: true,
+            head,
+            prompts: [],
+            runs: [],
             emptied: [],
             deleted: { contents: 0, transcripts: [] },
             same: [],
@@ -620,8 +625,13 @@ describe('a removal empties the copies of the state', () => {
               .sort()
               .map((run) => ({ what: 'run_result', run }) as const),
           ] as const
+          const head = yield* threadHead(yield* Database, task)
+          assert.isDefined(head)
           assert.deepStrictEqual(reply, {
             removed: true,
+            head,
+            prompts: [],
+            runs: [],
             emptied,
             deleted: { contents: 0, transcripts: [] },
             same: ends.map(({ cursor }) => ({ cursor, type: 'run.ended' })),

@@ -7,7 +7,7 @@ import type { PayloadOf, Usage } from '../store/event-types.ts'
 import { Name, storeInput, Text } from '../store/input.ts'
 import { loadDefinition } from '../store/snapshots.ts'
 import { isObject, isRemovalMark } from '../store/structure.ts'
-import { findTask, type TaskState } from '../store/task.ts'
+import { findTask, TaskState } from '../store/task.ts'
 import {
   eventColumns,
   eventOf,
@@ -24,22 +24,31 @@ import { catalogueOf, structured } from './prompt.ts'
 import { retryFailure } from './retry.ts'
 import { steeringOf } from './steering.ts'
 
-export const recentTasks = Effect.gen(function* () {
-  const db = yield* Database
-  const rows = yield* db.query(
-    `select t.id, p.name, t.number, t.state, t.stage, t.title
-       from tasks t join projects p on p.id = t.project
-      order by t.created_at desc, t.id desc limit $1`,
-    [defaults.inspection.recentTasks],
-  )
-  return rows.map((row) => ({
-    id: String(row.id),
-    reference: `${row.name}#${row.number}`,
-    state: row.state as TaskState,
-    stage: row.stage as string | null,
-    title: String(row.title),
-  }))
+export const TaskFilters = Schema.Struct({
+  project: Schema.optionalKey(Name.project.check(Schema.isNonEmpty())),
+  state: Schema.optionalKey(TaskState),
 })
+
+export const recentTasks = ownerInput(
+  TaskFilters,
+  Effect.fnUntraced(function* ({ project, state }) {
+    const db = yield* Database
+    const rows = yield* db.query(
+      `select t.id, p.name, t.number, t.state, t.stage, t.title
+       from tasks t join projects p on p.id = t.project
+      where ($2::text is null or p.name = $2) and ($3::text is null or t.state = $3)
+      order by t.created_at desc, t.id desc limit $1`,
+      [defaults.inspection.recentTasks, project ?? null, state ?? null],
+    )
+    return rows.map((row) => ({
+      id: String(row.id),
+      reference: `${row.name}#${row.number}`,
+      state: row.state as TaskState,
+      stage: row.stage as string | null,
+      title: String(row.title),
+    }))
+  }),
+)
 
 const snapshot = <A, E>(
   task: string,
