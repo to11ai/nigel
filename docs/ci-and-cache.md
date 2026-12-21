@@ -2,6 +2,55 @@
 
 Keep the [single job](https://github.com/to11ai/nigel/blob/2dd674b301e4de6e272723034dacdbbb7919019e/.github/workflows/check.yml), fresh embedded PostgreSQL and local-only Turbo cache. The hosted job missed the [provisional three-minute objective](https://github.com/to11ai/nigel/issues/390), but installation alone took six seconds. Sharing test results would also share trust across different runtimes. The strongest case for changing anything is to report independent failures together.
 
+## Restoring dependencies saved about a second locally
+
+Keep the cold frozen install. In two historical pairs at [f200ca24](https://github.com/to11ai/nigel/commit/f200ca24bc5b48b15203370aa0018e90672723da), restoring the pnpm store shortened the install command by 4.61 and 5.18 seconds. After copying, verifying and unpacking, dependency setup saved **0.83 and 1.38 seconds excluding seed costs**. Creating and hashing the archive once cost 4.90 seconds, more than both savings together.
+
+Seconds in execution order on one four-CPU Debian 13.8 x64 orb, Node 26.15.1, pnpm 11.29.0. Prep includes local checkout, input and runtime checks. Media covers only the version probes for preinstalled FFmpeg and FFprobe 7.1.6. Cleanup includes saving evidence and removing the checkout, home, store and any transferred archive. Phase differences use millisecond readings. Totals use elapsed time before rounding.
+
+| Run | Prep | Media | Copy | SHA-256 | Unpack | Install | Full check | Cleanup | Total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Cold 1 | 0.89 | 0.14 | – | – | – | 12.267 | 452.13 | 0.66 | 466.08 |
+| Warm 1 | 0.90 | 0.13 | 0.471 | 0.465 | 2.846 | 7.658 | 436.58 | 0.76 | 449.82 |
+| Cold 2 | 0.92 | 0.15 | – | – | – | 12.344 | 430.14 | 0.73 | 444.28 |
+| Warm 2 | 0.87 | 0.13 | 0.396 | 0.468 | 2.940 | 7.161 | 432.19 | 0.77 | 444.92 |
+
+Both sides passed twice. Cold took 910.36 seconds in total and warm took 894.75 excluding seed costs. Of that difference, 13.50 seconds came from the checks themselves. The cold checks alone varied by 21.99 seconds, and the second warm run finished later than its control. Two pairs on one revision cannot establish a verdict improvement or a tail latency.
+
+We lack [matched hosted trials](design/implementation.md#testing) of dependency restoration with network transfer, writer provenance, queues, misses, cancellations and work across all jobs. Hosted savings per verified integration remain unknown.
+
+### How to reproduce the disposable comparison
+
+1. At the pinned revision, seed a private empty store with `pnpm install --frozen-lockfile --fetch-retries=0 --store-dir=PATH`. Archive only that store with tar and `zstd -1 -T1` (470,941,516 bytes here). Keep its SHA-256 separately before any transfer. Outside the table the seed install including pnpm bootstrap took 19.93 seconds, compression 4.44 and hashing 0.46. Removing the seed and setup probes took 1.02 seconds and deleting both archive copies took 0.05.
+2. For each row start with a fresh clone, empty home and no installed modules or Turbo results. Match OS, architecture, Node, pnpm, both manifests, workspace rules and lockfile to the seed. Only accept the local seed's regular file. Copy without reflinks, check the copy against the original digest **before extraction**, then unpack into the empty job directory. Cold starts with no store. Run the same frozen command either way. Keep policy checks online: an empty offline install failed for missing packages and metadata. Every timed install checked 257 lock entries. Cold downloaded all 177 packages. Warm reused all 177 with zero package downloads.
+3. In each disposable clone append `['json', { outputFile: '.turbo/results.json' }]` to the existing Vitest reporters. Run `node scripts/check-report.ts --json` with fresh embedded PostgreSQL and the default four Vitest workers. The identical reporter edit marks the reports dirty. Compare sorted Node pass names without times, definition `pass:` names and Vitest file plus full case names, checking outcomes and duplicates separately.
+
+All four Turbo task hashes matched across the four timing runs, all missed locally and remote caching stayed disabled. Each ran the same 4,756 cases at that revision: 423 root tests, 24 definition cases and 4,309 engine tests in 219 files, without skips or duplicates.
+
+### Rejected entries still exposed a real failure
+
+In disposable copies, change the API's `wrong_origin` response from 403 to 401. Try a changed lockfile (append a comment), a copy truncated by one byte, a byte-identical file outside the allowed source path and a missing entry. Reject the changed input or wrong source before copying, and reject the truncated copy on digest mismatch before unpacking. This tests a local allowlist, not remote writer authentication.
+
+Each rejection started a fresh frozen install with 177 downloads and zero reuse. `pnpm --filter @nigel/engine test test/api/health.test.ts` ran all 21 cases each time. Only `checks Host and Origin before credentials on every route` failed, with the expected 401 versus 403 diagnostic. Keep these focused probes outside the timing pairs.
+
+After the timing pairs, run the full check with the same fault once cold and once with a verified restore. Both ran all 4,756 cases and exited 1. Both caught exactly the same two failures: the Host and Origin case and the authenticated reads case in `test/local/api.test.ts`. No failure disappeared. The [failure classifier](design/implementation.md#testing) was inconclusive on the edited checkouts. The comparison uses the actual case results and diagnostics, not a classification of clean commits.
+
+## The 62-second setup delay came from media resolution
+
+The [database comparison on 21 December](https://github.com/to11ai/nigel/actions/runs/50760033424/job/156636866262) spent 62 seconds resolving factory packages. APT reported 5,320 kB of signed index updates in 59 seconds, with progress through the last fetch. Even a media cache hit needs those indexes to [verify the packages](design/implementation.md#testing). The [ordinary job](https://github.com/to11ai/nigel/actions/runs/50760033424/job/156636866298) took five seconds to resolve them and [affected](https://github.com/to11ai/nigel/actions/runs/50760033424/job/156636866266) took four on the same first attempt. The logs do not explain why the fetch rates differed.
+
+The database job took 380 seconds from start through cleanup. Read step boundaries with `gh api repos/to11ai/nigel/actions/jobs/156636866262` and use the job log for intervals **within** steps:
+
+| Step | Seconds | What ran |
+| --- | ---: | --- |
+| Runner, checkout and pnpm setup | 7 | Before media resolution |
+| Resolve factory packages | 62 | Refresh indexes and compute the package list |
+| Set up Node and restore media | 2 | 66,334,796 bytes, 1.40 s from hit to restored |
+| Install verified factory packages | 8 | 81 copies and hash checks in about 0.36 s from reuse notice to last OK, then APT without downloads and tool probes |
+| Frozen dependency install | 8 | 177 downloaded, zero reused. The media store is separate. |
+| Database tests | 292 | Engine project only |
+| Record result and clean up | 1 | Through job completion |
+
 ## The parallel jobs gave early feedback but disagreed with check
 
 Keep `check` running the full `pnpm check`. On two of the three [#1052](https://github.com/to11ai/nigel/pull/1052) revisions the database job failed while `check` passed. An earlier main run disagreed in the other direction. These are differences in observed failures. Neither a coverage omission nor a common cause is established. The [comparison](design/implementation.md#testing) remains advisory. No change to protection or merge authority follows from these results.
