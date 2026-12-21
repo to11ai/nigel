@@ -1,6 +1,6 @@
 # PostgreSQL fixture measurements
 
-Keep the [migrated-template fixture](../packages/engine/test/helpers/database.ts). Reusing one connection cut the time spent asking PostgreSQL to disconnect clients by 70% across two pairs. The first database run took 3.15 seconds longer with reuse and the second took 5.58 seconds less. Neither pair measures the cost of a hosted verdict.
+Keep the [migrated-template fixture](../packages/engine/test/helpers/database.ts). Reusing the admin pool cut the time spent asking PostgreSQL to disconnect clients by 70% across two pairs. The first database run took 3.15 seconds longer with reuse and the second took 5.58 seconds less. Neither pair measures the cost of a hosted verdict.
 
 ## A copy can reuse its admin pool
 
@@ -36,7 +36,7 @@ Phase seconds. Startup, template and stop each ran once. The other columns sum e
 | Control 1 | 0.60 | 0.20 | 74.01 | 1.19 | 805.07 | 22.97 | 17.99 | 112.89 | 0.12 |
 | Reuse 1 | 0.66 | 0.21 | 76.70 | 1.29 | 824.66 | 24.70 | 5.41 | 100.10 | 0.09 |
 | Control 2 | 0.57 | 0.20 | 75.47 | 1.22 | 800.48 | 22.84 | 18.22 | 113.56 | 0.11 |
-| Reuse 2 | 0.61 | 0.21 | 75.26 | 1.22 | 793.76 | 22.82 | 5.40 | 99.90 | 0.09 |
+| Reuse 2 | 0.61 | 0.21 | 75.26 | 1.22 | 793.75 | 22.82 | 5.40 | 99.90 | 0.09 |
 
 In [global setup](../packages/engine/test/setup/database.ts) temporary probes timed `startServer`, template creation through closing it to connections, and `stop`. In each worker they recorded `performance.timeOrigin + performance.now()` at entry and elapsed time at exit for setup, fold and drop, including file hooks. They also timed the 1,589 template copies within setup and the 1,589 disconnect requests within drop. For each `aroundEach` interval subtract the union of setup, fold and drop intervals inside it in that process. The remaining body time includes other hooks and waits.
 
