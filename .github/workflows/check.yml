@@ -2,6 +2,7 @@ name: check
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
   push:
     branches: [main]
 
@@ -9,11 +10,14 @@ permissions:
   contents: read
 
 jobs:
-  check:
+  ordinary:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      commit: ${{ steps.checkout.outputs.commit }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
         with:
           persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -176,6 +180,76 @@ jobs:
           OUTCOME: ${{ steps.early.outcome }}
         run: node scripts/ci-verdict.ts affected >> "$GITHUB_OUTPUT"
 
+  selection:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env: &impact
+      BASE: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      FORCED: ${{ contains(github.event.pull_request.labels.*.name, 'test:extended') }}
+    outputs:
+      plan: ${{ steps.select.outputs.plan }}
+      run: ${{ steps.select.outputs.run }}
+    steps:
+      - *integration
+      - &runtime
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - id: select
+        run: node scripts/extended.ts select >> "$GITHUB_OUTPUT"
+
+  extended:
+    needs: selection
+    if: needs.selection.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env: *impact
+    outputs:
+      receipt: ${{ steps.run.outputs.receipt }}
+    steps:
+      - *integration
+      - *pnpm
+      - *runtime
+      - *install
+      - id: run
+        env:
+          PLAN: ${{ needs.selection.outputs.plan }}
+        run: node scripts/extended.ts run
+
+  check:
+    needs: [ordinary, selection, extended]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    env: *impact
+    steps:
+      - *integration
+      - *runtime
+      - id: current
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.number }}
+        run: |
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" --jq '{base:.base.sha,head:.head.sha,forced:any(.labels[]; (.name | ascii_downcase) == "test:extended")}')
+          echo "pr=$pr" >> "$GITHUB_OUTPUT"
+      - name: Verify ordinary and extended results
+        shell: bash
+        env:
+          CURRENT: ${{ steps.current.outputs.pr }}
+          ORDINARY: ${{ needs.ordinary.result }}
+          ORDINARY_SHA: ${{ needs.ordinary.outputs.commit }}
+          SELECTION: ${{ needs.selection.result }}
+          PLAN: ${{ needs.selection.outputs.plan }}
+          EXTENDED: ${{ needs.extended.result }}
+          RECEIPT: ${{ needs.extended.outputs.receipt }}
+        run: node scripts/extended.ts check | tee -a "$GITHUB_STEP_SUMMARY"
+
   verdict:
     name: Compare verdict
     needs: [check, compare, affected]
@@ -185,10 +259,7 @@ jobs:
     continue-on-error: true
     steps:
       - *integration
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
-          package-manager-cache: false
+      - *runtime
       - name: Report advisory parallel verdict
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
