@@ -183,15 +183,20 @@ export function measure(
   const feedback = observations.find((item) => item.substantive)
   const failure = observations.find((item) => item.failure)
   const cancelled = jobs.filter((job) => job.conclusion === 'cancelled')
-  const reasons = cancelled.flatMap((job) => messages(job.id))
-  const timeout =
-    jobs.some((job) => job.conclusion === 'timed_out') ||
-    reasons.some((message) =>
-      message.startsWith('The job has exceeded the maximum execution time of '),
+  const reasons = cancelled.flatMap((job) =>
+    messages(job.id).map((message) => ({ job, message })),
+  )
+  const timedOut = jobs.filter((job) => job.conclusion === 'timed_out')
+  for (const { job, message } of reasons)
+    if (
+      message.startsWith('The job has exceeded the maximum execution time of ')
     )
+      timedOut.push(job)
+  const timeout = timedOut.length > 0
+  const end = Math.min(...timedOut.map((job) => Date.parse(job.completed_at)))
   const superseded =
     !timeout &&
-    reasons.some((message) =>
+    reasons.some(({ message }) =>
       /^Canceling since a higher priority waiting request for .+ exists$/.test(
         message,
       ),
@@ -232,6 +237,10 @@ export function measure(
       : null,
     cancelled: cancelled.length > 0,
     timeout,
+    timeoutAt:
+      Number.isFinite(end) && end >= Date.parse(run.created_at)
+        ? new Date(end).toISOString()
+        : null,
     superseded,
     delivered: decided,
     failure: decided && checks.some((job) => job.conclusion === 'failure'),
@@ -454,17 +463,58 @@ export function baseline(
   }
 }
 
+const workloads = ['ordinary', 'extended', 'main', 'stress'] as const
+export const cohorts = workloads.flatMap((workload) =>
+  runnerClasses.map((runnerClass) => ({ workload, runnerClass })),
+)
+
+export function timeoutFlags(reports: ReturnType<typeof baseline>[]) {
+  const seen = new Set<number>()
+  return cohorts.flatMap(({ workload, runnerClass }) => {
+    const rows = reports
+      .flatMap((report) => report[workload].attempts)
+      .filter((row) => row.timeout && row.runnerClass === runnerClass)
+      .sort(
+        (a, b) =>
+          (a.timeoutAt ?? '').localeCompare(b.timeoutAt ?? '') || a.run - b.run,
+      )
+    const times: number[] = []
+    let first = 0
+    return rows.map(({ run, timeoutAt: at }) => {
+      if (seen.has(run)) throw new Error(`Duplicate timeout for run ${run}`)
+      seen.add(run)
+      let count24h = null
+      if (at && runnerClass !== 'unknown') {
+        const end = Date.parse(at)
+        while ((times[first] ?? end) < end - 86400000) first++
+        times.push(end)
+        count24h = times.length - first
+      }
+      return {
+        workload,
+        runnerClass,
+        run,
+        at,
+        count24h,
+        investigate: count24h !== null && count24h >= 3,
+      }
+    })
+  })
+}
+
 export function hostedBaseline(day: string, paths: string[]) {
   const reports = paths.map((path) => JSON.parse(readFileSync(path, 'utf8')))
   return baseline(day, pages, annotations, reports)
 }
 
 if (import.meta.main) {
-  console.log(
-    JSON.stringify(
-      hostedBaseline(process.argv[2] ?? '', process.argv.slice(3)),
-      null,
-      2,
-    ),
-  )
+  const [command, ...args] = process.argv.slice(2)
+  if (command === 'timeouts') {
+    if (!args.length) throw new Error('Expected timeouts DATE [DATE ...]')
+    const reports = args.map((day) => hostedBaseline(day, []))
+    console.log(
+      JSON.stringify({ days: args, flags: timeoutFlags(reports) }, null, 2),
+    )
+  } else
+    console.log(JSON.stringify(hostedBaseline(command ?? '', args), null, 2))
 }
