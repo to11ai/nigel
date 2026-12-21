@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { scenarios } from '../packages/engine/test/e2e/scenarios.ts'
 
-type Run = {
+export type Run = {
   repository: { full_name: string }
   path: string
   event: string
@@ -22,7 +22,19 @@ type Run = {
   conclusion: string
 }
 
-type Journal = {
+export function occurrence(run: Run) {
+  return `Run ${run.id} attempt ${run.run_attempt} at ${run.head_sha}`
+}
+
+export function parseOccurrence(entry: string) {
+  if (typeof entry !== 'string') return
+  const match = /^Run ([1-9]\d*) attempt [1-9]\d* at ([a-f0-9]{40})$/.exec(
+    entry,
+  )
+  if (match?.[2]) return { id: match[1], revision: match[2] }
+}
+
+export type Journal = {
   number: number | null
   evidence: string[]
   pending: string | null
@@ -209,7 +221,7 @@ export function investigations({
       }
     }
     if (!failures.length) failures.push(['suite', 0])
-    const summary = `Run ${run.id} attempt ${run.run_attempt} at ${run.head_sha}`
+    const summary = occurrence(run)
     return Promise.all(
       failures.map(([name, position]) => record(name, position, summary)),
     )

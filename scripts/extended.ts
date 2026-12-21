@@ -1,7 +1,10 @@
 import { execFileSync } from 'node:child_process'
-import { appendFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { appendFileSync, readFileSync, realpathSync } from 'node:fs'
+import { relative, sep } from 'node:path'
 import { scenarios } from '../packages/engine/test/e2e/scenarios.ts'
 import { affected } from './affected-graph.ts'
+import { checkIncidents } from './incidents.ts'
 
 const scenarioNames = [...scenarios.keys()]
 
@@ -27,6 +30,23 @@ export function impact(paths: string[], forced: boolean) {
   return { names, reason: 'engine source' }
 }
 
+function approvedRecord(toplevel: string) {
+  const [file, flag, digest, extra] = process.argv.slice(3)
+  if (!file || flag !== '--trusted-sha256' || !digest || extra !== undefined)
+    throw new Error('Expected assess <record> --trusted-sha256 <digest>')
+  const root = process.cwd()
+  if (toplevel !== `${root}\n`)
+    throw new Error('Expected the event checkout root')
+  for (const path of [file, import.meta.filename]) {
+    if (!relative(root, realpathSync(path)).startsWith(`..${sep}`))
+      throw new Error('Keep the reader and approval outside the event checkout')
+  }
+  const bytes = readFileSync(file)
+  if (createHash('sha256').update(bytes).digest('hex') !== digest)
+    throw new Error('Missing maintainer approval for this incident record')
+  return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+}
+
 if (import.meta.main) {
   const {
     GITHUB_SHA,
@@ -43,8 +63,14 @@ if (import.meta.main) {
     EXTENDED,
   } = process.env
   const mode = process.argv[2]
+  const incidents =
+    mode === 'replay' || mode === 'candidate' || mode === 'assess'
   const git = (...args: string[]) =>
-    execFileSync('git', args, { encoding: 'utf8' })
+    execFileSync(
+      'git',
+      incidents ? ['--no-lazy-fetch', '--no-replace-objects', ...args] : args,
+      { encoding: 'utf8' },
+    )
   const [commit, tree, base, head, extra] = git(
     'show',
     '-s',
@@ -98,7 +124,11 @@ if (import.meta.main) {
       throw new Error('Missing or stale selection')
     execFileSync('pnpm', ['test:e2e', ...names], { stdio: 'inherit' })
     appendFileSync(process.env.GITHUB_OUTPUT ?? '', `receipt=${plan}\n`)
-  } else if (mode === 'check') {
+  } else if (
+    mode === 'check' ||
+    mode === 'assess' ||
+    (pr ? mode === 'replay' : mode === 'candidate')
+  ) {
     console.log(
       `### Required check · ${commit}\n\nOrdinary: ${ORDINARY} · Selection: ${SELECTION} · Extended: ${EXTENDED}\n`,
     )
@@ -135,5 +165,21 @@ if (import.meta.main) {
         : EXTENDED !== 'skipped' || RECEIPT
     )
       throw new Error('Unexpected extended result')
+    if (incidents) {
+      const assess = mode === 'assess'
+      console.log(
+        assess
+          ? '\nAdvisory assessment only'
+          : '\nOffline incident replay only',
+      )
+      checkIncidents(
+        assess
+          ? approvedRecord(git('rev-parse', '--show-toplevel'))
+          : readFileSync(0, 'utf8'),
+        commit,
+        pr && base ? { base, names } : null,
+        assess,
+      )
+    }
   } else throw new Error('Unknown extended command')
 }
