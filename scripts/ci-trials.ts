@@ -47,7 +47,7 @@ type Trial = {
   samples: Sample[]
 }
 
-function inventory(expected: Set<string>, actual: string[]) {
+export function inventory(expected: Set<string>, actual: string[]) {
   const seen = new Set<string>()
   const duplicate = new Set<string>()
   for (const id of actual) {
