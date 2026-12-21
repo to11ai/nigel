@@ -1,13 +1,16 @@
 import { rejects } from 'node:assert/strict'
+import { once } from 'node:events'
 import {
   chmod,
   mkdir,
   mkdtemp,
+  mkdtempDisposable,
   readFile,
   rm,
   stat,
   writeFile,
 } from 'node:fs/promises'
+import { Server } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
@@ -16,11 +19,42 @@ import { Effect } from 'effect'
 import EmbeddedPostgres from 'embedded-postgres'
 import { vi } from 'vitest'
 import { withFolder } from '../../src/local/folder.ts'
-import { startPostgres } from '../../src/local/postgres.ts'
+import { freePort, startPostgres } from '../../src/local/postgres.ts'
 import { Database } from '../../src/store/database.ts'
 import { migrate, readMigrations } from '../../src/store/migrate.ts'
 import { currentTiming, type Timing } from '../helpers/timing.ts'
 import { observeStartup } from './startup.ts'
+
+it('starts once when another listener takes a candidate port during initdb', async () => {
+  await using dir = await mkdtempDisposable(join(tmpdir(), 'nigel-local-'))
+  await using competitor = new Server()
+  const candidate = await freePort()
+  const listen = Server.prototype.listen
+  using _probe = vi
+    .spyOn(Server.prototype, 'listen')
+    .mockImplementation(function (this: Server, ...args: unknown[]) {
+      if (!competitor.listening && args[0] === 0 && args[1] === '127.0.0.1')
+        args[0] = candidate
+      return Reflect.apply(listen, this, args)
+    })
+  const initialise = EmbeddedPostgres.prototype.initialise
+  using _init = vi
+    .spyOn(EmbeddedPostgres.prototype, 'initialise')
+    .mockImplementationOnce(async function (this: EmbeddedPostgres) {
+      competitor.listen(candidate, '127.0.0.1')
+      await once(competitor, 'listening')
+      await initialise.call(this)
+    })
+  using start = vi.spyOn(EmbeddedPostgres.prototype, 'start')
+  const pg = await startPostgres(dir.path)
+  try {
+    expect(competitor.listening).toBe(true)
+    expect(pg.port).not.toBe(candidate)
+    expect(start).toHaveBeenCalledTimes(1)
+  } finally {
+    await pg.stop()
+  }
+}, 20000)
 
 it('keeps initdb stderr out of the test error and timings', async () => {
   using _startup = observeStartup()
