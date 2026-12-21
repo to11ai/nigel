@@ -4,7 +4,7 @@ import { TestClock } from 'effect/testing'
 import { type Pull, pullRequest } from '../../../../scripts/pull-request.ts'
 import { decideGate } from '../../src/engine/answer.ts'
 import { createTask } from '../../src/engine/create.ts'
-import { foldTask } from '../../src/engine/fold.ts'
+import { type FoldedTask, foldTask } from '../../src/engine/fold.ts'
 import { Admission } from '../../src/runs/admission.ts'
 import { runnerGone } from '../../src/runs/leases.ts'
 import {
@@ -14,6 +14,7 @@ import {
   RecoveryOwner,
 } from '../../src/runs/recovery.ts'
 import { fakeSandboxProvider } from '../../src/sandbox/fake.ts'
+import { TaskState } from '../../src/store/task.ts'
 import { verifyThread } from '../../src/store/thread.ts'
 import { acceptanceFakes, merged } from '../helpers/acceptance.ts'
 import { memoryBlobs } from '../helpers/blobs.ts'
@@ -122,6 +123,53 @@ function replay(task: string, gate: string, digest: string) {
   })
 }
 
+const stages = new Set([
+  'triage',
+  'planning',
+  'plan',
+  'plan_review',
+  'plan_identity',
+  'plan_approval',
+  'approved_plan',
+  'build',
+  'implement',
+  'check',
+  'measure',
+  'no_plan',
+  'evaluate',
+  'reviews',
+  'answer',
+  'confirm_follow_ups',
+  'approved_follow_ups',
+  'prepare_standards',
+  'standards_review',
+  'prepare_requirements',
+  'requirements_review',
+  'prepare_integrity',
+  'integrity_review',
+  'prepare_security',
+  'security',
+  'check_security',
+  'prepare_ci_security',
+  'ci_security_review',
+  'prepare_comment',
+  'comment_review',
+  'prepare_adversarial',
+  'adversarial_review',
+  'prepare_ux',
+  'ux_review',
+  'review_verdict',
+  'correct',
+  'conformance',
+  'deviations',
+  'confirm_without_plan',
+  'pull_request',
+  'eligibility',
+  'merged',
+  'verify_merge',
+  'outcome',
+])
+
 for (const history of ['complete', 'unknown'] as const) {
   it.effect(
     `restart after queue and lost publication report with ${history} history`,
@@ -140,20 +188,65 @@ for (const history of ['complete', 'unknown'] as const) {
             secrets: fakes.secrets,
           }
           const runner = yield* runWithFakes([], options)
-          const paused = untilTask(
-            id,
-            (t) => t.state === 'waiting' || t.state === 'needs_decision',
+          function wait(
+            checkpoint:
+              | 'initialPlanApproval'
+              | 'revisedPlanApproval'
+              | 'firstCorrection'
+              | 'deviationsPause'
+              | 'droppedPublisherEnd'
+              | 'recoveryAfterRelease'
+              | 'terminalAfterMerge',
+            reached: (task: FoldedTask) => boolean,
+          ) {
+            let observations = 0
+            let last: FoldedTask | undefined
+            return untilTask(id, (task) => {
+              observations++
+              last = task
+              return reached(task)
+            }).pipe(
+              Effect.tapDefect(() =>
+                Effect.sync(() => {
+                  if (observations !== 200 || !last) return
+                  const { state, stage } = last
+                  console.error(
+                    'publication wait',
+                    JSON.stringify({
+                      history,
+                      checkpoint,
+                      observations,
+                      state: TaskState.literals.includes(state)
+                        ? state
+                        : 'unknown',
+                      stage: stage && stages.has(stage) ? stage : 'unknown',
+                    }),
+                  )
+                }),
+              ),
+            )
+          }
+          const paused = (t: FoldedTask) =>
+            t.state === 'waiting' || t.state === 'needs_decision'
+          assert.equal(
+            (yield* wait('initialPlanApproval', paused)).stage,
+            'plan_approval',
           )
-          assert.equal((yield* paused).stage, 'plan_approval')
           const first = yield* readOpenGate(id, 'plan_approval')
           yield* reject(id, 'plan_approval', 'Name HTTP 410')
-          assert.equal((yield* paused).stage, 'plan_approval')
+          assert.equal(
+            (yield* wait('revisedPlanApproval', paused)).stage,
+            'plan_approval',
+          )
           assert.deepInclude(yield* replay(id, 'plan_approval', first.digest), {
             refused: 'digest_mismatch',
           })
           yield* approve(id, 'plan_approval')
-          yield* untilTask(id, (t) => t.visits.correct === 1)
-          assert.equal((yield* paused).stage, 'deviations')
+          yield* wait('firstCorrection', (t) => t.visits.correct === 1)
+          assert.equal(
+            (yield* wait('deviationsPause', paused)).stage,
+            'deviations',
+          )
           yield* runner.stop
           const gate = yield* readOpenGate(id, 'deviations')
           assert.deepInclude((gate.subject as { result: object }).result, {
@@ -178,7 +271,7 @@ for (const history of ['complete', 'unknown'] as const) {
               },
             },
           }).pipe(Effect.provide(Admission.layer))
-          yield* untilTask(id, () => dropped !== undefined)
+          yield* wait('droppedPublisherEnd', () => dropped !== undefined)
           assert.equal(dropped, run)
           yield* publisher.stop
           resetDestinationReads(history)
@@ -226,7 +319,7 @@ for (const history of ['complete', 'unknown'] as const) {
             attempt: 1,
           })
           yield* release.pipe(Effect.provideService(RecoveryOwner, alice))
-          const recovered = yield* paused
+          const recovered = yield* wait('recoveryAfterRelease', paused)
           assert.equal(recovered.runs[run]?.attempt, 2)
           assert.include(reads, history)
           assert.isString(keys[0])
@@ -253,8 +346,8 @@ for (const history of ['complete', 'unknown'] as const) {
             head: merged.head,
           })
           yield* signal(id, 'merged', merged)
-          const end = yield* untilTask(
-            id,
+          const end = yield* wait(
+            'terminalAfterMerge',
             (t) => t.state === 'finished' || t.state === 'needs_decision',
           )
           assert.equal(end.state, 'finished')
