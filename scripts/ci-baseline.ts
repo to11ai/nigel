@@ -98,7 +98,7 @@ function work(jobs: Job[]) {
   )
 }
 
-function outsideGate(job: Job) {
+export function outsideGate(job: Pick<Job, 'name'>) {
   return job.name.startsWith('Compare ') || job.name === 'crash'
 }
 

@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import {
   type Job,
   measure,
+  outsideGate,
   type Report,
   type Run,
   summary,
@@ -80,20 +81,12 @@ function valid(settings: Settings) {
 }
 
 function workGaps(
-  sample: Sample,
+  sample: Sample & { jobs: Job[] },
   expected: Map<string, string>,
   ids: Set<number>,
 ) {
-  const { run, report } = sample
-  const jobs = sample.jobs ?? []
+  const { run, report, jobs } = sample
   const gaps: string[] = []
-  const diff = inventory(
-    new Set(expected.keys()),
-    jobs.map((job) => job.name),
-  )
-  for (const [kind, names] of Object.entries(diff)) {
-    if (names.length) gaps.push(`${kind} jobs: ${names.join(', ')}`)
-  }
   const check = jobs.find((job) => job.name === 'check')
   const failed = sample.failures?.length > 0
   if (
@@ -217,10 +210,14 @@ export function trials(trial: Trial) {
     )
       problems.push('unexpected case outcome')
     const evidence = { side, fault, failures, cases, missed, problems }
+    if (!run) {
+      gaps.push(`sample ${i + 1}: missing run`)
+      return { ...evidence, attempt: null }
+    }
+    let jobs = sample.jobs
     if (
-      !run ||
-      !Array.isArray(sample.jobs) ||
-      sample.jobs.some(
+      !Array.isArray(jobs) ||
+      jobs.some(
         (job) =>
           !named(job?.name) ||
           (job.steps != null &&
@@ -228,10 +225,9 @@ export function trials(trial: Trial) {
               job.steps.some((step) => !named(step?.name)))),
       )
     ) {
-      gaps.push(`sample ${i + 1}: missing run or malformed jobs`)
-      return { ...evidence, attempt: null }
+      gaps.push(`sample ${i + 1}: missing or malformed jobs`)
+      jobs = []
     }
-    const jobs = sample.jobs
     const planned = i % 2 ? 'candidate' : 'control'
     const pair = Math.floor(i / 2)
     if (
@@ -278,7 +274,25 @@ export function trials(trial: Trial) {
       },
       report,
     )
-    for (const gap of workGaps(sample, expectedJobs, ids))
+    const diff = inventory(
+      new Set(expectedJobs.keys()),
+      first.map((job) => job.name),
+    )
+    for (const [kind, names] of Object.entries(diff)) {
+      if (names.length) {
+        gaps.push(`sample ${i + 1}: ${kind} jobs: ${names.join(', ')}`)
+        attempt.runner = null
+      }
+    }
+    if (diff.missing.some((name) => !outsideGate({ name }))) {
+      attempt.delivered = false
+      attempt.verdict = null
+    }
+    if (run.run_attempt === 1) {
+      attempt.cancelled ||= run.conclusion === 'cancelled'
+      attempt.timeout ||= run.conclusion === 'timed_out'
+    }
+    for (const gap of workGaps({ ...sample, jobs }, expectedJobs, ids))
       gaps.push(`sample ${i + 1}: ${gap}`)
     if (
       attempt.feedback === null ||

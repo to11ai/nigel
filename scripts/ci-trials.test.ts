@@ -346,6 +346,31 @@ test('a missing report or case record leaves the other failures visible', () => 
   }
 })
 
+test('missing work cannot improve availability or reduce the reported total', () => {
+  const input = replay()
+  const row = input.samples[1]
+  assert.ok(row)
+  row.jobs.pop()
+  const partial = trials(input)
+  assert.equal(partial.candidate.availability.delivered, 2)
+  assert.equal(partial.candidate.runner.total, null)
+  row.run.conclusion = 'cancelled'
+  Reflect.deleteProperty(row, 'jobs')
+  const result = trials(input)
+  assert.equal(result.recommendation, 'inconclusive')
+  assert.deepEqual(result.candidate.availability, {
+    eligible: 2,
+    delivered: 1,
+    missing: 1,
+    rate: 0.5,
+  })
+  assert.equal(result.candidate.cancelled, 1)
+  assert.equal(result.candidate.unknownCancellations, 1)
+  assert.equal(result.candidate.feedback.unavailable, 1)
+  assert.equal(result.candidate.runner.total, null)
+  assert.equal(result.candidate.runner.perVerifiedIntegration, null)
+})
+
 test('contradictory workflow outcomes and impossible timings cannot qualify', () => {
   for (const change of [
     { conclusion: 'cancelled' },
