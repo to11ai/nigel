@@ -39,6 +39,10 @@ test('only the main schedule, main dispatch and candidate tags run the isolated 
       'node scripts/deterministic.ts > "$RUNNER_TEMP/deterministic.json"',
     ],
   )
+  expect(job.steps.at(-3).id).toBe('install')
+  const verify = job.steps.at(-2)
+  expect(verify.if).toBe("!cancelled() && steps.checkout.outcome == 'success'")
+  expect(verify.env.INSTALL_OUTCOME).toBe(`\${{ steps.install.outcome }}`)
   const upload = job.steps.at(-1)
   expect(upload.if).toBe('!cancelled()')
   expect(upload.with.path).toBe(`\${{ runner.temp }}/deterministic.json`)

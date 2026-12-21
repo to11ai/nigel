@@ -28,7 +28,8 @@ const dir = mkdtempSync(join(RUNNER_TEMP, 'suite-'))
 const path = join(dir, 'states')
 const start = performance.now()
 const result =
-  revision === process.env.GITHUB_SHA
+  revision === process.env.GITHUB_SHA &&
+  process.env.INSTALL_OUTCOME === 'success'
     ? spawnSync('pnpm', ['test:e2e'], {
         stdio: 'ignore',
         env: { ...process.env, NIGEL_CASE_STATES: path },

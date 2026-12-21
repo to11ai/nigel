@@ -11,7 +11,13 @@ test('scheduled and failed manual attempts retain only the tested revision, timi
   const head = execFileSync('git', ['rev-parse', 'HEAD'], {
     encoding: 'utf8',
   }).trim()
-  function run(event: string, states: string, exit: number, sha = head) {
+  function run(
+    event: string,
+    states: string,
+    exit: number,
+    sha = head,
+    install = 'success',
+  ) {
     writeFileSync(
       `${dir}/pnpm`,
       `#!/bin/sh
@@ -26,6 +32,7 @@ test('scheduled and failed manual attempts retain only the tested revision, timi
       env: {
         PATH: `${dir}:${process.env.PATH}`,
         RUNNER_TEMP: dir,
+        INSTALL_OUTCOME: install,
         GITHUB_SHA: sha,
         GITHUB_EVENT_NAME: event,
         GITHUB_RUN_ATTEMPT: '2',
@@ -60,6 +67,12 @@ test('scheduled and failed manual attempts retain only the tested revision, timi
   assert.equal(failed.report.scheduleDelayMs, null)
   assert.equal(failed.report.scenarios.issue, 'FP')
   assert.equal(failed.report.passed, false)
+  const setup = run('workflow_dispatch', 'P'.repeat(15), 0, head, 'failure')
+  assert.equal(setup.status, 1)
+  assert.equal(setup.report.executionMs, null)
+  assert.equal(Object.values(setup.report.scenarios).join(''), '?'.repeat(15))
+  assert.equal(run('push', `F${'P'.repeat(14)}`, 0).status, 1)
+  assert.equal(run('push', `?${'P'.repeat(14)}`, 0).status, 1)
   assert.equal(run('push', 'P'.repeat(14), 0).status, 1)
   assert.equal(run('push', 'P'.repeat(15), 1).status, 1)
   assert.equal(run('push', 'P'.repeat(15), 0, '0'.repeat(40)).status, 1)

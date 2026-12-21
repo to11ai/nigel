@@ -29,6 +29,7 @@ jobs:
             echo "created=$created" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -37,10 +38,13 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      - run: pnpm install --frozen-lockfile
+      - id: install
+        run: pnpm install --frozen-lockfile
       - name: Run all deterministic scenarios
         id: verify
+        if: "!cancelled() && steps.checkout.outcome == 'success'"
         env:
+          INSTALL_OUTCOME: ${{ steps.install.outcome }}
           CREATED: ${{ steps.timing.outputs.created }}
           SCHEDULE: ${{ github.event.schedule }}
         run: node scripts/deterministic.ts > "$RUNNER_TEMP/deterministic.json"
