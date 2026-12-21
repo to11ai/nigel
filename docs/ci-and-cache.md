@@ -1,5 +1,7 @@
 # CI and cache measurements
 
+The [reporting cycle and trial results](ci-reporting.md) compare the historical measurements with the full check on 21 December 2026.
+
 Keep the [single job](https://github.com/to11ai/nigel/blob/2dd674b301e4de6e272723034dacdbbb7919019e/.github/workflows/check.yml), fresh embedded PostgreSQL and local-only Turbo cache. The hosted job missed the [provisional three-minute objective](https://github.com/to11ai/nigel/issues/390), but installation alone took six seconds. Sharing test results would also share trust across different runtimes. The strongest case for changing anything is to report independent failures together.
 
 ## Faster root replays did not shorten the check
