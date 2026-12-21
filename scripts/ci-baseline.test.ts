@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { baseline } from './ci-baseline.ts'
+import { baseline, timeoutFlags } from './ci-baseline.ts'
 
 const day = '2026-12-14'
 const time = (seconds: number) =>
@@ -420,6 +420,10 @@ test('only confirmed supersession leaves the denominator, even at the timeout bo
   )
   assert.equal(result.stress.runs, 1)
   assert.equal(result.ordinary.timeouts, 1)
+  assert.deepEqual(
+    timeoutFlags([result]).map((flag) => [flag.run, flag.at]),
+    [[2, time(604)]],
+  )
   assert.equal(result.ordinary.superseded, 1)
   assert.equal(result.ordinary.queue.n, 3)
   assert.equal(result.ordinary.runner.n, 4)
@@ -440,17 +444,93 @@ test('a failed aggregate after a required timeout supplies no verdict', () => {
     { ...job(1, 4, 604, 'timed_out'), name: 'ordinary' },
     job(2, 610, 620, 'failure'),
   ]
-  const { ordinary } = baseline(day, (path) =>
+  const report = baseline(day, (path) =>
     path.includes('/jobs')
       ? [{ total_count: 2, jobs }]
       : [{ total_count: 1, workflow_runs: [run] }],
   )
+  const { ordinary } = report
   assert.equal(ordinary.failures, 0)
   assert.equal(ordinary.availability.delivered, 0)
   assert.equal(ordinary.verdict.n, 0)
+  assert.deepEqual(timeoutFlags([report]), [
+    {
+      workload: 'ordinary',
+      runnerClass: 'unknown',
+      run: 1,
+      at: time(604),
+      count24h: null,
+      investigate: false,
+    },
+  ])
   assert.equal(ordinary.runner.total, 610)
   assert.equal(ordinary.runner.verifiedIntegrations, 0)
   assert.equal(ordinary.runner.perVerifiedIntegration, null)
+})
+
+test('only distinct confirmed first attempts in the trailing 24 hours count, even across midnight', () => {
+  function sample(date: string, ids: number[]) {
+    const runs = ids.map((id) => ({
+      ...run,
+      id,
+      created_at: `${date}T00:00:00Z`,
+      run_attempt: id === 1 ? 2 : 1,
+    }))
+    return baseline(
+      date,
+      (path) => {
+        if (path.startsWith('workflows/'))
+          return [{ total_count: runs.length, workflow_runs: runs }]
+        const id = Number(path.split('/')[1])
+        const end = id === 1 ? 610 : 86400 + 600 + id
+        const check = {
+          ...job(
+            id,
+            end - 600,
+            end,
+            id === 2 || id === 3 ? 'cancelled' : 'timed_out',
+          ),
+          run_id: id,
+          name: id === 4 ? 'extended' : 'check',
+          labels: [id === 5 ? 'ubuntu-24.04' : 'ubuntu-latest'],
+        }
+        if (id === 6) check.completed_at = ''
+        const jobs = [check]
+        if (id === 1)
+          jobs.push({ ...check, id: 20, run_attempt: 2, conclusion: 'success' })
+        if (id === 3)
+          jobs.push({
+            ...check,
+            id: 30,
+            name: 'ordinary',
+            conclusion: 'timed_out',
+          })
+        return [{ total_count: jobs.length, jobs }]
+      },
+      (id) =>
+        id === 3
+          ? ['The job has exceeded the maximum execution time of 10m0s']
+          : [],
+    )
+  }
+  const first = sample(day, [1])
+  const next = sample('2026-12-15', [11, 10, 6, 5, 4, 3, 2])
+  const flags = timeoutFlags([next, first])
+  assert.deepEqual(
+    flags
+      .sort((a, b) => a.run - b.run)
+      .map((f) => [f.run, f.count24h, f.investigate]),
+    [
+      [1, 1, false],
+      [3, 2, false],
+      [4, 1, false],
+      [5, 1, false],
+      [6, null, false],
+      [10, 3, true],
+      [11, 3, true],
+    ],
+  )
+  assert.throws(() => timeoutFlags([first, first]), /Duplicate/)
 })
 
 test('a missing advisory duration prevents pricing a verified push', () => {

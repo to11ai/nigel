@@ -88,7 +88,8 @@ function replay(day: string, samples: Sample[]) {
               attempt: 1,
               head: 'a'.repeat(40),
               base: 'b'.repeat(40),
-              integration: integration.repeat(40),
+              integration:
+                integration.length === 1 ? integration.repeat(40) : integration,
             },
           ]
         : [],
@@ -101,6 +102,137 @@ function history(t: TestContext) {
   t.after(() => rmSync(dir, { recursive: true }))
   return dir
 }
+
+function fullHistory(t: TestContext) {
+  const dir = history(t)
+  for (let i = 1; i <= 37; i++) {
+    const day = new Date(Date.UTC(2026, 1, 8 - i)).toISOString().slice(0, 10)
+    refresh(dir, replay(day, []))
+  }
+  return dir
+}
+
+test('ordinary budgets need a complete week and enough verdicts for each rank, not a prior window', (t) => {
+  for (const [n, median, tail, medianBudget, p95Budget] of [
+    [100, 179, 299, 'below-trigger', 'below-trigger'],
+    [100, 180, 300, 'below-trigger', 'below-trigger'],
+    [100, 181, 300, 'optimize', 'below-trigger'],
+    [100, 180, 301, 'below-trigger', 'optimize'],
+    [99, 181, 301, 'optimize', 'insufficient-data'],
+    [20, 181, 301, 'optimize', 'insufficient-data'],
+    [19, 181, 301, 'insufficient-data', 'insufficient-data'],
+  ] as const) {
+    const dir = fullHistory(t)
+    const rows = Array.from({ length: n }, (_, i) => ({
+      duration: i < 6 ? tail : median,
+    }))
+    refresh(dir, replay('2026-02-07', rows))
+    const report = () => compare(dir, '2026-02-08').groups[0]?.advisory
+    assert.equal(report()?.medianBudget, medianBudget)
+    assert.equal(report()?.p95Budget, p95Budget)
+    rmSync(join(dir, '2026-02-01.json'))
+    assert.equal(report()?.medianBudget, 'insufficient-data')
+    assert.equal(report()?.p95Budget, 'insufficient-data')
+  }
+})
+
+test('a median regression needs both a 20% rise and 15 seconds against a positive prior median', (t) => {
+  for (const [before, after, expected] of [
+    [100, 119.999, 'below-trigger'],
+    [100, 120, 'optimize'],
+    [50, 64.999, 'below-trigger'],
+    [50, 65, 'optimize'],
+    [75, 90, 'optimize'],
+    [0, 30, 'insufficient-data'],
+  ] as const) {
+    const dir = fullHistory(t)
+    refresh(dir, replay('2026-01-31', Array(20).fill({ duration: before })))
+    refresh(dir, replay('2026-02-01', Array(20).fill({ duration: after })))
+    const report = () => compare(dir, '2026-02-08').groups[0]?.advisory
+    assert.equal(report()?.medianIncrease, expected)
+    rmSync(join(dir, '2026-01-02.json'))
+    assert.equal(report()?.medianIncrease, 'insufficient-data')
+    assert.equal(report()?.medianBudget, 'below-trigger')
+  }
+})
+
+test('cost uses all work per distinct integration, with a positive baseline and enough identities', (t) => {
+  const samples = (n: number, duration: number) =>
+    Array.from({ length: n }, (_, i) => ({
+      duration,
+      integration: i.toString(16).padStart(40, '0'),
+    }))
+  for (const [prior, current, expected] of [
+    [
+      samples(30, 100),
+      [...samples(20, 100), { duration: 399.999, conclusion: 'cancelled' }],
+      'below-trigger',
+    ],
+    [
+      samples(30, 100),
+      [...samples(20, 100), { duration: 400, conclusion: 'cancelled' }],
+      'investigate',
+    ],
+    [samples(30, 0), samples(20, 100), 'insufficient-data'],
+    [samples(19, 100), samples(20, 130), 'insufficient-data'],
+    [
+      samples(30, 100),
+      [...samples(19, 130), { duration: 130, integration: '0' }],
+      'insufficient-data',
+    ],
+    [
+      samples(30, 100),
+      [...samples(20, 130), { duration: 130 }],
+      'insufficient-data',
+    ],
+    [
+      samples(30, 100),
+      [
+        ...samples(20, 130),
+        { duration: 130, integration: '1', retry: 10, missingRetry: true },
+      ],
+      'insufficient-data',
+    ],
+  ] as const) {
+    const dir = fullHistory(t)
+    refresh(dir, replay('2026-01-31', [...prior]))
+    refresh(dir, replay('2026-02-01', [...current]))
+    const report = () => compare(dir, '2026-02-08').groups[0]?.advisory
+    assert.equal(report()?.workIncrease, expected)
+    rmSync(join(dir, '2026-01-02.json'))
+    assert.equal(report()?.workIncrease, 'insufficient-data')
+  }
+})
+
+test('unknown runners and missing verdict times cannot support latency advice', (t) => {
+  const dir = fullHistory(t)
+  for (const [day, duration] of [
+    ['2026-01-31', 100],
+    ['2026-02-01', 200],
+  ] as const) {
+    const report = replay(day, [
+      ...Array(20).fill({ duration, labels: [] }),
+      ...Array(20).fill({ duration, workload: 'main' }),
+      ...Array(20).fill({ duration }),
+      { duration: -1 },
+    ])
+    refresh(dir, report)
+  }
+  const { groups } = compare(dir, '2026-02-08')
+  assert.deepEqual(
+    groups.map(({ workload, runnerClass, advisory }) => [
+      workload,
+      runnerClass,
+      advisory.medianBudget,
+      advisory.medianIncrease,
+    ]),
+    [
+      ['ordinary', 'ubuntu-latest', 'insufficient-data', 'insufficient-data'],
+      ['ordinary', 'unknown', 'insufficient-data', 'insufficient-data'],
+      ['main', 'ubuntu-latest', 'not-applicable', 'optimize'],
+    ],
+  )
+})
 
 test('pool complete UTC days once, counting all work but each verified integration once per window', (t) => {
   const dir = history(t)
