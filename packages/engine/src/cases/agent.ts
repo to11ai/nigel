@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { Clock, Duration, Effect, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import type { DefinitionCase } from '../definition/cases.ts'
@@ -13,6 +14,8 @@ import type { Command, CommandAnswer } from '../sandbox/fake.ts'
 import { Database } from '../store/database.ts'
 import { defaults } from '../store/defaults.ts'
 import type { PayloadOf } from '../store/event-types.ts'
+import { sha256 } from '../store/hash.ts'
+import { isObject } from '../store/structure.ts'
 import type { TaskState } from '../store/task.ts'
 import { readThread } from '../store/thread.ts'
 
@@ -21,7 +24,12 @@ type Actual = Omit<DefinitionCase['expect'], 'state'> & { state: TaskState }
 type Problem =
   | { kind: 'stall'; event: string }
   | {
-      kind: 'missing' | 'unused' | 'unused_output'
+      kind:
+        | 'missing'
+        | 'unused'
+        | 'unused_output'
+        | 'action_result'
+        | 'action_output'
       stage: string
       entry: number
     }
@@ -113,6 +121,7 @@ export function stageScript(
 export const startCase = Effect.fn('startCase')(function* (
   project: string,
   example: DefinitionCase,
+  realActions = false,
 ) {
   const person = {
     writer: 'person',
@@ -142,7 +151,15 @@ export const startCase = Effect.fn('startCase')(function* (
       return yield* createTask({ ...input, files: { uploadId, entries } })
     }),
   )
-  const stages = stageScript(example.stages, example.outputs)
+  const stages = realActions
+    ? stageScript({})
+    : stageScript(example.stages, example.outputs)
+  const runs = new Map<string, string>()
+  const results = new Map<string, PayloadOf<'run.ended'>['result']>()
+  const artifacts = new Map<
+    string,
+    { path: string; size: number; digest: string }[]
+  >()
   // The fakes stop without a result. Report the scripted reason on the same
   // attempt, so even a repeated end goes through the ordinary fence.
   const api = yield* inProcess
@@ -167,7 +184,9 @@ export const startCase = Effect.fn('startCase')(function* (
   const db = yield* Database
   const path: string[] = []
   let after: string | undefined
-  const live = yield* TestClock.withLive(Clock.Clock)
+  const live = yield* realActions
+    ? Clock.Clock
+    : TestClock.withLive(Clock.Clock)
   const limit = BigInt(defaults.cases.inactivityMs) * 1_000_000n
   let deadline = live.monotonicTimeNanosUnsafe() + limit
   let last = 'task.created'
@@ -218,6 +237,25 @@ export const startCase = Effect.fn('startCase')(function* (
         }
         if (event.type === 'stage.entered')
           path.push((event.payload as PayloadOf<'stage.entered'>).stage)
+        if (realActions && event.type === 'run.queued' && event.run)
+          runs.set(event.run, (event.payload as PayloadOf<'run.queued'>).stage)
+        if (realActions && event.type === 'run.ended' && event.run) {
+          const stage = runs.get(event.run)
+          if (stage)
+            results.set(stage, (event.payload as PayloadOf<'run.ended'>).result)
+        }
+        if (realActions && event.type === 'artifact.added') {
+          const file = event.payload as PayloadOf<'artifact.added'>
+          if ('path' in file) {
+            const files = artifacts.get(file.stage) ?? []
+            files.push({
+              path: file.path,
+              size: file.size,
+              digest: file.digest,
+            })
+            artifacts.set(file.stage, files)
+          }
+        }
         if (event.type === 'task.finished') actual = { state: 'finished', path }
         if (event.type === 'gate.opened') {
           const { gate, digest } = event.payload as PayloadOf<'gate.opened'>
@@ -280,7 +318,43 @@ export const startCase = Effect.fn('startCase')(function* (
       for (let opening = used + 1; opening <= answers.length; opening++)
         problems.push({ kind: 'unused', gate, opening })
     }
-    return { expected, actual, problems: problems.concat(stages.problems()) }
+    const actions = []
+    if (realActions)
+      for (const [stage, entries] of Object.entries(example.stages)) {
+        const value = entries[0]
+        const result = results.get(stage)
+        const files = artifacts.get(stage) ?? []
+        const exit_code =
+          isObject(result) && typeof result.exit_code === 'number'
+            ? result.exit_code
+            : undefined
+        actions.push({ stage, exit_code, files })
+        if (
+          !value ||
+          typeof value === 'string' ||
+          !isDeepStrictEqual(result, {
+            ...(isObject(value.result) ? value.result : {}),
+            ok: true,
+            exit_code: value.exit_code,
+          })
+        )
+          problems.push({ kind: 'action_result', stage, entry: 1 })
+        const outputs = new Map(example.outputs?.[stage]?.[0])
+        if (
+          outputs.size !== files.length ||
+          files.some((file) => {
+            const text = outputs.get(file.path)
+            return text === undefined || sha256(text) !== file.digest
+          })
+        )
+          problems.push({ kind: 'action_output', stage, entry: 1 })
+      }
+    return {
+      expected,
+      actual,
+      problems: problems.concat(stages.problems()),
+      ...(realActions && { actions }),
+    }
   }
   return {
     id,

@@ -118,8 +118,18 @@ export function renderCase({
   expected,
   actual,
   problems,
+  actions,
 }: CaseResult): string[] {
   const lines = [`${problems.length ? 'fail' : 'pass'}: ${name}`]
+  for (const { stage, exit_code } of actions ?? []) {
+    const hint =
+      exit_code === 127
+        ? ' Check that the command exists in the test runtime.'
+        : ''
+    lines.push(
+      `  action ${stage}: ${exit_code === undefined ? 'no exit code' : `exit ${exit_code}`}.${hint}`,
+    )
+  }
   for (const p of problems) {
     if (p.kind === 'path') {
       lines.push(
@@ -133,6 +143,14 @@ export function renderCase({
       )
     } else if ('gate' in p) {
       lines.push(`  unused: gate ${p.gate} opening ${p.opening}`)
+    } else if (p.kind === 'action_result') {
+      lines.push(
+        `  The action did not return the expected exit and JSON. Check the expected result for ${p.stage}. [action_result]`,
+      )
+    } else if (p.kind === 'action_output') {
+      lines.push(
+        `  Published files differ from the case. Check the paths and UTF-8 bytes in outputs for ${p.stage}. [action_output]`,
+      )
     } else if ('entry' in p) {
       const label = p.kind === 'unused_output' ? 'unused output' : p.kind
       lines.push(`  ${label}: stage ${p.stage} entry ${p.entry}`)
