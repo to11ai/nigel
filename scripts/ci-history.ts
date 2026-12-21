@@ -89,6 +89,10 @@ function reconcile(
           if (row[field] !== null) coverage[key(field)] = 1
         for (const field of work)
           if (row[field] !== null) coverage[key(field)] = row[field]
+        // Why: a new retry can outweigh a missing job in the same run.
+        for (const job of row.jobWork)
+          if (job.seconds !== null)
+            coverage[key(`job:${job.attempt}:${job.id}`)] = job.seconds
 
         // Why: a retry can arrive after its first-attempt checkout report expires.
         const pin = key('integration')
@@ -120,10 +124,14 @@ function reconcile(
   }
 }
 
-export function refresh(dir: string, report: ReturnType<typeof baseline>) {
-  const { day } = report
+function requireCompleteDay(day: string) {
   utcDate(day)
   if (day >= today()) throw new Error('Refresh only complete UTC days')
+}
+
+export function refresh(dir: string, report: ReturnType<typeof baseline>) {
+  const { day } = report
+  requireCompleteDay(day)
   const file = join(dir, `${day}.json`)
   const lock = `${file}.lock`
   mkdirSync(lock)
@@ -193,6 +201,8 @@ export function compare(dir: string, asOf = today()) {
 if (import.meta.main) {
   const [command, dir, date, ...reports] = process.argv.slice(2)
   if (command === 'refresh' && dir && date) {
+    // Why: collecting a partial day can take until after midnight.
+    requireCompleteDay(date)
     refresh(dir, hostedBaseline(date, reports))
   } else if (command === 'compare' && dir && !reports.length) {
     console.log(JSON.stringify(compare(dir, date), null, 2))

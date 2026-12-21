@@ -236,6 +236,11 @@ function measure(
     delivered: decided,
     failure: decided && checks.some((job) => job.conclusion === 'failure'),
     retries: run.run_attempt - 1,
+    jobWork: executed.map((job) => ({
+      attempt: job.run_attempt,
+      id: job.id,
+      seconds: work([job]),
+    })),
     retrySeconds: complete
       ? work(all.filter((job) => job.run_attempt > 1))
       : null,

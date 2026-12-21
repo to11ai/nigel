@@ -260,9 +260,16 @@ test('omitting a completed advisory job cannot make the saved work cheaper', (t)
   const dir = history(t)
   const day = '2026-02-07'
   const first = { duration: 40, integration: 'c' }
-  refresh(dir, replay(day, [{ ...first, workload: 'Compare static' }]))
+  const complete = { ...first, workload: 'Compare static' }
+  refresh(dir, replay(day, [complete]))
   assert.throws(() => refresh(dir, replay(day, [first])), /Stale/)
+  assert.throws(
+    () => refresh(dir, replay(day, [{ ...first, retry: 60 }])),
+    /Stale/,
+  )
   assert.equal(compare(dir, '2026-02-08').groups[0]?.recent.runner.total, 80)
+  refresh(dir, replay(day, [{ ...complete, retry: 60 }]))
+  assert.equal(compare(dir, '2026-02-08').groups[0]?.recent.runner.total, 140)
 })
 
 test('another writer cannot replace the same date while its lock is held', (t) => {
@@ -276,6 +283,26 @@ test('another writer cannot replace the same date while its lock is held', (t) =
   )
   refresh(dir, replay('2026-02-06', []))
   assert.equal(compare(dir, '2026-02-08').groups[0]?.recent.runner.total, 10)
+})
+
+test('refresh refuses an unfinished UTC day before collecting any inputs', (t) => {
+  const dir = history(t)
+  const day = '9999-12-31'
+  assert.throws(
+    () =>
+      execFileSync(
+        process.execPath,
+        [
+          'scripts/ci-history.ts',
+          'refresh',
+          dir,
+          day,
+          join(dir, 'absent.json'),
+        ],
+        { stdio: 'pipe' },
+      ),
+    /Refresh only complete UTC days/,
+  )
 })
 
 test('read permanent history offline after diagnostic expiry and refuse damaged days', (t) => {
