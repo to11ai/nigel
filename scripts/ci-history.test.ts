@@ -1,0 +1,246 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { type TestContext, test } from 'node:test'
+import { baseline } from './ci-baseline.ts'
+import { compare, refresh } from './ci-history.ts'
+
+type Sample = {
+  duration: number
+  conclusion?: string
+  integration?: string
+  labels?: string[]
+  workload?: string
+  retry?: number
+}
+
+function replay(day: string, samples: Sample[]) {
+  const time = (seconds: number) =>
+    new Date(Date.parse(day) + seconds * 1000).toISOString()
+  const runs = samples.map((sample, index) => ({
+    id: index + 1,
+    event: sample.workload === 'main' ? 'push' : 'pull_request',
+    head_branch: sample.workload === 'main' ? 'main' : 'private-topic',
+    head_sha: 'a'.repeat(40),
+    created_at: time(0),
+    run_attempt: sample.retry ? 2 : 1,
+  }))
+  return baseline(
+    day,
+    (path) => {
+      if (path.startsWith('workflows/'))
+        return [{ total_count: runs.length, workflow_runs: runs }]
+      const id = Number(path.split('/')[1])
+      const sample = samples[id - 1]
+      assert.ok(sample)
+      const job = {
+        id,
+        run_id: id,
+        head_sha: 'a'.repeat(40),
+        name: 'check',
+        labels: sample.labels ?? ['ubuntu-latest'],
+        created_at: time(1),
+        started_at: time(5),
+        completed_at: time(5 + sample.duration),
+        conclusion: sample.conclusion ?? 'success',
+        run_attempt: 1,
+      }
+      const jobs = [job]
+      if (sample.workload && sample.workload !== 'main')
+        jobs.push({ ...job, id: 101, name: sample.workload })
+      if (sample.retry)
+        jobs.push({
+          ...job,
+          id: 102,
+          run_attempt: 2,
+          conclusion: 'success',
+          created_at: time(999),
+          started_at: time(1000),
+          completed_at: time(1000 + sample.retry),
+        })
+      return [{ total_count: jobs.length, jobs }]
+    },
+    undefined,
+    samples.flatMap(({ integration }, i) =>
+      integration
+        ? [
+            {
+              run: String(i + 1),
+              attempt: 1,
+              head: 'a'.repeat(40),
+              base: 'b'.repeat(40),
+              integration: integration.repeat(40),
+            },
+          ]
+        : [],
+    ),
+  )
+}
+
+function history(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), 'ci-history-'))
+  t.after(() => rmSync(dir, { recursive: true }))
+  return dir
+}
+
+test('pool complete UTC days once, counting all work but each verified integration once per window', (t) => {
+  const dir = history(t)
+  const days = [
+    replay('2026-01-01', [{ duration: 1000 }]),
+    replay('2026-01-02', [{ duration: 300 }]),
+    replay('2026-01-31', [{ duration: 200 }]),
+    replay('2026-02-01', [
+      { duration: 500, integration: 'c' },
+      { duration: 10, conclusion: 'cancelled' },
+    ]),
+    replay('2026-02-03', []),
+    replay(
+      '2026-02-07',
+      Array.from({ length: 19 }, (_, i) => ({
+        duration: i + 1,
+        integration: i ? 'd' : 'c',
+      })),
+    ),
+    replay('2026-02-08', [{ duration: 900 }]),
+  ]
+  for (const day of days) refresh(dir, day)
+  const result = compare(dir, '2026-02-08')
+  for (const day of days.reverse()) refresh(dir, day)
+  assert.deepEqual(compare(dir, '2026-02-08'), result)
+  assert.deepEqual(result.recent.missingDates, [
+    '2026-02-02',
+    '2026-02-04',
+    '2026-02-05',
+    '2026-02-06',
+  ])
+  assert.equal(result.preceding.missingDates.length, 28)
+  const group = result.groups[0]
+  assert.ok(group)
+  assert.equal(group.preceding.verdict.median, 250)
+  assert.equal(group.preceding.runner.perVerifiedIntegration, null)
+  assert.deepEqual(group.recent.verdict, {
+    n: 20,
+    unavailable: 1,
+    median: 10.5,
+    p95: 19,
+  })
+  assert.deepEqual(group.recent.availability, {
+    eligible: 21,
+    delivered: 20,
+    missing: 1,
+    rate: 20 / 21,
+  })
+  assert.equal(group.recent.runner.total, 700)
+  assert.equal(group.recent.runner.verifiedIntegrations, 2)
+  assert.equal(group.recent.runner.perVerifiedIntegration, 350)
+})
+
+test('history separates workloads and runner classes without copying private diagnostics', (t) => {
+  const dir = history(t)
+  const day = '2026-02-07'
+  const report = replay(day, [
+    { duration: 20, workload: 'extended' },
+    { duration: 30, workload: 'main' },
+    { duration: 40, workload: 'stress' },
+    { duration: 50, labels: ['ubuntu-24.04'] },
+    {
+      duration: 60,
+      labels: ['self-hosted', 'private-runner'],
+      workload: 'Compare private-job',
+    },
+    { duration: 70, integration: 'c' },
+  ])
+  refresh(dir, { ...report, ...{ log: 'private-log', token: 'private-token' } })
+  const saved = readFileSync(join(dir, `${day}.json`), 'utf8')
+  assert.doesNotMatch(
+    saved,
+    /private-|a{40}|b{40}|c{40}|attempts|head_sha|comparisons/,
+  )
+  const { groups } = compare(dir, '2026-02-08')
+  assert.deepEqual(
+    groups.map((g) => [g.workload, g.runnerClass, g.recent.verdict.median]),
+    [
+      ['ordinary', 'ubuntu-latest', 70],
+      ['ordinary', 'ubuntu-24.04', 50],
+      ['ordinary', 'unknown', 60],
+      ['extended', 'ubuntu-latest', 20],
+      ['main', 'ubuntu-latest', 30],
+      ['stress', 'ubuntu-latest', 40],
+    ],
+  )
+})
+
+test('a late retry replaces the day without clearing its first failure or losing known work on stale refresh', (t) => {
+  const dir = history(t)
+  const first = { duration: 140, conclusion: 'failure', integration: 'e' }
+  const day = '2026-02-07'
+  refresh(dir, replay(day, [first]))
+  refresh(dir, replay(day, [{ ...first, retry: 60 }]))
+  assert.throws(() => refresh(dir, replay(day, [first])), /Stale/)
+  assert.throws(() => refresh(dir, replay(day, [])), /Stale/)
+  assert.throws(
+    () =>
+      refresh(
+        dir,
+        replay(day, [{ ...first, retry: 60, integration: undefined }]),
+      ),
+    /Stale/,
+  )
+  const group = compare(dir, '2026-02-08').groups[0]?.recent
+  assert.ok(group)
+  assert.equal(group.failures, 1)
+  assert.equal(group.runs, 1)
+  assert.equal(group.retrySeconds, 60)
+  assert.equal(group.runner.perVerifiedIntegration, 200)
+})
+
+test('expired reports cannot erase the price of repeated integrations or hide a timeout', (t) => {
+  const dir = history(t)
+  const day = '2026-02-07'
+  const first = { duration: 40, integration: 'c' }
+  const timeout = { duration: 600, conclusion: 'timed_out' }
+  refresh(dir, replay(day, [first, first, timeout]))
+  assert.throws(
+    () => refresh(dir, replay(day, [first, { duration: 40 }, timeout])),
+    /Stale/,
+  )
+  assert.throws(
+    () =>
+      refresh(
+        dir,
+        replay(day, [first, first, { ...timeout, conclusion: 'cancelled' }]),
+      ),
+    /Stale/,
+  )
+  const group = compare(dir, '2026-02-08').groups[0]?.recent
+  assert.equal(group?.timeouts, 1)
+  assert.equal(group?.runner.perVerifiedIntegration, 680)
+})
+
+test('read permanent history offline after diagnostic expiry and refuse damaged days', (t) => {
+  const dir = history(t)
+  const day = '2026-02-07'
+  refresh(dir, replay(day, [{ duration: 300, integration: 'c' }]))
+  const result = JSON.parse(
+    execFileSync(
+      process.execPath,
+      ['scripts/ci-history.ts', 'compare', dir, '2026-02-08'],
+      { encoding: 'utf8', env: { PATH: '' } },
+    ),
+  )
+  assert.equal(result.groups[0].recent.runner.perVerifiedIntegration, 300)
+  assert.equal(result.groups[0].preceding.availability.rate, null)
+  assert.match(result.feedbackTiming, /proxy/)
+  assert.throws(() => compare(dir, '2026-02-29'), /UTC date/)
+  assert.throws(() => compare(dir, '9999-12-31'), /future/)
+  assert.throws(
+    () => refresh(dir, replay(new Date().toISOString().slice(0, 10), [])),
+    /complete/,
+  )
+  const path = join(dir, `${day}.json`)
+  writeFileSync(path, readFileSync(path, 'utf8').replace('300', '100'))
+  assert.throws(() => compare(dir, '2026-02-08'), /Invalid history/)
+  assert.throws(() => refresh(dir, replay(day, [])), /Invalid history/)
+})
