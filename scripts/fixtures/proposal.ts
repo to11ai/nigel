@@ -58,7 +58,11 @@ export function page(
           number: 7,
           updatedAt: revision.updatedAt,
           headRef: {
-            target: { oid: revision.head, statusCheckRollup: { contexts } },
+            target: {
+              oid: revision.head,
+              checkSuites: connection(check.checkSuite),
+              statusCheckRollup: { contexts },
+            },
           },
           baseRef: { target: { oid: revision.base } },
           state: 'OPEN',
