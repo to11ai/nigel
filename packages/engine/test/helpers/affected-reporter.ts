@@ -1,8 +1,8 @@
 import { writeFileSync } from 'node:fs'
 import type { Reporter } from 'vitest/node'
 
-// The database inventory requires unique full names. Pure cases can repeat
-// names, and a positional id alone cannot reveal a rename between runs.
+// Why pair pure names with ids: only the database inventory requires unique
+// full names, and a positional id alone cannot reveal a rename between runs.
 export default class AffectedReporter implements Reporter {
   onTestRunEnd: Reporter['onTestRunEnd'] = (modules, errors, reason) => {
     const output = process.env.NIGEL_AFFECTED_RESULTS

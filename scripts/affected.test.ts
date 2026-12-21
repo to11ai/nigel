@@ -36,7 +36,17 @@ for (const name of ['first', 'second']) test(name, () => {
 })`,
   )
   if (tiers) {
-    put('vitest.config.ts', `export default { test: { name: 'database' } }`)
+    put(
+      'vitest.config.ts',
+      `export default { test: { projects: [
+        { test: { name: 'database', include: ['test/**/*.test.ts'], exclude: ['test/pure.test.ts'] } },
+        { test: { name: 'pure', include: ['test/pure.test.ts'] } }
+      ] } }`,
+    )
+    put(
+      'test/pure.test.ts',
+      `import { test } from 'vitest'; test('pure', () => {})`,
+    )
     put(
       'test/mixed.test.ts',
       `import { describe, test } from 'vitest'
@@ -168,21 +178,29 @@ test('both runs catch the dependent and the complete run exposes every missed fa
   assert.equal(result.savedMs, result.completeRun.ms - result.selectedRun.ms)
 })
 
-test('database shadow keeps mandatory and affected files and rejects every lost detection', (t) => {
+test('database shadow keeps pure, mandatory and affected files and rejects every lost detection', (t) => {
   const { put, run } = checkout(t, true)
   put('src/value.ts', 'export const value = 2')
   const result = run('--database-tiers')
   assert.equal(result.status, 1)
   assert.equal(result.result, 'rejected')
-  assert.deepEqual(result.selected, ['test/mixed.test.ts', 'test/use.test.ts'])
+  assert.deepEqual(result.changed, ['packages/engine/src/value.ts'])
+  assert.deepEqual(result.broaden, [])
+  assert.equal(result.paths['test/pure.test.ts'], undefined)
+  assert.equal(result.reasons['test/pure.test.ts'], 'pure')
+  assert.deepEqual(result.selected, [
+    'test/mixed.test.ts',
+    'test/pure.test.ts',
+    'test/use.test.ts',
+  ])
   assert.deepEqual(result.deferred, ['test/other.test.ts'])
   assert.deepEqual(result.misses.sort(), [
     'test/other.test.ts#first',
     'test/other.test.ts#second',
   ])
   assert.deepEqual(result.selectedRun.failures, ['test/use.test.ts#unchanged'])
-  assert.equal(result.selectedRun.cases, 3)
-  assert.equal(result.completeRun.cases, 5)
+  assert.equal(result.selectedRun.cases, 4)
+  assert.equal(result.completeRun.cases, 6)
   assert.equal(result.savedMs, result.completeRun.ms - result.selectedRun.ms)
   assert.equal(result.workMs, result.completeRun.ms + result.selectedRun.ms)
 })
@@ -194,8 +212,8 @@ test('database shadow never narrows shared, unknown or absent impact', (t) => {
     const result = run('--database-tiers')
     assert.deepEqual(result.deferred, [])
     assert.ok(result.broaden.length)
-    assert.equal(result.selectedRun.cases, 5)
-    assert.equal(result.completeRun.cases, 5)
+    assert.equal(result.selectedRun.cases, 6)
+    assert.equal(result.completeRun.cases, 6)
     assert.equal(result.status, file ? 0 : 1)
   }
 })
@@ -213,7 +231,7 @@ for (const name of names) test(name, () => {})`,
   assert.equal(result.status, 0)
   assert.deepEqual(result.deferred, [])
   assert.match(result.broaden.join(' '), /test\/cli\/media.ts/)
-  assert.equal(result.selectedRun.cases, 5)
+  assert.equal(result.selectedRun.cases, 6)
 })
 
 test('database shadow defers scheduled files even with a path and affected files without one', (t) => {
@@ -231,6 +249,7 @@ test('second', () => { throw new Error() })`,
   assert.deepEqual(result.reasons, {
     'test/mixed.test.ts': 'mandatory',
     'test/other.test.ts': 'scheduled',
+    'test/pure.test.ts': 'pure',
     'test/use.test.ts': 'no import path',
   })
   assert.deepEqual(result.misses, ['test/other.test.ts#second'])
@@ -280,13 +299,6 @@ if (process.env.NIGEL_AFFECTED_RESULTS.endsWith('selected.json')) test('extra', 
 test('database shadow distinguishes pure failures renamed in the same position', (t) => {
   const { put, run } = checkout(t, true)
   put(
-    'vitest.config.ts',
-    `export default { test: { projects: [
-      { test: { name: 'database', include: ['test/{mixed,use,other}.test.ts'] } },
-      { test: { name: 'pure', include: ['test/pure.test.ts'] } }
-    ] } }`,
-  )
-  put(
     'test/pure.test.ts',
     `import { describe, test } from 'vitest'
 const full = process.env.NIGEL_AFFECTED_RESULTS.endsWith('complete.json')
@@ -322,8 +334,8 @@ test('an unreadable review or a new database case forces full runs without claim
     assert.equal(result.result, 'inconclusive')
     assert.deepEqual(result.deferred, [])
     assert.equal(result.savedMs, null)
-    assert.equal(result.selectedRun.cases, invalid ? 5 : 6)
-    assert.equal(result.completeRun.cases, invalid ? 5 : 6)
+    assert.equal(result.selectedRun.cases, invalid ? 6 : 7)
+    assert.equal(result.completeRun.cases, invalid ? 6 : 7)
     if (!invalid) assert.deepEqual(result.review.added, ['new.test.ts > new'])
   }
 })
