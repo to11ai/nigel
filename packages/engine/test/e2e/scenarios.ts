@@ -3,7 +3,7 @@ import { deepStrictEqual } from 'node:assert'
 const redirect = (timing: string) =>
   `a late result reply cannot block a redirect or restore its dropped result (comment: ${timing})`
 
-const scenarios = new Map<string, [string, string, ...string[]]>([
+export const scenarios = new Map<string, [string, string, ...string[]]>([
   [
     'issue',
     [
