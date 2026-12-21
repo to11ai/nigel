@@ -163,7 +163,9 @@ test('advice retains distinct triggers and counts recovery only in a fresh compl
       report([{ ...first, recent: { ...first.recent, through: 'PRIVATE' } }]),
     /Invalid/,
   )
-  const rows = report([fresh, first, first, overlap])
+  const history = [fresh, first, first, overlap]
+  const rows = report(history)
+  assert.ok(rows.every((r) => r.lookup === 'incomplete'))
   assert.deepEqual(
     rows.map((r) => [
       r.cause,
@@ -177,6 +179,27 @@ test('advice retains distinct triggers and counts recovery only in a fresh compl
       ['medianIncrease', 1, 200, [80]],
       ['p95Budget', 1, 400, [180]],
     ],
+  )
+
+  const issue = {
+    number: 12,
+    title: 'CI: ordinary/ubuntu-latest/verdict/medianIncrease',
+    assignees: [{ id: 81 }],
+  }
+  const linked = recommendations({
+    baselines: [],
+    history,
+    issues: { repository: 'to11ai/nigel', totalCount: 1, nodes: [issue] },
+  })
+  assert.deepEqual(
+    linked,
+    rows.map((row) => ({
+      ...row,
+      lookup: 'complete',
+      unowned: row.cause !== 'medianIncrease',
+      matches:
+        row.cause === 'medianIncrease' ? [{ number: 12, owners: [81] }] : [],
+    })),
   )
 })
 
