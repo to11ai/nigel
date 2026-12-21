@@ -1,14 +1,7 @@
-import { isUtf8 } from 'node:buffer'
-import { execFileSync } from 'node:child_process'
-import {
-  copyFileSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { measure, patch, requireBaseScript } from './measure.ts'
+import { reviewRules, reviewSource, riskPathsFor } from './review-source.ts'
 
 const {
   BASE_COMMIT: base,
@@ -49,7 +42,7 @@ if (process.env.HANDOFF === 'false') {
   const data = readFileSync(join(files, path), 'utf8')
   const handoff = JSON.parse(data)
   if (
-    handoff.source !== source ||
+    handoff.source !== `claude:${source}` ||
     handoff.answerHead !== head ||
     handoff.approval !== approval
   )
@@ -71,32 +64,60 @@ write(
     round: Number(BUILD_ROUND),
   }),
 )
-if (process.env.PATCH_AVAILABLE === 'false')
+if (source && process.env.HANDOFF !== undefined) {
+  const { templates, settings } = reviewRules(base, [source])
+  write(
+    'brief.json',
+    JSON.stringify({
+      promptVersion: base,
+      settingsVersion: base,
+      settings: settings[source],
+      shared: templates.get('shared'),
+      role: templates.get(source),
+      specialists: measured.report.specialists,
+      security: measured.report.security,
+      riskPaths: riskPathsFor(measured.report.files),
+    }),
+  )
+}
+
+if (process.env.PATCH_AVAILABLE === 'false') {
   write('patch-unavailable.txt', 'No complete text patch. Report incomplete.')
-else write('change.patch', await patch(measured))
+  process.exit(0)
+}
+write('change.patch', await patch(measured))
 
 // Why: the pinned harness offers Read but no file listing or text search.
-const names = execFileSync('git', ['grep', '--cached', '-Ilz', '.', '--'])
+const view = reviewSource(
+  base,
+  head,
+  mergeBase,
+  measured.report.files.map((file) => file.path),
+  true,
+)
+write('context.json', JSON.stringify(view.context))
+mkdirSync(join(workspace, 'source'))
 const paths: string[] = []
 const references = new Map<string, string[]>()
-let aliases = 0
-let start = 0
-while (start < names.length) {
-  const end = names.indexOf(0, start)
-  if (end === -1) throw Error('Unterminated Git path')
-  const name = names.subarray(start, end)
-  start = end + 1
-  const valid = isUtf8(name)
-  const path = valid ? `base/${name}` : `source-${aliases++}.txt`
-  if (!valid) copyFileSync(name, join(workspace, path))
-  const quoted = JSON.stringify(path)
-  paths.push(valid ? quoted : `${quoted}\t${name.toString('hex')}`)
-  const words = readFileSync(name, 'utf8').match(/[A-Za-z_$][\w$]*/g)
-  for (const word of new Set(words)) {
-    const prefix = word.slice(0, 2).toLowerCase()
-    const rows = references.get(prefix) ?? []
-    rows.push(`${word}\t${quoted}`)
-    references.set(prefix, rows)
+for (const tree of ['base', 'candidate'] as const) {
+  for (const [path, body] of [
+    ...view.files[tree],
+    ...(view.binary?.[tree] ?? []),
+  ]) {
+    // Why: checking out candidate paths could install project instructions or hooks.
+    const file = `source/${paths.length}.txt`
+    write(file, body)
+    const name = path.startsWith('\0') ? { pathHex: path.slice(1) } : { path }
+    const encoding = view.binary?.[tree].has(path) ? 'hex' : undefined
+    paths.push(JSON.stringify({ tree, ...name, file, encoding }))
+    if (encoding) continue
+    const words = body.match(/[A-Za-z_$][\w$]*/g)
+    for (const word of new Set(words)) {
+      const prefix = word.slice(0, 2).toLowerCase()
+      const rows = references.get(prefix) ?? []
+      rows.push(`${word}\t${file}`)
+      references.set(prefix, rows)
+    }
   }
 }
 write('paths.txt', paths.join('\n'))

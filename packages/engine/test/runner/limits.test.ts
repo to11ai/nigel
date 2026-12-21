@@ -4,6 +4,7 @@ import { Deferred, Effect, Metric, Queue, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import { commentTask } from '../../src/engine/comment.ts'
 import { createTask } from '../../src/engine/create.ts'
+import type { FoldedTask } from '../../src/engine/fold.ts'
 import { answerQuestion } from '../../src/engine/questions.ts'
 import { redirectTask } from '../../src/engine/redirect.ts'
 import type { SessionRecord, Step } from '../../src/harness/fake.ts'
@@ -17,6 +18,7 @@ import {
   untilTask,
 } from '../helpers/execution.ts'
 import { alice, withStore } from '../helpers/store.ts'
+import { clearCheckpoint, mark, observed } from '../helpers/timing.ts'
 
 // Let Postgres and the runner catch up without spending any of the budget.
 const waitFor = Effect.fnUntraced(function* (
@@ -63,14 +65,11 @@ const plan = Effect.fnUntraced(function* (budget = '5s') {
   )
   const { id } = yield* createTask(newTask(project))
   const run = yield* queuedRun(id)
-  const end = untilTask(
-    id,
-    (t) =>
-      t.runs[run]?.attempt === 1 &&
-      t.runs[run]?.state !== 'running' &&
-      t.runs[run]?.state !== 'waiting',
-  )
-  return { id, run, end }
+  const ended = (t: FoldedTask) =>
+    t.runs[run]?.attempt === 1 &&
+    t.runs[run]?.state !== 'running' &&
+    t.runs[run]?.state !== 'waiting'
+  return { id, run, ended, end: untilTask(id, ended) }
 })
 
 const submit = (plan: string) =>
@@ -682,11 +681,14 @@ it.effect(
             },
           },
         )
-        yield* untilTask(id, () => !!sessions[0]?.messages.length)
+        yield* waitFor('first prompt', () => !!sessions[0]?.messages.length)
         yield* TestClock.adjust(7000)
         assert.strictEqual(read, 50)
-        yield* TestClock.adjust(14_000)
-        assert.isTrue(sessions[0]?.ended)
+        yield* TestClock.adjust(12_999)
+        assert.isFalse(sessions[0]?.ended, 'before the interrupt deadline')
+        yield* TestClock.adjust(1)
+        assert.isTrue(sessions[0]?.ended, 'at the interrupt deadline')
+        assert.strictEqual(read, 50)
         yield* Deferred.succeed(release, undefined)
         assert.strictEqual((yield* end).reason, 'run_failed:budget_time')
         assert.lengthOf(
@@ -747,7 +749,7 @@ for (const when of ['before', 'after'] as const)
     () =>
       withStore(() =>
         Effect.gen(function* () {
-          const { id, run, end } = yield* plan()
+          const { id, run, ended } = yield* plan()
           const api = yield* inProcess
           const ids: string[] = []
           yield* runWithFakes([submit('first'), submit('second')], {
@@ -761,17 +763,22 @@ for (const when of ['before', 'after'] as const)
               },
             },
           })
-          const task = yield* end
+          const task = yield* untilTask(id, observed('expiry.end', ended))
+          mark('expiry.result', task)
           assert.deepInclude(task.runs[run], {
             state: 'succeeded',
             result: { plan: 'second' },
           })
+          mark('expiry.calls', task)
           assert.lengthOf(ids, 3)
+          mark('expiry.id', task)
           assert.strictEqual(ids[1], ids[2])
+          mark('expiry.submissions', task)
           assert.lengthOf(
             (yield* eventsOf(id)).filter((e) => e.type === 'result.submitted'),
             2,
           )
+          clearCheckpoint()
         }),
       ),
   )

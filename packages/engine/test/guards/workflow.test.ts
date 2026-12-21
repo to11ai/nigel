@@ -629,6 +629,7 @@ test('the comparison covers both engine projects and root checks without gating 
   expect(jobs.check.needs).toBeUndefined()
   expect(jobs.check['continue-on-error']).toBeUndefined()
   const comparison = jobs.compare
+  expect(comparison.if).toBeUndefined()
   expect(comparison['continue-on-error']).toBe(true)
   expect(comparison['timeout-minutes']).toBe(10)
   expect(comparison.strategy['fail-fast']).toBe(false)
@@ -641,15 +642,48 @@ test('the comparison covers both engine projects and root checks without gating 
     'root',
     'pure',
     'database',
+    'smoke',
   ])
-  const video = jobs.check.steps[3]
-  expect(video.run).toContain('! command -v ffmpeg || ! command -v ffprobe')
-  expect(jobs.affected.steps[3]).toEqual(video)
-  expect(comparison.steps[3]).toEqual({
-    ...video,
+  const media = jobs.check.steps.slice(2, 5)
+  const home = `\${{ runner.temp }}/factory-cache`
+  const plan = `\${{ steps.plan.outputs.path }}`
+  expect(media).toMatchObject([
+    {
+      id: 'plan',
+      run: 'bash scripts/media-tools.test.sh\nbash scripts/media-tools.sh plan\n',
+    },
+    {
+      id: 'media',
+      uses: expect.stringMatching(/^actions\/setup-node@/),
+      env: { PNPM_HOME: home },
+      with: { cache: 'pnpm', 'cache-dependency-path': plan },
+    },
+    {
+      run: 'bash scripts/media-tools.sh install',
+      env: {
+        PNPM_HOME: home,
+        PLAN: plan,
+        HIT: `\${{ steps.media.outputs.cache-hit }}`,
+      },
+    },
+  ])
+  expect(jobs.affected.steps.slice(2, 5)).toEqual(media)
+  expect(comparison.steps[2]).toEqual({
+    ...media[0],
     if: "matrix.part == 'database'",
   })
-  expect(comparison.steps.slice(5)).toMatchObject([
+  expect(comparison.steps[3]).toEqual({
+    ...media[1],
+    with: {
+      ...media[1].with,
+      cache: `\${{ matrix.part == 'database' && 'pnpm' || '' }}`,
+    },
+  })
+  expect(comparison.steps[4]).toEqual({
+    ...media[2],
+    if: "matrix.part == 'database'",
+  })
+  expect(comparison.steps.slice(6)).toMatchObject([
     {
       if: "matrix.part == 'static'",
       run: 'pnpm exec turbo run lint typecheck --continue --force',
@@ -659,11 +693,52 @@ test('the comparison covers both engine projects and root checks without gating 
       if: "matrix.part == 'pure' || matrix.part == 'database'",
       run: `pnpm --filter @nigel/engine test --project "\${{ matrix.part }}"`,
     },
+    {
+      name: 'Verify CLI publication',
+      id: 'smoke',
+      if: "matrix.part == 'smoke'",
+      run: expect.stringContaining(
+        '--project database test/cli/journey.test.ts',
+      ),
+    },
+    {
+      id: 'record',
+      if: 'always()',
+      env: {
+        OUTCOME: expect.stringContaining(
+          "matrix.part == 'smoke' && steps.smoke.outcome",
+        ),
+      },
+      run: expect.stringContaining('ci-verdict.ts'),
+    },
   ])
+  expect(comparison.outputs.smoke).toBe(`\${{ steps.record.outputs.smoke }}`)
+  expect(Object.keys(comparison.outputs)).toEqual(
+    comparison.strategy.matrix.part,
+  )
   expect(jobs.affected.if).toBe("github.event_name == 'pull_request'")
   expect(jobs.affected['continue-on-error']).toBe(true)
-  expect(jobs.affected.steps.at(-1).run).toContain(
-    'test:affected "$BASE" --early',
+  expect(jobs.affected.steps.at(-2)).toMatchObject({
+    shell: 'bash',
+    env: { HEAD_SHA: `\${{ github.event.pull_request.head.sha }}` },
+    run: expect.stringContaining(
+      'BASE=$(node scripts/ci-verdict.ts --affected-base)\npnpm --silent test:affected "$BASE" --early',
+    ),
+  })
+  expect(jobs.affected.steps.at(-1)).toMatchObject({
+    if: 'always()',
+    env: { OUTCOME: `\${{ steps.early.outcome }}` },
+  })
+  expect(jobs.verdict.permissions).toBeUndefined()
+  expect(jobs.verdict).toMatchObject({
+    name: 'Compare verdict',
+    needs: ['check', 'compare', 'affected'],
+    if: 'always()',
+    'continue-on-error': true,
+    'timeout-minutes': 10,
+  })
+  expect(jobs.verdict.steps.at(-1).run).toContain(
+    'ci-verdict.ts | tee -a "$GITHUB_STEP_SUMMARY"',
   )
 })
 

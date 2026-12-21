@@ -4,6 +4,11 @@ import { assert, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import { stageScript, startCase } from '../../src/cases/agent.ts'
 import { checkSuite } from '../../src/definition/cases.ts'
+import {
+  type FoldedRun,
+  type FoldedTask,
+  foldEvents,
+} from '../../src/engine/fold.ts'
 import { moveTask } from '../../src/engine/move.ts'
 import { Database } from '../../src/store/database.ts'
 import { removePayload } from '../../src/store/removal.ts'
@@ -12,6 +17,24 @@ import { approve } from '../helpers/engine.ts'
 import { runWithFakes, untilTask } from '../helpers/execution.ts'
 import { applyFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
+import {
+  currentTiming,
+  mark,
+  observed,
+  type Timing,
+} from '../helpers/timing.ts'
+import { factoryRunner } from './progress.ts'
+
+const reviewHistory = Effect.fnUntraced(function* (task: string) {
+  const db = yield* Database
+  const events = yield* readThread(db, task)
+  while (events.length) {
+    const page = yield* readThread(db, task, { after: events.at(-1)?.cursor })
+    if (!page.length) break
+    events.push(...page)
+  }
+  return events
+})
 
 it.effect(
   'a replacement attempt gets only its own correction and removal clears both copies',
@@ -118,29 +141,57 @@ it.effect(
             },
           },
         )
-        yield* untilTask(run.id, (t) => t.state === 'waiting')
+        yield* untilTask(
+          run.id,
+          observed('correction.initialGate', (t) => t.state === 'waiting'),
+        )
         yield* run.observe()
-        yield* untilTask(run.id, (t) => t.visits.standards_review === 1)
-        yield* untilTask(run.id, (t) => t.visits.ux_review === 1)
-        yield* untilTask(run.id, (t) => t.visits.integrity_review === 1)
-        yield* untilTask(run.id, (t) => t.visits.correct === 1)
-        yield* untilTask(run.id, (t) => t.visits.answer === 1)
-        yield* untilTask(run.id, (t) => t.visits.standards_review === 2)
-        yield* untilTask(run.id, (t) => t.visits.ux_review === 2)
-        yield* untilTask(run.id, (t) => t.state === 'needs_decision')
+        yield* untilTask(
+          run.id,
+          observed(
+            'correction.firstStandards',
+            (t) => t.visits.standards_review === 1,
+          ),
+        )
+        yield* untilTask(
+          run.id,
+          observed('correction.firstUx', (t) => t.visits.ux_review === 1),
+        )
+        yield* untilTask(
+          run.id,
+          observed(
+            'correction.integrity',
+            (t) => t.visits.integrity_review === 1,
+          ),
+        )
+        yield* untilTask(
+          run.id,
+          observed('correction.correct', (t) => t.visits.correct === 1),
+        )
+        yield* untilTask(
+          run.id,
+          observed('correction.answer', (t) => t.visits.answer === 1),
+        )
+        yield* untilTask(
+          run.id,
+          observed(
+            'correction.secondStandards',
+            (t) => t.visits.standards_review === 2,
+          ),
+        )
+        yield* untilTask(
+          run.id,
+          observed('correction.secondUx', (t) => t.visits.ux_review === 2),
+        )
+        yield* untilTask(
+          run.id,
+          observed(
+            'correction.finalDecision',
+            (t) => t.state === 'needs_decision',
+          ),
+        )
         assert.deepStrictEqual((yield* run.observe())?.problems, [])
-        const db = yield* Database
-        const history = Effect.gen(function* () {
-          const events = yield* readThread(db, run.id)
-          while (events.length) {
-            const page = yield* readThread(db, run.id, {
-              after: events.at(-1)?.cursor,
-            })
-            if (!page.length) break
-            events.push(...page)
-          }
-          return events
-        })
+        const history = reviewHistory(run.id)
         const events = yield* history
         assert.lengthOf(
           events.filter((e) => e.type === 'follow_up.added'),
@@ -154,6 +205,8 @@ it.effect(
           assert.equal(env.NIGEL_STAGE, stage)
           const reply = replies.get(`${env.NIGEL_RUN_ID}:1`)
           assert.isDefined(reply)
+          assert.include(messages.join(''), 'brief.json')
+          assert.include(messages.join(''), 'paths.txt')
           assert.notMatch(messages.join('') + reply, /Private |Other example/)
           const box = sandboxes.find((b) =>
             b.commands.some((c) => c.env.NIGEL_RUN_ID === env.NIGEL_RUN_ID),
@@ -216,6 +269,8 @@ it.effect(
           for (const { env, messages } of attempts) {
             assert.equal(env.HEAD_COMMIT, 'c'.repeat(40))
             assert.equal(env.BUILD_ROUND, '2')
+            assert.include(messages.join(''), 'brief.json')
+            assert.include(messages.join(''), 'handoff.json')
             const box = sandboxes.find((b) =>
               b.commands.some(
                 (c) =>
@@ -235,6 +290,10 @@ it.effect(
             assert.equal(
               read(`${env.NIGEL_FILES}/${path}`),
               example.outputs?.[`prepare_${name}`]?.[0]?.[0]?.[1],
+            )
+            assert.equal(
+              JSON.parse(read(`${env.NIGEL_FILES}/${path}`)).source,
+              `claude:${stage}`,
             )
             const reply = replies.get(
               `${env.NIGEL_RUN_ID}:${env.NIGEL_ATTEMPT}`,
@@ -311,7 +370,7 @@ it.effect(
         const run = yield* startCase(project, sensitive)
         const replies = new Map<string, string>()
         let script = { script: run.script, answer: run.answer }
-        const { sessions, sandboxes } = yield* runWithFakes(
+        const { sessions, sandboxes, phases } = yield* factoryRunner(
           (turn, message, session) => {
             const steps = script.script(turn, message, session)
             const stage = session.env.NIGEL_STAGE
@@ -389,10 +448,13 @@ it.effect(
             },
           },
         )
-        const stopped = untilTask(run.id, (t) => t.state === 'needs_decision')
-        yield* untilTask(run.id, (t) => t.state === 'waiting')
+        const stopped = (t: FoldedTask) => t.state === 'needs_decision'
+        yield* untilTask(
+          run.id,
+          observed('reviews.initialGate', (t) => t.state === 'waiting'),
+        )
         yield* run.observe()
-        yield* stopped
+        yield* untilTask(run.id, observed('reviews.initialStop', stopped))
         assert.deepStrictEqual((yield* run.observe())?.problems, [])
         const original = sensitive.outputs?.security?.[0]?.[0]?.[1]
         assert.isDefined(original)
@@ -403,10 +465,24 @@ it.effect(
         })
         const check = small.stages.check?.[0]
         ok(typeof check === 'object' && typeof check.result === 'object')
-        for (const entry of [2, 3]) {
+        for (const entry of [2, 3, 4] as const) {
           script = stageScript(
             {
               ...small.stages,
+              ...(entry === 2
+                ? {
+                    review_verdict: [
+                      {
+                        exit_code: 0,
+                        result: {
+                          verdict: 'ask',
+                          sources: [],
+                          securityPending: true,
+                        },
+                      },
+                    ],
+                  }
+                : {}),
               check: [{ exit_code: 0, result: { ...check.result, entry } }],
               security: [{ status: 'complete', summary: 'Owner verified.' }],
               check_security: [
@@ -424,11 +500,26 @@ it.effect(
             writer: 'person',
             actor: alice,
           })
-          yield* untilTask(run.id, (t) => t.stage === 'confirm_without_plan')
-          yield* approve(run.id, 'confirm_without_plan')
-          yield* stopped
+          if (entry !== 2) {
+            yield* untilTask(
+              run.id,
+              observed(
+                `reviews.entry${entry}Gate`,
+                (t) => t.stage === 'confirm_without_plan',
+              ),
+            )
+            yield* approve(run.id, 'confirm_without_plan')
+          }
+          yield* untilTask(
+            run.id,
+            observed(
+              `reviews.entry${entry}Stop`,
+              stopped,
+              entry === 2 ? phases : undefined,
+            ),
+          )
         }
-        const events = yield* readThread(yield* Database, run.id)
+        const events = yield* reviewHistory(run.id)
         for (const marker of [
           'Builder rationale',
           'draft.txt',
@@ -446,6 +537,9 @@ it.effect(
         assert.deepStrictEqual(
           reviews.map((s) => s.env.NIGEL_STAGE),
           [
+            'standards_review',
+            'requirements_review',
+            'security',
             'standards_review',
             'requirements_review',
             'security',
@@ -536,7 +630,7 @@ it.effect(
         const verdicts = sandboxes.filter((b) =>
           b.commands.some((c) => c.env.NIGEL_STAGE === 'review_verdict'),
         )
-        assert.lengthOf(verdicts, 3)
+        assert.lengthOf(verdicts, 4)
         const checks = sandboxes.filter((b) =>
           b.commands.some((c) => c.env.NIGEL_STAGE === 'check_security'),
         )
@@ -547,11 +641,11 @@ it.effect(
               box.files.get(`${folder}/security.json`),
             )
           }),
-          [original, clean],
+          [original, clean, clean],
         )
         assert.deepStrictEqual(
           verdicts.map((box) => box.commands.at(-1)?.env.SECURITY_REQUIRED),
-          ['true', 'true', 'false'],
+          ['true', 'true', 'true', 'false'],
         )
         for (const source of ['standards', 'requirements']) {
           const stage = `${source}_review`
@@ -560,7 +654,7 @@ it.effect(
               e.type === 'artifact.added' &&
               (e.payload as { path: string }).path === `${source}.json`,
           )
-          assert.lengthOf(reports, 3)
+          assert.lengthOf(reports, 4)
           for (const report of reports)
             assert.deepInclude(report.payload, { stage })
           for (const [index, verdict] of verdicts.entries()) {
@@ -581,3 +675,67 @@ it.effect(
     ),
   20_000,
 )
+
+it('the security checkpoint samples only its own entry and attempt', () => {
+  const security: FoldedRun = {
+    stage: 'security',
+    entry: 2,
+    kind: 'agent',
+    state: 'running',
+    attempt: 2,
+    reason: null,
+    activeMs: 0,
+    result: null,
+    over: false,
+    holder: null,
+    usage: null,
+    lostAttempts: 1,
+    giveBacks: 0,
+    nextTry: null,
+    timeLimitOf: null,
+    retried: false,
+  }
+  const task = {
+    ...foldEvents([]),
+    stage: 'security',
+    visits: { security: 2, review_verdict: 1 },
+    runs: {
+      previous: {
+        ...security,
+        stage: 'review_verdict',
+        entry: 1,
+        state: 'succeeded',
+      },
+      peer: { ...security, stage: 'requirements_review' },
+      current: security,
+    },
+  }
+  const timing: Timing = { spans: [], omitted: 0 }
+  currentTiming.run(timing, () => {
+    const phases = new Map<string, 'returned' | 'submitting'>([
+      ['current:1', 'returned'],
+      ['peer:2', 'submitting'],
+    ] as const)
+    mark('reviews.entry2Stop', task, phases)
+    assert.deepStrictEqual(timing.checkpoint?.progress, {
+      entry: 2,
+      phase: null,
+      verdict: null,
+      observation: null,
+    })
+    phases.set('current:2', 'submitting')
+    mark('reviews.entry2Stop', task, phases)
+    phases.set('current:2', 'returned')
+    assert.equal(timing.checkpoint?.progress?.phase, 'submitting')
+    mark('reviews.entry2Stop', { ...task, visits: { security: 3 } }, phases)
+    assert.isNull(timing.checkpoint?.progress?.phase)
+    assert.isTrue(
+      observed(
+        'reviews.entry2Stop',
+        (t) => t.state === 'needs_decision',
+        phases,
+      )({ ...task, state: 'needs_decision' }),
+    )
+    assert.isUndefined(timing.checkpoint)
+  })
+})

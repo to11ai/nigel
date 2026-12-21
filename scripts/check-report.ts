@@ -12,18 +12,92 @@ import {
 import { posix } from 'node:path'
 import { createInterface } from 'node:readline'
 import { stripVTControlCharacters } from 'node:util'
+import { checkpoint, postgresFailure } from './checkpoint.ts'
 
 const start = performance.now()
 const args = process.argv.slice(2)
 const actions = args.length === 1 && args[0] === '--actions'
 let checkExit: number | null = null
 let phase = 'check'
-const phases = [
-  '//#lint',
-  '//#test',
-  '@nigel/engine#typecheck',
-  '@nigel/engine#test',
-]
+const logs = new Map([
+  ['//#lint', '.turbo/turbo-lint.log'],
+  ['//#test', '.turbo/turbo-test.log'],
+  ['@nigel/engine#typecheck', 'packages/engine/.turbo/turbo-typecheck.log'],
+  ['@nigel/engine#test', 'packages/engine/.turbo/turbo-test.log'],
+])
+let interrupted = false
+let root: number | undefined
+let rootTotal: number | undefined
+let engine: number | undefined
+const started = new Set<string>()
+const finished = new Set<string>()
+
+function progress(event: string) {
+  if (!actions || interrupted || process.stderr.destroyed) return
+  const ms = Math.min(999999999, Math.round(performance.now() - start))
+  console.error(
+    `check ${event} ms=${ms} root=${rootTotal ?? root ?? 'unknown'} engine=${engine ?? 'unknown'}`,
+  )
+}
+
+function finish(task: string) {
+  if (!started.has(task) || finished.has(task)) return
+  finished.add(task)
+  progress(`finish ${task}`)
+}
+
+// Why: Turbo streams task output without a completion footer. Its cache write
+// follows task exit, even for a task with no declared outputs.
+function observe(text: string) {
+  // Why: Node repeats failures with their durations after the total.
+  if (rootTotal === undefined && text.startsWith('//:test: ')) {
+    const total = /^\/\/:test: ℹ tests (\d{1,6})$/.exec(text)
+    if (total) rootTotal = Number(total[1])
+    else if (/^\/\/:test: +[✔✖] .+ \(\d+(?:\.\d+)?ms\)$/.test(text))
+      root = Math.min(999999, (root ?? 0) + 1)
+  } else if (text.startsWith('@nigel/engine:test: ')) {
+    const file =
+      /^@nigel\/engine:test: +✓ [| ](?:pure|database)[| ] .+\.test\.ts \((\d{1,6}) tests?(?: \| (\d{1,6}) skipped)?(?: \| (\d{1,6}) todo)?\) \d+ms$/.exec(
+        text,
+      )
+    if (file) {
+      const completed =
+        Number(file[1]) - Number(file[2] ?? 0) - Number(file[3] ?? 0)
+      if (completed >= 0) engine = Math.min(999999, (engine ?? 0) + completed)
+    }
+  }
+  if (!text.includes('cache') && !text.includes(' ERROR ')) return
+  for (const [task, log] of logs) {
+    if (finished.has(task)) continue
+    if (!started.has(task)) {
+      const prefix = `${task.replace('#', ':')}: `
+      if (!text.startsWith(prefix)) continue
+      const message = text.slice(prefix.length)
+      if (
+        !/^cache (?:miss, executing|hit, replaying logs) [a-f0-9]{16}$/.test(
+          message,
+        )
+      )
+        continue
+      started.add(task)
+      progress(`start ${task}`)
+      if (message.startsWith('cache hit')) finish(task)
+      return
+    }
+    if (
+      (/^\d{4}-\d\d-\d\dT[\d:.+-]+ /.test(text) &&
+        text.endsWith(
+          ` [DEBUG] turborepo_run_cache: caching outputs: outputs: TaskOutputs { inclusions: ["${log}"], exclusions: [] }`,
+        )) ||
+      (text.startsWith(`${task}:`) &&
+        /^ +ERROR +command .+ exited \(\d+\)$/.test(
+          text.slice(task.length + 1),
+        ))
+    )
+      finish(task)
+  }
+}
+
 const timings: object[] = []
 let workers: number | null = null
 let seed: number | null = null
@@ -88,6 +162,8 @@ function collectTiming(text: string) {
     start: integer(data.start),
     ms: integer(data.ms),
     omitted: integer(data.omitted),
+    checkpoint: state === 'failed' ? checkpoint(data.checkpoint) : undefined,
+    postgres: state === 'failed' ? postgresFailure(data.postgres) : undefined,
     wait:
       state === 'failed' &&
       wait &&
@@ -416,7 +492,7 @@ async function check() {
       'check',
       '--summarize',
       '--log-order=stream',
-      ...(actions ? [] : ['--continue=dependencies-successful']),
+      ...(actions ? ['--verbosity=2'] : ['--continue=dependencies-successful']),
       ...(filter ? [filter] : []),
     ],
     {
@@ -433,6 +509,7 @@ async function check() {
       if (fd === null) {
         if (line.length > 4096) return
         const text = stripVTControlCharacters(line).trim()
+        observe(text)
         if (text.startsWith('Summary:')) summaryLine = text
         else collectTiming(text)
         return
@@ -450,7 +527,6 @@ async function check() {
       }
     })
   }
-  let interrupted = false
   function interrupt(signal: NodeJS.Signals) {
     interrupted = true
     if (!windows && child.pid) {
@@ -486,10 +562,24 @@ async function check() {
       interrupt(message)
   }
   if (process.channel) process.on('message', cancel)
+  let heartbeat: NodeJS.Timeout | undefined
+  if (actions) {
+    // Why: the Actions log reader can disappear before pnpm exits.
+    process.stderr.on('error', () => process.stderr.destroy())
+    progress('start')
+    child.once('exit', () => progress('child-exit'))
+    let ticks = 0
+    heartbeat = setInterval(() => {
+      progress('elapsed')
+      if (++ticks === 40) clearInterval(heartbeat)
+    }, 15000).unref()
+  }
   const [code, signal] = await once(child, 'close').finally(() => {
+    clearInterval(heartbeat)
     process.off('message', cancel)
     if (fd !== null) closeSync(fd)
   })
+  progress('pipes-closed')
   checkExit = signal || interrupted ? code || 1 : code
   if (interrupted || signal || interruptedExit(code))
     return {
@@ -510,8 +600,10 @@ async function check() {
     )
   const { tasks }: { tasks: Task[] } = JSON.parse(readFileSync(summary, 'utf8'))
   if (actions) {
+    for (const task of tasks)
+      if (typeof task.execution?.exitCode === 'number') finish(task.taskId)
     const failed = tasks.find((task) => task.execution?.exitCode)
-    if (failed && phases.includes(failed.taskId)) phase = failed.taskId
+    if (failed && logs.has(failed.taskId)) phase = failed.taskId
   }
   selected = tasks.map((task) => task.taskId).sort()
   let failed: ReturnType<typeof diagnosis> | undefined
@@ -591,6 +683,7 @@ if (actions) {
       timings,
     }),
   )
+  progress('report-complete')
 } else if (args.includes('--json')) console.log(JSON.stringify(row))
 else
   console.log(

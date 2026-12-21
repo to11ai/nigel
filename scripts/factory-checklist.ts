@@ -5,6 +5,7 @@ export function checklistFor(
   reviews: string[],
   outstanding: number,
   evaluateSkills: boolean,
+  inputs: NodeJS.ProcessEnv = process.env,
 ) {
   const {
     TREE: tree,
@@ -13,7 +14,7 @@ export function checklistFor(
     EVALUATION: status,
     EVALUATION_REASON: reason,
     EVALUATION_ID: id,
-  } = process.env
+  } = inputs
   const plan = Number(PLAN)
   if (
     !tree ||
@@ -27,6 +28,7 @@ export function checklistFor(
       : status === 'skipped' && text(reason))
   )
     return
+  const roles = new Set(reviews.map((review) => review.split(':').at(-1)))
   return {
     tree,
     check,
@@ -34,7 +36,7 @@ export function checklistFor(
     evaluation: status === 'complete' ? { status, id } : { status, reason },
     reviews,
     skipped: [...specialistSources, 'security']
-      .filter((source) => !reviews.includes(source))
+      .filter((source) => !roles.has(source))
       .map((source) => ({
         source,
         reason: 'No matching change or pending finding',

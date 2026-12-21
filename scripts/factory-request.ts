@@ -258,16 +258,7 @@ function eligibility() {
     )
   )
     reasons.push({ status: 'unknown', url, reason: 'Missing ticket or parent' })
-  if (
-    observed.reviewRequests !== 0 ||
-    !pr.reviews.nodes.some(
-      (r) =>
-        r.state === 'APPROVED' &&
-        r.author?.__typename === 'User' &&
-        r.author.id &&
-        r.commit?.oid === head,
-    )
-  )
+  if (observed.reviewRequests !== 0 || !observed.humanApproval)
     reasons.push({
       status: 'unknown',
       url,

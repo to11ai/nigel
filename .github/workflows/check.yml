@@ -17,15 +17,28 @@ jobs:
         with:
           persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - &plan
+        name: Resolve factory packages
+        id: plan
+        run: &resolve |
+          bash scripts/media-tools.test.sh
+          bash scripts/media-tools.sh plan
+      - &node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        id: media
+        env: &isolated
+          PNPM_HOME: ${{ runner.temp }}/factory-cache
         with:
           node-version: 24
-      - name: Install the video example tools
-        run: &video-tools |
-          if ! command -v ffmpeg || ! command -v ffprobe; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends ffmpeg
-          fi
+          cache: pnpm
+          cache-dependency-path: ${{ steps.plan.outputs.path }}
+      - &tools
+        name: Install verified factory packages
+        env: &packages
+          PNPM_HOME: ${{ runner.temp }}/factory-cache
+          PLAN: ${{ steps.plan.outputs.path }}
+          HIT: ${{ steps.media.outputs.cache-hit }}
+        run: bash scripts/media-tools.sh install
       - run: pnpm install --frozen-lockfile
       - name: Run pnpm check
         id: verify
@@ -57,10 +70,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     continue-on-error: true
+    outputs:
+      static: ${{ steps.record.outputs.static }}
+      root: ${{ steps.record.outputs.root }}
+      pure: ${{ steps.record.outputs.pure }}
+      database: ${{ steps.record.outputs.database }}
+      smoke: ${{ steps.record.outputs.smoke }}
     strategy:
       fail-fast: false
       matrix:
-        part: [static, root, pure, database]
+        part: [static, root, pure, database, smoke]
     steps:
       - &integration
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -69,40 +88,103 @@ jobs:
           fetch-depth: 2
       - &pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - &node
+      - name: Resolve factory packages
+        if: matrix.part == 'database'
+        id: plan
+        run: *resolve
+      - id: media
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        env: *isolated
         with:
           node-version: 24
-      - name: Install the video example tools
+          cache: ${{ matrix.part == 'database' && 'pnpm' || '' }}
+          cache-dependency-path: ${{ steps.plan.outputs.path }}
+      - name: Install verified factory packages
         if: matrix.part == 'database'
-        run: *video-tools
+        env: *packages
+        run: bash scripts/media-tools.sh install
       - &install
         run: pnpm install --frozen-lockfile
       - name: Verify static
+        id: static
         if: matrix.part == 'static'
         run: pnpm exec turbo run lint typecheck --continue --force
       - name: Verify root and definitions
+        id: root
         if: matrix.part == 'root'
         run: pnpm test
       - name: Verify engine project
+        id: engine
         if: matrix.part == 'pure' || matrix.part == 'database'
         run: pnpm --filter @nigel/engine test --project "${{ matrix.part }}"
+      - name: Verify CLI publication
+        id: smoke
+        if: matrix.part == 'smoke'
+        run: |
+          report="$RUNNER_TEMP/smoke.json"
+          pnpm --filter @nigel/engine test --project database test/cli/journey.test.ts \
+            -t '^publishes the reviewed revision and verifies the receipt through the executable$' \
+            --reporter=default --reporter=json --outputFile.json="$report"
+          # A name filter that matches no tests can still exit successfully.
+          node -e 'require("node:assert/strict").equal(require(process.argv[1]).numPassedTests, 1)' "$report"
+      - id: record
+        if: always()
+        env:
+          BASE: ${{ github.event.before }}
+          OUTCOME: ${{ matrix.part == 'static' && steps.static.outcome || matrix.part == 'root' && steps.root.outcome || matrix.part == 'smoke' && steps.smoke.outcome || steps.engine.outcome }}
+        run: node scripts/ci-verdict.ts "${{ matrix.part }}" >> "$GITHUB_OUTPUT"
 
   affected:
     name: Compare affected
     if: github.event_name == 'pull_request'
+    outputs:
+      affected: ${{ steps.record.outputs.affected }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     continue-on-error: true
     steps:
       - *integration
       - *pnpm
+      - *plan
       - *node
-      - name: Install the video example tools
-        run: *video-tools
+      - *tools
       - *install
       - name: Affected engine tests
+        id: early
         env:
-          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         shell: bash
-        run: pnpm --silent test:affected "$BASE" --early | tee -a "$GITHUB_STEP_SUMMARY"
+        run: |
+          BASE=$(node scripts/ci-verdict.ts --affected-base)
+          pnpm --silent test:affected "$BASE" --early | tee -a "$GITHUB_STEP_SUMMARY"
+      - id: record
+        if: always()
+        env:
+          OUTCOME: ${{ steps.early.outcome }}
+        run: node scripts/ci-verdict.ts affected >> "$GITHUB_OUTPUT"
+
+  verdict:
+    name: Compare verdict
+    needs: [check, compare, affected]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - *integration
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Report advisory parallel verdict
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          CHECK: ${{ needs.check.result }}
+          MATRIX: ${{ needs.compare.result }}
+          EARLY: ${{ needs.affected.result }}
+          RESULTS: ${{ toJSON(needs.compare.outputs) }}
+          AFFECTED: ${{ needs.affected.outputs.affected }}
+          EXCLUSION: ${{ github.event_name == 'push' && needs.affected.result == 'skipped' && 'Early feedback runs only on pull requests.' || '' }}
+        shell: bash
+        run: node scripts/ci-verdict.ts | tee -a "$GITHUB_STEP_SUMMARY"

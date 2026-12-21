@@ -148,19 +148,41 @@ it.effect(
         const { project } = yield* applyProcess(chain)
         const { id } = yield* createTask(newTask(project))
         const run = yield* queuedRun(id)
-        const { sessions } = yield* runWithFakes((turn) =>
-          turn === 1
-            ? [{ type: 'wait', duration: 3000 }]
-            : [
-                { type: 'wait', duration: 3000 },
-                { ...submit, args: { result: { plan: 'Ready.' } } },
-                { type: 'wait', duration: 3000 },
-              ],
+        const endFirstTurn = yield* Deferred.make<void>()
+        const { sessions, beats } = yield* runWithFakes(
+          (turn) =>
+            turn === 1
+              ? []
+              : [
+                  { type: 'wait', duration: 3000 },
+                  { ...submit, args: { result: { plan: 'Ready.' } } },
+                  { type: 'wait', duration: 3000 },
+                ],
+          {
+            adapter: (fake) => ({
+              ...fake,
+              start: (spec) =>
+                Effect.map(fake.start(spec), (session) => ({
+                  ...session,
+                  events: Stream.tap(session.events, (event) =>
+                    event.type === 'turn_end' && event.delivered === 1
+                      ? Deferred.await(endFirstTurn)
+                      : Effect.void,
+                  ),
+                })),
+            }),
+          },
         )
         const comment = (text: string) =>
           commentTask({ task: id, writer: 'person', actor: alice, text })
         yield* untilTask(id, () => sessions[0]?.messages.length === 1)
         yield* comment('Plan it.')
+        // Why. Only a comment the heartbeat has offered can replace the reminder.
+        yield* untilTask(id, () =>
+          beats.some((beat) => beat.steering.some((m) => m.id === 1)),
+        )
+        assert.lengthOf(sessions[0]?.messages ?? [], 1)
+        yield* Deferred.succeed(endFirstTurn, undefined)
         yield* untilTask(id, () => sessions[0]?.messages.length === 2)
         assert.strictEqual(
           sessions[0]?.messages[1],
@@ -1705,8 +1727,33 @@ start: [fetch]`,
         })
         const { id } = yield* createTask(newTask(project))
         const run = yield* queuedRun(id)
+        const clock = yield* Clock.Clock
+        const firstSleep = new Map<number, number>()
+        let flushScheduled = false
+        let reader: Fiber.Fiber<unknown, unknown> | undefined
         const { sandboxes, beats, batches } = yield* runWithFakes([], {
           adapter: null,
+          provider: (fake) => ({
+            ...fake,
+            create: (spec) =>
+              Effect.map(fake.create(spec), (sandbox) => ({
+                ...sandbox,
+                spawn: (...args) =>
+                  Effect.map(sandbox.spawn(...args), (process) => {
+                    if (args[0][2] !== 'npm test') return process
+                    // The reader enqueues the last masked block after stream EOF.
+                    return {
+                      ...process,
+                      stderr: Stream.unwrap(
+                        Effect.map(Effect.fiber, (fiber) => {
+                          reader = fiber
+                          return process.stderr
+                        }),
+                      ),
+                    }
+                  }),
+              })),
+          }),
           secrets: [
             ['INSTALL', 'setup-value'],
             ['ACCESS', 'action-value'],
@@ -1719,7 +1766,33 @@ start: [fetch]`,
                   result: { ok: false, exit_code: 7, note: 'action-value' },
                 }
               : { stdout: [command] },
-        })
+        }).pipe(
+          Effect.provideService(Clock.Clock, {
+            ...clock,
+            sleep: (duration) =>
+              Effect.gen(function* () {
+                // Fixed claim and heartbeat schedules start with a full interval
+                // but can later sleep for the same duration as a flush.
+                const id = yield* Effect.fiberId
+                const ms = Duration.toMillis(duration)
+                if (!firstSleep.has(id)) {
+                  firstSleep.set(id, ms)
+                  return yield* clock.sleep(duration)
+                }
+                if (ms !== defaults.runner.batchMs || firstSleep.get(id) !== ms)
+                  return yield* clock.sleep(duration)
+                const timer = yield* Effect.forkChild(clock.sleep(duration), {
+                  startImmediately: true,
+                })
+                flushScheduled = true
+                try {
+                  yield* Fiber.join(timer)
+                } finally {
+                  flushScheduled = false
+                }
+              }),
+          }),
+        )
         yield* untilTask(id, () => sandboxes[0]?.commands.length === 3)
         const box = sandboxes[0]
         assert.isDefined(box)
@@ -1743,15 +1816,34 @@ start: [fetch]`,
             NIGEL_RESULT_FILE: path,
           },
         })
+        yield* TestClock.adjust(defaults.runner.heartbeatMs)
+        // The setup receipt can arrive before the next flush timer starts.
+        const output = (type: string) =>
+          batches.flatMap((b) => b.events.filter((e) => e.type === type))
         yield* untilTask(
           id,
           () =>
-            beats.some((b) =>
-              b.attempts.some((a) => a.run === run && a.activeMs > 0),
-            ) &&
-            batches.some((b) =>
-              b.events.some((e) => e.type === 'action.output'),
-            ),
+            output('setup.output').length === 2 &&
+            ((flushScheduled && reader?.pollUnsafe() !== undefined) ||
+              output('action.output').length > 0),
+          'hold',
+        )
+        if (output('action.output').length === 0)
+          yield* TestClock.adjust(defaults.runner.batchMs)
+        const hasActiveBeat = () =>
+          beats.some((b) =>
+            b.attempts.some((a) => a.run === run && a.activeMs > 0),
+          )
+        // A zero-active reply on the next boundary leaves a full interval
+        // before the next beat, even when all output arrived together.
+        if (!hasActiveBeat()) {
+          yield* beats.at(-1)?.settled ?? Effect.void
+          yield* TestClock.adjust(defaults.runner.heartbeatMs)
+        }
+        yield* untilTask(
+          id,
+          () => hasActiveBeat() && output('action.output').length > 0,
+          'hold',
         )
         assert.strictEqual(box.files.get(path)?.length, 0)
         assert.isFalse(box.ended)

@@ -7,16 +7,18 @@ import { fakeSandboxProvider } from '../../src/sandbox/fake.ts'
 
 const root = resolve(import.meta.dirname, '../../../..')
 const base = 'a'.repeat(40)
-const first = { base, head: 'b'.repeat(40), entry: 1, round: 1 }
-const revised = { base, head: 'c'.repeat(40), entry: 1, round: 2 }
-const builds = [first, revised]
 const tree = 'e'.repeat(40)
 const repository = 'acme/api'
 const url = `https://github.com/${repository}/pull/7`
-const merged = {
+export const issue = {
+  title: 'Document the expiry response',
+  body: 'expiry: Show HTTP 410 for expired links.',
+  labels: ['requirements:expiry'],
+}
+export const merged = {
   number: 7,
   target: 'main',
-  head: revised.head,
+  head: 'c'.repeat(40),
   landed: 'f'.repeat(40),
 }
 const plan = {
@@ -36,8 +38,26 @@ const blocker = {
 }
 
 /** Keep these instances across restarts. A fresh task needs a fresh script. */
-export const acceptanceFakes = Effect.fnUntraced(function* () {
+export const acceptanceFakes = Effect.fnUntraced(function* (
+  scenario: 'restart' | 'revision' = 'restart',
+) {
   const files = yield* readDefinitionDir(resolve(root, '.nigel'), { root })
+  const revision = scenario === 'revision'
+  const approved = { plan: 2, approval: revision ? 2 : 1 }
+  const identities = revision
+    ? [{ plan: 1, approval: 1 }, approved]
+    : [approved]
+  const first = {
+    base,
+    head: 'b'.repeat(40),
+    entry: 1,
+    round: revision ? 2 : 1,
+  }
+  const revised = { ...first, head: merged.head, round: first.round + 1 }
+  const builds = [first, revised]
+  const attempts = revision
+    ? [{ ...first, head: '9'.repeat(40), round: 1 }, ...builds]
+    : builds
   const stages = stageScript(
     {
       triage: [{ kind: 'change', small: false, security: false, base }],
@@ -45,22 +65,37 @@ export const acceptanceFakes = Effect.fnUntraced(function* () {
       plan_review: [
         {
           findings: [
-            { severity: 'high', detail: 'Specify the expiry status.' },
+            {
+              severity: revision ? 'medium' : 'high',
+              detail: 'Specify the expiry status.',
+            },
           ],
         },
         { findings: [] },
       ],
-      plan_identity: [{ exit_code: 0 }],
-      approved_plan: [{ exit_code: 0, result: { plan: 2, approval: 1 } }],
-      implement: builds.map(({ head }) => ({ head })),
-      check: builds.map((build) => ({
-        exit_code: 0,
-        result: {
-          ...build,
-          classification: 'passed',
-          tree: build.round === 1 ? 'd'.repeat(40) : tree,
-        },
-      })),
+      plan_identity: identities.map(() => ({ exit_code: 0 })),
+      approved_plan: [{ exit_code: 0, result: approved }],
+      implement: attempts.map(({ head }) => ({ head })),
+      check: attempts.map((build) =>
+        build.round < first.round
+          ? {
+              exit_code: 1,
+              result: {
+                ...build,
+                classification: 'regression',
+                tree: '8'.repeat(40),
+                reports: { head: { tail: 'Expected 410 at expiry' } },
+              },
+            }
+          : {
+              exit_code: 0,
+              result: {
+                ...build,
+                classification: 'passed',
+                tree: build.head === first.head ? 'd'.repeat(40) : tree,
+              },
+            },
+      ),
       measure: builds.map(({ head }) => ({
         exit_code: 0,
         result: {
@@ -173,7 +208,9 @@ export const acceptanceFakes = Effect.fnUntraced(function* () {
       ],
     },
     {
-      plan_identity: [[['plan-identity.json', '{"plan":2,"approval":1}']]],
+      plan_identity: identities.map((identity) => [
+        ['plan-identity.json', JSON.stringify(identity)],
+      ]),
       standards_review: builds.map(() => [
         ['standards.json', '{"findings":[]}'],
       ]),
@@ -210,12 +247,9 @@ export const acceptanceFakes = Effect.fnUntraced(function* () {
     sandbox,
     merged,
     script: stages.script,
+    answer: stages.answer,
     problems: stages.problems,
-    task: {
-      title: 'Document the expiry response',
-      body: 'expiry: Show HTTP 410 for expired links.',
-      labels: ['requirements:expiry'],
-    },
+    task: issue,
     secrets: [
       ['ANTHROPIC_API_KEY', 'auth-value'],
       ['FACTORY_PUSH_TOKEN', 'push-value'],

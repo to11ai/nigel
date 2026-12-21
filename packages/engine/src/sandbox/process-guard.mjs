@@ -37,28 +37,51 @@ function supervise() {
   let finished = false
   /** @type {NodeJS.Timeout | undefined} */
   let escalation
+  let deadline = 0
+  let retryMs = 50
   // The guard itself keeps the group alive. If it is alone, skip the rest
   // of the grace period. Failure to inspect never cancels escalation.
   function checkMembers() {
-    if (!finished || !escalation) return
-    const ps = startProcess(
-      ['/bin/ps', '-A', '-o', 'pid=,pgid='],
-      {},
-      { stdio: ['ignore', 'pipe', 'ignore'] },
-    )
-    ps.on('error', () => {})
+    if (!finished || !escalation || performance.now() >= deadline) return
+    let ps
+    try {
+      ps = startProcess(
+        ['/bin/ps', '-A', '-o', 'pid=,pgid='],
+        {},
+        { stdio: ['ignore', 'pipe', 'ignore'] },
+      )
+    } catch {
+      return
+    }
+    let failed = false
+    ps.on('error', () => {
+      failed = true
+    })
     let members = false
     let owner = false
     if (!ps.stdout) return
     const rows = createInterface({ input: ps.stdout })
+    rows.on('error', () => {
+      failed = true
+    })
     rows.on('line', (line) => {
+      if (!/^\s*\d+\s+\d+\s*$/.test(line)) failed = true
       const [pid, group] = line.trim().split(/\s+/).map(Number)
       if (group === process.pid && pid === process.pid) owner = true
       if (group === process.pid && pid !== process.pid && pid !== ps.pid)
         members = true
     })
     ps.once('close', (code) => {
-      if (code !== 0 || !owner || members) return
+      if (code !== 0 || failed || !owner || performance.now() >= deadline)
+        return
+      // Only a completed snapshot can schedule another. The original group
+      // kill also ends any pending timer or in-flight inspection.
+      if (members) {
+        if (performance.now() + retryMs < deadline)
+          setTimeout(checkMembers, retryMs)
+        retryMs = Math.min(500, retryMs * 2)
+        return
+      }
       clearTimeout(escalation)
       control.off('end', killGroup)
       control.end()
@@ -94,6 +117,7 @@ function supervise() {
     }
     lines.once('line', () => {
       process.kill(-process.pid, 'SIGTERM')
+      deadline = performance.now() + killDelayMs
       escalation = setTimeout(killGroup, killDelayMs)
       checkMembers()
     })
