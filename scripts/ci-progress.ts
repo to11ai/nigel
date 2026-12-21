@@ -86,6 +86,7 @@ export function progress(steps: Step[], log: string | null) {
   let reporter = NaN
   let lastEvent: string | null = null
   let reportComplete = NaN
+  let childExited = false
   let pipesClosed = false
   let roots = 0
   let cases = 0
@@ -102,6 +103,7 @@ export function progress(steps: Step[], log: string | null) {
     if (!(at >= start && at < end + 1000) || at < reporter) continue
     reporter = at
     lastEvent = event ?? null
+    if (event === 'child-exit') childExited = true
     if (event === 'pipes-closed') pipesClosed = true
     if (event === 'report-complete') reportComplete = at
     // Why: a cache hit finishes before Turbo replays the counts.
@@ -139,7 +141,8 @@ export function progress(steps: Step[], log: string | null) {
   if (pipesClosed || Number.isFinite(reportComplete)) {
     for (const phase of [root, database, tests, cleanup]) phase.stopped = true
   }
-  const live = end - reporter <= 30000
+  // Why: descendants can keep the reporter ticking after pnpm exits.
+  const live = !childExited && end - reporter <= 30000
   return {
     logAvailable: log !== null,
     reporter: iso(reporter),

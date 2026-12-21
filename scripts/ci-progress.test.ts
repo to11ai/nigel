@@ -127,6 +127,29 @@ test('engine exit stops unfinished database phases without inventing completion'
   }
 })
 
+test('heartbeats on inherited pipes after pnpm exit cannot prove a stall', () => {
+  for (const phase of ['database', 'cleanup'] as const) {
+    const log = [
+      line(100, `${phase}-start`),
+      line(110, 'child-exit'),
+      line(599, 'elapsed'),
+    ]
+    const interrupted = progress([check], log.join('\n')).phases[phase]
+    assert.equal(interrupted.state, 'insufficient_evidence')
+    assert.equal(interrupted.last, time(100))
+
+    log.splice(
+      2,
+      0,
+      line(111, phase === 'database' ? 'database-ready' : 'cleanup-end'),
+    )
+    const buffered = progress([check], log.join('\n')).phases[phase]
+    assert.equal(buffered.state, 'observed')
+    assert.equal(buffered.last, time(111))
+    assert.equal(buffered.closed, true)
+  }
+})
+
 test('report completion without task exits cannot establish a stall or a pass', () => {
   const { phases } = progress(
     [check],
