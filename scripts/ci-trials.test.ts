@@ -160,8 +160,9 @@ test('a planned advisory detector must fail its step even when the job continues
   }
   input.jobs.push(database, aggregate)
   for (const row of input.samples) {
+    const check = row.jobs[1]
     const staticJob = row.jobs[2]
-    assert.ok(staticJob)
+    assert.ok(staticJob && check)
     for (const plan of [database, aggregate]) {
       const job = {
         ...staticJob,
@@ -174,12 +175,29 @@ test('a planned advisory detector must fail its step even when the job continues
           conclusion: row.fault ? 'failure' : 'success',
         })),
       }
+      if (plan === aggregate) {
+        job.created_at = job.started_at = check.completed_at
+        job.completed_at = new Date(
+          Date.parse(check.completed_at) + 5000,
+        ).toISOString()
+        for (const step of job.steps) step.completed_at = job.completed_at
+      }
       row.jobs.push(job)
     }
   }
   assert.equal(trials(input).recommendation, 'qualified')
+  const check = input.samples[5]?.jobs[1]
+  const verdict = input.samples[5]?.jobs[4]
+  assert.ok(check && verdict)
+  verdict.created_at = verdict.started_at = check.started_at
+  assert.equal(trials(input).recommendation, 'inconclusive')
+  verdict.created_at = verdict.started_at = check.completed_at
   const detector = input.samples[5]?.jobs[3]
   assert.ok(detector)
+  const end = detector.completed_at
+  detector.completed_at = verdict.completed_at
+  assert.equal(trials(input).recommendation, 'inconclusive')
+  detector.completed_at = end
   Reflect.deleteProperty(detector, 'failures')
   assert.equal(trials(input).recommendation, 'inconclusive')
   Object.assign(detector, { failures: ['root'] })
@@ -215,6 +233,34 @@ test('reject a fully observed unexpected failure, including an unrelated advisor
   assert.ok(step)
   step.conclusion = 'failure'
   assert.equal(trials(input).recommendation, 'rejected')
+})
+
+test('an independent crash failure rejects a trial even when the full check passes', () => {
+  const input = replay()
+  const crash = { name: 'crash', step: 'Run pnpm test:crash' }
+  input.jobs.push(crash)
+  for (const row of input.samples) {
+    const job = row.jobs[2]
+    assert.ok(job)
+    const conclusion = row.run.id === 2 ? 'failure' : 'success'
+    if (conclusion === 'failure') row.run.conclusion = conclusion
+    row.jobs.push({
+      ...job,
+      id: job.id + 1,
+      name: crash.name,
+      conclusion,
+      steps: job.steps.map((step) => ({
+        ...step,
+        name: crash.step,
+        conclusion,
+      })),
+    })
+  }
+  const result = trials(input)
+  assert.equal(result.recommendation, 'rejected')
+  assert.deepEqual(result.gaps, [])
+  assert.equal(result.candidate.failures, 0)
+  assert.ok(result.reasons.some((reason) => reason.includes('crash')))
 })
 
 test('only an extended job excluded by selection may be skipped', () => {

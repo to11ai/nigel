@@ -95,15 +95,24 @@ function workGaps(
   const { run, report, jobs, fault } = sample
   const gaps: string[] = []
   const check = jobs.find((job) => job.name === 'check')
+  const extended = jobs.find(
+    (job) => job.name === 'extended' && job.conclusion !== 'skipped',
+  )
+  const verdict = jobs.find((job) => job.name === 'Compare verdict')
   const failed = sample.failures?.length > 0
   if (
     report?.status !== (failed ? 'failed' : 'passed') ||
     report.exit !== (failed ? 1 : 0)
   )
     gaps.push('check report disagrees with cases')
+  // Why: crash can fail the workflow independently of check. Only the
+  // Compare jobs continue on error.
+  const workflowFailed = jobs.some(
+    (job) => !job.name.startsWith('Compare ') && job.conclusion === 'failure',
+  )
   if (
     run.status !== 'completed' ||
-    run.conclusion !== (failed ? 'failure' : 'success')
+    run.conclusion !== (workflowFailed ? 'failure' : 'success')
   )
     gaps.push(`unexpected workflow result: ${run.status}/${run.conclusion}`)
   if (run.run_attempt !== 1) gaps.push('retried run')
@@ -134,9 +143,16 @@ function workGaps(
         created <= start &&
         start <= end
       ) ||
+      (extended &&
+        job.name === 'selection' &&
+        end > Date.parse(extended.started_at)) ||
       (check &&
         ['ordinary', 'selection', 'extended'].includes(job.name) &&
-        end > Date.parse(check.started_at))
+        end > Date.parse(check.started_at)) ||
+      (verdict &&
+        job !== verdict &&
+        (job.name === 'check' || job.name.startsWith('Compare ')) &&
+        end > Date.parse(verdict.started_at))
     )
       gaps.push(`${job.name}: invalid time`)
     const plan = expected.get(job.name)
