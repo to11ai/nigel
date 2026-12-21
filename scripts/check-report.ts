@@ -31,6 +31,9 @@ let rootTotal: number | undefined
 let engine: number | undefined
 const started = new Set<string>()
 const finished = new Set<string>()
+const boundaries = new Set<string>()
+let nextCase = 0
+let samples = 0
 
 function progress(event: string) {
   if (!actions || interrupted || process.stderr.destroyed) return
@@ -56,6 +59,25 @@ function observe(text: string) {
     else if (/^\/\/:test: +[✔✖] .+ \(\d+(?:\.\d+)?ms\)$/.test(text))
       root = Math.min(999999, (root ?? 0) + 1)
   } else if (text.startsWith('@nigel/engine:test: ')) {
+    const marker =
+      /^@nigel\/engine:test: nigel-progress (database-start|database-ready|tests-start|cleanup-start|cleanup-end|case)$/.exec(
+        text,
+      )?.[1]
+    if (
+      marker &&
+      started.has('@nigel/engine#test') &&
+      !finished.has('@nigel/engine#test')
+    ) {
+      if (marker === 'case') {
+        const now = performance.now()
+        if (samples >= 60 || now < nextCase) return
+        nextCase = now + 5000
+        samples++
+      } else if (boundaries.has(marker)) return
+      else boundaries.add(marker)
+      progress(marker)
+      return
+    }
     const file =
       /^@nigel\/engine:test: +✓ [| ](?:pure|database)[| ] .+\.test\.ts \((\d{1,6}) tests?(?: \| (\d{1,6}) skipped)?(?: \| (\d{1,6}) todo)?\) \d+ms$/.exec(
         text,
