@@ -22,7 +22,7 @@ type Run = {
   conclusion: string
 }
 
-type Journal = {
+export type Journal = {
   number: number | null
   evidence: string[]
   pending: string | null

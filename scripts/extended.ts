@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process'
-import { appendFileSync } from 'node:fs'
+import { appendFileSync, readFileSync } from 'node:fs'
 import { scenarios } from '../packages/engine/test/e2e/scenarios.ts'
 import { affected } from './affected-graph.ts'
+import { checkIncidents } from './incidents.ts'
 
 const scenarioNames = [...scenarios.keys()]
 
@@ -43,8 +44,13 @@ if (import.meta.main) {
     EXTENDED,
   } = process.env
   const mode = process.argv[2]
+  const offline = mode === 'replay' || mode === 'candidate'
   const git = (...args: string[]) =>
-    execFileSync('git', args, { encoding: 'utf8' })
+    execFileSync(
+      'git',
+      offline ? ['--no-lazy-fetch', '--no-replace-objects', ...args] : args,
+      { encoding: 'utf8' },
+    )
   const [commit, tree, base, head, extra] = git(
     'show',
     '-s',
@@ -98,7 +104,10 @@ if (import.meta.main) {
       throw new Error('Missing or stale selection')
     execFileSync('pnpm', ['test:e2e', ...names], { stdio: 'inherit' })
     appendFileSync(process.env.GITHUB_OUTPUT ?? '', `receipt=${plan}\n`)
-  } else if (mode === 'check') {
+  } else if (
+    mode === 'check' ||
+    (pr ? mode === 'replay' : mode === 'candidate')
+  ) {
     console.log(
       `### Required check · ${commit}\n\nOrdinary: ${ORDINARY} · Selection: ${SELECTION} · Extended: ${EXTENDED}\n`,
     )
@@ -135,5 +144,13 @@ if (import.meta.main) {
         : EXTENDED !== 'skipped' || RECEIPT
     )
       throw new Error('Unexpected extended result')
+    if (offline) {
+      console.log('\nOffline incident replay only')
+      checkIncidents(
+        readFileSync(0, 'utf8'),
+        commit,
+        pr && base ? { base, names } : null,
+      )
+    }
   } else throw new Error('Unknown extended command')
 }
