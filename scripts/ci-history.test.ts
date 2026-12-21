@@ -154,7 +154,21 @@ test('advice retains distinct triggers and counts recovery only in a fresh compl
     refresh(dir, replay(`2026-02-${String(i).padStart(2, '0')}`, []))
   const fresh = compare(dir, '2026-02-15')
   const report = (history: (typeof first)[]) =>
-    recommendations({ baselines: [], history })
+    recommendations({
+      baselines: [],
+      history,
+      issues: {
+        repository: 'to11ai/nigel',
+        totalCount: 1,
+        nodes: [
+          {
+            number: 12,
+            title: 'CI: ordinary/ubuntu-latest/verdict/medianIncrease',
+            assignees: [{ id: 81 }],
+          },
+        ],
+      },
+    })
   const incomplete = report([first, overlap, gap])
   assert.equal(incomplete.length, 4)
   assert.ok(incomplete.every((r) => !r.recovery.length))
@@ -164,6 +178,10 @@ test('advice retains distinct triggers and counts recovery only in a fresh compl
     /Invalid/,
   )
   const rows = report([fresh, first, first, overlap])
+  assert.deepEqual(
+    rows.filter((r) => r.matches.length).map((r) => [r.cause, r.matches]),
+    [['medianIncrease', [{ number: 12, owners: [81] }]]],
+  )
   assert.deepEqual(
     rows.map((r) => [
       r.cause,
