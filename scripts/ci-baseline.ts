@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 
-type Report = {
+export type Report = {
   run: string
   attempt: number
   head: string
@@ -9,7 +9,7 @@ type Report = {
   integration: string
 }
 
-type Run = {
+export type Run = {
   id: number
   event: string
   head_branch: string
@@ -23,7 +23,7 @@ type Step = {
   completed_at: string
   conclusion: string | null
 }
-type Job = Step & {
+export type Job = Step & {
   id: number
   run_id?: number
   head_sha?: string
@@ -99,7 +99,7 @@ function work(jobs: Job[]) {
   )
 }
 
-function outsideGate(job: Job) {
+export function outsideGate(job: Pick<Job, 'name'>) {
   return job.name.startsWith('Compare ') || job.name === 'crash'
 }
 
@@ -150,7 +150,7 @@ export const runnerClasses = [
   'unknown',
 ] as const
 
-function measure(
+export function measure(
   run: Run,
   all: Job[],
   first: Job[],
@@ -274,29 +274,31 @@ function distribution(samples: (number | null)[]) {
   }
 }
 
-export function aggregate(rows: ReturnType<typeof measure>[]) {
-  const eligible = rows.filter((row) => !row.superseded)
-  const verdicts = eligible.filter((row) => row.delivered)
+export function aggregate(rows: (ReturnType<typeof measure> | null)[]) {
+  const eligible = rows.filter((row) => !row?.superseded)
+  const integrations = eligible.flatMap((row) =>
+    row?.delivered ? [row.integration] : [],
+  )
   return {
     runs: rows.length,
     superseded: rows.length - eligible.length,
-    timeouts: rows.filter((row) => row.timeout).length,
+    timeouts: rows.filter((row) => row?.timeout).length,
     unknownCancellations: eligible.filter(
-      (row) => row.cancelled && !row.timeout,
+      (row) => row?.cancelled && !row.timeout,
     ).length,
-    delivered: verdicts.length,
-    integrations: verdicts.map((row) => row.integration),
-    cancelled: rows.filter((r) => r.cancelled).length,
-    failures: rows.filter((r) => r.failure).length,
-    retries: rows.reduce((sum, r) => sum + r.retries, 0),
-    retrySeconds: total(rows.map((r) => r.retrySeconds)),
-    cancelledSeconds: total(rows.map((r) => r.cancelledSeconds)),
-    queue: eligible.map((r) => r.queue),
-    feedbackQueue: eligible.map((r) => r.feedbackQueue),
-    feedback: eligible.map((r) => r.feedback),
-    firstFailure: eligible.map((r) => r.firstFailure),
-    verdict: eligible.map((r) => r.verdict),
-    runner: rows.map((r) => r.runner),
+    delivered: integrations.length,
+    integrations,
+    cancelled: rows.filter((r) => r?.cancelled).length,
+    failures: rows.filter((r) => r?.failure).length,
+    retries: total(rows.map((r) => r?.retries ?? null)),
+    retrySeconds: total(rows.map((r) => r?.retrySeconds ?? null)),
+    cancelledSeconds: total(rows.map((r) => r?.cancelledSeconds ?? null)),
+    queue: eligible.map((r) => r?.queue ?? null),
+    feedbackQueue: eligible.map((r) => r?.feedbackQueue ?? null),
+    feedback: eligible.map((r) => r?.feedback ?? null),
+    firstFailure: eligible.map((r) => r?.firstFailure ?? null),
+    verdict: eligible.map((r) => r?.verdict ?? null),
+    runner: rows.map((r) => r?.runner ?? null),
   }
 }
 
@@ -342,7 +344,9 @@ export function pool(days: ReturnType<typeof aggregate>[]) {
   }
 }
 
-function summary(rows: ReturnType<typeof measure>[]) {
+export function summary<T extends (ReturnType<typeof measure> | null)[]>(
+  rows: T,
+) {
   return { attempts: rows, ...pool([aggregate(rows)]) }
 }
 
