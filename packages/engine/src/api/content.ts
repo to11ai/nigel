@@ -17,6 +17,8 @@ const Content = Schema.Struct({
   note: Schema.optional(Schema.String),
   text: Schema.optional(Schema.String),
   payload: Schema.optional(Schema.Json),
+  result: Schema.optional(Schema.Json),
+  reason: Schema.optional(Schema.String),
   files: Schema.optional(Schema.Record(Schema.String, Schema.String)),
   paths: Schema.optional(Schema.Array(Schema.String)),
   labels: Schema.optional(Schema.Array(Schema.String)),

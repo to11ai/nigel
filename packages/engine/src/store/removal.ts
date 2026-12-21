@@ -49,6 +49,9 @@ export interface SameContent {
 export type RemovalReply =
   | {
       readonly removed: true
+      readonly head: { task: string; cursor: string; hash: string }
+      readonly prompts: Removed['prompts']
+      readonly runs: Removed['runs']
       readonly emptied: ReadonlyArray<EmptiedCopy>
       readonly deleted: Removed['deleted']
       readonly same: ReadonlyArray<SameContent>
@@ -283,17 +286,20 @@ function remove(
         ),
       ]
       const deleted = { contents: gone.length, transcripts }
-      yield* append({
+      const report = {
+        emptied,
+        deleted,
+        prompts: prompts.map(({ run, attempt }) => ({ run, attempt })),
+        runs,
+      }
+      const event = yield* append({
         type: 'payload.removed',
         payload: {
           cursor,
           type,
           reason,
           kept: kept as Removed['kept'],
-          emptied,
-          deleted,
-          prompts: prompts.map(({ run, attempt }) => ({ run, attempt })),
-          runs,
+          ...report,
         },
         actor,
         trust: 'person',
@@ -334,7 +340,12 @@ function remove(
       }
 
       // 8. The reply.
-      return { removed: true, emptied, deleted, same } as const
+      return {
+        removed: true,
+        head: { task, cursor: event.cursor, hash: event.hash },
+        ...report,
+        same,
+      } as const
     }),
   )
 }

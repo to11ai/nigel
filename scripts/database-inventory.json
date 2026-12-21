@@ -1717,8 +1717,8 @@
   },
   {
     "tier": "mandatory",
-    "reason": "API authentication, reads and writes share task state. Keep early refusals with checks of committed side effects, snapshots and live notifications.",
-    "fault": "A live reader misses a commit while switching from history to notifications.",
+    "reason": "API authentication, reads and writes share task state. Keep early refusals with checks of filtered lists, committed changes, snapshots and live notifications.",
+    "fault": "A filter misses an older matching task, a receipt names the wrong event or a live reader misses a commit while switching from history to notifications.",
     "cases": [
       "api/apply.test.ts > counts discarded case bytes at the HTTP boundary but omits cases from the snapshot",
       "api/apply.test.ts > rejects unsafe files and invalid definitions without changing the active version",
@@ -1758,6 +1758,7 @@
       "api/history.test.ts > resumes after deleted output and reports retention even on an empty page",
       "api/history.test.ts > walks past a full page of unknown versions without losing the lookahead",
       "api/inspection.test.ts > a concurrent approval changes the gate, result and head together",
+      "api/inspection.test.ts > filters before taking the newest twenty tasks",
       "api/inspection.test.ts > keeps the producing visit across a move and never falls back after removal",
       "api/inspection.test.ts > resolves short names and observes dependencies and runner places without writing",
       "api/inspection.test.ts > separates live measurements from lost, unknown and complete agent attempts",
@@ -1776,9 +1777,12 @@
       "api/recovery.test.ts > a comment keeps the inspected failure, a second identical failure replaces it",
       "api/recovery.test.ts > a verified stop remains visible without a pending row or a human decision",
       "api/recovery.test.ts > cancels a held attempt and returns the cancellation head before run.over",
+      "api/recovery.test.ts > checks a manual result and its source before resuming the failed stage",
       "api/recovery.test.ts > distinguishes database loss before commit from a lost commit acknowledgement",
       "api/recovery.test.ts > only the owner can accept a cancelled task’s execution risk once",
       "api/recovery.test.ts > rearms a failed unblock without reporting a queued run",
+      "api/recovery.test.ts > reports the removed result and equal content without exposing the reason",
+      "api/recovery.test.ts > requires a reason to move past a gate and returns the move before the new entry",
       "api/recovery.test.ts > retry cannot spend more time until the new limit exceeds active time",
       "api/recovery.test.ts > returns the new run and both ends of the retry change",
       "api/recovery.test.ts > the CLI distinguishes accepted risk from a verified stop after restart",
@@ -2078,11 +2082,11 @@
   },
   {
     "tier": "affected",
-    "reason": "Route authentication and field checks reject requests before they can reach the engine.",
-    "fault": "A caller supplies its own identity or learns validation details before authentication.",
+    "reason": "Route authentication and field checks reject invalid query parameters and request bodies without a database.",
+    "fault": "A caller supplies its own identity or learns which query or body fields are invalid before authentication.",
     "cases": [
       "api/gates.test.ts > authenticates every gate route and refuses caller attribution",
-      "api/inspection.test.ts > requires authentication before rejecting unknown fields on both reads",
+      "api/inspection.test.ts > requires authentication before rejecting unknown fields on inspection reads",
       "api/recovery.test.ts > authenticates every recovery action and refuses unexpected fields before execution",
       "api/steering.test.ts > refuses caller identity, trust and owner before reaching the engine"
     ]
