@@ -154,21 +154,7 @@ test('advice retains distinct triggers and counts recovery only in a fresh compl
     refresh(dir, replay(`2026-02-${String(i).padStart(2, '0')}`, []))
   const fresh = compare(dir, '2026-02-15')
   const report = (history: (typeof first)[]) =>
-    recommendations({
-      baselines: [],
-      history,
-      issues: {
-        repository: 'to11ai/nigel',
-        totalCount: 1,
-        nodes: [
-          {
-            number: 12,
-            title: 'CI: ordinary/ubuntu-latest/verdict/medianIncrease',
-            assignees: [{ id: 81 }],
-          },
-        ],
-      },
-    })
+    recommendations({ baselines: [], history })
   const incomplete = report([first, overlap, gap])
   assert.equal(incomplete.length, 4)
   assert.ok(incomplete.every((r) => !r.recovery.length))
@@ -177,11 +163,9 @@ test('advice retains distinct triggers and counts recovery only in a fresh compl
       report([{ ...first, recent: { ...first.recent, through: 'PRIVATE' } }]),
     /Invalid/,
   )
-  const rows = report([fresh, first, first, overlap])
-  assert.deepEqual(
-    rows.filter((r) => r.matches.length).map((r) => [r.cause, r.matches]),
-    [['medianIncrease', [{ number: 12, owners: [81] }]]],
-  )
+  const history = [fresh, first, first, overlap]
+  const rows = report(history)
+  assert.ok(rows.every((r) => r.lookup === 'incomplete'))
   assert.deepEqual(
     rows.map((r) => [
       r.cause,
@@ -195,6 +179,27 @@ test('advice retains distinct triggers and counts recovery only in a fresh compl
       ['medianIncrease', 1, 200, [80]],
       ['p95Budget', 1, 400, [180]],
     ],
+  )
+
+  const issue = {
+    number: 12,
+    title: 'CI: ordinary/ubuntu-latest/verdict/medianIncrease',
+    assignees: [{ id: 81 }],
+  }
+  const linked = recommendations({
+    baselines: [],
+    history,
+    issues: { repository: 'to11ai/nigel', totalCount: 1, nodes: [issue] },
+  })
+  assert.deepEqual(
+    linked,
+    rows.map((row) => ({
+      ...row,
+      lookup: 'complete',
+      unowned: row.cause !== 'medianIncrease',
+      matches:
+        row.cause === 'medianIncrease' ? [{ number: 12, owners: [81] }] : [],
+    })),
   )
 })
 
