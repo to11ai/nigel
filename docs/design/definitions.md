@@ -236,6 +236,14 @@ Rules for definitions:
   | `setup_secret` | an environment that has `secrets` and `setup` commands | the setup commands get the named secrets, and every run of this environment can read the values |
   | `image_tag` | an `image` that is named by a tag and not by a digest | the image is named by a tag and not by a digest |
   | `nigel_variable` | a name of `env` in an environment, and of `env` or `with` in a stage, that starts with `NIGEL_` | the name starts with `NIGEL_`, as the variables that nigel sets, and a variable that nigel sets takes the place of the value |
+  | `secret_in_env` | a variable of `env` in an environment or a stage whose name or value suggests a secret | name the secret under `secrets:` instead of writing its value in the definition |
+
+  `secret_in_env` names the variable once at its key and never quotes the value. It skips blank values and all of `with`, whose expressions are evaluated at claim. Either match suffices:
+
+  - The name is `TOKEN`, `PASSWORD`, `SECRET`, `API_KEY` or `PRIVATE_KEY`, or ends in an underscore followed by one of them, regardless of case.
+  - After leading whitespace the value starts with `ghp_`, `github_pat_`, `sk-`, `xoxb-`, `AKIA` or a PEM private key header, with that case.
+
+  **Why.** A general `_KEY` rule catches cache keys, and entropy catches digests. These narrower checks can still flag a placeholder or miss an unfamiliar secret. The definition snapshot and the run specification still record `env` values.
 
   `retention.stream` gets no warning, because the engine applies it.
 - `nigel validate` says what it did not check, for example a host that only a connector instance knows, or a command whose text it read and whose effect it cannot see. Each such part is a problem with the level `unchecked`: `command_unchecked` stands at the `run` of each action stage and at the `setup` and the `start` of each environment that has commands.
