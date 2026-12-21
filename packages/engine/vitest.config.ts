@@ -1,7 +1,32 @@
 import { availableParallelism } from 'node:os'
 import { configDefaults, defineConfig } from 'vitest/config'
-import type { Reporter } from 'vitest/node'
+import {
+  BaseSequencer,
+  type Reporter,
+  type TestSpecification,
+} from 'vitest/node'
 import TimingReporter from './test/helpers/timing-reporter.ts'
+
+class StaggerFactory extends BaseSequencer {
+  override async sort(files: TestSpecification[]) {
+    const ordered = await super.sort(files)
+    const count = ordered.filter(
+      (file) => file.project.name === 'database',
+    ).length
+    for (const [name, fraction] of [
+      ['reviews', 0.5],
+      ['planning', 0.75],
+    ] as const) {
+      const index = ordered.findIndex((file) =>
+        file.moduleId.endsWith(`/test/factory/${name}.test.ts`),
+      )
+      if (index < 0) continue
+      const moved = ordered.splice(index, 1)
+      ordered.splice(Math.floor(count * fraction), 0, ...moved)
+    }
+    return ordered
+  }
+}
 
 // Why one list: every new test file runs in exactly one project, even when
 // it belongs to a new folder.
@@ -42,6 +67,18 @@ export default defineConfig(({ mode }) => {
     },
   }
   return {
+    plugins: [
+      {
+        name: 'stagger-factory',
+        // Why: setting the sequencer before Vitest resolves CLI options would
+        // override its seeded file shuffle.
+        configureVitest({ vitest }) {
+          const sequence = vitest.config.sequence
+          if (sequence.sequencer === BaseSequencer)
+            sequence.sequencer = StaggerFactory
+        },
+      },
+    ],
     test: {
       reporters: [
         ...configDefaults.reporters,
