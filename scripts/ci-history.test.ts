@@ -139,15 +139,15 @@ test('ordinary budgets need a complete week and enough verdicts for each rank, n
 
 test('advice retains distinct triggers and counts recovery only in a fresh complete week', (t) => {
   const dir = fullHistory(t)
-  const samples = (duration: number) =>
+  const samples = (median: number, tail: number) =>
     Array.from({ length: 100 }, (_, i) => ({
-      duration,
-      integration: i.toString(16).padStart(40, '0'),
+      duration: i < 10 ? tail : median,
+      integration: (median * 100 + i).toString(16).padStart(40, '0'),
     }))
-  refresh(dir, replay('2026-01-31', samples(100)))
-  refresh(dir, replay('2026-02-01', samples(310)))
+  refresh(dir, replay('2026-01-31', samples(100, 100)))
+  refresh(dir, replay('2026-02-01', samples(200, 400)))
   const first = compare(dir, '2026-02-08')
-  refresh(dir, replay('2026-02-08', samples(90)))
+  refresh(dir, replay('2026-02-08', samples(80, 180)))
   const overlap = compare(dir, '2026-02-09')
   const gap = compare(dir, '2026-02-15')
   for (let i = 9; i <= 14; i++)
@@ -155,27 +155,29 @@ test('advice retains distinct triggers and counts recovery only in a fresh compl
   const fresh = compare(dir, '2026-02-15')
   const report = (history: (typeof first)[]) =>
     recommendations({ baselines: [], history })
-  assert.ok(report([first, overlap, gap]).every((r) => !r.recovery.length))
+  const incomplete = report([first, overlap, gap])
+  assert.equal(incomplete.length, 4)
+  assert.ok(incomplete.every((r) => !r.recovery.length))
   assert.throws(
     () =>
       report([{ ...first, recent: { ...first.recent, through: 'PRIVATE' } }]),
     /Invalid/,
   )
   const rows = report([fresh, first, first, overlap])
-  assert.deepEqual(rows.map((r) => r.cause).sort(), [
-    'medianBudget',
-    'medianIncrease',
-    'p95Budget',
-    'workIncrease',
-  ])
-  for (const row of rows) {
-    assert.equal(row.occurrences, 1)
-    assert.equal(row.first.seconds, 310)
-    assert.deepEqual(
-      row.recovery.map((r) => r.seconds),
-      [90],
-    )
-  }
+  assert.deepEqual(
+    rows.map((r) => [
+      r.cause,
+      r.occurrences,
+      r.first.seconds,
+      r.recovery.map((m) => m.seconds),
+    ]),
+    [
+      ['workIncrease', 1, 220, [90]],
+      ['medianBudget', 1, 200, [80]],
+      ['medianIncrease', 1, 200, [80]],
+      ['p95Budget', 1, 400, [180]],
+    ],
+  )
 })
 
 test('a median regression needs both a 20% rise and 15 seconds against a positive prior median', (t) => {

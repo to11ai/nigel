@@ -15,6 +15,7 @@ function sample(
   start: number,
   conclusion = 'timed_out',
   label = 'ubuntu-latest',
+  extended?: string,
 ) {
   const run = {
     id,
@@ -42,11 +43,19 @@ function sample(
     run_attempt: 2,
     conclusion: 'success',
   }
+  const jobs = [job, retry]
+  if (extended)
+    jobs.push({
+      ...job,
+      id: job.id + 2,
+      name: 'extended',
+      conclusion: extended,
+    })
   return baseline(
     day,
     (path) =>
       path.includes('/jobs')
-        ? [{ total_count: 2, jobs: [job, retry] }]
+        ? [{ total_count: jobs.length, jobs }]
         : [{ total_count: 1, workflow_runs: [run] }],
     undefined,
     [
@@ -87,7 +96,8 @@ test('one timeout investigation retains repeated heads and simultaneous runs, ne
     activity(1, 0),
     activity(2, 100),
     activity(3, 100),
-    { ...activity(3, 100, 'database-start'), attempt: 2, job: 31 },
+    { ...activity(3, 100, 'database-start'), attempt: 2 },
+    { ...activity(3, 100, 'database-start'), job: 31 },
   ]
   const before = recommendations({ baselines: reports, progress: observations })
   assert.equal(before.length, 1)
@@ -234,7 +244,8 @@ test('the offline command never echoes forged fields or parse diagnostics', () =
       totalCount: 1,
       nodes: [
         {
-          title: 'CI: ordinary/ubuntu-latest/unknown/timeout',
+          title:
+            'CI: ordinary/ubuntu-latest/unknown/timeout:insufficient_evidence',
           number: 22,
           assignees: [{ id: ['PRIVATE'] }],
         },
@@ -253,17 +264,88 @@ test('the offline command never echoes forged fields or parse diagnostics', () =
     })
     assert.doesNotMatch(run.stderr + run.stdout, /PRIVATE/)
     assert.equal(run.status, status)
-    if (!status) assert.equal(JSON.parse(run.stdout)[0].phase, 'unknown')
+    if (!status) {
+      const [finding] = JSON.parse(run.stdout)
+      assert.equal(`CI: ${finding.key}`, input.issues.nodes[0]?.title)
+      assert.equal(finding.lookup, 'incomplete')
+      assert.equal(finding.unowned, true)
+      assert.deepEqual(finding.matches, [])
+    }
   }
 })
 
-test('timing faults and scheduled cases keep distinct identities and reuse their own investigations', () => {
-  const timing = {
-    run: 1,
+function observation(run: number, passed: boolean) {
+  return {
+    run,
     attempt: 1,
     fault: 42,
-    integration: '1'.padStart(40, '0'),
+    integration: run.toString(16).padStart(40, '0'),
+    passed,
+    startedAt: time((run - 1) * 701 + 20),
+    seconds: passed ? 2 : 11,
   }
+}
+
+test('an unrelated extended failure does not repeat a timing fault in a passing case', () => {
+  const baselines = [
+    sample(1, 0, 'failure', 'ubuntu-latest', 'success'),
+    sample(2, 701, 'failure', 'ubuntu-latest', 'failure'),
+  ]
+  const [finding] = recommendations({
+    baselines,
+    timing: [observation(1, false), observation(2, true)],
+  })
+  assert.equal(finding?.occurrences, 1)
+  assert.equal(finding?.latest.run, 1)
+  assert.deepEqual(
+    finding?.recovery.map((r) => [r.run, r.seconds]),
+    [[2, 2]],
+  )
+})
+
+test('a verified timing recurrence during an extended timeout supersedes earlier recovery', () => {
+  const baselines = [
+    sample(1, 0, 'failure', 'ubuntu-latest', 'success'),
+    sample(2, 701, 'success', 'ubuntu-latest', 'success'),
+    sample(3, 1402, 'failure', 'ubuntu-latest', 'timed_out'),
+  ]
+  const findings = recommendations({
+    baselines,
+    timing: [
+      observation(1, false),
+      observation(2, true),
+      observation(3, false),
+    ],
+  })
+  assert.ok(findings.some((r) => r.cause.startsWith('timeout:')))
+  const finding = findings.find((r) => r.cause === 'timing:42')
+  assert.equal(finding?.occurrences, 2)
+  assert.equal(finding?.latest.run, 3)
+  assert.equal(finding?.latest.at, time(1433))
+  assert.deepEqual(finding?.recovery, [])
+})
+
+test('a green gate cannot supply missing or conflicting timing outcomes', () => {
+  const baselines = [sample(1, 0, 'failure'), sample(2, 701, 'success')]
+  const timing = [observation(1, false), observation(2, true)]
+  const missing = JSON.parse(JSON.stringify(timing))
+  delete missing[1].passed
+  assert.throws(
+    () => recommendations({ baselines, timing: missing }),
+    /Invalid timing/,
+  )
+  assert.throws(
+    () =>
+      recommendations({
+        baselines,
+        timing: [...timing, observation(2, false)],
+      }),
+    /Conflicting/,
+  )
+})
+
+test('timing faults and scheduled cases keep distinct identities and reuse their own investigations', () => {
+  const timing = observation(1, false)
   const scheduled = {
     run: 10,
     attempt: 1,
@@ -285,7 +367,7 @@ test('timing faults and scheduled cases keep distinct identities and reuse their
     timing: [
       timing,
       { ...timing, fault: 43 },
-      { ...timing, run: 2, integration: '2'.padStart(40, '0') },
+      observation(2, true),
       { ...timing, attempt: 2, fault: 44 },
     ],
     scheduled: [

@@ -28,6 +28,9 @@ type Timing = {
   attempt: number
   fault: number
   integration: string
+  passed: boolean
+  startedAt: string
+  seconds: number
 }
 type Scheduled = {
   run: number
@@ -301,16 +304,48 @@ function attempts({ baselines, progress = [], timing = [] }: Snapshot) {
       )
     },
   )
-  const faults = Map.groupBy(
-    timing.filter((t) => t.attempt === 1),
-    (t) => t.run,
-  )
+  // Why: another job can fail or time out after this case finishes.
+  for (const {
+    run,
+    attempt,
+    fault,
+    integration,
+    passed,
+    startedAt,
+    seconds,
+  } of timing) {
+    if (attempt !== 1) continue
+    const match = runs.get(run)
+    if (
+      !match ||
+      !id(fault) ||
+      !sha(integration) ||
+      match.row.integration !== integration ||
+      typeof passed !== 'boolean' ||
+      (match.row.startedAt && startedAt < match.row.startedAt)
+    )
+      throw new Error('Invalid timing observation')
+    entries.push({
+      workload: match.workload,
+      runnerClass: match.row.runnerClass,
+      phase: 'tests',
+      cause: `timing:${fault}`,
+      action: passed ? 'pass' : 'investigate',
+      evidence: {
+        run,
+        url: `${repo}/actions/runs/${run}/attempts/1`,
+        head: match.row.head,
+        integration,
+        ...measured(startedAt, seconds, passed),
+      },
+    })
+  }
   for (const { workload, row } of runs.values()) {
     const { run, runnerClass, startedAt, head, integration, verdict, failure } =
       row
     if (
       row.delivered !== true ||
-      typeof failure !== 'boolean' ||
+      failure !== false ||
       row.cancelled !== false ||
       row.timeout !== false ||
       !integration ||
@@ -318,34 +353,20 @@ function attempts({ baselines, progress = [], timing = [] }: Snapshot) {
       verdict === null
     )
       continue
-    const evidence = {
-      run,
-      url: `${repo}/actions/runs/${run}/attempts/1`,
-      head,
-      integration,
-      ...measured(startedAt, verdict, !failure),
-    }
-    if (!failure)
-      entries.push({
-        workload,
-        runnerClass,
-        phase: 'all',
-        cause: 'timeout',
-        action: 'pass',
-        evidence,
-      })
-    for (const fault of faults.get(run) ?? []) {
-      if (!id(fault.fault) || fault.integration !== integration)
-        throw new Error('Invalid timing observation')
-      entries.push({
-        workload,
-        runnerClass,
-        phase: 'tests',
-        cause: `timing:${fault.fault}`,
-        action: failure ? 'investigate' : 'pass',
-        evidence,
-      })
-    }
+    entries.push({
+      workload,
+      runnerClass,
+      phase: 'all',
+      cause: 'timeout',
+      action: 'pass',
+      evidence: {
+        run,
+        url: `${repo}/actions/runs/${run}/attempts/1`,
+        head,
+        integration,
+        ...measured(startedAt, verdict, true),
+      },
+    })
   }
   return entries
 }
