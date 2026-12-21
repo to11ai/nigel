@@ -70,6 +70,7 @@ test('step observations survive lost logs and exclude skipped cleanup', () => {
   assert.equal(result.phases.provisioning.state, 'suspected_stall')
   assert.equal(result.phases.provisioning.last, time(5))
   assert.equal(result.phases.cleanup.last, null)
+  assert.equal(result.phases.runnerCleanup.last, null)
   assert.equal(result.logAvailable, false)
 })
 
