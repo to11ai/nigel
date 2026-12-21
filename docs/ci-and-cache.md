@@ -2,6 +2,44 @@
 
 Keep the [single job](https://github.com/to11ai/nigel/blob/2dd674b301e4de6e272723034dacdbbb7919019e/.github/workflows/check.yml), fresh embedded PostgreSQL and local-only Turbo cache. The hosted job missed the [provisional three-minute objective](https://github.com/to11ai/nigel/issues/390), but installation alone took six seconds. Sharing test results would also share trust across different runtimes. The strongest case for changing anything is to report independent failures together.
 
+## Faster root replays did not shorten the check
+
+Keep the root command unchanged. In [Compare root](https://github.com/to11ai/nigel/actions/runs/50784577249/job/156719299476), Node reported 178 seconds for 413 script tests inside a 197-second step. One [check-report case](../scripts/check-report.test.ts) took 66 seconds: `compare the first failure with checks of clean revisions`. Files run concurrently, so those 66 seconds need not translate into 66 seconds of waiting. The subsequent CLI ran 24 definition cases. This hosted observation motivated the trial and is outside the sample.
+
+### Two local pairs on 21 December 2026
+
+On [f200ca24](https://github.com/to11ai/nigel/commit/f200ca24bc5b48b15203370aa0018e90672723da), set `env.NODE_COMPILE_CACHE = join(cwd, '.turbo', 'compile')` immediately after `checkout(t)` in just that case for the candidate. It lets child processes reuse compiled code within one disposable checkout. Every check, assertion and Git operation still runs. The control has no such assignment.
+
+Run `node scripts/check-report.ts --json` to completion each time, in table order, on one four-CPU Linux x64 machine with Node 26.15.1, pnpm 11.29.0, the same installed dependencies and four Vitest workers. Start with empty `.turbo/cache` and `packages/engine/node_modules/.vite` directories. All four Turbo tasks missed each time. A separate pilot with `TURBO_CACHE=local:w` failed: the override reached nested Turbo and replaced the cache miss that the Actions progress test expects with a bypass. The same test failed with that override on the untouched base and passed without it. Exclude the pilot from the pairs.
+
+Seconds from the Node results, Turbo task intervals and whole check report. Root includes the scripts, CLI and command overhead. Engine ran alongside root and finished last every time. Do not add those columns.
+
+| Run | Replay case | All scripts | Root | Engine | Full check |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 control | 89.8 | 264.9 | 295.5 | 376.5 | 377.3 |
+| 1 candidate | 84.4 | 266.5 | 298.7 | 387.1 | 387.9 |
+| 2 control | 91.4 | 273.3 | 305.5 | 384.1 | 384.9 |
+| 2 candidate | 86.2 | 266.4 | 300.1 | 390.0 | 390.8 |
+
+Both sides passed twice. The replay saved about five seconds each time, but root moved in opposite directions. Median full time rose from 381.1 to 389.3 seconds. Nearest-rank p95 was simply each side's slower run. Lint finished first in 2.9 and 3.1 seconds for control, 2.8 and 2.6 for candidate. These local observations establish neither a tail estimate nor a causal effect on engine time. The [matched trial reader](design/implementation.md#testing) returned `inconclusive`: the local runner has no hosted class or Actions runs. Hosted feedback, availability and total runner seconds per verified integration remain unknown.
+
+### Faults and inventory
+
+Pin the unique script titles from the [same revision's root log](https://github.com/to11ai/nigel/actions/runs/50785686986/job/156723123643), the `.nigel/tests` basenames and the file and full name from `pnpm --filter @nigel/engine exec vitest list --no-staticParse --json --no-cache`. Compare with Node results before the recap, CLI case lines and, on both sides, a temporary Vitest `onTestRunEnd` observer recording each module's `children.allTests()` names and states. All four timed runs matched all 423 scripts, 24 definitions and 4,309 engine cases exactly.
+
+Three further control/candidate pairs each failed the full check on both sides. Neither side lost a detection or added a duplicate or unexpected case. Keep the missing cases visible even when both sides omit them.
+
+- Expect `regression` instead of `integration_conflict` in the replay's final JSON comparison. Only that script failed. The root command's `&&` prevented all 24 definitions from running. The candidate's compile directory disappeared with the failed fixture.
+- Expect `cancelled` in `small.yaml`. The CLI rejected the schema before running any definition. The same 25 factory conformance and two factory review cases also rejected that suite on both sides.
+- To exercise an actual case mismatch separately, omit `outcome` from the expected path of `small` instead. All 4,756 cases ran. Only `small` failed, at entry 16.
+
+### Where the time went on the next revision
+
+[bd2327cb](https://github.com/to11ai/nigel/actions/runs/50792136402/job/156744746435) added 14 script tests, bringing the total to 437. It changed neither the replay nor the definition suite. Keep this diagnostic separate: one run per side of the replay alone and then `nigel test .nigel`, without concurrent engine tests. Times below are control / candidate in seconds.
+
+- The replay took 56.29 / 47.36. Creating the Git fixture took 0.028 / 0.030. All 33 reporter and 64 classifier launches together spent 5.55 / 2.74 starting Node and loading modules, measured with `performance.now()` at the first statement after imports in each child. The remaining 50.71 / 44.59 includes nested pnpm and Turbo work, Git changes, assertions and cleanup. The two runs used distinct temporary checkouts and removed them both.
+- The CLI took 0.76 / 0.75 through imports and 0.47 / 0.48 more to enter `runSuite`. Starting PostgreSQL, migrating and applying the definition took 0.98 / 0.90 until the first `runCase`. The 24 calls including case cleanup took 17.65 / 17.39. Closing the suite took 0.08 / 0.07. Neither run left a suite directory. In a separate interruption during the first case, SIGTERM returned 143, stopped the observed server and removed its directory.
+
 ## Restoring dependencies saved about a second locally
 
 Keep the cold frozen install. In two historical pairs at [f200ca24](https://github.com/to11ai/nigel/commit/f200ca24bc5b48b15203370aa0018e90672723da), restoring the pnpm store shortened the install command by 4.61 and 5.18 seconds. After copying, verifying and unpacking, dependency setup saved **0.83 and 1.38 seconds excluding seed costs**. In a separate seed measurement at the same revision, compression and hashing alone cost 4.84 seconds, more than both savings together.
