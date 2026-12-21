@@ -4,15 +4,26 @@ import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
 import { foldTask, inspectUsage } from '../../src/engine/fold.ts'
 import { cancelTask, moveTask } from '../../src/engine/move.ts'
+import { Admission } from '../../src/runs/admission.ts'
 import { type AppendedEvent, appendEvents } from '../../src/runs/append.ts'
 import { giveBack } from '../../src/runs/give-back.ts'
 import { Database } from '../../src/store/database.ts'
 import { defaults } from '../../src/store/defaults.ts'
+import { migrate, readMigrations } from '../../src/store/migrate.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
+import { testTransactionClock } from '../helpers/clock.ts'
+import { testDatabaseUpTo } from '../helpers/database.ts'
 import { applyProcess, chain, newTask } from '../helpers/engine.ts'
-import { claim, claimed, passing, report, submit } from '../helpers/runner.ts'
-import { alice, withStore } from '../helpers/store.ts'
+import {
+  call,
+  claim,
+  claimed,
+  passing,
+  report,
+  submit,
+} from '../helpers/runner.ts'
+import { alice, testPeople, withStore } from '../helpers/store.ts'
 
 // The events of a thread from a position on, with who wrote them.
 const writtenFrom = (task: string, from: number) =>
@@ -92,6 +103,72 @@ describe('a batch of a runner', () => {
         assert.deepStrictEqual(texts, ['one', 'two', 'three'])
       }),
     ),
+  )
+
+  it.effect('keeps batch keys only until the attempt ends', () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const first = yield* claimedPlan
+        const batch = [message('one')]
+        const keys = (yield* Database).query(
+          'select key from batches where run = $1',
+          [first.run],
+        )
+        yield* append(first, 'k1', batch)
+        yield* append(first, 'k2', batch)
+        assert.lengthOf(yield* keys, 2)
+        yield* giveBack({ run: first.run, attempt: first.attempt, activeMs: 0 })
+        assert.isEmpty(yield* keys)
+        const next = yield* claimed
+        assert.strictEqual(next.run, first.run)
+        assert.isTrue((yield* append(next, 'k1', batch)).stored)
+        assert.deepInclude(yield* Effect.flip(append(first, 'k1', batch)), {
+          _tag: 'AttemptRefusedError',
+          why: 'superseded',
+        })
+        yield* call(next, 'ask', { questions: [{ text: 'Which port?' }] })
+        const db = yield* Database
+        assert.deepStrictEqual(
+          yield* db.query(
+            `select has_table_privilege('batches', 'DELETE') as allowed`,
+          ),
+          [{ allowed: false }],
+        )
+        assert.isFalse((yield* append(next, 'k1', batch)).stored)
+        yield* cancelTask({ task: next.task, writer: 'person', actor: alice })
+        assert.isEmpty(yield* keys)
+      }),
+    ),
+  )
+
+  it.effect('an upgrade discards only keys of inactive runs', () =>
+    Effect.gen(function* () {
+      const { app, owner } = yield* testDatabaseUpTo('0052_gate_files.sql')
+      yield* Effect.gen(function* () {
+        const { project } = yield* applyProcess(chain)
+        const batch = [message('one')]
+        yield* createTask(newTask(project))
+        const live = yield* claimed
+        yield* append(live, 'k1', batch)
+        yield* createTask(newTask(project))
+        const ended = yield* claimed
+        yield* append(ended, 'k1', batch)
+        yield* giveBack({ run: ended.run, attempt: ended.attempt, activeMs: 0 })
+        yield* migrate(yield* readMigrations).pipe(
+          Effect.provideService(Database, owner),
+        )
+        assert.deepStrictEqual(yield* app.query('select run from batches'), [
+          { run: live.run },
+        ])
+        const retry = yield* claimed
+        yield* append(retry, 'k1', batch)
+        yield* report(retry, { state: 'failed', reason: 'setup_failed' })
+        assert.isFalse((yield* append(live, 'k1', batch)).stored)
+      }).pipe(
+        Effect.provideService(Database, app),
+        Effect.provide([testTransactionClock, testPeople, Admission.layer]),
+      )
+    }),
   )
 
   it.effect(
