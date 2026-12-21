@@ -236,7 +236,7 @@ test('Actions bounds setup, individual case and cleanup observations before uplo
     `
     console.log('@nigel/engine:test: cache miss, executing 0123456789abcdef')
     for (let i = 0; i < 500; i++) {
-      for (const phase of ['database-start','database-ready','case','cleanup-start','cleanup-end','private'])
+      for (const phase of ['database-start','database-ready','tests-start','case','cleanup-start','cleanup-end','private'])
         console.log('@nigel/engine:test: nigel-progress ' + phase)
     }
     process.exitCode = 7
@@ -247,12 +247,13 @@ test('Actions bounds setup, individual case and cleanup observations before uplo
   assert.deepEqual(
     [
       ...output.progress.matchAll(
-        /^check (database-\w+|cleanup-\w+|case) ms=/gm,
+        /^check (database-\w+|tests-start|cleanup-\w+|case) ms=/gm,
       ),
     ].map((m) => m[1]),
     [
       'database-start',
       'database-ready',
+      'tests-start',
       'case',
       'cleanup-start',
       'cleanup-end',

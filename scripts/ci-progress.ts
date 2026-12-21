@@ -47,7 +47,7 @@ class Phase {
     return {
       start: iso(this.start),
       last: iso(this.last),
-      closed: this.closed,
+      closed: this.closed && Number.isFinite(this.last),
       state,
     }
   }
@@ -94,31 +94,35 @@ export function progress(steps: Step[], log: string | null) {
         line,
       )
     if (!match) continue
-    const [, stamp, event, r, e] = match
+    const [, stamp, event, rootCount, engineCount] = match
     const at = Date.parse(stamp ?? '')
     // Why: step boundaries have only whole seconds, unlike log timestamps.
     if (!(at >= start && at < end + 1000) || at < reporter) continue
     reporter = at
     lastEvent = event ?? null
     if (event === 'report-complete') reportComplete = at
+    // Why: a cache hit finishes before Turbo replays the counts.
     if (
-      event === 'start //#test' ||
-      Number(r) > roots ||
-      event === 'finish //#test'
+      !root.closed &&
+      (event === 'start //#test' ||
+        Number(rootCount) > roots ||
+        event === 'finish //#test')
     ) {
       root.observe(at, event === 'finish //#test')
-      if (Number(r) > roots) roots = Number(r)
+      if (Number(rootCount) > roots) roots = Number(rootCount)
     }
     if (event === 'database-start' || event === 'database-ready')
       database.observe(at, event === 'database-ready')
-    if (event === 'tests-start' || event === 'case' || Number(e) > cases) {
-      tests.observe(at)
-      if (Number(e) > cases) cases = Number(e)
-    }
     if (
-      Number.isFinite(tests.last) &&
-      (event === 'cleanup-start' || event === 'finish @nigel/engine#test')
-    )
+      !tests.closed &&
+      (event === 'tests-start' ||
+        event === 'case' ||
+        Number(engineCount) > cases)
+    ) {
+      tests.observe(at)
+      if (Number(engineCount) > cases) cases = Number(engineCount)
+    }
+    if (event === 'cleanup-start' || event === 'finish @nigel/engine#test')
       tests.closed = true
     if (event === 'cleanup-start' || event === 'cleanup-end')
       cleanup.observe(at, event === 'cleanup-end')

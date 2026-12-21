@@ -104,3 +104,21 @@ test('a blocked first case and blocked teardown have separate clocks', () => {
   assert.equal(phases.cleanup.state, 'suspected_stall')
   assert.equal(phases.runnerCleanup.last, time(602))
 })
+
+test('replayed counts after Turbo cache hits cannot start or reopen execution', () => {
+  const { phases } = progress(
+    [check],
+    [
+      line(100, 'start //#test'),
+      line(100, 'finish //#test'),
+      line(101, 'start @nigel/engine#test'),
+      line(101, 'finish @nigel/engine#test'),
+      line(115, 'elapsed', '300').replace('root=35', 'root=400'),
+      line(599, 'elapsed', '300'),
+    ].join('\n'),
+  )
+  assert.equal(phases.root.last, time(100))
+  assert.equal(phases.root.closed, true)
+  assert.equal(phases.tests.last, null)
+  assert.equal(phases.tests.state, 'insufficient_evidence')
+})
