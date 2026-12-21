@@ -181,14 +181,15 @@
   {
     "tier": "affected",
     "reason": "Reporter accounting uses synthetic tasks and a separate Vitest run of a pure file. Only reporting and test infrastructure are under test; the shared database is incidental.",
-    "fault": "An unfinished file still yields exit zero.",
+    "fault": "An unfinished file still yields exit zero or a skipped case advances progress.",
     "cases": [
       "setup/timing.test.ts > checks the file inventory exit status: clean",
       "setup/timing.test.ts > checks the file inventory exit status: missing",
       "setup/timing.test.ts > checks the file inventory exit status: repeated",
       "setup/timing.test.ts > checks the file inventory exit status: unexpected",
       "setup/timing.test.ts > keeps started pending cases and ranks passes by overlap before truncating",
-      "setup/timing.test.ts > keeps the failed case and interrupted phase without printing private text"
+      "setup/timing.test.ts > keeps the failed case and interrupted phase without printing private text",
+      "setup/timing.test.ts > samples completed cases without identifying them or counting skips"
     ]
   },
   {

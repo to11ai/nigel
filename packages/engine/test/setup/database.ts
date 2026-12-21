@@ -62,6 +62,7 @@ export async function serverDirectory(directory: string, memory?: string) {
 }
 
 export async function setup(project: TestProject): Promise<void> {
+  if (process.env.CI === 'true') console.log('nigel-progress database-start')
   // Why `||` and not `??`: an empty value starts the embedded server, and
   // does not turn the driver to the server that the machine has by default.
   let ownerAddress = process.env.NIGEL_TEST_DATABASE_URL || undefined
@@ -114,10 +115,13 @@ export async function setup(project: TestProject): Promise<void> {
   project.provide('databaseOwnerAddress', ownerAddress)
   project.provide('databaseAppAddress', appAddress.href)
   project.provide('databaseTemplate', template)
+  if (process.env.CI === 'true') console.log('nigel-progress database-ready')
 }
 
 export async function teardown(): Promise<void> {
+  if (process.env.CI === 'true') console.log('nigel-progress cleanup-start')
   await server?.stop()
+  if (process.env.CI === 'true') console.log('nigel-progress cleanup-end')
 }
 
 export interface TestServer {
