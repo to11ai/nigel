@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { type TestContext, test } from 'node:test'
@@ -14,6 +20,8 @@ type Sample = {
   labels?: string[]
   workload?: string
   retry?: number
+  missingRetry?: boolean
+  feedback?: number
 }
 
 function replay(day: string, samples: Sample[]) {
@@ -46,11 +54,20 @@ function replay(day: string, samples: Sample[]) {
         completed_at: time(5 + sample.duration),
         conclusion: sample.conclusion ?? 'success',
         run_attempt: 1,
+        steps: sample.feedback
+          ? [
+              {
+                name: 'Run pnpm check',
+                completed_at: time(5 + sample.feedback),
+                conclusion: 'success',
+              },
+            ]
+          : [],
       }
       const jobs = [job]
       if (sample.workload && sample.workload !== 'main')
         jobs.push({ ...job, id: 101, name: sample.workload })
-      if (sample.retry)
+      if (sample.retry && !sample.missingRetry)
         jobs.push({
           ...job,
           id: 102,
@@ -177,15 +194,12 @@ test('a late retry replaces the day without clearing its first failure or losing
   const first = { duration: 140, conclusion: 'failure', integration: 'e' }
   const day = '2026-02-07'
   refresh(dir, replay(day, [first]))
-  refresh(dir, replay(day, [{ ...first, retry: 60 }]))
+  refresh(dir, replay(day, [{ ...first, retry: 60, integration: undefined }]))
   assert.throws(() => refresh(dir, replay(day, [first])), /Stale/)
   assert.throws(() => refresh(dir, replay(day, [])), /Stale/)
   assert.throws(
     () =>
-      refresh(
-        dir,
-        replay(day, [{ ...first, retry: 60, integration: undefined }]),
-      ),
+      refresh(dir, replay(day, [{ ...first, retry: 60, integration: 'a' }])),
     /Stale/,
   )
   const group = compare(dir, '2026-02-08').groups[0]?.recent
@@ -202,10 +216,7 @@ test('expired reports cannot erase the price of repeated integrations or hide a 
   const first = { duration: 40, integration: 'c' }
   const timeout = { duration: 600, conclusion: 'timed_out' }
   refresh(dir, replay(day, [first, first, timeout]))
-  assert.throws(
-    () => refresh(dir, replay(day, [first, { duration: 40 }, timeout])),
-    /Stale/,
-  )
+  refresh(dir, replay(day, [first, { duration: 40 }, timeout]))
   assert.throws(
     () =>
       refresh(
@@ -217,6 +228,54 @@ test('expired reports cannot erase the price of repeated integrations or hide a 
   const group = compare(dir, '2026-02-08').groups[0]?.recent
   assert.equal(group?.timeouts, 1)
   assert.equal(group?.runner.perVerifiedIntegration, 680)
+})
+
+test('another run gaining measurements cannot hide a lost retry or timing', (t) => {
+  const dir = history(t)
+  const day = '2026-02-07'
+  const first = { duration: 40, retry: 50, integration: 'c', feedback: 30 }
+  const second = { ...first, retry: 80, integration: 'd' }
+  refresh(dir, replay(day, [first, { ...second, missingRetry: true }]))
+  assert.throws(
+    () => refresh(dir, replay(day, [{ ...first, missingRetry: true }, second])),
+    /Stale/,
+  )
+  refresh(dir, replay(day, [first, second]))
+  assert.throws(
+    () =>
+      refresh(dir, replay(day, [{ ...first, feedback: undefined }, second])),
+    /Stale/,
+  )
+  assert.throws(
+    () => refresh(dir, replay(day, [{ ...first, missingRetry: true }, second])),
+    /Stale/,
+  )
+  const group = compare(dir, '2026-02-08').groups[0]?.recent
+  assert.equal(group?.feedback.n, 2)
+  assert.equal(group?.runner.total, 210)
+  assert.equal(group?.retrySeconds, 130)
+})
+
+test('omitting a completed advisory job cannot make the saved work cheaper', (t) => {
+  const dir = history(t)
+  const day = '2026-02-07'
+  const first = { duration: 40, integration: 'c' }
+  refresh(dir, replay(day, [{ ...first, workload: 'Compare static' }]))
+  assert.throws(() => refresh(dir, replay(day, [first])), /Stale/)
+  assert.equal(compare(dir, '2026-02-08').groups[0]?.recent.runner.total, 80)
+})
+
+test('another writer cannot replace the same date while its lock is held', (t) => {
+  const dir = history(t)
+  const day = '2026-02-07'
+  refresh(dir, replay(day, [{ duration: 10 }]))
+  mkdirSync(join(dir, `${day}.json.lock`))
+  assert.throws(
+    () => refresh(dir, replay(day, [{ duration: 10, retry: 20 }])),
+    /EEXIST/,
+  )
+  refresh(dir, replay('2026-02-06', []))
+  assert.equal(compare(dir, '2026-02-08').groups[0]?.recent.runner.total, 10)
 })
 
 test('read permanent history offline after diagnostic expiry and refuse damaged days', (t) => {

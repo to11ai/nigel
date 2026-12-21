@@ -1,5 +1,11 @@
 import { hash, randomUUID } from 'node:crypto'
-import { readFileSync, renameSync, writeFileSync } from 'node:fs'
+import {
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmdirSync,
+  writeFileSync,
+} from 'node:fs'
 import { join } from 'node:path'
 import {
   aggregate,
@@ -18,8 +24,28 @@ const cohorts = workloads.flatMap((workload) =>
 type Group = (typeof cohorts)[number] & {
   data: ReturnType<typeof aggregate>
 }
+type Daily = {
+  groups: Group[]
+  coverage: Record<string, number>
+  integrations: Record<string, string>
+}
+const timings = [
+  'queue',
+  'feedbackQueue',
+  'feedback',
+  'firstFailure',
+  'verdict',
+] as const
+const outcomes = [
+  'delivered',
+  'failure',
+  'timeout',
+  'superseded',
+  'cancelled',
+] as const
+const work = ['runner', 'retrySeconds', 'cancelledSeconds'] as const
 
-function load(dir: string, day: string): Group[] | null {
+function load(dir: string, day: string): Daily | null {
   let text: string
   try {
     text = readFileSync(join(dir, `${day}.json`), 'utf8')
@@ -30,74 +56,90 @@ function load(dir: string, day: string): Group[] | null {
   const saved = JSON.parse(text)
   if (
     saved.day !== day ||
-    saved.digest !== hash('sha256', JSON.stringify(saved.groups))
+    saved.digest !== hash('sha256', JSON.stringify(saved.daily))
   )
     throw new Error(`Invalid history for ${day}`)
-  return saved.groups
-}
-
-function coverage(groups: Group[]) {
-  // Why: late jobs can move a run between groups, so compare the whole date.
-  const counts = new Map<string, number>()
-  for (const { data } of groups) {
-    for (const key of [
-      'runs',
-      'retries',
-      'delivered',
-      'failures',
-      'timeouts',
-      'superseded',
-    ] as const)
-      counts.set(key, (counts.get(key) ?? 0) + data[key])
-    for (const id of data.integrations)
-      if (id !== null) counts.set(id, (counts.get(id) ?? 0) + 1)
-  }
-  return counts
+  return saved.daily
 }
 
 function today() {
   return new Date().toISOString().slice(0, 10)
 }
 
-export function refresh(dir: string, report: ReturnType<typeof baseline>) {
-  const { day } = report
-  utcDate(day)
-  if (day >= today()) throw new Error('Refresh only complete UTC days')
+function reconcile(
+  report: ReturnType<typeof baseline>,
+  previous: Daily | null,
+): Daily {
+  const coverage: Record<string, number> = {}
+  const integrations: Record<string, string> = {}
   const groups: Group[] = []
   for (const { workload, runnerClass } of cohorts) {
     const rows = report[workload].attempts.filter(
       (r) => r.runnerClass === runnerClass,
     )
     if (!rows.length) continue
-    const data = aggregate(rows)
+    const data = aggregate(
+      rows.map((row) => {
+        // Why: one run gaining a measurement cannot offset another losing it.
+        const key = (field: string) =>
+          hash('sha256', `${row.run}:${row.head}:${field}`)
+        coverage[key('retries')] = row.retries
+        for (const field of outcomes) if (row[field]) coverage[key(field)] = 1
+        for (const field of timings)
+          if (row[field] !== null) coverage[key(field)] = 1
+        for (const field of work)
+          if (row[field] !== null) coverage[key(field)] = row[field]
+
+        // Why: a retry can arrive after its first-attempt checkout report expires.
+        const pin = key('integration')
+        const old = previous?.integrations[pin]
+        const integration =
+          row.integration === null
+            ? (old ?? null)
+            : hash('sha256', row.integration)
+        if (old && old !== integration)
+          throw new Error(`Stale integration for ${report.day}`)
+        if (integration) integrations[pin] = integration
+        return { ...row, integration }
+      }),
+    )
     // Why: independently ordered samples preserve ranks without linking measures by run.
-    for (const samples of [
-      data.queue,
-      data.feedbackQueue,
-      data.feedback,
-      data.firstFailure,
-      data.verdict,
-      data.runner,
-    ])
-      samples.sort((a, b) => (a ?? -1) - (b ?? -1))
-    data.integrations = data.integrations
-      .map((id) => (id === null ? null : hash('sha256', id)))
-      .sort()
+    for (const field of [...timings, 'runner'] as const)
+      data[field].sort((a, b) => (a ?? -1) - (b ?? -1))
+    data.integrations.sort()
     groups.push({ workload, runnerClass, data })
   }
-  const old = coverage(load(dir, day) ?? [])
-  const next = coverage(groups)
-  for (const [key, count] of old)
-    if ((next.get(key) ?? 0) < count)
-      throw new Error(`Stale or incomplete refresh for ${day}`)
-  const digest = hash('sha256', JSON.stringify(groups))
-  const temp = join(dir, `${day}.${randomUUID()}.tmp`)
-  writeFileSync(temp, JSON.stringify({ day, groups, digest }), {
-    flag: 'wx',
-    mode: 0o600,
-    flush: true,
-  })
-  renameSync(temp, join(dir, `${day}.json`))
+  for (const [key, old] of Object.entries(previous?.coverage ?? {}))
+    if ((coverage[key] ?? -1) < old)
+      throw new Error(`Stale or incomplete refresh for ${report.day}`)
+  // Why: insertion order would associate otherwise independent fingerprints.
+  return {
+    groups,
+    coverage: Object.fromEntries(Object.entries(coverage).sort()),
+    integrations: Object.fromEntries(Object.entries(integrations).sort()),
+  }
+}
+
+export function refresh(dir: string, report: ReturnType<typeof baseline>) {
+  const { day } = report
+  utcDate(day)
+  if (day >= today()) throw new Error('Refresh only complete UTC days')
+  const file = join(dir, `${day}.json`)
+  const lock = `${file}.lock`
+  mkdirSync(lock)
+  try {
+    const daily = reconcile(report, load(dir, day))
+    const digest = hash('sha256', JSON.stringify(daily))
+    const temp = join(dir, `${day}.${randomUUID()}.tmp`)
+    writeFileSync(temp, JSON.stringify({ day, daily, digest }), {
+      flag: 'wx',
+      mode: 0o600,
+      flush: true,
+    })
+    renameSync(temp, file)
+  } finally {
+    rmdirSync(lock)
+  }
 }
 
 export function compare(dir: string, asOf = today()) {
@@ -111,7 +153,7 @@ export function compare(dir: string, asOf = today()) {
     for (let ago = first; ago >= last; ago--) {
       const day = date(ago)
       const saved = load(dir, day)
-      if (saved) groups.push(...saved)
+      if (saved) groups.push(...saved.groups)
       else missingDates.push(day)
     }
     return {
