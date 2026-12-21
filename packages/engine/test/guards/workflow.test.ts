@@ -601,7 +601,7 @@ test('only the attempt report uploads and a failed upload cannot change the chec
     readFileSync(join(repositoryRoot, '.github/workflows/check.yml'), 'utf8'),
   )
   expect(workflow.permissions).toEqual({ contents: 'read' })
-  const job = workflow.jobs.check
+  const job = workflow.jobs.ordinary
   expect(job.permissions).toBeUndefined()
   expect(job.steps[0].with['persist-credentials']).toBe(false)
   const [verify, upload] = job.steps.slice(-2)
@@ -625,8 +625,34 @@ test('the comparison covers both engine projects and root checks without gating 
   const { jobs, on } = parse(
     readFileSync(join(repositoryRoot, '.github/workflows/check.yml'), 'utf8'),
   )
-  expect(on).toEqual({ pull_request: null, push: { branches: ['main'] } })
-  expect(jobs.check.needs).toBeUndefined()
+  expect(on).toEqual({
+    pull_request: {
+      types: ['opened', 'synchronize', 'reopened', 'labeled', 'unlabeled'],
+    },
+    push: { branches: ['main'] },
+  })
+  expect(jobs.ordinary.needs).toBeUndefined()
+  expect(jobs.ordinary.if).toBeUndefined()
+  expect(jobs.selection.needs).toBeUndefined()
+  expect(jobs.extended.needs).toBe('selection')
+  expect(jobs.check.needs).toEqual(['ordinary', 'selection', 'extended'])
+  expect(jobs.check.if).toBe('always()')
+  for (const name of ['ordinary', 'selection', 'extended'])
+    expect(jobs[name]['continue-on-error']).toBeUndefined()
+  expect(jobs.extended.if).toBe("needs.selection.outputs.run == 'true'")
+  expect(jobs.extended.steps.at(-1).run).toContain(
+    'node scripts/extended.ts run',
+  )
+  expect(jobs.check.steps.at(-1)).toMatchObject({
+    shell: 'bash',
+    run: expect.stringContaining('node scripts/extended.ts check'),
+    env: {
+      ORDINARY: `\${{ needs.ordinary.result }}`,
+      ORDINARY_SHA: `\${{ needs.ordinary.outputs.commit }}`,
+      RECEIPT: `\${{ needs.extended.outputs.receipt }}`,
+      CURRENT: `\${{ steps.current.outputs.pr }}`,
+    },
+  })
   expect(jobs.check['continue-on-error']).toBeUndefined()
   const comparison = jobs.compare
   expect(comparison.if).toBeUndefined()
@@ -644,7 +670,7 @@ test('the comparison covers both engine projects and root checks without gating 
     'database',
     'smoke',
   ])
-  const media = jobs.check.steps.slice(2, 5)
+  const media = jobs.ordinary.steps.slice(2, 5)
   const home = `\${{ runner.temp }}/factory-cache`
   const plan = `\${{ steps.plan.outputs.path }}`
   expect(media).toMatchObject([
@@ -807,7 +833,7 @@ test('only PR events and manual refresh run the read-only observer on trusted co
   const check = parse(
     readFileSync(join(repositoryRoot, '.github/workflows/check.yml'), 'utf8'),
   )
-  const actions = check.jobs.check.steps.map(
+  const actions = check.jobs.ordinary.steps.map(
     (step: { uses?: string }) => step.uses,
   )
   const action = (name: string) =>
