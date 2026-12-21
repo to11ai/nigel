@@ -221,6 +221,9 @@ function measure(
     retrySeconds: complete
       ? work(all.filter((job) => job.run_attempt > 1))
       : null,
+    cancelledSeconds: complete
+      ? work(all.filter((job) => job.conclusion === 'cancelled'))
+      : null,
     runner: complete ? work(all) : null,
   }
 }
@@ -241,7 +244,11 @@ function distribution(samples: (number | null)[]) {
 
 function summary(rows: ReturnType<typeof measure>[]) {
   const eligible = rows.filter((row) => !row.superseded)
-  const delivered = eligible.filter((row) => row.delivered).length
+  const verdicts = eligible.filter((row) => row.delivered)
+  const delivered = verdicts.length
+  const integrations = new Set(verdicts.map((row) => row.integration))
+  const verifiedIntegrations = integrations.has(null) ? null : integrations.size
+  const runnerSeconds = rows.length ? total(rows.map((r) => r.runner)) : null
   return {
     attempts: rows,
     runs: rows.length,
@@ -260,6 +267,7 @@ function summary(rows: ReturnType<typeof measure>[]) {
     failures: rows.filter((r) => r.failure).length,
     retries: total(rows.map((r) => r.retries)),
     retrySeconds: total(rows.map((r) => r.retrySeconds)),
+    cancelledSeconds: total(rows.map((r) => r.cancelledSeconds)),
     queue: distribution(eligible.map((r) => r.queue)),
     feedbackQueue: distribution(eligible.map((r) => r.feedbackQueue)),
     feedback: distribution(eligible.map((r) => r.feedback)),
@@ -267,7 +275,12 @@ function summary(rows: ReturnType<typeof measure>[]) {
     verdict: distribution(eligible.map((r) => r.verdict)),
     runner: {
       ...distribution(rows.map((r) => r.runner)),
-      total: rows.length ? total(rows.map((r) => r.runner)) : null,
+      total: runnerSeconds,
+      verifiedIntegrations,
+      perVerifiedIntegration:
+        runnerSeconds !== null && verifiedIntegrations
+          ? runnerSeconds / verifiedIntegrations
+          : null,
     },
   }
 }
