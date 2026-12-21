@@ -10,7 +10,7 @@ import {
 import { dirname, resolve } from 'node:path'
 import { type TestContext, test } from 'node:test'
 
-function checkout(t: TestContext) {
+function checkout(t: TestContext, tiers = false) {
   mkdirSync('.amp/in/orb-backup', { recursive: true })
   const cwd = mkdtempSync('.amp/in/orb-backup/affected-')
   t.after(() => rmSync(cwd, { recursive: true }))
@@ -35,6 +35,49 @@ for (const name of ['first', 'second']) test(name, () => {
   expect(readFileSync('src/value.ts', 'utf8')).toContain('= 1')
 })`,
   )
+  if (tiers) {
+    put(
+      'vitest.config.ts',
+      `export default { test: { projects: [
+        { test: { name: 'database', include: ['test/**/*.test.ts'], exclude: ['test/pure.test.ts'] } },
+        { test: { name: 'pure', include: ['test/pure.test.ts'] } }
+      ] } }`,
+    )
+    put(
+      'test/pure.test.ts',
+      `import { test } from 'vitest'; test('pure', () => {})`,
+    )
+    put(
+      'test/mixed.test.ts',
+      `import { describe, test } from 'vitest'
+test('transaction', () => {})
+describe('outer', () => describe('inner', () => test('parser', () => {})))`,
+    )
+    const families = [
+      { tier: 'mandatory', cases: ['mixed.test.ts > transaction'] },
+      {
+        tier: 'affected',
+        cases: [
+          'use.test.ts > unchanged',
+          'mixed.test.ts > outer > inner > parser',
+        ],
+      },
+      {
+        tier: 'scheduled',
+        cases: ['other.test.ts > first', 'other.test.ts > second'],
+      },
+    ]
+    put(
+      '../../scripts/database-inventory.json',
+      JSON.stringify(
+        families.map((family) => ({
+          ...family,
+          reason: 'fixture',
+          fault: 'wrong value',
+        })),
+      ),
+    )
+  }
   const env = { ...process.env }
   for (const name of Object.keys(env))
     if (name.startsWith('GIT_')) delete env[name]
@@ -133,6 +176,168 @@ test('both runs catch the dependent and the complete run exposes every missed fa
   assert.equal(result.completeRun.failures.length, 3)
   assert.equal(result.misses.length, 2)
   assert.equal(result.savedMs, result.completeRun.ms - result.selectedRun.ms)
+})
+
+test('database shadow keeps pure, mandatory and affected files and rejects every lost detection', (t) => {
+  const { put, run } = checkout(t, true)
+  put('src/value.ts', 'export const value = 2')
+  const result = run('--database-tiers')
+  assert.equal(result.status, 1)
+  assert.equal(result.result, 'rejected')
+  assert.deepEqual(result.changed, ['packages/engine/src/value.ts'])
+  assert.deepEqual(result.broaden, [])
+  assert.equal(result.paths['test/pure.test.ts'], undefined)
+  assert.equal(result.reasons['test/pure.test.ts'], 'pure')
+  assert.deepEqual(result.selected, [
+    'test/mixed.test.ts',
+    'test/pure.test.ts',
+    'test/use.test.ts',
+  ])
+  assert.deepEqual(result.deferred, ['test/other.test.ts'])
+  assert.deepEqual(result.misses.sort(), [
+    'test/other.test.ts#first',
+    'test/other.test.ts#second',
+  ])
+  assert.deepEqual(result.selectedRun.failures, ['test/use.test.ts#unchanged'])
+  assert.equal(result.selectedRun.cases, 4)
+  assert.equal(result.completeRun.cases, 6)
+  assert.equal(result.savedMs, result.completeRun.ms - result.selectedRun.ms)
+  assert.equal(result.workMs, result.completeRun.ms + result.selectedRun.ms)
+})
+
+test('database shadow never narrows shared, unknown or absent impact', (t) => {
+  for (const file of ['', 'test/helpers/shared.ts', 'unknown']) {
+    const { put, run } = checkout(t, true)
+    if (file) put(file, `export { value } from '../../src/value.ts'\n`)
+    const result = run('--database-tiers')
+    assert.deepEqual(result.deferred, [])
+    assert.ok(result.broaden.length)
+    assert.equal(result.selectedRun.cases, 6)
+    assert.equal(result.completeRun.cases, 6)
+    assert.equal(result.status, file ? 0 : 1)
+  }
+})
+
+test('database shadow keeps scheduled dependents of shared support outside helpers', (t) => {
+  const { put, run } = checkout(t, true)
+  put('test/cli/media.ts', 'export const names = ["first", "second"]')
+  put(
+    'test/other.test.ts',
+    `import { test } from 'vitest'
+import { names } from './cli/media.ts'
+for (const name of names) test(name, () => {})`,
+  )
+  const result = run('--database-tiers')
+  assert.equal(result.status, 0)
+  assert.deepEqual(result.deferred, [])
+  assert.match(result.broaden.join(' '), /test\/cli\/media.ts/)
+  assert.equal(result.selectedRun.cases, 6)
+})
+
+test('database shadow defers scheduled files even with a path and affected files without one', (t) => {
+  const { put, run } = checkout(t, true)
+  put(
+    'test/other.test.ts',
+    `import { test } from 'vitest'
+test('first', () => {})
+test('second', () => { throw new Error() })`,
+  )
+  const result = run('--database-tiers')
+  assert.equal(result.result, 'rejected')
+  assert.deepEqual(result.paths['test/other.test.ts'], ['test/other.test.ts'])
+  assert.equal(result.paths['test/use.test.ts'], undefined)
+  assert.deepEqual(result.reasons, {
+    'test/mixed.test.ts': 'mandatory',
+    'test/other.test.ts': 'scheduled',
+    'test/pure.test.ts': 'pure',
+    'test/use.test.ts': 'no import path',
+  })
+  assert.deepEqual(result.misses, ['test/other.test.ts#second'])
+})
+
+test('database shadow reports nested hook failures alongside a shared assertion failure', (t) => {
+  const { put, run } = checkout(t, true)
+  put(
+    'test/mixed.test.ts',
+    `import { afterAll, describe, test } from 'vitest'
+test('transaction', () => { throw new Error() })
+describe('outer', () => describe('inner', () => {
+  afterAll(() => {
+    if (process.env.NIGEL_AFFECTED_RESULTS.endsWith('complete.json')) throw new Error()
+  })
+  test('parser', () => {})
+}))`,
+  )
+  const result = run('--database-tiers')
+  assert.equal(result.review.complete, true)
+  assert.deepEqual(result.selectedRun.failures, [
+    'test/mixed.test.ts#transaction',
+  ])
+  assert.equal(result.misses.length, 1)
+  assert.match(result.misses[0], /^test\/mixed.test.ts#suite:.*outer > inner$/)
+  assert.equal(result.completeRun.incomplete, true)
+  assert.equal(result.savedMs, null)
+  assert.equal(result.result, 'rejected')
+})
+
+test('database shadow refuses candidate-only inventory drift after a complete control', (t) => {
+  const { put, run } = checkout(t, true)
+  put(
+    'test/use.test.ts',
+    `import { test } from 'vitest'
+test('unchanged', () => {})
+if (process.env.NIGEL_AFFECTED_RESULTS.endsWith('selected.json')) test('extra', () => {})`,
+  )
+  const result = run('--database-tiers')
+  assert.equal(result.review.complete, true)
+  assert.equal(result.status, 1)
+  assert.equal(result.result, 'inconclusive')
+  assert.equal(result.savedMs, null)
+  assert.deepEqual(result.differences.unexpected, ['test/use.test.ts#extra'])
+})
+
+test('database shadow distinguishes pure failures renamed in the same position', (t) => {
+  const { put, run } = checkout(t, true)
+  put(
+    'test/pure.test.ts',
+    `import { describe, test } from 'vitest'
+const full = process.env.NIGEL_AFFECTED_RESULTS.endsWith('complete.json')
+describe(full ? 'before' : 'after', () => test('value', () => { throw new Error() }))`,
+  )
+  const result = run('--database-tiers')
+  assert.equal(result.result, 'rejected')
+  assert.equal(result.savedMs, null)
+  assert.deepEqual(result.differences.missing, result.misses)
+  assert.equal(result.misses.length, 1)
+  assert.match(result.misses[0], /before > value$/)
+  assert.equal(result.differences.unexpected.length, 1)
+  assert.match(result.differences.unexpected[0], /after > value$/)
+  const legacy = run('--compare')
+  assert.deepEqual(legacy.misses, [])
+  assert.match(
+    legacy.completeRun.failures[0],
+    /^test\/pure.test.ts#-?\d+(_\d+)+$/,
+  )
+})
+
+test('an unreadable review or a new database case forces full runs without claiming savings', (t) => {
+  for (const invalid of [true, false]) {
+    const { put, run } = checkout(t, true)
+    if (invalid) put('../../scripts/database-inventory.json', '{')
+    else
+      put(
+        'test/new.test.ts',
+        `import { test } from 'vitest'; test('new', () => {})`,
+      )
+    const result = run('--database-tiers')
+    assert.equal(result.status, 1)
+    assert.equal(result.result, 'inconclusive')
+    assert.deepEqual(result.deferred, [])
+    assert.equal(result.savedMs, null)
+    assert.equal(result.selectedRun.cases, invalid ? 6 : 7)
+    assert.equal(result.completeRun.cases, invalid ? 6 : 7)
+    if (!invalid) assert.deepEqual(result.review.added, ['new.test.ts > new'])
+  }
 })
 
 test('a contributor database excludes only the embedded server suite', (t) => {

@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { files, probes, settings } from './probes.ts'
 
 const seed = Number(process.argv[2])
 if (
@@ -15,14 +16,9 @@ const revision = execFileSync('git', ['rev-parse', 'HEAD'], {
   encoding: 'utf8',
 }).trim()
 const dirty = execFileSync('git', ['status', '--porcelain']).length > 0
-const files = ['test/runs/leases.test.ts', 'test/runs/steering.test.ts']
 mkdirSync('.amp/out', { recursive: true })
 const evidence = `${mkdtempSync('.amp/out/flake-')}/attempts.jsonl`
 console.log(evidence)
-const reporter = resolve(
-  import.meta.dirname,
-  '../packages/engine/test/helpers/flake-reporter.ts',
-)
 
 function run(workers: number, shuffle: boolean, retry: boolean) {
   const start = {
@@ -42,13 +38,7 @@ function run(workers: number, shuffle: boolean, retry: boolean) {
       'node_modules/vitest/vitest.mjs',
       'run',
       ...files,
-      '--no-cache',
-      '--includeTaskLocation',
-      `--maxWorkers=${workers}`,
-      `--sequence.shuffle=${shuffle}`,
-      `--sequence.seed=${seed}`,
-      '--reporter=default',
-      `--reporter=${reporter}`,
+      ...settings(seed, workers, shuffle),
     ],
     {
       cwd: 'packages/engine',
@@ -77,11 +67,7 @@ function run(workers: number, shuffle: boolean, retry: boolean) {
   return status
 }
 
-for (const [workers, shuffle] of [
-  [1, false],
-  [1, true],
-  [2, false],
-] as const) {
+for (const { workers, shuffle } of probes) {
   const status = run(workers, shuffle, false)
   if (status !== 0) {
     process.exitCode = status

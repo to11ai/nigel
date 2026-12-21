@@ -8,7 +8,8 @@
   },
   "scripts": {
     "typecheck": "effect-tsgo tsc -p tsconfig.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:crash": "vitest run --config test/crash/crash.config.ts"
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "2.15.0",
