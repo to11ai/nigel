@@ -16,11 +16,17 @@ type Settings = {
   strategy: string
 }
 type Pins = Pick<Report, 'base' | 'head' | 'integration'> & { tree: string }
+type PlannedJob = {
+  name: string
+  step: string
+  detects?: Record<string, string>
+}
+type ObservedJob = Job & { failures?: string[] }
 type Sample = {
   side: string
   run: Run & { status: string; conclusion: string | null }
   annotations?: Record<string, string[]>
-  jobs?: Job[]
+  jobs?: ObservedJob[]
   report?: Report & Pins & { status: string; exit: number; workers: number }
   settings: Settings
   fresh: boolean
@@ -33,7 +39,7 @@ type Trial = {
   variable: string
   control: Settings
   candidate: Settings
-  jobs: { name: string; step: string }[]
+  jobs: PlannedJob[]
   cases: string[]
   repetitions: number
   faults: string[]
@@ -81,11 +87,12 @@ function valid(settings: Settings) {
 }
 
 function workGaps(
-  sample: Sample & { jobs: Job[] },
-  expected: Map<string, string>,
+  sample: Sample & { jobs: ObservedJob[] },
+  expected: Map<string, PlannedJob>,
   ids: Set<number>,
+  problems: string[],
 ) {
-  const { run, report, jobs } = sample
+  const { run, report, jobs, fault } = sample
   const gaps: string[] = []
   const check = jobs.find((job) => job.name === 'check')
   const failed = sample.failures?.length > 0
@@ -100,6 +107,7 @@ function workGaps(
   )
     gaps.push(`unexpected workflow result: ${run.status}/${run.conclusion}`)
   if (run.run_attempt !== 1) gaps.push('retried run')
+  let excluded = expected.has('selection') && !expected.has('extended')
   for (const job of jobs) {
     if (
       !Number.isSafeInteger(job.id) ||
@@ -111,6 +119,12 @@ function workGaps(
     )
       gaps.push(`${job.name}: stale or repeated job`)
     ids.add(job.id)
+    if (job.conclusion === 'skipped') {
+      if (job.name !== 'extended' || !excluded || job.steps?.length)
+        gaps.push(`${job.name}: unexpected skip`)
+      excluded = false
+      continue
+    }
     const created = Date.parse(job.created_at)
     const start = Date.parse(job.started_at)
     const end = Date.parse(job.completed_at)
@@ -125,24 +139,53 @@ function workGaps(
         end > Date.parse(check.started_at))
     )
       gaps.push(`${job.name}: invalid time`)
-    const result =
-      failed && ['ordinary', 'check'].includes(job.name) ? 'failure' : 'success'
-    if (job.conclusion !== result) gaps.push(`${job.name}: ${job.conclusion}`)
-    const required = expected.get(job.name)
-    const steps = job.steps?.filter((step) => step.conclusion !== 'skipped')
+    const plan = expected.get(job.name)
+    const detector =
+      fault && plan?.detects && Object.hasOwn(plan.detects, fault)
+        ? plan.detects[fault]
+        : undefined
     if (
-      steps?.filter((step) => step.name === required).length !== 1 ||
-      steps.some((step) => {
-        const began =
-          step.started_at === undefined ? start : Date.parse(step.started_at)
-        const time = Date.parse(step.completed_at)
-        return (
-          !(start <= began && began <= time && time <= end) ||
-          step.conclusion !== (step.name === required ? result : 'success')
-        )
-      })
+      (detector || job.failures !== undefined) &&
+      !Array.isArray(job.failures)
     )
-      gaps.push(`${job.name}: incomplete or unsuccessful step`)
+      gaps.push(`${job.name}: missing fault evidence`)
+    else if (
+      detector
+        ? job.failures?.length !== 1 || job.failures[0] !== fault
+        : job.failures?.length
+    )
+      problems.push(
+        `${job.name}: unexpected failing cases: ${JSON.stringify(job.failures)}`,
+      )
+    const gateFailure = failed && ['ordinary', 'check'].includes(job.name)
+    const result = detector ?? (gateFailure ? 'failure' : 'success')
+    if (job.conclusion !== result) {
+      if (job.conclusion === 'failure' || job.conclusion === 'success')
+        problems.push(`${job.name}: unexpected ${job.conclusion}`)
+      else gaps.push(`${job.name}: ${job.conclusion}`)
+    }
+    const steps = job.steps?.filter((step) => step.conclusion !== 'skipped')
+    if (steps?.filter((step) => step.name === plan?.step).length !== 1)
+      gaps.push(`${job.name}: missing or repeated decisive step`)
+    for (const step of steps ?? []) {
+      const began =
+        step.started_at === undefined ? start : Date.parse(step.started_at)
+      const time = Date.parse(step.completed_at)
+      if (
+        !(start <= began && began <= time && time <= end) ||
+        (step.conclusion !== 'success' && step.conclusion !== 'failure')
+      )
+        gaps.push(`${job.name}: incomplete step ${step.name}`)
+      else if (
+        step.conclusion !==
+        (step.name === plan?.step && (gateFailure || detector)
+          ? 'failure'
+          : 'success')
+      )
+        problems.push(
+          `${job.name}: unexpected ${step.conclusion} in ${step.name}`,
+        )
+    }
   }
   return gaps
 }
@@ -177,12 +220,26 @@ export function trials(trial: Trial) {
     !faults.every((id) => expected.has(id))
   )
     gaps.push('invalid full inventory or fault plan')
-  const expectedJobs = new Map(trial.jobs.map((job) => [job.name, job.step]))
+  const expectedJobs = new Map(trial.jobs.map((job) => [job.name, job]))
   if (
-    expectedJobs.get('ordinary') !== 'Run pnpm check' ||
-    expectedJobs.get('check') !== 'Verify ordinary and extended results' ||
+    expectedJobs.get('ordinary')?.step !== 'Run pnpm check' ||
+    expectedJobs.get('check')?.step !==
+      'Verify ordinary and extended results' ||
     expectedJobs.size !== trial.jobs.length ||
-    !trial.jobs.every((job) => named(job.name) && named(job.step))
+    !trial.jobs.every(
+      ({ name, step, detects }) =>
+        named(name) &&
+        named(step) &&
+        (detects === undefined ||
+          (name.startsWith('Compare ') &&
+            detects &&
+            typeof detects === 'object' &&
+            !Array.isArray(detects) &&
+            Object.entries(detects).every(
+              ([id, result]) =>
+                faults.includes(id) && ['success', 'failure'].includes(result),
+            ))),
+    )
   )
     gaps.push('invalid job plan')
   const runs = new Set<number>()
@@ -260,10 +317,11 @@ export function trials(trial: Trial) {
     runs.add(run.id)
     if (!(Date.parse(run.created_at) >= previousEnd))
       gaps.push(`sample ${i + 1}: overlapping or out of order`)
-    previousEnd = Math.max(...jobs.map((job) => Date.parse(job.completed_at)))
-    const first = jobs.filter(
-      (job) => job.run_attempt === 1 && job.conclusion !== 'skipped',
+    const executed = jobs.filter((job) => job.conclusion !== 'skipped')
+    previousEnd = Math.max(
+      ...executed.map((job) => Date.parse(job.completed_at)),
     )
+    const first = executed.filter((job) => job.run_attempt === 1)
     const attempt = measure(
       run,
       jobs,
@@ -292,7 +350,12 @@ export function trials(trial: Trial) {
       attempt.cancelled ||= run.conclusion === 'cancelled'
       attempt.timeout ||= run.conclusion === 'timed_out'
     }
-    for (const gap of workGaps({ ...sample, jobs }, expectedJobs, ids))
+    for (const gap of workGaps(
+      { ...sample, jobs },
+      expectedJobs,
+      ids,
+      problems,
+    ))
       gaps.push(`sample ${i + 1}: ${gap}`)
     if (
       attempt.feedback === null ||
@@ -306,7 +369,7 @@ export function trials(trial: Trial) {
     summary(
       observations
         .filter((row) => row.side === side && row.fault === null)
-        .flatMap((row) => row.attempt ?? []),
+        .map((row) => row.attempt),
     )
   const control = clean('control')
   const candidate = clean('candidate')

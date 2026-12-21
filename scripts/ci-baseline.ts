@@ -242,20 +242,25 @@ function distribution(samples: (number | null)[]) {
   }
 }
 
-export function summary(rows: ReturnType<typeof measure>[]) {
-  const eligible = rows.filter((row) => !row.superseded)
-  const verdicts = eligible.filter((row) => row.delivered)
+export function summary<T extends (ReturnType<typeof measure> | null)[]>(
+  rows: T,
+) {
+  const eligible = rows.filter((row) => !row?.superseded)
+  const verdicts = eligible.flatMap((row) =>
+    row?.delivered ? [row.integration] : [],
+  )
   const delivered = verdicts.length
-  const integrations = new Set(verdicts.map((row) => row.integration))
+  const integrations = new Set(verdicts)
   const verifiedIntegrations = integrations.has(null) ? null : integrations.size
-  const runnerSeconds = rows.length ? total(rows.map((r) => r.runner)) : null
+  const work = rows.map((r) => r?.runner ?? null)
+  const runnerSeconds = rows.length ? total(work) : null
   return {
     attempts: rows,
     runs: rows.length,
     superseded: rows.length - eligible.length,
-    timeouts: rows.filter((row) => row.timeout).length,
+    timeouts: rows.filter((row) => row?.timeout).length,
     unknownCancellations: eligible.filter(
-      (row) => row.cancelled && !row.timeout,
+      (row) => row?.cancelled && !row.timeout,
     ).length,
     availability: {
       eligible: eligible.length,
@@ -263,18 +268,18 @@ export function summary(rows: ReturnType<typeof measure>[]) {
       missing: eligible.length - delivered,
       rate: eligible.length ? delivered / eligible.length : null,
     },
-    cancelled: rows.filter((r) => r.cancelled).length,
-    failures: rows.filter((r) => r.failure).length,
-    retries: total(rows.map((r) => r.retries)),
-    retrySeconds: total(rows.map((r) => r.retrySeconds)),
-    cancelledSeconds: total(rows.map((r) => r.cancelledSeconds)),
-    queue: distribution(eligible.map((r) => r.queue)),
-    feedbackQueue: distribution(eligible.map((r) => r.feedbackQueue)),
-    feedback: distribution(eligible.map((r) => r.feedback)),
-    firstFailure: distribution(eligible.map((r) => r.firstFailure)),
-    verdict: distribution(eligible.map((r) => r.verdict)),
+    cancelled: rows.filter((r) => r?.cancelled).length,
+    failures: rows.filter((r) => r?.failure).length,
+    retries: total(rows.map((r) => r?.retries ?? null)),
+    retrySeconds: total(rows.map((r) => r?.retrySeconds ?? null)),
+    cancelledSeconds: total(rows.map((r) => r?.cancelledSeconds ?? null)),
+    queue: distribution(eligible.map((r) => r?.queue ?? null)),
+    feedbackQueue: distribution(eligible.map((r) => r?.feedbackQueue ?? null)),
+    feedback: distribution(eligible.map((r) => r?.feedback ?? null)),
+    firstFailure: distribution(eligible.map((r) => r?.firstFailure ?? null)),
+    verdict: distribution(eligible.map((r) => r?.verdict ?? null)),
     runner: {
-      ...distribution(rows.map((r) => r.runner)),
+      ...distribution(work),
       total: runnerSeconds,
       verifiedIntegrations,
       perVerifiedIntegration:

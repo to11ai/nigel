@@ -146,6 +146,121 @@ test('a faster candidate cannot trade a missed injected failure for speed', () =
   assert.equal(result.observations[5]?.attempt?.failure, false)
 })
 
+test('a planned advisory detector must fail its step even when the job continues', () => {
+  const input = replay()
+  const database = {
+    name: 'Compare database',
+    step: 'Verify engine project',
+    detects: { database: 'success' },
+  }
+  const aggregate = {
+    name: 'Compare verdict',
+    step: 'Report advisory parallel verdict',
+    detects: { database: 'success' },
+  }
+  input.jobs.push(database, aggregate)
+  for (const row of input.samples) {
+    const staticJob = row.jobs[2]
+    assert.ok(staticJob)
+    for (const plan of [database, aggregate]) {
+      const job = {
+        ...staticJob,
+        id: staticJob.id + row.jobs.length,
+        name: plan.name,
+        failures: row.fault ? [row.fault] : [],
+        steps: staticJob.steps.map((step) => ({
+          ...step,
+          name: plan.step,
+          conclusion: row.fault ? 'failure' : 'success',
+        })),
+      }
+      row.jobs.push(job)
+    }
+  }
+  assert.equal(trials(input).recommendation, 'qualified')
+  const detector = input.samples[5]?.jobs[3]
+  assert.ok(detector)
+  Reflect.deleteProperty(detector, 'failures')
+  assert.equal(trials(input).recommendation, 'inconclusive')
+  Object.assign(detector, { failures: ['root'] })
+  const unrelated = trials(input)
+  assert.equal(unrelated.recommendation, 'rejected')
+  assert.ok(unrelated.reasons.some((reason) => reason.includes('root')))
+  Object.assign(detector, { failures: ['database'] })
+  database.detects.database = 'failure'
+  assert.equal(trials(input).recommendation, 'rejected')
+  for (const row of input.samples.slice(4)) {
+    const job = row.jobs[3]
+    assert.ok(job)
+    job.conclusion = 'failure'
+  }
+  assert.equal(trials(input).recommendation, 'qualified')
+  const step = input.samples[5]?.jobs[3]?.steps[0]
+  assert.ok(step)
+  step.conclusion = 'success'
+  assert.equal(trials(input).recommendation, 'rejected')
+})
+
+test('reject a fully observed unexpected failure, including an unrelated advisory step', () => {
+  const input = replay()
+  input.samples[1] = { ...sample(2, 180, 50, 'root'), fault: null }
+  const failed = trials(input)
+  assert.equal(failed.recommendation, 'rejected')
+  assert.equal(failed.candidate.failures, 1)
+  assert.deepEqual(failed.gaps, [])
+  Reflect.deleteProperty(input.samples[1], 'report')
+  assert.equal(trials(input).recommendation, 'inconclusive')
+  input.samples[1] = sample(2, 180, 50)
+  const step = input.samples[5]?.jobs[2]?.steps[0]
+  assert.ok(step)
+  step.conclusion = 'failure'
+  assert.equal(trials(input).recommendation, 'rejected')
+})
+
+test('only an extended job excluded by selection may be skipped', () => {
+  const input = replay()
+  const selection = {
+    name: 'selection',
+    step: 'Run node scripts/extended.ts select >> "$GITHUB_OUTPUT"',
+  }
+  input.jobs.push(selection)
+  for (const row of input.samples) {
+    const job = row.jobs[2]
+    assert.ok(job)
+    row.jobs.push({
+      ...job,
+      id: job.id + 1,
+      name: selection.name,
+      steps: job.steps.map((step) => ({ ...step, name: selection.step })),
+    })
+    row.jobs.push({
+      ...job,
+      id: job.id + 2,
+      name: 'extended',
+      conclusion: 'skipped',
+      steps: [],
+      completed_at: '',
+    })
+  }
+  const result = trials(input)
+  assert.equal(result.recommendation, 'qualified')
+  assert.equal(result.candidate.runner.total, 598)
+  const row = input.samples[1]
+  const skipped = row?.jobs[4]
+  assert.ok(row && skipped)
+  skipped.name = 'crash'
+  assert.equal(trials(input).recommendation, 'inconclusive')
+  skipped.name = 'extended'
+  const selected = row.jobs.splice(3, 1)
+  assert.equal(trials(input).recommendation, 'inconclusive')
+  row.jobs.push(...selected)
+  input.jobs.push({
+    name: 'extended',
+    step: 'Run node scripts/extended.ts run',
+  })
+  assert.equal(trials(input).recommendation, 'inconclusive')
+})
+
 test('an inventory change alone disqualifies a faster candidate', () => {
   for (const ran of [['root'], [...cases, 'extra'], [...cases, 'database']]) {
     const input = replay()
@@ -369,6 +484,17 @@ test('missing work cannot improve availability or reduce the reported total', ()
   assert.equal(result.candidate.feedback.unavailable, 1)
   assert.equal(result.candidate.runner.total, null)
   assert.equal(result.candidate.runner.perVerifiedIntegration, null)
+})
+
+test('an absent run leaves a hole in timing, availability and runner totals', () => {
+  const input = replay()
+  Reflect.deleteProperty(input.samples[1] ?? {}, 'run')
+  const { candidate } = trials(input)
+  assert.equal(candidate.runs, 2)
+  assert.equal(candidate.availability.rate, 0.5)
+  assert.equal(candidate.verdict.unavailable, 1)
+  assert.equal(candidate.runner.total, null)
+  assert.equal(candidate.runner.perVerifiedIntegration, null)
 })
 
 test('contradictory workflow outcomes and impossible timings cannot qualify', () => {
