@@ -114,7 +114,7 @@ function findings({ path, text }: SourceFile): string[] {
       const imported = name(binding.imported)
       const tester =
         item.source.value === '@effect/vitest' &&
-        (imported === 'live' || imported === 'effect')
+        ['live', 'effect', 'layer', 'prop'].includes(imported)
       aliases.set(binding.local.name, tester ? `it.${imported}` : imported)
     }
   }
@@ -168,7 +168,16 @@ function findings({ path, text }: SourceFile): string[] {
       const target = resolve(called)
       if (
         target === 'TestClock.withLive' ||
-        /^(it|test)\.live(\.|$)/.test(target)
+        /^(it|test)\.live(\.|$)/.test(target) ||
+        (/^(it|test)\.layer$/.test(target) &&
+          node.callee.type === 'CallExpression' &&
+          node.callee.arguments
+            .flatMap(optionsOf)
+            .some(
+              (entry) =>
+                name(entry.key) === 'excludeTestServices' &&
+                name(entry.value) === 'true',
+            ))
       )
         live = true
       if (shortcut(target, node, loop) && !documented(text, node, target, live))
@@ -190,7 +199,10 @@ function findings({ path, text }: SourceFile): string[] {
               .trim(),
           }
         }
-        const options = node.arguments.slice(config ? 0 : 1)
+        // Property tests take generators before the callback and options.
+        const options = node.arguments.slice(
+          config ? 0 : target.endsWith('.prop') ? 2 : 1,
+        )
         for (const option of options) {
           if (
             (option.type === 'Literal' && typeof option.value === 'number') ||
@@ -325,7 +337,7 @@ test('the guide catches waits and retries in executable code, including helper c
 
 test('a reason covers just the matching timer, probe or external operation', () => {
   const text = `
-    import { live as runLive, effect } from '@effect/vitest'
+    import { live as runLive, effect, layer, prop } from '@effect/vitest'
     const timer = /* virtual timer: expire the lease */ Effect.sleep(100)
     TestClock.adjust(100)
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -341,6 +353,10 @@ test('a reason covers just the matching timer, probe or external operation', () 
     it.live.each([5])('wait', n => /* virtual timer: setup */ Effect.sleep(n))
     runLive('wait', () => /* virtual timer: setup */ Effect.sleep(5))
     effect('timeout', check, {timeout: 9000})
+    layer(db, {timeout: 8000, excludeTestServices: true})(it => {
+      it.effect('wait', () => /* virtual timer: setup */ Effect.sleep(5))
+    })
+    prop('retry', {timeout: input}, check, {retry: 2})
     await /* external poll: wait for writes */ vi.waitFor(read)
     await /* external poll: wait for writes */ vi.waitFor(read, {timeout: Infinity})
     test('flaky', {timeout: 4000}, check)
@@ -364,6 +380,9 @@ test('a reason covers just the matching timer, probe or external operation', () 
     'Effect.sleep',
     'Effect.sleep',
     'timeout',
+    'timeout',
+    'Effect.sleep',
+    'retry',
     'vi.waitFor',
     'vi.waitFor',
     'timeout',
