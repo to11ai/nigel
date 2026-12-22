@@ -146,10 +146,22 @@ export async function launch(
     return result.stdout
   }
   const task = (...args: string[]) => JSON.parse(command(['task', ...args]))
+  const connect = Effect.gen(function* () {
+    const { database } = JSON.parse(output)
+    const { app } = JSON.parse(
+      yield* Effect.promise(() =>
+        readFile(join(env.NIGEL_DATA, 'db.json'), 'utf8'),
+      ),
+    )
+    return yield* Database.connect(
+      `postgres://${app.user}:${app.password}@127.0.0.1:${database.port}/postgres`,
+    )
+  })
   return {
     port,
     child,
     command,
+    connect,
     async exit() {
       const force = setTimeout(() => child.kill('SIGKILL'), 15000)
       try {
@@ -159,13 +171,6 @@ export async function launch(
       }
     },
     async checkFold(id?: string) {
-      const { database } = JSON.parse(output)
-      const { app } = JSON.parse(
-        await readFile(join(env.NIGEL_DATA, 'db.json'), 'utf8'),
-      )
-      const connect = Database.connect(
-        `postgres://${app.user}:${app.password}@127.0.0.1:${database.port}/postgres`,
-      )
       return Effect.runPromise(
         Effect.scoped(
           Effect.gen(function* () {
