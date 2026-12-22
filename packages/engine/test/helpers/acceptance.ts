@@ -10,6 +10,11 @@ const base = 'a'.repeat(40)
 const tree = 'e'.repeat(40)
 const repository = 'acme/api'
 const url = `https://github.com/${repository}/pull/7`
+export const acceptanceSecrets = [
+  ['ANTHROPIC_API_KEY', 'auth-value'],
+  ['FACTORY_PUSH_TOKEN', 'push-value'],
+  ['GH_TOKEN', 'read-value'],
+] as const
 export const issue = {
   title: 'Document the expiry response',
   body: 'expiry: Show HTTP 410 for expired links.',
@@ -249,11 +254,7 @@ export const acceptanceFakes = Effect.fnUntraced(function* (
     recheck: stages.recheck,
     problems: stages.problems,
     task: issue,
-    secrets: [
-      ['ANTHROPIC_API_KEY', 'auth-value'],
-      ['FACTORY_PUSH_TOKEN', 'push-value'],
-      ['GH_TOKEN', 'read-value'],
-    ] as const,
+    secrets: acceptanceSecrets,
   }
 })
 

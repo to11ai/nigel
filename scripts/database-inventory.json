@@ -1,6 +1,38 @@
 [
   {
     "tier": "affected",
+    "reason": "Starter file handling and offline machine checks use local paths and environment values without starting PostgreSQL.",
+    "fault": "A refused init overwrites an entry or doctor creates the data directory it inspects.",
+    "cases": [
+      "cli/doctor.test.ts > doctor checks the Node boundary without a client or credentials",
+      "cli/doctor.test.ts > doctor keeps each diagnostic on one line and preserves the JSON path",
+      "cli/doctor.test.ts > doctor opens no connection",
+      "cli/doctor.test.ts > doctor reports local faults without touching data or printing configuration values",
+      "cli/init.test.ts > init checks and writes the same folder across a link and ..",
+      "cli/init.test.ts > init explains blank NIGEL_DATA \"  \"",
+      "cli/init.test.ts > init explains blank NIGEL_DATA \"\"",
+      "cli/init.test.ts > init gives manual data guidance without an absolute HOME",
+      "cli/init.test.ts > init never sends a follow-up command to a redacted path",
+      "cli/init.test.ts > init refuses hidden entries without writing and accepts an empty folder",
+      "cli/init.test.ts > init separates deployment data from the starter in both terminals",
+      "cli/init.test.ts > init skips aliases of the starter when suggesting a data folder",
+      "cli/init.test.ts > interrupted init rolls back only its own entries (concurrent save: false)",
+      "cli/init.test.ts > interrupted init rolls back only its own entries (concurrent save: true)",
+      "cli/init.test.ts > interrupted setup does not create a starter or report success",
+      "cli/init.test.ts > rollback keeps an in-place save made before the first write returns"
+    ]
+  },
+  {
+    "tier": "mandatory",
+    "reason": "The generated approval cases and the installed first task both run the starter against embedded PostgreSQL.",
+    "fault": "The generated worker cannot submit a result for approval on a clean installation.",
+    "cases": [
+      "cli/init.test.ts > init creates a tested project with three approval paths",
+      "e2e/first-start.test.ts > installed init and up finish a first task without edits or a login"
+    ]
+  },
+  {
+    "tier": "affected",
     "reason": "CLI requests, rendering and file transfers use scripted HTTP replies or local input. Review changes to the client, contract or filesystem code without provisioning PostgreSQL.",
     "fault": "A retry sends a stale cursor or a download follows a replaced link.",
     "cases": [
@@ -389,6 +421,22 @@
       "store/transcripts.test.ts > the raw transcripts that are not wanted > are given with the runner that holds each attempt, or none when no runner holds it",
       "store/transcripts.test.ts > the raw transcripts that are not wanted > are set to deleted under the lock of their task, without an event",
       "store/transcripts.test.ts > the raw transcripts that are not wanted > leave the list once deleted, and the deleted ones are found among the stored objects"
+    ]
+  },
+  {
+    "tier": "mandatory",
+    "reason": "Readers and startup must agree on persisted events. Capture and restore exercise the whole database, including the state compared with the fold.",
+    "fault": "Startup admits a task whose thread has a gap in its readers, or the fold misses a changed row after restore.",
+    "cases": [
+      "store/readers.test.ts > only a continuous chain reaches the current version, in order",
+      "store/readers.test.ts > the fold refuses unknown types and versions even after readable events",
+      "upgrade/capture.test.ts > capture needs opt-in, never overwrites and round-trips every table",
+      "upgrade/stored-threads.test.ts > 0.1/issue-to-merged verifies both chains, every payload and the stored state",
+      "upgrade/stored-threads.test.ts > 0.1/waits-for-approval verifies both chains, every payload and the stored state",
+      "upgrade/stored-threads.test.ts > a changed payload breaks its hash",
+      "upgrade/stored-threads.test.ts > a changed task disagrees with the fold",
+      "upgrade/stored-threads.test.ts > nigel up ignores the unreadable ended task",
+      "upgrade/stored-threads.test.ts > nigel up names the unreadable open task"
     ]
   },
   {
@@ -2124,6 +2172,17 @@
     "fault": "A change body can require a service while holding the task lock.",
     "cases": [
       "store/with-task.test.ts > a change to a task > takes a body that needs no service"
+    ]
+  },
+  {
+    "tier": "affected",
+    "reason": "The 0.1 registry and fixture contents can be inspected without loading a database.",
+    "fault": "A current event changes version or a stored thread exposes a secret of the fake run.",
+    "cases": [
+      "store/readers.test.ts > reads every event of 0.1 at version 1 without a conversion",
+      "upgrade/stored-threads.test.ts > 0.1/issue-to-merged has no secret value or real repository",
+      "upgrade/stored-threads.test.ts > 0.1/waits-for-approval has no secret value or real repository",
+      "upgrade/stored-threads.test.ts > keeps the revised plan awaiting approval and the verified merge"
     ]
   },
   {

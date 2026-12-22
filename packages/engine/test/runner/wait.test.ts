@@ -201,10 +201,29 @@ it.effect('a pending pause report blocks only its own place', () =>
       const a = yield* asking()
       const form = yield* inProcess
       const report = yield* Deferred.make<void>()
+      let idle = false
       const { sessions } = yield* runWithFakes(
         (turn) => (turn === 1 ? [ask] : [submit]),
         {
           places: 2,
+          adapter: (fake) => ({
+            ...fake,
+            start: (spec) =>
+              Effect.map(fake.start(spec), (session) => ({
+                ...session,
+                events: Stream.flatMap(session.events, (event) => {
+                  const emit = Stream.succeed(event)
+                  if (event.type !== 'turn_end') return emit
+                  // The runner pulls again only after handling the turn end.
+                  return Stream.onEnd(
+                    emit,
+                    Effect.sync(() => {
+                      idle = true
+                    }),
+                  )
+                }),
+              })),
+          }),
           overrides: {
             pause: (input) =>
               Effect.andThen(Deferred.await(report), form.pause(input)),
@@ -212,6 +231,7 @@ it.effect('a pending pause report blocks only its own place', () =>
         },
       )
       yield* a.waiting
+      yield* untilTask(a.id, () => idle)
       const b = yield* asking()
       yield* b.waiting
       const c = yield* asking()

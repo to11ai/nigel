@@ -13,7 +13,8 @@ import { startProcess } from '../src/sandbox/process-guard.mjs'
 const stop = new AbortController()
 const signals = ['SIGINT', 'SIGTERM']
 const args = process.argv.slice(2)
-const up = args.find((arg) => !arg.startsWith('-')) === 'up'
+const command = args.find((arg) => !arg.startsWith('-'))
+const up = command === 'up'
 function interrupt(signal) {
   if (up && stop.signal.aborted) process.exit(signal === 'SIGINT' ? 130 : 143)
   stop.abort(signal)
@@ -22,7 +23,9 @@ for (const signal of signals) process.on(signal, () => interrupt(signal))
 const hooks = up ? [...signals, 'exit'] : signals
 const keep = new Set(hooks.flatMap((signal) => process.listeners(signal)))
 const shutdown = new Map()
-await import('embedded-postgres')
+// Why: importing the library loads the platform package that doctor diagnoses.
+if (command !== 'init' && command !== 'doctor')
+  await import('embedded-postgres')
 for (const signal of hooks) {
   for (const listener of process.listeners(signal)) {
     if (keep.has(listener)) continue

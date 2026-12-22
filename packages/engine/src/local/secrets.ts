@@ -1,7 +1,16 @@
+import { randomUUID } from 'node:crypto'
 import type { BigIntStats } from 'node:fs'
-import { constants, lstat, open, readdir } from 'node:fs/promises'
+import {
+  constants,
+  lstat,
+  mkdir,
+  open,
+  readdir,
+  rename,
+  unlink,
+} from 'node:fs/promises'
 import { userInfo } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { Effect, TxReentrantLock } from 'effect'
 import { ContentCheck } from '../api/content.ts'
 import { everyStage } from '../definition/checks/stages.ts'
@@ -13,9 +22,10 @@ import {
 import { Secrets } from '../runner/secrets.ts'
 import type { Statements } from '../store/database.ts'
 import { maskingDefinitions } from '../store/snapshots.ts'
+import { initializedMarker, RunningDeployment, withFolder } from './folder.ts'
 
 type Environment = Readonly<Record<string, string | undefined>>
-const valid = /^[A-Za-z_][A-Za-z0-9_]*$/
+export const secretNamePattern = /^[A-Za-z_][A-Za-z0-9_]*$/
 
 async function inspect(path: string) {
   const stat = await lstat(path, { bigint: true }).catch(
@@ -65,11 +75,78 @@ async function storedValue(path: string) {
   return { value, stat }
 }
 
+async function syncDirectory(path: string) {
+  await using dir = await open(
+    path,
+    constants.O_DIRECTORY | constants.O_NOFOLLOW,
+  )
+  await dir.sync()
+}
+
+export async function storeSecret(
+  path: string,
+  name: string,
+  value: string,
+  signal?: AbortSignal,
+) {
+  if (!path || !secretNamePattern.test(name) || !value || value.includes('\0'))
+    throw new Error('Invalid credential')
+  const data = resolve(path)
+  async function publish() {
+    const dir = join(data, 'secrets')
+    await mkdir(dir, { recursive: true, mode: 0o700 })
+    const folder = await directory(dir)
+    if (!folder || (folder.mode & 0o777n) !== 0o700n)
+      throw new Error('Expected private directory')
+    // Why even on replacement: another writer may have just created the directory.
+    await syncDirectory(data)
+    const path = join(dir, name)
+    const existing = await inspect(path)
+    if (
+      existing &&
+      (!existing.isFile() ||
+        existing.nlink !== 1n ||
+        !(await readdir(dir)).includes(name))
+    )
+      throw new Error('Unsafe credential path')
+    // A temporary name cannot be mistaken for a credential by a concurrent reader.
+    const draft = join(dir, `.${randomUUID()}`)
+    await using file = await open(draft, 'wx', 0o600)
+    try {
+      await file.writeFile(value, { signal })
+      await file.chmod(0o600)
+      await file.sync()
+      signal?.throwIfAborted()
+      await rename(draft, path)
+    } catch (error) {
+      await unlink(draft)
+      throw error
+    }
+    await syncDirectory(dir)
+  }
+  try {
+    await withFolder(data, async (folder) => {
+      if (folder.state === 'new') {
+        await mkdir(join(data, '.nigel-prepared'), { mode: 0o700 })
+        await syncDirectory(data)
+      }
+      await publish()
+    })
+  } catch (error) {
+    if (!(error instanceof RunningDeployment)) throw error
+    if (!(await directory(data))) throw error
+    const marker = await initializedMarker(data)
+    if (!(await directory(marker)) || (await readdir(marker)).length)
+      throw error
+    await publish()
+  }
+}
+
 export function localSecrets(data: string, environment: Environment) {
   const dir = join(data, 'secrets')
   return Secrets.of({
     get: (name) =>
-      !valid.test(name)
+      !secretNamePattern.test(name)
         ? Effect.fail('invalid' as const)
         : Effect.tryPromise({
             try: async () => {
@@ -100,7 +177,7 @@ async function storedSecrets(dir: string) {
   for (const entry of await readdir(dir, { withFileTypes: true })) {
     if (!entry.isFile()) throw new Error('Expected a regular credential file')
     const name = entry.name
-    if (!valid.test(name)) continue
+    if (!secretNamePattern.test(name)) continue
     const path = join(dir, name)
     const file = await storedValue(path)
     stored.set(name, file.value)
@@ -115,7 +192,7 @@ async function storedSecrets(dir: string) {
 function declaredNames(definitions: ReadDefinition[]) {
   const names = new Set<string>()
   function add(name: string | undefined) {
-    if (name !== undefined && valid.test(name)) names.add(name)
+    if (name !== undefined && secretNamePattern.test(name)) names.add(name)
   }
   for (const { agents, environments, project } of definitions) {
     for (const agent of Object.values(agents)) {

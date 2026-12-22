@@ -96,7 +96,17 @@ const steps = [
   'sameHead.visits',
 ] as const
 
-export type Step = (typeof steps)[number]
+const lateHeartbeat = [
+  'lateHeartbeat.startup',
+  'lateHeartbeat.expiry',
+  'lateHeartbeat.heartbeat',
+  'lateHeartbeat.cleanup',
+  'lateHeartbeat.confirm',
+  'lateHeartbeat.lateConfirm',
+  'lateHeartbeat.final',
+] as const
+
+export type Step = (typeof steps)[number] | (typeof lateHeartbeat)[number]
 
 const stages = new Set([
   'triage',
@@ -239,6 +249,7 @@ export function checkpoint(value: unknown) {
     progress: sample,
     runnerClaims: activity,
   } = value as Record<string, unknown>
+  if (lateHeartbeat.some((name) => name === step)) return { step }
   if (!steps.some((name) => name === step)) return
   const facts = progress(step, sample)
   const claims =
