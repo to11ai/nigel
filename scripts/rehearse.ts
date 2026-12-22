@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import {
   closeSync,
   existsSync,
@@ -8,7 +8,7 @@ import {
   openSync,
   readFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import {
   caseOutcomes,
@@ -21,6 +21,10 @@ const { git } = checkout()
 const revision = git('rev-parse', 'HEAD').trim()
 const dirty = git('status', '--porcelain').length > 0
 const args = ['test:e2e', '--no-cache']
+// Why: a Corepack shim needs the preinstalled pnpm even with a fresh HOME.
+const corepackHome =
+  process.env.COREPACK_HOME ??
+  join(process.env.XDG_CACHE_HOME ?? join(homedir(), '.cache'), 'node/corepack')
 mkdirSync('.amp/out', { recursive: true })
 const directory = mkdtempSync('.amp/out/rehearsal-')
 
@@ -78,27 +82,75 @@ async function investigate(id: number, outcomes: Record<string, string>) {
     throw Error('Incomplete fake delivery')
 }
 
-function execute(repeat: number) {
+// Why: pnpm exec and the installed controllers can create further groups.
+// Collect their leaders while the ancestry still points to this repeat.
+function stopSuite(root: number) {
+  const listing = spawnSync('/bin/ps', ['-e', '-o', 'pid=,ppid=,pgid='], {
+    encoding: 'utf8',
+    timeout: 5000,
+  })
+  const children = new Map<number, number[]>()
+  const leaders = new Set([root])
+  for (const line of (listing.stdout ?? '').trim().split('\n')) {
+    const [pid, parent, group] = line.trim().split(/\s+/).map(Number)
+    if (!pid || !parent) continue
+    if (pid === group) leaders.add(pid)
+    const siblings = children.get(parent) ?? []
+    siblings.push(pid)
+    children.set(parent, siblings)
+  }
+  const tree = new Set([root])
+  for (const pid of tree) {
+    for (const child of children.get(pid) ?? []) tree.add(child)
+    if (!leaders.has(pid)) continue
+    try {
+      process.kill(-pid, 'SIGKILL')
+    } catch (cause) {
+      if ((cause as NodeJS.ErrnoException).code !== 'ESRCH') throw cause
+    }
+  }
+}
+
+async function execute(repeat: number) {
   using temp = mkdtempDisposableSync(join(tmpdir(), 'repeat-'))
   const path = resolve(temp.path, 'states')
   const log = join(directory, `${repeat}.log`)
   const fd = openSync(log, 'wx', 0o600)
   const start = performance.now()
   try {
-    const { status, signal, error } = spawnSync('pnpm', args, {
+    const child = spawn('pnpm', args, {
+      detached: true,
       env: {
         PATH: process.env.PATH,
         HOME: temp.path,
         TMPDIR: temp.path,
         CI: 'true',
+        COREPACK_HOME: corepackHome,
         COREPACK_ENABLE_NETWORK: '0',
         PNPM_CONFIG_PM_ON_FAIL: 'error',
         PNPM_CONFIG_OFFLINE: 'true',
         NIGEL_CASE_STATES: path,
       },
-      timeout: 600_000,
       stdio: ['ignore', fd, fd],
     })
+    let error: string | undefined
+    child.on('error', (cause: NodeJS.ErrnoException) => {
+      error = cause.code ?? 'spawn'
+    })
+    const deadline = setTimeout(() => {
+      error = 'ETIMEDOUT'
+      if (child.pid) stopSuite(child.pid)
+    }, 600_000)
+    const signals = ['SIGHUP', 'SIGINT', 'SIGTERM'] as const
+    function interrupt(signal: NodeJS.Signals) {
+      if (child.pid) stopSuite(child.pid)
+      process.kill(process.pid, signal)
+    }
+    for (const signal of signals) process.once(signal, interrupt)
+    await new Promise<void>((resolve) => child.once('close', () => resolve()))
+    clearTimeout(deadline)
+    for (const signal of signals) process.off(signal, interrupt)
+    const { exitCode: status, signalCode: signal } = child
     const executionMs = Math.round(performance.now() - start)
     const { scenarios, completePass } = caseOutcomes(
       existsSync(path) ? readFileSync(path, 'utf8') : '',
@@ -110,7 +162,7 @@ function execute(repeat: number) {
       log,
       status,
       signal,
-      error: error && 'code' in error ? error.code : undefined,
+      error,
       executionMs,
       scenarios,
       passed,
@@ -120,11 +172,12 @@ function execute(repeat: number) {
   }
 }
 
-const results = [1, 2, 3].map((repeat) => {
-  const result = execute(repeat)
+const results = []
+for (const repeat of [1, 2, 3]) {
+  const result = await execute(repeat)
   console.log(JSON.stringify(result))
-  return result
-})
+  results.push(result)
+}
 const failures = results.filter((result) => !result.passed)
 for (const failure of failures)
   await investigate(failure.repeat, failure.scenarios)

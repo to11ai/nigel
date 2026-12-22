@@ -87,6 +87,8 @@ test('a passing third repeat cannot clear two fresh failures or open another inv
     `#!/bin/sh
     set -eu
     [ "$*" = 'test:e2e --no-cache' ]
+    [ "$COREPACK_ENABLE_NETWORK" = 0 ]
+    [ "$COREPACK_HOME" = "$PWD/tools" ]
     [ -z "\${NIGEL_TEST_DATABASE_URL:-}" ]
     [ ! -e "$NIGEL_CASE_STATES" ]
     mkdir "$HOME/first-use" "$TMPDIR/first-temp-use"
@@ -106,6 +108,7 @@ test('a passing third repeat cannot clear two fresh failures or open another inv
       timeout: 30_000,
       env: {
         PATH: `${dir}:${process.env.PATH}`,
+        COREPACK_HOME: `${dir}/tools`,
         NIGEL_TEST_DATABASE_URL: 'external',
       },
       encoding: 'utf8',
