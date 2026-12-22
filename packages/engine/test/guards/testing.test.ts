@@ -30,6 +30,7 @@ function name(node: Node): string {
   if (node.type === 'MemberExpression')
     return `${name(node.object)}.${name(node.property)}`
   if (node.type === 'CallExpression') return name(node.callee)
+  if (node.type === 'TaggedTemplateExpression') return name(node.tag)
   return ''
 }
 
@@ -80,8 +81,7 @@ function shortcut(target: string, node: Call, loop: boolean) {
     clock.test(target) ||
     target === 'Atomics.wait' ||
     target === 'Atomics.waitAsync' ||
-    target === 'scheduler.wait' ||
-    target === 'scheduler.yield' ||
+    /(?:^|\.)scheduler\.(wait|yield)$/.test(target) ||
     target === 'Effect.yieldNowWith' ||
     /(?:^|\.)flakyTest$/.test(target) ||
     (childProcess.test(target) && timeoutOf(node) !== undefined) ||
@@ -144,8 +144,8 @@ const namespaces = new Map([
   ['effect/testing/TestClock', 'TestClock'],
   ['vitest', ''],
   ['@effect/vitest', '@effect/vitest'],
-  ['node:timers/promises', ''],
-  ['timers/promises', ''],
+  ['node:timers/promises', 'timers.promises'],
+  ['timers/promises', 'timers.promises'],
 ])
 
 function findings({ path, text }: SourceFile): string[] {
@@ -180,9 +180,34 @@ function findings({ path, text }: SourceFile): string[] {
       .replace(/^(?:@effect\/vitest)?\./, '')
       .replace(/^vitest\./, 'vi.')
 
-  // A named callback can precede or follow its live registration.
-  const liveCallbacks = new Set<string>()
-  function collectLive(node: Node, live: boolean) {
+  // Index a block before visiting registrations: functions may be declared later.
+  const liveCallbacks = new Set<Node>()
+  function collectLive(node: Node, live: boolean, bindings: Map<string, Node>) {
+    if (node.type === 'Program' || node.type === 'BlockStatement') {
+      bindings = new Map(bindings)
+      for (const statement of node.body) {
+        const declaration =
+          statement.type === 'ExportNamedDeclaration'
+            ? statement.declaration
+            : statement
+        if (declaration?.type === 'FunctionDeclaration' && declaration.id)
+          bindings.set(declaration.id.name, declaration)
+        if (declaration?.type === 'VariableDeclaration') {
+          for (const variable of declaration.declarations)
+            if (variable.id.type === 'Identifier')
+              bindings.set(variable.id.name, variable)
+        }
+      }
+    }
+    if (
+      node.type === 'FunctionDeclaration' ||
+      node.type === 'FunctionExpression' ||
+      node.type === 'ArrowFunctionExpression'
+    ) {
+      bindings = new Map(bindings)
+      for (const param of node.params)
+        if (param.type === 'Identifier') bindings.delete(param.name)
+    }
     if (node.type === 'CallExpression') {
       const target = resolve(name(node.callee))
       live ||= usesLiveClock(target, node)
@@ -194,12 +219,15 @@ function findings({ path, text }: SourceFile): string[] {
           target === 'TestClock.withLive' || target.endsWith('.layer')
             ? node.arguments.at(-1)
             : node.arguments[target.endsWith('.prop') ? 2 : 1]
-        if (callback?.type === 'Identifier') liveCallbacks.add(callback.name)
+        if (callback?.type === 'Identifier') {
+          const declaration = bindings.get(callback.name)
+          if (declaration) liveCallbacks.add(declaration)
+        }
       }
     }
-    for (const child of children(node)) collectLive(child, live)
+    for (const child of children(node)) collectLive(child, live, bindings)
   }
-  if (text.includes('/* virtual timer:')) collectLive(program, false)
+  if (text.includes('/* virtual timer:')) collectLive(program, false, new Map())
 
   // Why relative to the case: removing one test must not move every allowance
   // in the rest of the file. Bind enclosing suites, inline rows and the use.
@@ -223,13 +251,7 @@ function findings({ path, text }: SourceFile): string[] {
     loop: boolean,
     live: boolean,
   ) {
-    if (
-      (node.type === 'FunctionDeclaration' ||
-        node.type === 'VariableDeclarator') &&
-      node.id?.type === 'Identifier' &&
-      liveCallbacks.has(node.id.name)
-    )
-      live = true
+    live ||= liveCallbacks.has(node)
     if (
       node.type === 'ForOfStatement' ||
       node.type === 'ForInStatement' ||
@@ -258,10 +280,25 @@ function findings({ path, text }: SourceFile): string[] {
       report(node, name(node), scope)
     if (configuration && node.type === 'Property' && name(node.key) === 'retry')
       report(node, 'retry', scope)
+    let repeated: Node | undefined
     if (node.type === 'CallExpression') {
       const called = name(node.callee)
       const target = resolve(called)
       live ||= usesLiveClock(target, node)
+      // Collection callbacks repeat, but the receiver and initial value do not.
+      if (
+        target === 'Effect.forEach' ||
+        (!target.startsWith('Effect.') &&
+          /\.(forEach|map|flatMap|reduce|some|every|filter|find)$/.test(called))
+      ) {
+        repeated = node.arguments
+          .slice(0, target === 'Effect.forEach' ? 2 : 1)
+          .find(
+            (arg) =>
+              arg.type === 'ArrowFunctionExpression' ||
+              arg.type === 'FunctionExpression',
+          )
+      }
       if (shortcut(target, node, loop) && !documented(text, node, target, live))
         report(node, called, scope)
       if (registration.test(target) || target === 'vi.setConfig') {
@@ -304,7 +341,12 @@ function findings({ path, text }: SourceFile): string[] {
         }
       }
     }
-    for (const child of children(node)) visit(child, scope, loop, live)
+    for (const child of children(node)) {
+      if (child === repeated) {
+        const context = `${scope.context}\0${text.slice(node.start, child.start)}`
+        visit(child, { ...scope, context }, true, live)
+      } else visit(child, scope, loop, live)
+    }
   }
   visit(program, module, false, false)
   return found
@@ -361,6 +403,14 @@ test('an allowance cannot move or cover a replacement at the same site', () => {
   expect(findings({ path, text: indexed.replace('< 2', '< 3') })).not.toEqual(
     findings({ path, text: indexed }),
   )
+  const tagged = `test.each\`n\n\${1}\`('row', () => untilTask(id, done))`
+  expect(findings({ path, text: tagged.replace('1', '2') })).not.toEqual(
+    findings({ path, text: tagged }),
+  )
+  const rows = `[1, 2].forEach(n => ${text})`
+  expect(findings({ path, text: rows.replace('2', '3') })).not.toEqual(
+    findings({ path, text: rows }),
+  )
 })
 
 test('the guide catches waits and retries in executable code, including helper calls', () => {
@@ -392,6 +442,15 @@ test('the guide catches waits and retries in executable code, including helper c
       while (!ready) await Effect.yieldNowWith(1)
       for (const step of steps) await Promise.resolve()
       for (const step in steps) await TestClock.adjust(steps[step])
+      steps.forEach(() => fiber.pollUnsafe())
+      await Promise.all(steps.map(() => Promise.resolve()))
+      const advances = [1, 2].map(n => TestClock.adjust(n))
+      Fx.forEach(steps, step => TestClock.adjust(step))
+      Effect.map(TestClock.adjust(1), complete)
+      Tasks.flatMap(() => TestClock.adjust(1))
+      const snapshots = [fiber.pollUnsafe()].map(format)
+      await /* external deadline: stalled child */ pause(50, 'done')
+      /* external deadline: abort the child */ setTimeout(abort, 500)
     }
     Fx.gen(function* () { yield* Fx.yieldNow })
     Tasks.gen(function* () { yield* Tasks.yieldNow })
@@ -430,6 +489,11 @@ test('the guide catches waits and retries in executable code, including helper c
     'Effect.yieldNowWith',
     'Promise.resolve',
     'TestClock.adjust',
+    'fiber.pollUnsafe',
+    'Promise.resolve',
+    'TestClock.adjust',
+    'TestClock.adjust',
+    'pause',
     'Fx.yieldNow',
     'Tasks.yieldNow',
     'Tasks.retryOrElse',
@@ -463,10 +527,14 @@ test('a reason covers just the matching timer, probe or external operation', () 
     import { live as runLive, effect, layer, prop } from '@effect/vitest'
     const timer = /* virtual timer: expire the lease */ Effect.sleep(100)
     TestClock.adjust(100)
-    const virtualCase = () => /* virtual timer: expiry */ Effect.sleep(10)
-    effect('ok', virtualCase)
-    const realCase = () => /* virtual timer: expiry */ Effect.sleep(10)
-    runLive('real', realCase)
+    describe('virtual', () => {
+      const check = () => /* virtual timer: expiry */ Effect.delay(action, 10)
+      effect('ok', check)
+    })
+    describe('live', () => {
+      const check = () => /* virtual timer: expiry */ Effect.sleep(10)
+      runLive('real', check)
+    })
     it.live.each([5])('wait', sleepFor)
     function sleepFor(n) { return /* virtual timer: expiry */ Effect.delay(action, n) }
     const layered = () => /* virtual timer: expiry */ Effect.sleep(5)
