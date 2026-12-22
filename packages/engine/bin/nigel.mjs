@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { text } from 'node:stream/consumers'
 import { ReadStream } from 'node:tty'
+import { postgresInstalled } from '../src/local/postgres-installation.ts'
 import { startProcess } from '../src/sandbox/process-guard.mjs'
 
 // The database library installs signal handlers that call process.exit.
@@ -23,8 +24,8 @@ for (const signal of signals) process.on(signal, () => interrupt(signal))
 const hooks = up ? [...signals, 'exit'] : signals
 const keep = new Set(hooks.flatMap((signal) => process.listeners(signal)))
 const shutdown = new Map()
-// Why: importing the library loads the platform package that doctor diagnoses.
-if (command !== 'init' && command !== 'doctor')
+// Leave a missing package for up to report after parsing the command.
+if (command !== 'init' && command !== 'doctor' && (!up || postgresInstalled()))
   await import('embedded-postgres')
 for (const signal of hooks) {
   for (const listener of process.listeners(signal)) {

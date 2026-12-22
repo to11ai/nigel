@@ -140,6 +140,9 @@ test('init separates deployment data from the starter in both terminals', async 
   ).toBe(0)
   expect(lines.join('\n')).toContain('in both terminals')
   expect(lines).toContain('  export NIGEL_DATA="$HOME/.nigel-data"')
+  expect(lines.join('\n')).toMatch(
+    /export NIGEL_DATA=.*\n {2}nigel doctor.*\n {2}nigel test/,
+  )
   expect(await readdir(home.path)).toEqual(['.nigel'])
   for (const noColor of [false, true]) {
     lines.length = 0

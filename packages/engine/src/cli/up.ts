@@ -1,5 +1,10 @@
-import { withLocalApi } from '../local/api.ts'
+import { localData } from '../local/environment.ts'
 import { LocalError } from '../local/error.ts'
+import {
+  missingPostgres,
+  platform,
+  postgresInstalled,
+} from '../local/postgres-installation.ts'
 import { type parse, release } from './commands.ts'
 import { jsonLine, type renderer, summary } from './render.ts'
 import type { CliIo } from './run.ts'
@@ -13,6 +18,14 @@ export async function up(
   const json = parsed.flags.has('--json')
   let started = false
   try {
+    io.signal?.throwIfAborted()
+    if (!postgresInstalled()) {
+      const data = localData(io, parsed.local?.data)
+      throw new LocalError(
+        `${missingPostgres(platform)} Data: ${data ?? 'invalid NIGEL_DATA'}`,
+      )
+    }
+    const { withLocalApi } = await import('../local/api.ts')
     await withLocalApi(
       parsed,
       io,
@@ -22,6 +35,10 @@ export async function up(
       ) => {
         io.signal?.throwIfAborted()
         const held = status === 'recovery_required'
+        if (held)
+          notes.push(
+            'Execution is paused. Inspect each affected task with nigel task recovery <id>. After resolving all termination holds, restart nigel up with the same data folder.',
+          )
         const references = executions.map(
           ({ task, run, attempt, terminationPending }) => ({
             task,

@@ -87,6 +87,9 @@ test('one owner preserves a review on restart and holds work across two starts a
     await using held = await launch(home.path)
     expect(await held.snapshot()).toMatchObject({
       status: 'recovery_required',
+      notes: expect.arrayContaining([
+        expect.stringMatching(/nigel task recovery .*restart nigel up/),
+      ]),
       executions: [
         { task: id, run: run.id, attempt: 1, termination_pending: true },
       ],

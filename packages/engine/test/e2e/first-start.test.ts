@@ -5,6 +5,7 @@ import {
   readdir,
   readFile,
   realpath,
+  stat,
   writeFile,
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -22,8 +23,8 @@ test('installed init and up finish a first task without edits or a login', async
     PATH: `${home.path}/node_modules/.bin:${dirname(process.execPath)}:/usr/bin:/bin`,
     NIGEL_DATA: join(home.path, 'data'),
   }
-  function run(args: string[], options = {}) {
-    return spawnSync('nigel', [...args, '--json'], {
+  function run(args: string[], options = {}, json = true) {
+    return spawnSync('nigel', json ? [...args, '--json'] : args, {
       cwd: home.path,
       env: { ...env, ...options },
       timeout: 15000,
@@ -31,20 +32,58 @@ test('installed init and up finish a first task without edits or a login', async
       encoding: 'utf8',
     })
   }
-  // Resolve from the clean installation, which has no platform packages of its own.
+  const init = run(['init'])
+  expect(init.status, init.stderr).toBe(0)
+  const { dir, name, files } = JSON.parse(init.stdout)
+  expect(dir).toBe('.nigel')
+  // Hide only this process's platform package, leaving the shared installation intact.
   const hook = `import {registerHooks} from 'node:module'; import {pathToFileURL} from 'node:url';
     registerHooks({resolve(name, context, next) {
-      if (name === 'embedded-postgres') return {url:pathToFileURL('postgres.js').href,shortCircuit:true}
+      if (process.env.INCOMPLETE && name.startsWith('@embedded-postgres/'))
+        return {url:pathToFileURL('dist/index.js').href,shortCircuit:true}
+      if (name.startsWith('@embedded-postgres/')) throw new Error('private driver detail')
       return next(name, context)
     }})`
-  const missing = run(['doctor'], {
+  const unavailable = {
     NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(hook)}`,
-  })
+  }
+  const missing = run(['doctor'], unavailable)
   expect(missing.stderr).toBe('')
   expect(missing.status).toBe(1)
-  expect(JSON.parse(missing.stdout).checks[1]).toMatchObject({
+  const database = JSON.parse(missing.stdout).checks[1]
+  expect(database).toMatchObject({
     name: 'database',
     ok: false,
+    message: expect.stringContaining('@embedded-postgres/'),
+  })
+  const failed = run(['up', '--trusted-local'], unavailable)
+  expect(failed.status).toBe(1)
+  expect(failed.stderr).toBe('')
+  expect(failed.stdout.trim().split('\n')).toHaveLength(1)
+  const failure = JSON.parse(failed.stdout)
+  expect(failure).toEqual({
+    error: {
+      code: 'startup_failed',
+      message: expect.stringMatching(
+        /@embedded-postgres\/.*nigel doctor.*nigel up/,
+      ),
+    },
+  })
+  expect(failed.stdout).not.toContain('private driver detail')
+  expect(failure.error.message).toContain(database.message)
+  expect(failure.error.message).toContain(env.NIGEL_DATA)
+  const redirected = run(['up', '--trusted-local'], unavailable, false)
+  expect(redirected.status).toBe(1)
+  expect(redirected.stdout).toBe('')
+  expect(redirected.stderr).toContain(failure.error.message)
+  expect(redirected.stderr).not.toContain('private driver detail')
+  // A platform entry point alone does not mean the binaries are present.
+  await mkdir(join(home.path, 'dist'))
+  await writeFile(join(home.path, 'dist/index.js'), '')
+  const incomplete = run(['doctor'], { ...unavailable, INCOMPLETE: '1' })
+  expect(JSON.parse(incomplete.stdout).checks[1]).toEqual(database)
+  await expect(readdir(env.NIGEL_DATA)).rejects.toMatchObject({
+    code: 'ENOENT',
   })
   const doctor = run(['doctor'])
   const report = JSON.parse(doctor.stdout)
@@ -56,6 +95,17 @@ test('installed init and up finish a first task without edits or a login', async
     { name: 'harness claude-code' },
   ])
   expect(doctor.status).toBe(report.checks[4].ok ? 0 : 1)
+  expect(report.checks[2].message).toContain(env.NIGEL_DATA)
+  const consent = run(['up', '--data', 'chosen'])
+  expect(consent.status).toBe(1)
+  expect(consent.stderr).toBe('')
+  const { error } = JSON.parse(consent.stdout)
+  expect(error.code).toBe('startup_failed')
+  expect(error.message).toMatch(/--trusted-local.*OS user/)
+  expect(error.message).toContain(join(home.path, 'chosen'))
+  await expect(readdir(join(home.path, 'chosen'))).rejects.toMatchObject({
+    code: 'ENOENT',
+  })
   const occupied = join(home.path, 'occupied')
   await mkdir(occupied)
   await writeFile(join(occupied, '.keep'), 'original')
@@ -65,10 +115,6 @@ test('installed init and up finish a first task without edits or a login', async
   expect(JSON.parse(refused.stdout).error.code).toBe('init_failed')
   expect(await readdir(occupied)).toEqual(['.keep'])
   expect(await readFile(join(occupied, '.keep'), 'utf8')).toBe('original')
-  const init = run(['init'])
-  expect(init.status, init.stderr).toBe(0)
-  const { dir, name, files } = JSON.parse(init.stdout)
-  expect(dir).toBe('.nigel')
   async function contents() {
     const root = join(home.path, dir)
     const entries = await readdir(root, {
@@ -87,7 +133,8 @@ test('installed init and up finish a first task without edits or a login', async
   const before = await contents()
   expect(before.map(([path]) => path).sort()).toEqual(files.sort())
   await using up = await launch(home.path, { grantConsent: true })
-  expect(await up.snapshot()).toMatchObject({ status: 'ready' })
+  const data = env.NIGEL_DATA
+  expect(await up.snapshot()).toMatchObject({ status: 'ready', data })
   up.command(['apply'])
   const { id } = up.task('create', '--project', name, '--title', 'A first task')
   up.command(['task', 'wait', id, '--timeout', '10s'], 4)
@@ -95,5 +142,31 @@ test('installed init and up finish a first task without edits or a login', async
   expect(gate.subject).toEqual({ summary: 'The fake harness did no work.' })
   up.task('approve', id, 'approval', '--digest', gate.digest)
   expect(up.task('wait', id).state).toBe('finished')
+  const history = up.history(id)
+  up.child.kill('SIGTERM')
+  expect(await up.exit()).toEqual([0, null])
+  async function credentials() {
+    expect((await stat(data)).mode & 0o777).toBe(0o700)
+    return Promise.all(
+      ['token', 'db.json'].map(async (name) => {
+        const file = join(data, name)
+        expect((await stat(file)).mode & 0o777).toBe(0o600)
+        return readFile(file, 'utf8')
+      }),
+    )
+  }
+  const saved = await credentials()
+  const outage = run(['up', '--trusted-local'], unavailable)
+  expect(outage.status).toBe(1)
+  expect(outage.stderr).toBe('')
+  expect(outage.stdout === failed.stdout).toBe(true)
+  await using restart = await launch(home.path, { grantConsent: true })
+  const snapshot = await restart.snapshot()
+  expect(snapshot).toMatchObject({ status: 'ready', data })
+  expect(restart.history(id)).toBe(history)
+  const current = await credentials()
+  expect(current.every((value, i) => value === saved[i])).toBe(true)
+  expect(JSON.stringify(snapshot)).not.toMatch(/[a-f0-9]{64}/)
+  expect((await fetch(`${snapshot.url}/health`)).status).toBe(401)
   expect(await contents()).toEqual(before)
 }, 60000)
