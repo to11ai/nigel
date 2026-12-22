@@ -14,16 +14,18 @@ class QualificationError extends Schema.TaggedError<QualificationError>()(
   'QualificationError',
   {
     outcome: Schema.Literals(['untested', 'unsupported']),
+    code: Schema.optional(Schema.String),
     message: Schema.String,
     cause: Schema.Defect(),
   },
 ) {}
 
-const untested = (detail: string) =>
+const untested = (detail: string, cause?: NodeJS.ErrnoException) =>
   new QualificationError({
     outcome: 'untested',
     message: `untested: ${detail}`,
-    cause: undefined,
+    code: cause?.code,
+    cause,
   })
 
 export const qualification = Effect.fnUntraced(function* (
@@ -110,7 +112,14 @@ export const startQualification = Effect.fnUntraced(function* (
         else resume(refused)
       },
     )
-    check.on('error', () => resume(refused))
+    check.on(
+      'error',
+      (cause: NodeJS.ErrnoException & { rawPacket?: Buffer }) => {
+        // Why: HTTP parser errors carry the gateway's unfiltered response bytes.
+        delete cause.rawPacket
+        resume(untested('gateway request failed.', cause))
+      },
+    )
     check.end(JSON.stringify({ ...scope, scenario, nonce }))
     return Effect.sync(() => {
       check.destroy()

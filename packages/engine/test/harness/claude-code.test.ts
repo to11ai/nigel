@@ -156,7 +156,37 @@ const live = {
   NIGEL_LIVE_CLAUDE_MODEL: 'sonnet',
 }
 
+const funded = {
+  ...live,
+  NIGEL_LIVE_TRIGGER: 'manual',
+  NIGEL_LIVE_LIMIT_MICROS_USD: '17',
+}
+
 const untested = { _tag: 'QualificationError', outcome: 'untested' } as const
+
+it.effect.each(['ECONNRESET', 'HPE_INVALID_CONSTANT'])(
+  'qualification keeps the gateway cause and %s without response bytes',
+  (code) =>
+    Effect.gen(function* () {
+      const origin = yield* listen(
+        createServer((request) => {
+          request.resume()
+          if (code === 'ECONNRESET') request.socket.destroy()
+          else request.socket.end('invalid response with private data')
+        }),
+      )
+      const error = yield* Effect.flip(
+        startQualification(
+          { ...funded, ANTHROPIC_BASE_URL: origin },
+          'result',
+          Effect.die('unexpected sandbox'),
+        ),
+      )
+      assert.include(error, { ...untested, code })
+      assert.instanceOf(error.cause, Error)
+      assert.notProperty(error.cause, 'rawPacket')
+    }),
+)
 
 it.effect.each(['stall', 'upgrade'])(
   'a gateway %s leaves the case untested within five seconds',
@@ -176,12 +206,7 @@ it.effect.each(['stall', 'upgrade'])(
       const attempt = yield* Effect.forkChild(
         Effect.flip(
           startQualification(
-            {
-              ...live,
-              ANTHROPIC_BASE_URL: origin,
-              NIGEL_LIVE_TRIGGER: 'manual',
-              NIGEL_LIVE_LIMIT_MICROS_USD: '17',
-            },
+            { ...funded, ANTHROPIC_BASE_URL: origin },
             'result',
             Effect.die('unexpected sandbox'),
           ),
@@ -225,10 +250,9 @@ it.effect.each(['manual', 'scheduled'])(
       })
       const origin = yield* listen(server)
       const input = {
-        ...live,
+        ...funded,
         ANTHROPIC_BASE_URL: origin,
         NIGEL_LIVE_TRIGGER: trigger,
-        NIGEL_LIVE_LIMIT_MICROS_USD: '17',
         UNRELATED: 'private',
       }
       const provider = yield* fakeSandboxProvider({ name: 'fake' })
@@ -301,7 +325,6 @@ it.effect('a picker and dummy key alone cannot start live qualification', () =>
         ),
         untested,
       )
-    const funded = { ...manual, NIGEL_LIVE_LIMIT_MICROS_USD: '1' }
     for (const change of [
       { NIGEL_LIVE_TRIGGER: undefined },
       { NIGEL_LIVE_TRIGGER: 'nightly' },
@@ -319,9 +342,7 @@ it.effect('a picker and dummy key alone cannot start live qualification', () =>
 it.effect('qualification forwards only the loopback origin and dummy key', () =>
   Effect.gen(function* () {
     const env = {
-      ...live,
-      NIGEL_LIVE_TRIGGER: 'manual',
-      NIGEL_LIVE_LIMIT_MICROS_USD: '17',
+      ...funded,
       HOME: '/ambient',
       UNRELATED: 'private',
     }
