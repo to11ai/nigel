@@ -794,13 +794,35 @@ const secretSet = {
   examples: ['nigel secret set API_KEY < private-file'],
   commands: [],
 }
+const secretList = {
+  name: 'list',
+  description:
+    'List stored names and whether each value meets the masking threshold. Excludes environment-only credentials.',
+  arguments: [],
+  options: globalOptions,
+  examples: ['nigel secret list', 'nigel secret list --json'],
+  commands: [],
+}
+const secretRemove = {
+  name: 'remove',
+  description:
+    'Remove only the stored file. The server may fall back to its startup environment. Revoke leaked credentials at their source.',
+  arguments: secretSet.arguments,
+  options: globalOptions,
+  examples: ['nigel secret remove API_KEY'],
+  commands: [],
+}
 const secret = {
   name: 'secret',
   description: 'Manage local secrets in NIGEL_DATA or ~/.nigel',
   arguments: [],
   options: globalOptions,
-  examples: secretSet.examples,
-  commands: [secretSet],
+  examples: [
+    ...secretSet.examples,
+    ...secretList.examples,
+    ...secretRemove.examples,
+  ],
+  commands: [secretSet, secretList, secretRemove],
 }
 
 const root: Command = {
@@ -1264,10 +1286,14 @@ export function parse(argv: string[], tty = false) {
       error ??=
         'Use --creation-ref with a lowercase UUID v4 and --project <id>.'
   }
-  if (current === secretSet) {
+  if (current === secretSet || current === secretRemove) {
     if (value === undefined ? execute : !secretNamePattern.test(value))
       error ??= 'Expected a secret name matching [A-Za-z_][A-Za-z0-9_]*.'
-    if (args.length > 1) error ??= 'Supply the value only on standard input.'
+    if (args.length > 1)
+      error ??=
+        current === secretSet
+          ? 'Supply the value only on standard input.'
+          : 'Expected one secret name.'
   } else if (args.length > current.arguments.length)
     error ??= 'Too many arguments.'
   else if (singleTask || numbered || walk) {
@@ -1470,7 +1496,14 @@ export function parse(argv: string[], tty = false) {
         ? (lines ?? recentCount)
         : undefined,
     id: singleTask ? value : undefined,
-    secretName: current === secretSet ? value : undefined,
+    secret:
+      current === secretList
+        ? { kind: 'list' as const }
+        : current === secretSet && value
+          ? { kind: 'set' as const, name: value }
+          : current === secretRemove && value
+            ? { kind: 'remove' as const, name: value }
+            : undefined,
     change:
       current === move && second
         ? {
