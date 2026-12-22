@@ -81,11 +81,12 @@ describe('outer', () => describe('inner', () => test('parser', () => {})))`,
   const env = { ...process.env }
   for (const name of Object.keys(env))
     if (name.startsWith('GIT_')) delete env[name]
-  const git = (...args: string[]) => execFileSync('git', args, { cwd, env })
+  const git = (...args: string[]) =>
+    execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim()
   git('init', '-q')
   writeFileSync(`${cwd}/.gitignore`, 'node_modules\n.amp/\n')
   git('add', '.')
-  const base = git('write-tree').toString().trim()
+  const base = git('write-tree')
   symlinkSync(
     resolve('packages/engine/node_modules'),
     `${cwd}/packages/engine/node_modules`,
@@ -100,8 +101,103 @@ describe('outer', () => describe('inner', () => test('parser', () => {})))`,
     assert.ok(result.stdout, result.stderr)
     return { status: result.status, ...JSON.parse(result.stdout) }
   }
-  return { put, run, env }
+  return { put, run, env, cwd, git }
 }
+
+test('pre-install selection keeps transitive, mandatory and media checks on a mixed edit', (t) => {
+  const { cwd, git, put, env } = checkout(t, true)
+  rmSync(`${cwd}/packages/engine/node_modules`)
+  git('config', 'user.name', 'alice')
+  git('config', 'user.email', 'alice@example.org')
+  put('test/guards/source.test.ts', '')
+  git('add', '.')
+  const base = git('commit-tree', git('write-tree'), '-m', 'base')
+  put('src/value.ts', 'export const value = 2')
+  put('../../docs/example.md', 'new value')
+  git('add', '.')
+  const tree = git('write-tree')
+  const head = git('commit-tree', tree, '-p', base, '-m', 'edit')
+  const merge = git('commit-tree', tree, '-p', base, '-p', head, '-m', 'merge')
+  git('update-ref', 'HEAD', merge)
+  const inventory = {
+    revision: base,
+    database: { complete: true },
+    cases: [
+      'pure: test/guards/source.test.ts > guard',
+      'pure: test/pure.test.ts > pure',
+      'database: test/mixed.test.ts > transaction',
+      'database: test/mixed.test.ts > outer > inner > parser',
+      'database: test/use.test.ts > unchanged',
+      'database: test/other.test.ts > first',
+      'database: test/other.test.ts > second',
+    ],
+  }
+  const select = (changes = {}, input: unknown = inventory) =>
+    spawnSync(process.execPath, [resolve('scripts/ci-selection.ts')], {
+      cwd,
+      encoding: 'utf8',
+      input: JSON.stringify(input),
+      env: {
+        ...env,
+        GITHUB_EVENT_NAME: 'pull_request',
+        GITHUB_RUN_ATTEMPT: '1',
+        BASE: base,
+        HEAD_SHA: head,
+        GITHUB_SHA: merge,
+        TREE: tree,
+        FORCED: 'false',
+        ...changes,
+      },
+    })
+  const result = select()
+  assert.equal(result.status, 0, result.stderr)
+  const plan = JSON.parse(result.stdout)
+  assert.deepEqual(plan.broaden, [])
+  assert.deepEqual(plan.selected, [
+    'test/guards/source.test.ts',
+    'test/mixed.test.ts',
+    'test/other.test.ts',
+    'test/use.test.ts',
+  ])
+  assert.deepEqual(plan.excluded, ['test/pure.test.ts'])
+  assert.deepEqual(plan.mandatory, ['static', 'repository', 'smoke', 'crash'])
+  assert.deepEqual(plan.extended.names, ['issue', 'questions', 'restart'])
+  assert.equal(plan.early, 'run subset')
+  const forced = JSON.parse(select({ FORCED: 'true' }).stdout)
+  assert.equal(forced.extended.reason, 'test:extended')
+  assert.ok(forced.extended.names.includes('publication'))
+
+  const full = select({}, { ...inventory, cases: inventory.cases.slice(1) })
+  assert.equal(full.status, 0, full.stderr)
+  const deferred = JSON.parse(full.stdout)
+  assert.deepEqual(
+    deferred.selected,
+    [...plan.selected, ...plan.excluded].sort(),
+  )
+  assert.equal(deferred.early, 'defer to full projects')
+  assert.equal(deferred.required, 'pnpm check')
+  assert.equal(deferred.advisory, true)
+  assert.ok(!('outcome' in deferred))
+  assert.deepEqual(deferred.extended.names, forced.extended.names)
+  const push = select({ GITHUB_EVENT_NAME: 'push', HEAD_SHA: merge })
+  assert.equal(push.status, 0, push.stderr)
+  assert.deepEqual(JSON.parse(push.stdout).selected, deferred.selected)
+  assert.deepEqual(
+    JSON.parse(push.stdout).extended.names,
+    forced.extended.names,
+  )
+
+  for (const stale of [
+    { BASE: head },
+    { HEAD_SHA: base },
+    { TREE: tree.slice(1) },
+    { GITHUB_RUN_ATTEMPT: '2' },
+  ]) {
+    const refused = select(stale, null)
+    assert.notEqual(refused.status, 0)
+    assert.equal(refused.stdout, '')
+  }
+})
 
 test('an edit reaches an unchanged test through a shared re-export', (t) => {
   const { put, run } = checkout(t)
