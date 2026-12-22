@@ -3,6 +3,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { test } from 'node:test'
+import { replayCancellation } from './ci-cancellation.ts'
 import { verdict } from './ci-verdict.ts'
 
 const pins = {
@@ -63,6 +64,98 @@ test('a successful retry cannot clear interrupted or skipped work', () => {
     ['root: skipped', 'pure: cancelled', 'database: not attempt 1'],
   )
   assert.deepEqual(verdict(pins, '2', results), ['rerun: consult attempt 1'])
+})
+
+const oldRun = {
+  event: 'pull_request',
+  pr: 7,
+  head: pins.head,
+  jobs: {
+    pure: { outcome: 'in_progress', seconds: 17 },
+    database: { outcome: 'failure', seconds: 11 },
+  },
+}
+const current = { pr: 7, head: 'd'.repeat(40) }
+const update = {
+  action: 'synchronize',
+  pr: 7,
+  before: oldRun.head,
+  after: current.head,
+}
+
+test('supersession keeps failures and spent runner time and cannot pass the comparison', () => {
+  const replay = replayCancellation(oldRun, update, current)
+  assert.equal(replay.runnerSeconds, 28)
+  const incomplete = {
+    ...oldRun,
+    jobs: { ...oldRun.jobs, pure: { ...oldRun.jobs.pure, seconds: null } },
+  }
+  assert.equal(
+    replayCancellation(incomplete, update, current).runnerSeconds,
+    null,
+  )
+  assert.deepEqual(
+    verdict(pins, '1', {
+      ...results,
+      pure: { ...success, outcome: replay.outcomes.pure ?? '' },
+      database: { ...success, outcome: replay.outcomes.database ?? '' },
+    }),
+    ['pure: cancelled', 'database: failure'],
+  )
+})
+
+test('a late synchronize cannot cancel the newest head, even after a force push back', () => {
+  const newest = { pr: 7, head: oldRun.head }
+  const restored = { ...update, before: current.head, after: newest.head }
+  const runs = [oldRun, { ...oldRun, head: current.head }]
+  const decisions = [restored, update].map((delivery) =>
+    runs.map((run) => replayCancellation(run, delivery, newest).outcomes.pure),
+  )
+  assert.deepEqual(decisions, [
+    ['in_progress', 'cancelled'],
+    ['in_progress', 'in_progress'],
+  ])
+})
+
+test('a PR update leaves main and other PRs checking the same commit alone', () => {
+  const main = { ...oldRun, event: 'push' }
+  const other = { ...oldRun, pr: 8 }
+  for (const run of [main, other]) {
+    const replay = replayCancellation(run, update, current)
+    assert.equal(replay.outcomes.pure, 'in_progress', run.event)
+  }
+})
+
+test('label changes cannot replace a same-head decision or prove a head transition', () => {
+  const sameHead = { ...current, head: oldRun.head }
+  const label = { action: 'labeled', pr: 7, after: oldRun.head }
+  assert.equal(
+    replayCancellation(oldRun, label, sameHead).outcomes.pure,
+    'in_progress',
+  )
+  const stale = { ...update, action: 'unlabeled' }
+  assert.equal(
+    replayCancellation(oldRun, stale, current).outcomes.pure,
+    'in_progress',
+  )
+})
+
+test('supersession needs the exact predecessor and a distinct, independently observed head', () => {
+  const unrelated = { ...update, before: 'e'.repeat(40) }
+  assert.equal(
+    replayCancellation(oldRun, unrelated, current).outcomes.pure,
+    'in_progress',
+  )
+  for (const observation of [
+    null,
+    { ...current, pr: 8 },
+    { ...current, head: oldRun.head },
+    { ...current, head: '' },
+  ]) {
+    const delivery = { ...update, after: observation?.head ?? current.head }
+    const replay = replayCancellation(oldRun, delivery, observation)
+    assert.equal(replay.outcomes.pure, 'in_progress')
+  }
 })
 
 function actions(
