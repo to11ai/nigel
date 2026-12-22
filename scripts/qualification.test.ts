@@ -311,21 +311,38 @@ test('a green summary cannot replace a failed probe, missing crash sweep or prio
     ).exit,
     1,
   )
-  campaign.run_attempt = 2
-  const retry = run(
-    {},
-    {
-      FIRST: JSON.stringify({
-        ...campaign,
-        run_attempt: 1,
-        conclusion: 'failure',
-      }),
-    },
-  )
-  assert.equal(retry.exit, 1)
-  assert.deepEqual(retry.report.blockedRuns, [
-    { workflow: 'campaign', run: 14, attempt: 1, conclusion: 'failure' },
-  ])
+})
+
+test('retain known first conclusions before and after a passing retry without exposing unknown text', (t) => {
+  const { run, campaign } = fixture(t)
+  for (const conclusion of [
+    'failure',
+    'startup_failure',
+    'stale',
+    'action_required',
+    'neutral',
+    'private-unknown',
+  ]) {
+    const first = { ...campaign, conclusion }
+    for (const latest of [first, { ...campaign, run_attempt: 2 }]) {
+      const result = run(
+        {},
+        {
+          CAMPAIGNS: JSON.stringify([
+            { total_count: 1, workflow_runs: [latest] },
+          ]),
+          FIRST: JSON.stringify(first),
+        },
+      )
+      assert.equal(result.exit, 1)
+      assert.deepEqual(
+        result.report.blockedRuns,
+        conclusion === 'private-unknown'
+          ? []
+          : [{ workflow: 'campaign', run: 14, attempt: 1, conclusion }],
+      )
+    }
+  }
 })
 
 test('only the required live cases count, with no free text in successful or failed reports', (t) => {

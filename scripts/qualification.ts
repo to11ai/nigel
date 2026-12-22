@@ -120,9 +120,17 @@ function firstPasses(
       first.event === run.event &&
       first.head_branch === run.head_branch &&
       first.status === 'completed' &&
-      ['success', 'failure', 'timed_out', 'cancelled', 'skipped'].includes(
-        first.conclusion,
-      )
+      [
+        'success',
+        'failure',
+        'timed_out',
+        'cancelled',
+        'skipped',
+        'startup_failure',
+        'stale',
+        'action_required',
+        'neutral',
+      ].includes(first.conclusion)
     )
       blocked.push({
         workflow,
