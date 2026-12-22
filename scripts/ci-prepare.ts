@@ -199,25 +199,32 @@ function verify(engine: string, env: NodeJS.ProcessEnv, transforms: string) {
     console.error(result.stderr, result.stdout)
     throw result.error ?? Error('Vitest failed')
   }
-  const runReport = JSON.parse(readFileSync(report, 'utf8'))
-  const names = runReport.testResults[0].assertionResults.map(
-    (item: { fullName: string; status: string }) => {
-      if (!item.fullName || item.status !== 'passed')
-        throw Error('Missing test outcome')
-      return item.fullName
-    },
-  )
+  return {
+    testMs,
+    reads: result.stderr.match(/vitest:cache:fs \[read\]/g)?.length ?? 0,
+    ...caseInventory(JSON.parse(readFileSync(report, 'utf8'))),
+  }
+}
+
+export function caseInventory(report: {
+  success: boolean
+  numTotalTests: number
+  testResults: { assertionResults: { fullName: string; status: string }[] }[]
+}) {
+  const names = report.testResults[0]?.assertionResults.map((item) => {
+    if (!item.fullName || item.status !== 'passed')
+      throw Error('Missing test outcome')
+    return item.fullName
+  })
   if (
-    !runReport.success ||
-    runReport.testResults.length !== 1 ||
-    !names.length ||
-    names.length !== runReport.numTotalTests ||
+    !report.success ||
+    report.testResults.length !== 1 ||
+    !names?.length ||
+    names.length !== report.numTotalTests ||
     new Set(names).size !== names.length
   )
     throw Error('Incomplete Vitest run')
   return {
-    testMs,
-    reads: result.stderr.match(/vitest:cache:fs \[read\]/g)?.length ?? 0,
     cases: names.length,
     inventory: hash('sha256', JSON.stringify(names.sort())),
   }
@@ -298,6 +305,33 @@ function sample(
   }
 }
 
+type Evidence = Pick<
+  ReturnType<typeof sample>,
+  | 'tree'
+  | 'inventory'
+  | 'schemas'
+  | 'reads'
+  | 'reusedPackages'
+  | 'restored'
+  | 'saves'
+>
+
+export function demonstratedReuse(cold: Evidence, warm: Evidence) {
+  return (
+    cold.tree === warm.tree &&
+    cold.inventory === warm.inventory &&
+    cold.schemas === warm.schemas &&
+    cold.reads === 0 &&
+    cold.reusedPackages === 0 &&
+    warm.reads > 0 &&
+    warm.reusedPackages > 0 &&
+    warm.restored.store &&
+    warm.restored.schemas &&
+    warm.restored.transforms &&
+    warm.saves.transforms === 'denied'
+  )
+}
+
 if (import.meta.main) {
   const revision = repository().git('rev-parse', 'HEAD').trim()
   const root = mkdtempSync(join(tmpdir(), 'preparation-'))
@@ -320,17 +354,7 @@ if (import.meta.main) {
     console.log(
       JSON.stringify({ revision, node, platform, arch, cold, warm }, null, 2),
     )
-    if (
-      cold.tree !== warm.tree ||
-      cold.inventory !== warm.inventory ||
-      cold.schemas !== warm.schemas ||
-      cold.reads ||
-      !warm.reads ||
-      !warm.reusedPackages ||
-      !Object.values(warm.restored).every(Boolean) ||
-      warm.saves.transforms !== 'denied'
-    )
-      process.exitCode = 1
+    if (!demonstratedReuse(cold, warm)) process.exitCode = 1
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

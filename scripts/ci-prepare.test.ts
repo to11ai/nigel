@@ -12,7 +12,12 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { type TestContext, test } from 'node:test'
-import { preparationCache, preparationKeys } from './ci-prepare.ts'
+import {
+  caseInventory,
+  demonstratedReuse,
+  preparationCache,
+  preparationKeys,
+} from './ci-prepare.ts'
 
 const main = { event: 'push', ref: 'refs/heads/main' }
 
@@ -94,4 +99,50 @@ test('changed execution inputs cannot restore stale code', (t) => {
       assert.equal(cache.restore(kind, changed[kind], target), false)
     }
   }
+})
+
+function inventory(fullName: string, status = 'passed') {
+  const first = { fullName: 'first', status: 'passed' }
+  return caseInventory({
+    success: true,
+    numTotalTests: 2,
+    testResults: [{ assertionResults: [first, { fullName, status }] }],
+  })
+}
+
+test('a successful Vitest exit cannot hide skipped or repeated cases', () => {
+  assert.equal(inventory('second').cases, 2)
+  assert.throws(() => inventory('second', 'pending'), /Missing test outcome/)
+  assert.throws(() => inventory('first'), /Incomplete Vitest run/)
+})
+
+test('equal case counts and restored files alone cannot prove warm reuse', () => {
+  const cold = {
+    tree: 'tree',
+    schemas: 'build',
+    ...inventory('second'),
+    reads: 0,
+    reusedPackages: 0,
+    restored: { store: false, schemas: false, transforms: false },
+    saves: { store: 'saved', schemas: 'saved', transforms: 'saved' },
+  }
+  const warm = {
+    ...cold,
+    reads: 1,
+    reusedPackages: 2,
+    restored: { store: true, schemas: true, transforms: true },
+    saves: { store: 'denied', schemas: 'denied', transforms: 'denied' },
+  }
+  assert.equal(demonstratedReuse(cold, warm), true)
+  const changed = { ...warm, ...inventory('third') }
+  assert.equal(demonstratedReuse(cold, changed), false)
+  assert.equal(demonstratedReuse(cold, { ...warm, reads: 0 }), false)
+  assert.equal(demonstratedReuse(cold, { ...warm, reusedPackages: 0 }), false)
+  assert.equal(
+    demonstratedReuse(cold, {
+      ...warm,
+      restored: { ...warm.restored, schemas: false },
+    }),
+    false,
+  )
 })
