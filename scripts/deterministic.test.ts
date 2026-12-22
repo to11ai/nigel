@@ -98,14 +98,19 @@ test('a passing third repeat cannot clear two fresh failures or open another inv
     printf 'PPPPPPPPPPPPPPP' > "$NIGEL_CASE_STATES"`,
     { mode: 0o755 },
   )
-  const child = spawnSync(process.execPath, [resolve('scripts/rehearse.ts')], {
-    cwd: dir,
-    env: {
-      PATH: `${dir}:${process.env.PATH}`,
-      NIGEL_TEST_DATABASE_URL: 'external',
+  const child = /* external deadline: stop a hung rehearsal */ spawnSync(
+    process.execPath,
+    [resolve('scripts/rehearse.ts')],
+    {
+      cwd: dir,
+      timeout: 30_000,
+      env: {
+        PATH: `${dir}:${process.env.PATH}`,
+        NIGEL_TEST_DATABASE_URL: 'external',
+      },
+      encoding: 'utf8',
     },
-    encoding: 'utf8',
-  })
+  )
   assert.equal(child.status, 1)
   assert.doesNotMatch(child.stdout + child.stderr, /private-trace/)
   assert.equal(child.stdout.trim().split('\n').length, 4, child.stderr)
