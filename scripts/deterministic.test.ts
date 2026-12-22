@@ -77,3 +77,54 @@ test('scheduled and failed manual attempts retain only the tested revision, timi
   assert.equal(run('push', 'P'.repeat(15), 1).status, 1)
   assert.equal(run('push', 'P'.repeat(15), 0, '0'.repeat(40)).status, 1)
 })
+
+test('a passing third repeat cannot clear two fresh failures or open another investigation', (t) => {
+  mkdirSync('.amp/in/orb-backup', { recursive: true })
+  const dir = mkdtempSync(resolve('.amp/in/orb-backup/rehearse-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  writeFileSync(
+    `${dir}/pnpm`,
+    `#!/bin/sh
+    set -eu
+    [ "$*" = 'test:e2e --no-cache' ]
+    [ -z "\${NIGEL_TEST_DATABASE_URL:-}" ]
+    [ ! -e "$NIGEL_CASE_STATES" ]
+    mkdir "$HOME/first-use" "$TMPDIR/first-temp-use"
+    echo private-trace >&2
+    if mkdir first || mkdir second; then
+      printf 'PFPPPPPPPPPPPPP' > "$NIGEL_CASE_STATES"
+      exit 7
+    fi
+    printf 'PPPPPPPPPPPPPPP' > "$NIGEL_CASE_STATES"`,
+    { mode: 0o755 },
+  )
+  const child = spawnSync(process.execPath, [resolve('scripts/rehearse.ts')], {
+    cwd: dir,
+    env: {
+      PATH: `${dir}:${process.env.PATH}`,
+      NIGEL_TEST_DATABASE_URL: 'external',
+    },
+    encoding: 'utf8',
+  })
+  assert.equal(child.status, 1)
+  assert.doesNotMatch(child.stdout + child.stderr, /private-trace/)
+  assert.equal(child.stdout.trim().split('\n').length, 4, child.stderr)
+  const [first, second, third, summary] = child.stdout
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line))
+  assert.deepEqual([first.status, second.status, third.status], [7, 7, 0])
+  assert.equal(first.scenarios.issue, 'PF')
+  assert.equal(summary.firstFailure, 1)
+  assert.equal(summary.projectedDailyMs, null)
+  assert.equal(summary.command, 'pnpm test:e2e --no-cache')
+  assert.deepEqual(summary.issues, [
+    {
+      title: 'Scheduled acceptance: issue case 2',
+      evidence: [1, 2].map(
+        (id) => `Run ${id} attempt 1 at ${summary.revision}`,
+      ),
+    },
+  ])
+  assert.deepEqual(summary.notifications, ['to11ai/nigel:investigate:1'])
+})
