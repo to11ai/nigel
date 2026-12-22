@@ -147,11 +147,10 @@ export const claudeCodeForAcceptance = (
   root = engine,
 ) => adapter(start, root, candidate)
 
-const adapter = Effect.fnUntraced(function* (
-  start: Starter,
+const installation = Effect.fnUntraced(function* (
   root: string,
   candidate?: Candidate,
-): Effect.fn.Return<HarnessAdapter> {
+) {
   const selected = { ...(candidate ?? shipped), client: shipped.client }
   const expected = versions({ ...selected, platform: selected.sdk })
   const wrapperRoot = candidate ? candidate.root : root
@@ -178,6 +177,21 @@ const adapter = Effect.fnUntraced(function* (
   const refused = Result.isFailure(checked)
     ? checked.failure
     : validate(checked.success)
+  return { check, validate, found, refused }
+})
+
+export const claudeInstallationProblem = (root = engine) =>
+  installation(root).pipe(Effect.map(({ refused }) => refused?.message))
+
+const adapter = Effect.fnUntraced(function* (
+  start: Starter,
+  root: string,
+  candidate?: Candidate,
+): Effect.fn.Return<HarnessAdapter> {
+  const { check, validate, found, refused } = yield* installation(
+    root,
+    candidate,
+  )
   return {
     name: 'claude-code',
     engineTools: 'http',

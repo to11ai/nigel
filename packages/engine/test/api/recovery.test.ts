@@ -95,6 +95,183 @@ const listener = Effect.gen(function* () {
 })
 const client = Effect.map(listener, (port) => apiClient(port, token))
 
+const administration = Effect.map(listener, (port) => {
+  const env = { NIGEL_URL: `http://127.0.0.1:${port}`, NIGEL_TOKEN: token }
+  return (...args: string[]) => Effect.promise(() => invoke(args, { env }))
+})
+
+it.effect(
+  'keeps suspected text only on explicit resubmission and still masks known secrets',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { task } = yield* createProjectAndTask
+        yield* report(yield* claimed, {
+          state: 'failed',
+          reason: 'setup_failed',
+        })
+        yield* TestClock.adjust(1)
+        const cli = yield* administration
+        const suspect = `sk-${'example'.repeat(5)}`
+        const text = `${suspect} ${token}`
+        const submit = Effect.fnUntraced(function* (...args: string[]) {
+          const refused = yield* cli(...args, '--json')
+          assert.equal(refused.code, 1)
+          const { error } = JSON.parse(refused.stdout.join(''))
+          assert.equal(error.code, 'possible_secret')
+          assert.include(error.message, 'nigel secret set')
+          assert.include(error.message, '--keep-possible-secrets')
+          const kept = yield* cli(...args, '--json', '--keep-possible-secrets')
+          assert.equal(kept.code, 0)
+          assert.notInclude(JSON.stringify([refused, kept]), suspect)
+          assert.notInclude(JSON.stringify([refused, kept]), token)
+          const reply = JSON.parse(kept.stdout.join(''))
+          assert.equal(reply.masking.replacements, 1)
+          return reply.cursor
+        })
+        const cursor = yield* submit(
+          'result',
+          task,
+          'plan',
+          '--result',
+          '{"plan":"Go"}',
+          '--comment',
+          text,
+        )
+        yield* submit('remove-payload', task, cursor, '--reason', text)
+        yield* submit('move', task, 'plan', '--comment', text)
+      }),
+    ),
+)
+
+it.effect.each([false, true])(
+  'records, inspects and removes a manual result (JSON: %s)',
+  (json) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { task } = yield* createProjectAndTask
+        yield* report(yield* claimed, {
+          state: 'failed',
+          reason: 'setup_failed',
+        })
+        yield* TestClock.adjust(1)
+        const cli = yield* administration
+        const flags = json ? ['--json'] : []
+        const result = [
+          'result',
+          task,
+          'plan',
+          '--comment',
+          'Checked',
+          '--result',
+        ]
+        const refused = yield* cli(...result, '{"plan":1}', '--json')
+        assert.equal(refused.code, 1)
+        assert.include(JSON.parse(refused.stdout.join('')).error, {
+          code: 'invalid_input',
+          field: 'result',
+        })
+        const saved = yield* cli(...result, '{"plan":"Private"}', ...flags)
+        assert.equal(saved.code, 0)
+        const show = ['result', 'show', task, 'plan', '--json']
+        const { cursor, run, byHand, value } = JSON.parse(
+          (yield* cli(...show)).stdout.join(''),
+        )
+        assert.isTrue(byHand)
+        assert.deepEqual(value, { plan: 'Private' })
+        if (json)
+          assert.include(JSON.parse(saved.stdout.join('')), {
+            cursor,
+            run,
+            stage: 'plan',
+          })
+        else
+          for (const part of [cursor, run, 'plan', task])
+            assert.include(saved.stdout.join(''), part)
+        const reader = yield* claimed
+        const remove = [
+          'remove-payload',
+          task,
+          cursor,
+          '--reason',
+          `Sensitive ${token}`,
+        ]
+        const removed = yield* cli(...remove, ...flags)
+        assert.equal(removed.code, 0)
+        assert.notInclude(JSON.stringify(removed), token)
+        assert.notInclude(JSON.stringify(removed), 'Sensitive')
+        const output = removed.stdout.join('\n')
+        if (json) {
+          const receipt = JSON.parse(output)
+          const attempt = { run: reader.run, attempt: reader.attempt }
+          assert.deepInclude(receipt, {
+            removed: true,
+            emptied: [
+              { what: 'result', stage: 'plan' },
+              { what: 'run_result', run },
+            ],
+            deleted: { contents: 1, transcripts: [attempt] },
+            prompts: [attempt],
+            runs: [reader.run],
+            masking: { replacements: 1 },
+          })
+          assert.equal(receipt.same[0].type, 'result.submitted')
+          assert.equal(receipt.cursor, receipt.head.cursor)
+        } else
+          for (const part of [
+            cursor,
+            run,
+            'result plan',
+            'Deleted contents: 1',
+            `Transcript: ${reader.run} #1`,
+            `Prompt: ${reader.run} #1`,
+            `Reader: ${reader.run}`,
+            'result.submitted',
+          ])
+            assert.include(output, part)
+        const again = yield* cli(...remove)
+        assert.equal(again.code, 1)
+        assert.include(again.stderr.join(''), '[already_removed]')
+        const missing = yield* cli(...show)
+        assert.equal(missing.code, 1)
+        assert.equal(
+          JSON.parse(missing.stdout.join('')).error.code,
+          'result_removed',
+        )
+      }),
+    ),
+)
+
+it.effect('moves by reference only after explaining a gate closure', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { project } = yield* applyFiles(yield* fixtureFiles)
+      const { id } = yield* createTask(newTask(project))
+      yield* succeed(id, { plan: 'Go' })
+      const cli = yield* administration
+      const move = ['move', 'issue-to-pr#1', 'plan']
+      const refused = yield* cli(...move)
+      assert.equal(refused.code, 1)
+      assert.include(refused.stderr.join(''), '--comment')
+      const moved = yield* cli(
+        ...move,
+        '--comment',
+        `revise ${token}`,
+        '--json',
+      )
+      assert.equal(moved.code, 0)
+      const receipt = JSON.parse(moved.stdout.join(''))
+      assert.equal(receipt.head.task, id)
+      assert.notEqual(receipt.cursor, receipt.head.cursor)
+      assert.equal(receipt.masking.replacements, 1)
+      assert.notInclude(JSON.stringify(moved), token)
+      const again = yield* cli('move', id, 'plan')
+      assert.equal(again.code, 0)
+      assert.include(again.stdout.join(''), `Moved ${id} to plan`)
+    }),
+  ),
+)
+
 it.effect(
   'requires a reason to move past a gate and returns the move before the new entry',
   () =>

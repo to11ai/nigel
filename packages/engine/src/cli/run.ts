@@ -2,9 +2,9 @@ import { lstat, realpath } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { Readable } from 'node:stream'
 import { Effect } from 'effect'
-import { runSuite } from '../cases/suite.ts'
 import { checkSuite } from '../definition/cases.ts'
 import type { Deployment } from '../definition/validate.ts'
+import { administer } from './administration.ts'
 import { submitQuestion } from './answer.ts'
 import { applyDefinition } from './apply.ts'
 import { showApproval } from './approval.ts'
@@ -13,7 +13,9 @@ import { parse, release } from './commands.ts'
 import { sendMessage } from './comment.ts'
 import { createTask } from './create.ts'
 import { decide } from './decision.ts'
+import { doctor, type MachineFacts } from './doctor.ts'
 import { downloadFile } from './download.ts'
+import { init } from './init.ts'
 import { listTasks } from './list.ts'
 import { raiseTask } from './raise.ts'
 import { recoverExecution } from './recovery.ts'
@@ -26,16 +28,17 @@ import {
   type Terminal,
 } from './render.ts'
 import { retryTask } from './retry.ts'
+import { setSecret } from './secret.ts'
 import { showTask } from './show.ts'
 import { signalTask } from './signal.ts'
 import { tailTask } from './tail.ts'
-import { up } from './up.ts'
 import { checkLocal, reportValidation, SecretListingError } from './validate.ts'
 import { verifyTask } from './verify.ts'
 import { waitForTask } from './wait.ts'
 import { walkQuestions } from './walk.ts'
 
 export interface CliIo extends Terminal {
+  machine?: () => Promise<MachineFacts>
   env?: NodeJS.ProcessEnv
   stdin?: Readable
   dataDir?: () => string
@@ -110,7 +113,13 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     io.stdout(json ? jsonLine(release) : `${release.name} ${release.version}`)
     return 0
   }
-  if (parsed.local) return up(parsed, io, out, err)
+  if (parsed.local) {
+    const { up } = await import('./up.ts')
+    return up(parsed, io, out, err)
+  }
+  if (!showHelp && name === 'doctor') return doctor(io, json)
+  if (!showHelp && name === 'init' && dir !== undefined)
+    return init(dir, io, json, out)
   if (!showHelp && parsed.creation)
     return createTask(parsed.creation, parsed, io, out, err, usage)
   if (!showHelp && id !== undefined && name === 'tail')
@@ -157,6 +166,8 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     return verifyTask(id, parsed.head, io, json, out, err)
   if (!showHelp && id !== undefined && parsed.report)
     return signalTask(id, parsed.report, io, json, out, err, usage)
+  if (!showHelp && id !== undefined && parsed.change)
+    return administer(id, parsed.change, io, json, out, err)
   if (!showHelp && id !== undefined)
     return waitForTask(id, timeout, io, json, out, err)
   if (!showHelp && walk) {
@@ -167,7 +178,10 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       )
     return walkQuestions(walk, input, io, out, err, usage)
   }
-  if (!showHelp && name === 'list') return listTasks(io, json, out, err)
+  if (!showHelp && name === 'list')
+    return listTasks(parsed.filters, io, json, out, err)
+  if (!showHelp && parsed.secretName)
+    return setSecret(parsed.secretName, io, json, out, err, usage)
   if (!showHelp && submission)
     return (await submitQuestion(submission, io, json, out, err, usage)).status
   if (showHelp || dir === undefined) {
@@ -252,6 +266,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
     else signal?.addEventListener('abort', stop)
     return Effect.sync(() => signal?.removeEventListener('abort', stop))
   })
+  const { runSuite } = await import('../cases/suite.ts')
   const result = await Effect.runPromise(runSuite(suite, interrupted))
   const stopped = result.interrupted
   if (!json && !result.complete) {

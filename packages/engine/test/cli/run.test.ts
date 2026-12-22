@@ -1123,7 +1123,16 @@ test('the executable ignores broken configuration and never inherits a parent de
   expect(root.status).toBe(0)
   expect(
     JSON.parse(root.stdout).commands.map((c: { name: string }) => c.name),
-  ).toEqual(['validate', 'test', 'up', 'apply', 'task'])
+  ).toEqual([
+    'init',
+    'doctor',
+    'validate',
+    'test',
+    'up',
+    'apply',
+    'task',
+    'secret',
+  ])
   expect(run('test').status).toBe(1)
   expect(run('validate').status).toBe(1)
   await symlink(dir, join(cwd, '.nigel'))
