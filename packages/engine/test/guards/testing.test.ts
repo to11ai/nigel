@@ -49,6 +49,8 @@ const hook = /^(before|after)(Each|All)$/
 
 function unwrapped(node: Node): Node {
   while (
+    node.type === 'ChainExpression' ||
+    node.type === 'TSInstantiationExpression' ||
     node.type === 'TSAsExpression' ||
     node.type === 'TSSatisfiesExpression' ||
     node.type === 'TSNonNullExpression' ||
@@ -629,6 +631,8 @@ test('the guide catches waits and retries in executable code, including helper c
     ;(V.vi as typeof V.vi).waitFor(read)
     ;(performance as Performance).now()
     ;(it.effect as typeof it.effect)('wrapped', check, {retry: 1})
+    ;(test.each<Row>)(rows)('typed', check, {retry: 1})
+    ;(Fx?.sleep)(5)
     T.live('case', () => /* virtual timer: expiry */ Fx.sleep(1))
     T.it.live.only('case', () => /* virtual timer: expiry */ Fx.sleep(1))
     Tasks.gen(function* () { yield* pauseFiber })
@@ -723,6 +727,8 @@ test('the guide catches waits and retries in executable code, including helper c
     'V.vi.waitFor',
     'performance.now',
     'retry',
+    'retry',
+    'Fx.sleep',
     'Fx.sleep',
     'Fx.sleep',
     'pauseFiber',
