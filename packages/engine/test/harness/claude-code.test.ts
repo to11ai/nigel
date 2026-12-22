@@ -7,10 +7,12 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, it } from '@effect/vitest'
 import { Deferred, Effect, Fiber, Scheduler } from 'effect'
+import { TestClock } from 'effect/testing'
 import {
   claudeCodeAdapter,
   claudeCodeForAcceptance,
@@ -20,7 +22,12 @@ import { fakeHarnessAdapter } from '../../src/harness/fake.ts'
 import { HarnessAdapters } from '../../src/runner/plugins.ts'
 import type { Dispatch } from '../../src/runs/admission.ts'
 import { fakeSandboxProvider } from '../../src/sandbox/fake.ts'
-import { qualification, qualificationCalls } from './loopback.ts'
+import {
+  listen,
+  qualification,
+  qualificationCalls,
+  startQualification,
+} from './loopback.ts'
 
 it.effect.each([{ extra: true }, { files: {} }])(
   'only the corrected read after %j releases steering and gets the nonce',
@@ -143,49 +150,245 @@ it.effect.each([{ extra: true }, { files: {} }])(
     }),
 )
 
-it('qualification forwards only the loopback origin and dummy key', () => {
-  const env = {
-    ANTHROPIC_BASE_URL: 'http://127.0.0.1:49152',
-    NIGEL_LIVE_ANTHROPIC_API_KEY: 'dummy',
-    NIGEL_LIVE_CLAUDE_MODEL: 'sonnet',
-    HOME: '/ambient',
-    UNRELATED: 'private',
-  }
-  assert.deepStrictEqual(qualification(env), {
-    model: 'sonnet',
-    env: {
-      ANTHROPIC_BASE_URL: env.ANTHROPIC_BASE_URL,
-      ANTHROPIC_API_KEY: 'dummy',
-    },
-  })
-  for (const origin of [
-    undefined,
-    'https://api.anthropic.com',
-    'http://localhost:1234',
-    'http://127.0.0.1',
-    'http://127.0.0.1:0',
-    'http://127.0.0.1:65536',
-    'http://127.0.0.1:80@external.example',
-    'http://user@127.0.0.1:80',
-    ...['/', '/path', '?query', '#fragment', '\n'].map(
-      (suffix) => env.ANTHROPIC_BASE_URL + suffix,
-    ),
-  ])
-    assert.throws(
-      () => qualification({ ...env, ANTHROPIC_BASE_URL: origin }),
-      /loopback/,
-    )
-  for (const change of [
-    { NIGEL_LIVE_CLAUDE_MODEL: undefined },
-    { NIGEL_LIVE_CLAUDE_MODEL: ' ' },
-    { NIGEL_LIVE_ANTHROPIC_API_KEY: undefined },
-    { NIGEL_LIVE_ANTHROPIC_API_KEY: 'other' },
-    { ANTHROPIC_API_KEY: 'other' },
-    { ANTHROPIC_AUTH_TOKEN: 'other' },
-    { CLAUDE_CODE_OAUTH_TOKEN: 'other' },
-  ])
-    assert.throws(() => qualification({ ...env, ...change }), /dummy/)
-})
+const live = {
+  ANTHROPIC_BASE_URL: 'http://127.0.0.1:49152',
+  NIGEL_LIVE_ANTHROPIC_API_KEY: 'dummy',
+  NIGEL_LIVE_CLAUDE_MODEL: 'sonnet',
+}
+
+const funded = {
+  ...live,
+  NIGEL_LIVE_TRIGGER: 'manual',
+  NIGEL_LIVE_LIMIT_MICROS_USD: '17',
+}
+
+const untested = { _tag: 'QualificationError', outcome: 'untested' } as const
+
+it.effect.each(['ECONNRESET', 'HPE_INVALID_CONSTANT'])(
+  'qualification keeps the gateway cause and %s without response bytes',
+  (code) =>
+    Effect.gen(function* () {
+      const origin = yield* listen(
+        createServer((request) => {
+          request.resume()
+          if (code === 'ECONNRESET') request.socket.destroy()
+          else request.socket.end('invalid response with private data')
+        }),
+      )
+      const error = yield* Effect.flip(
+        startQualification(
+          { ...funded, ANTHROPIC_BASE_URL: origin },
+          'result',
+          Effect.die('unexpected sandbox'),
+        ),
+      )
+      assert.include(error, { ...untested, code })
+      assert.instanceOf(error.cause, Error)
+      assert.notProperty(error.cause, 'rawPacket')
+    }),
+)
+
+it.effect.each(['stall', 'upgrade'])(
+  'a gateway %s leaves the case untested within five seconds',
+  (fault) =>
+    Effect.gen(function* () {
+      const received = yield* Deferred.make<void>()
+      const origin = yield* listen(
+        createServer((request, response) => {
+          request.resume()
+          if (fault === 'upgrade')
+            response
+              .writeHead(101, { Connection: 'Upgrade', Upgrade: 'other' })
+              .end()
+          Deferred.doneUnsafe(received, Effect.void)
+        }),
+      )
+      const attempt = yield* Effect.forkChild(
+        Effect.flip(
+          startQualification(
+            { ...funded, ANTHROPIC_BASE_URL: origin },
+            'result',
+            Effect.die('unexpected sandbox'),
+          ),
+        ),
+      )
+      yield* Deferred.await(received)
+      yield* TestClock.adjust('5 seconds')
+      assert.isDefined(attempt.pollUnsafe())
+      assert.include(yield* Fiber.join(attempt), untested)
+    }),
+)
+
+it.effect.each(['manual', 'scheduled'])(
+  '%s qualification needs fresh gateway approval, a credential and the requested cap',
+  (trigger) =>
+    Effect.gen(function* () {
+      const requests: unknown[] = []
+      const nonces = new Set<string>()
+      let status = 204
+      let headers: Record<string, string | undefined> = {}
+      const server = createServer((request, response) => {
+        let body = ''
+        request.setEncoding('utf8').on('data', (chunk) => {
+          body += chunk
+        })
+        request.on('end', () => {
+          const { nonce, ...scope } = JSON.parse(body)
+          nonces.add(nonce)
+          requests.push([request.method, request.url, scope])
+          const reply = {
+            'nigel-nonce': nonce,
+            'nigel-approved': trigger,
+            'nigel-credential': 'ready',
+            'nigel-limit-micros-usd': '17',
+            ...headers,
+          }
+          for (const [name, value] of Object.entries(reply))
+            if (value !== undefined) response.setHeader(name, value)
+          response.writeHead(status).end()
+        })
+      })
+      const origin = yield* listen(server)
+      const input = {
+        ...funded,
+        ANTHROPIC_BASE_URL: origin,
+        NIGEL_LIVE_TRIGGER: trigger,
+        UNRELATED: 'private',
+      }
+      const provider = yield* fakeSandboxProvider({ name: 'fake' })
+      const start = startQualification(
+        input,
+        'steering',
+        provider.create({ id: 'attempt' }),
+      )
+      for (headers of [
+        { 'nigel-approved': undefined },
+        { 'nigel-approved': trigger === 'manual' ? 'scheduled' : 'manual' },
+        { 'nigel-credential': undefined },
+        { 'nigel-limit-micros-usd': undefined },
+        { 'nigel-limit-micros-usd': '18' },
+        { 'nigel-nonce': 'stale' },
+      ])
+        assert.include(yield* Effect.flip(start), untested)
+      status = 422
+      headers = { 'nigel-nonce': 'stale' }
+      assert.include(yield* Effect.flip(start), untested)
+      headers = {}
+      assert.include(yield* Effect.flip(start), {
+        _tag: 'QualificationError',
+        outcome: 'unsupported',
+      })
+      status = 307
+      headers = { location: `${origin}/v1/messages` }
+      assert.include(yield* Effect.flip(start), untested)
+      assert.isEmpty(provider.record)
+      status = 204
+      headers = {}
+      const { env } = yield* start
+      assert.deepStrictEqual(env, {
+        ANTHROPIC_BASE_URL: origin,
+        ANTHROPIC_API_KEY: 'dummy',
+      })
+      assert.lengthOf(provider.record, 1)
+      assert.strictEqual(requests.length, 10)
+      assert.strictEqual(nonces.size, 10)
+      for (const request of requests)
+        assert.deepStrictEqual(request, [
+          'POST',
+          '/nigel/qualification',
+          {
+            trigger,
+            model: 'sonnet',
+            scenario: 'steering',
+            limitMicrosUSD: 17,
+          },
+        ])
+    }),
+)
+
+it.effect('a picker and dummy key alone cannot start live qualification', () =>
+  Effect.gen(function* () {
+    assert.include(yield* Effect.flip(qualification(live)), untested)
+    const manual = { ...live, NIGEL_LIVE_TRIGGER: 'manual' }
+    for (const limit of [
+      undefined,
+      '',
+      '0',
+      '-1',
+      '1.5',
+      '1e3',
+      '9007199254740992',
+    ])
+      assert.include(
+        yield* Effect.flip(
+          qualification({ ...manual, NIGEL_LIVE_LIMIT_MICROS_USD: limit }),
+        ),
+        untested,
+      )
+    for (const change of [
+      { NIGEL_LIVE_TRIGGER: undefined },
+      { NIGEL_LIVE_TRIGGER: 'nightly' },
+      { GITHUB_ACTIONS: 'true' },
+      { GITHUB_EVENT_NAME: 'pull_request' },
+      { GITHUB_EVENT_NAME: 'schedule', NIGEL_LIVE_TRIGGER: 'scheduled' },
+    ])
+      assert.include(
+        yield* Effect.flip(qualification({ ...funded, ...change })),
+        untested,
+      )
+  }),
+)
+
+it.effect('qualification forwards only the loopback origin and dummy key', () =>
+  Effect.gen(function* () {
+    const env = {
+      ...funded,
+      HOME: '/ambient',
+      UNRELATED: 'private',
+    }
+    assert.deepStrictEqual(yield* qualification(env), {
+      trigger: 'manual',
+      limitMicrosUSD: 17,
+      model: 'sonnet',
+      env: {
+        ANTHROPIC_BASE_URL: env.ANTHROPIC_BASE_URL,
+        ANTHROPIC_API_KEY: 'dummy',
+      },
+    })
+    for (const origin of [
+      undefined,
+      'https://api.anthropic.com',
+      'http://localhost:1234',
+      'http://127.0.0.1',
+      'http://127.0.0.1:0',
+      'http://127.0.0.1:65536',
+      'http://127.0.0.1:80@external.example',
+      'http://user@127.0.0.1:80',
+      ...['/', '/path', '?query', '#fragment', '\n'].map(
+        (suffix) => env.ANTHROPIC_BASE_URL + suffix,
+      ),
+    ])
+      assert.include(
+        yield* Effect.flip(
+          qualification({ ...env, ANTHROPIC_BASE_URL: origin }),
+        ),
+        untested,
+      )
+    for (const change of [
+      { NIGEL_LIVE_CLAUDE_MODEL: undefined },
+      { NIGEL_LIVE_CLAUDE_MODEL: ' ' },
+      { NIGEL_LIVE_ANTHROPIC_API_KEY: undefined },
+      { NIGEL_LIVE_ANTHROPIC_API_KEY: 'other' },
+      { ANTHROPIC_API_KEY: 'other' },
+      { ANTHROPIC_AUTH_TOKEN: 'other' },
+      { CLAUDE_CODE_OAUTH_TOKEN: 'other' },
+    ])
+      assert.include(
+        yield* Effect.flip(qualification({ ...env, ...change })),
+        untested,
+      )
+  }),
+)
 
 const directory = Effect.acquireRelease(
   Effect.sync(() => mkdtempSync(join(realpathSync(tmpdir()), 'nigel-'))),
