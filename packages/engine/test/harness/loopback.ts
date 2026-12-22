@@ -57,9 +57,10 @@ export const qualificationCalls = Effect.fnUntraced(function* (
         input &&
         typeof input === 'object' &&
         !Array.isArray(input) &&
-        Object.keys(input).some((field) => field !== 'files')
+        (isDeepStrictEqual(input, { files: {} }) ||
+          (Object.keys(input).length === 1 && !Object.hasOwn(input, 'files')))
       ) {
-        // Why: an unknown field must fail the engine decoder before any state read.
+        // Why: both shapes must fail the engine decoder before any state read.
         checking = true
         const state = new Proxy(Object.create(null), {
           get() {
