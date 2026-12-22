@@ -393,6 +393,22 @@
   },
   {
     "tier": "mandatory",
+    "reason": "Readers and startup must agree on persisted events. Capture and restore exercise the whole database, including the state compared with the fold.",
+    "fault": "Startup admits a task whose thread has a gap in its readers, or the fold misses a changed row after restore.",
+    "cases": [
+      "store/readers.test.ts > only a continuous chain reaches the current version, in order",
+      "store/readers.test.ts > the fold refuses unknown types and versions even after readable events",
+      "upgrade/capture.test.ts > capture needs opt-in, never overwrites and round-trips every table",
+      "upgrade/stored-threads.test.ts > 0.1/issue-to-merged verifies both chains, every payload and the stored state",
+      "upgrade/stored-threads.test.ts > 0.1/waits-for-approval verifies both chains, every payload and the stored state",
+      "upgrade/stored-threads.test.ts > a changed payload breaks its hash",
+      "upgrade/stored-threads.test.ts > a changed task disagrees with the fold",
+      "upgrade/stored-threads.test.ts > nigel up ignores the unreadable ended task",
+      "upgrade/stored-threads.test.ts > nigel up names the unreadable open task"
+    ]
+  },
+  {
+    "tier": "mandatory",
     "reason": "Snapshot, lookup and thread reads must agree with the stored versions, cursors and chain heads.",
     "fault": "Pagination drops an event or verification accepts a changed row.",
     "cases": [
@@ -2124,6 +2140,17 @@
     "fault": "A change body can require a service while holding the task lock.",
     "cases": [
       "store/with-task.test.ts > a change to a task > takes a body that needs no service"
+    ]
+  },
+  {
+    "tier": "affected",
+    "reason": "The 0.1 registry and fixture contents can be inspected without loading a database.",
+    "fault": "A current event changes version or a stored thread exposes a secret of the fake run.",
+    "cases": [
+      "store/readers.test.ts > reads every event of 0.1 at version 1 without a conversion",
+      "upgrade/stored-threads.test.ts > 0.1/issue-to-merged has no secret value or real repository",
+      "upgrade/stored-threads.test.ts > 0.1/waits-for-approval has no secret value or real repository",
+      "upgrade/stored-threads.test.ts > keeps the revised plan awaiting approval and the verified merge"
     ]
   },
   {

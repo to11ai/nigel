@@ -34,10 +34,14 @@ const unknownEvent = (
 ) =>
   Effect.gen(function* () {
     const event = yield* comment(task, 'first')
-    yield* owner.query(
-      `update events set type = coalesce($3, type), v = coalesce($4, v)
-        where task = $1 and cursor = $2`,
-      [task, event.cursor, change.type ?? null, change.v ?? null],
+    const set = (type: string, v: number) =>
+      owner.query(
+        `update events set type = $3, v = $4 where task = $1 and cursor = $2`,
+        [task, event.cursor, type, v],
+      )
+    yield* Effect.acquireRelease(
+      set(change.type ?? event.type, change.v ?? event.v),
+      () => set(event.type, event.v).pipe(Effect.orDie),
     )
   })
 

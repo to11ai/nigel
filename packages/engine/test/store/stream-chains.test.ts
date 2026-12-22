@@ -1,5 +1,6 @@
 import { assert, describe, it } from '@effect/vitest'
 import { Cause, DateTime, Deferred, Effect, Exit, Fiber, Schema } from 'effect'
+import { afterEach } from 'vitest'
 import { Database } from '../../src/store/database.ts'
 import type { Actor } from '../../src/store/event.ts'
 import { type EventTypeEntry, eventTypes } from '../../src/store/event-types.ts'
@@ -59,36 +60,33 @@ const ended = (of: Of, attempt: number, run: string = of.run) =>
     ),
   )
 
-// An event of a type of the test's own that ends an attempt, registered for
-// this change alone.
+// Keep the test type registered through the fold at the end of the test.
+const registry: Record<string, EventTypeEntry> = eventTypes
+afterEach(() => {
+  delete registry['attempt.lost']
+})
+
 const lost = (
   task: string,
   names: { readonly run?: string; readonly attempt?: number },
 ) => {
-  const registry: Record<string, EventTypeEntry> = eventTypes
-  return Effect.acquireUseRelease(
-    Effect.sync(() => {
-      registry['attempt.lost'] = {
-        class: 'process',
-        v: 1,
-        payload: Schema.Struct({
-          stream_events: Schema.optionalKey(Schema.Int),
-          stream_hash: Schema.optionalKey(Schema.String),
-        }),
-        content: [],
-        endsAttempt: true,
-      }
+  registry['attempt.lost'] = {
+    class: 'process',
+    v: 1,
+    payload: Schema.Struct({
+      stream_events: Schema.optionalKey(Schema.Int),
+      stream_hash: Schema.optionalKey(Schema.String),
     }),
-    () =>
-      withTask(task, ({ append }) =>
-        append({
-          type: 'attempt.lost',
-          payload: {},
-          actor: engine,
-          ...names,
-        } as never),
-      ),
-    () => Effect.sync(() => delete registry['attempt.lost']),
+    content: [],
+    endsAttempt: true,
+  }
+  return withTask(task, ({ append }) =>
+    append({
+      type: 'attempt.lost',
+      payload: {},
+      actor: engine,
+      ...names,
+    } as never),
   )
 }
 
