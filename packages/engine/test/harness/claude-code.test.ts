@@ -60,6 +60,29 @@ it.effect.each([{ extra: true }, { files: {} }])(
     }),
 )
 
+it.effect.each(['wrong nonce', 'missing suffix', 'wrong suffix'])(
+  'a %s permanently fails qualification',
+  (fault) =>
+    Effect.gen(function* () {
+      const fixture = yield* qualificationCalls('suffix')
+      yield* Deferred.succeed(fixture.release, undefined)
+      yield* fixture.call('get_task', {})
+      const value = fixture.value
+      assert.isDefined(value)
+      const result =
+        fault === 'wrong nonce'
+          ? 'wrong:suffix'
+          : fault === 'missing suffix'
+            ? value
+            : `${value}:wrong`
+      assert.isFalse((yield* fixture.call('submit_result', { result })).ok)
+      assert.isTrue(fixture.invalid)
+      const correct = { result: `${value}:suffix` }
+      assert.isFalse((yield* fixture.call('submit_result', correct)).ok)
+      assert.deepStrictEqual(fixture.calls, [['get_task', {}]])
+    }),
+)
+
 it.effect('overlapping malformed reads permanently fail qualification', () =>
   Effect.gen(function* () {
     const fixture = yield* qualificationCalls()
