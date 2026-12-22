@@ -809,7 +809,31 @@ const root: Command = {
   arguments: [],
   options: globalOptions,
   examples: ['nigel test --help'],
-  commands: [validate, test, up, apply, task, secret],
+  commands: [
+    {
+      name: 'init',
+      description:
+        'Write a tested starting definition in a new or empty directory',
+      arguments: directory,
+      options: globalOptions,
+      examples: ['nigel init', 'nigel init ./example'],
+      commands: [],
+    },
+    {
+      name: 'doctor',
+      description: 'Check local requirements offline without starting a model',
+      arguments: [],
+      options: globalOptions,
+      examples: ['nigel doctor'],
+      commands: [],
+    },
+    validate,
+    test,
+    up,
+    apply,
+    task,
+    secret,
+  ],
 }
 
 export function parse(argv: string[], tty = false) {

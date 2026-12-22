@@ -3,6 +3,7 @@ import { registerHooks } from 'node:module'
 import { Effect } from 'effect'
 import { acceptanceFakes } from '../helpers/acceptance.ts'
 
+export { claudeInstallationProblem } from '../../src/harness/claude-code.ts'
 export { inspectLocalWork } from '../../src/sandbox/local.ts'
 
 // Only the installed up process preloads this module. Substitute the two
