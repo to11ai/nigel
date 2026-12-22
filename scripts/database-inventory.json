@@ -1,6 +1,38 @@
 [
   {
     "tier": "affected",
+    "reason": "Starter file handling and offline machine checks use local paths and environment values without starting PostgreSQL.",
+    "fault": "A refused init overwrites an entry or doctor creates the data directory it inspects.",
+    "cases": [
+      "cli/doctor.test.ts > doctor checks the Node boundary without a client or credentials",
+      "cli/doctor.test.ts > doctor keeps each diagnostic on one line and preserves the JSON path",
+      "cli/doctor.test.ts > doctor opens no connection",
+      "cli/doctor.test.ts > doctor reports local faults without touching data or printing configuration values",
+      "cli/init.test.ts > init checks and writes the same folder across a link and ..",
+      "cli/init.test.ts > init explains blank NIGEL_DATA \"  \"",
+      "cli/init.test.ts > init explains blank NIGEL_DATA \"\"",
+      "cli/init.test.ts > init gives manual data guidance without an absolute HOME",
+      "cli/init.test.ts > init never sends a follow-up command to a redacted path",
+      "cli/init.test.ts > init refuses hidden entries without writing and accepts an empty folder",
+      "cli/init.test.ts > init separates deployment data from the starter in both terminals",
+      "cli/init.test.ts > init skips aliases of the starter when suggesting a data folder",
+      "cli/init.test.ts > interrupted init rolls back only its own entries (concurrent save: false)",
+      "cli/init.test.ts > interrupted init rolls back only its own entries (concurrent save: true)",
+      "cli/init.test.ts > interrupted setup does not create a starter or report success",
+      "cli/init.test.ts > rollback keeps an in-place save made before the first write returns"
+    ]
+  },
+  {
+    "tier": "mandatory",
+    "reason": "The generated approval cases and the installed first task both run the starter against embedded PostgreSQL.",
+    "fault": "The generated worker cannot submit a result for approval on a clean installation.",
+    "cases": [
+      "cli/init.test.ts > init creates a tested project with three approval paths",
+      "e2e/first-start.test.ts > installed init and up finish a first task without edits or a login"
+    ]
+  },
+  {
+    "tier": "affected",
     "reason": "CLI requests, rendering and file transfers use scripted HTTP replies or local input. Review changes to the client, contract or filesystem code without provisioning PostgreSQL.",
     "fault": "A retry sends a stale cursor or a download follows a replaced link.",
     "cases": [
