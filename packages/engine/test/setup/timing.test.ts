@@ -62,6 +62,55 @@ it.each([
   15000,
 )
 
+it('reports only bounded claim progress for a failed initial wait with no session', async () => {
+  const claims = { started: 2, empty: 1, pending: true, text: 'private' }
+  const initial = {
+    phase: 'initial',
+    sessions: 0,
+    claims,
+    events: ['run.queued'],
+  }
+  const sample = (
+    state: string,
+    wait: unknown,
+    file = 'test/runner/wait.test.ts',
+  ) => ({
+    module: { relativeModuleId: file, diagnostic: () => ({ workerId: 1 }) },
+    result: () => ({ state }),
+    meta: () => ({ timing: { spans: [], wait } }),
+    attempts: () => [{}],
+    diagnostic: () => ({ startTime: 1, duration: 1 }),
+  })
+  const cases = [
+    sample('failed', initial),
+    sample('failed', { ...initial, claims: { ...claims, empty: 2 } }),
+    sample('failed', { ...initial, phase: 'completion' }),
+    sample('failed', { ...initial, sessions: 1 }),
+    sample('failed', initial, 'other.ts'),
+    sample('pending', initial),
+    sample('passed', initial),
+  ]
+  const file = {
+    project: { name: 'database' },
+    children: { allTests: () => cases },
+  } as unknown as TestModule
+  const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+  try {
+    await new TimingReporter(false).onTestRunEnd?.([file], [], 'failed')
+    const rows = log.mock.calls.slice(1).map(([, json]) => JSON.parse(json))
+    assert.lengthOf(rows, cases.length)
+    assert.deepEqual(rows[0].wait.claims, {
+      started: 2,
+      empty: 1,
+      pending: true,
+    })
+    assert.deepEqual(rows[1].wait.events, ['run.queued'])
+    for (const row of rows.slice(1)) assert.isUndefined(row.wait?.claims)
+  } finally {
+    log.mockRestore()
+  }
+})
+
 it('keeps started pending cases and ranks passes by overlap before truncating', async () => {
   const sample = (
     id: string,

@@ -1,5 +1,9 @@
 import type { Reporter, TestCase } from 'vitest/node'
-import { checkpoint, postgresFailure } from '../../../../scripts/checkpoint.ts'
+import {
+  checkpoint,
+  postgresFailure,
+  waitClaims,
+} from '../../../../scripts/checkpoint.ts'
 
 function record(test: TestCase) {
   const diagnostic = test.diagnostic()
@@ -22,7 +26,10 @@ function record(test: TestCase) {
     checkpoint: state === 'failed' ? checkpoint(timing?.checkpoint) : undefined,
     postgres:
       state === 'failed' ? postgresFailure(timing?.postgres) : undefined,
-    wait: state === 'failed' ? timing?.wait : undefined,
+    wait:
+      state === 'failed' && timing?.wait
+        ? { ...timing.wait, claims: waitClaims(file, timing.wait) }
+        : undefined,
     spans:
       timing?.spans.map(({ phase, start, ms, outcome }) => ({
         phase,

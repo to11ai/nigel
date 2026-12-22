@@ -3996,24 +3996,45 @@ it.effect(
         let delay = false
         let entered: number | null = null
         let returned: number | null = null
-        const { sessions } = yield* runWithFakes(
-          (turn) =>
-            turn === 1 ? [ask] : [{ type: 'wait', duration: 5000 }, submit],
-          {
-            adapter: (fake) => ({
-              ...fake,
-              start: (spec) =>
-                Effect.map(fake.start(spec), (session) => ({
-                  ...session,
-                  send: (text, key) =>
-                    Effect.tap(session.send(text, key), () =>
+        const claims = { started: 0, empty: 0, pending: false }
+        // Why: inProcess captures the clock when it makes the form.
+        const { sessions } = yield* Effect.flatMap(inProcess, (form) =>
+          runWithFakes(
+            (turn) =>
+              turn === 1 ? [ask] : [{ type: 'wait', duration: 5000 }, submit],
+            {
+              overrides: {
+                // The runner serializes claims. A failed call is not an empty reply.
+                claim: (input) =>
+                  Effect.suspend(() => {
+                    claims.started++
+                    claims.pending = true
+                    return form.claim(input)
+                  }).pipe(
+                    Effect.onExit((exit) =>
                       Effect.sync(() => {
-                        delay = text.includes('8080.')
+                        claims.pending = false
+                        if (exit._tag === 'Success' && !exit.value)
+                          claims.empty++
                       }),
                     ),
-                })),
-            }),
-          },
+                  ),
+              },
+              adapter: (fake) => ({
+                ...fake,
+                start: (spec) =>
+                  Effect.map(fake.start(spec), (session) => ({
+                    ...session,
+                    send: (text, key) =>
+                      Effect.tap(session.send(text, key), () =>
+                        Effect.sync(() => {
+                          delay = text.includes('8080.')
+                        }),
+                      ),
+                  })),
+              }),
+            },
+          ),
         ).pipe(
           Effect.provideService(Clock.Clock, {
             ...clock,
@@ -4042,6 +4063,10 @@ it.effect(
                 sessions: sessions.length,
                 entered,
                 returned,
+                ...(phase === 'initial' &&
+                  sessions.length === 0 && {
+                    claims: { ...claims },
+                  }),
                 events: [],
               }
               const events = yield* readThread(yield* Database, id)
