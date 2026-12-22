@@ -25,6 +25,7 @@ function* children(node: Node) {
 }
 
 function name(node: Node): string {
+  node = unwrapped(node)
   if (node.type === 'Identifier') return node.name
   if (node.type === 'Literal') return String(node.value)
   if (node.type === 'MemberExpression')
@@ -71,7 +72,12 @@ function callbackOf(target: string, node: Call) {
     return args.at(-1)
   if (target.endsWith('.prop')) return args[2]
   // Vitest accepts options before the callback. Effect testers take them last.
-  if (args[1]?.type === 'ObjectExpression') return args[2]
+  if (
+    args[1]?.type === 'ObjectExpression' ||
+    args[2]?.type === 'ArrowFunctionExpression' ||
+    args[2]?.type === 'FunctionExpression'
+  )
+    return args[2]
   return args[1]
 }
 
@@ -82,12 +88,13 @@ function timeoutOf(node: Call) {
 }
 
 function usesLiveClock(target: string, node: Call) {
+  const callee = unwrapped(node.callee)
   return (
     target === 'TestClock.withLive' ||
     /^(it|test)\.live(\.|$)/.test(target) ||
     (/^(it|test)\.layer$/.test(target) &&
-      node.callee.type === 'CallExpression' &&
-      node.callee.arguments
+      callee.type === 'CallExpression' &&
+      callee.arguments
         .flatMap(optionsOf)
         .some(
           (entry) =>
@@ -186,14 +193,15 @@ function findings({ path, text }: SourceFile): string[] {
   const found: string[] = []
   const aliases = new Map<string, string>()
   for (const item of program.body) {
-    if (item.type !== 'ImportDeclaration') continue
+    if (item.type !== 'ImportDeclaration' || item.importKind === 'type')
+      continue
     const prefix = item.source.value.startsWith('.')
       ? ''
       : namespaces.get(item.source.value)
     for (const binding of item.specifiers) {
       if (binding.type === 'ImportNamespaceSpecifier' && prefix !== undefined)
         aliases.set(binding.local.name, prefix)
-      if (binding.type === 'ImportSpecifier') {
+      if (binding.type === 'ImportSpecifier' && binding.importKind !== 'type') {
         const imported = name(binding.imported)
         aliases.set(
           binding.local.name,
@@ -211,7 +219,13 @@ function findings({ path, text }: SourceFile): string[] {
 
   // Index a block before visiting registrations: functions may be declared later.
   const liveCallbacks = new Set<Node>()
-  function collectLive(node: Node, live: boolean, bindings: Map<string, Node>) {
+  const yieldReferences = new Set<Node>()
+  function collectReferences(
+    node: Node,
+    live: boolean,
+    bindings: Map<string, Node>,
+  ) {
+    if (node.type === 'ImportDeclaration' || node.type === 'TSTypeQuery') return
     if (node.type === 'Program' || node.type === 'BlockStatement') {
       bindings = new Map(bindings)
       for (const statement of node.body) {
@@ -235,7 +249,7 @@ function findings({ path, text }: SourceFile): string[] {
     ) {
       bindings = new Map(bindings)
       for (const param of node.params)
-        if (param.type === 'Identifier') bindings.delete(param.name)
+        if (param.type === 'Identifier') bindings.set(param.name, param)
     }
     if (node.type === 'CallExpression') {
       const target = resolve(name(node.callee))
@@ -251,9 +265,27 @@ function findings({ path, text }: SourceFile): string[] {
         }
       }
     }
-    for (const child of children(node)) collectLive(child, live, bindings)
+    for (const child of children(node)) {
+      if (
+        child.type === 'Identifier' &&
+        aliases.get(child.name) === 'Effect.yieldNow' &&
+        !bindings.has(child.name) &&
+        !(
+          node.type === 'MemberExpression' &&
+          !node.computed &&
+          node.property === child
+        ) &&
+        !(node.type === 'Property' && !node.computed && node.key === child)
+      )
+        yieldReferences.add(child)
+      collectReferences(child, live, bindings)
+    }
   }
-  if (text.includes('/* virtual timer:')) collectLive(program, false, new Map())
+  if (
+    text.includes('/* virtual timer:') ||
+    [...aliases.values()].includes('Effect.yieldNow')
+  )
+    collectReferences(program, false, new Map())
 
   // Why relative to the case: removing one test must not move every allowance
   // in the rest of the file. Bind enclosing suites, inline rows and the use.
@@ -308,14 +340,9 @@ function findings({ path, text }: SourceFile): string[] {
         report(node, 'await', scope)
     }
     if (
-      node.type === 'YieldExpression' &&
-      node.argument?.type === 'Identifier' &&
-      resolve(node.argument.name) === 'Effect.yieldNow'
-    )
-      report(node.argument, node.argument.name, scope)
-    if (
-      node.type === 'MemberExpression' &&
-      resolve(name(node)) === 'Effect.yieldNow'
+      yieldReferences.has(node) ||
+      (node.type === 'MemberExpression' &&
+        resolve(name(node)) === 'Effect.yieldNow')
     )
       report(node, name(node), scope)
     if (configuration && node.type === 'Property' && name(node.key) === 'retry')
@@ -334,11 +361,13 @@ function findings({ path, text }: SourceFile): string[] {
       ) {
         repeated = node.arguments
           .slice(0, target === 'Effect.forEach' ? 2 : 1)
-          .find(
-            (arg) =>
-              arg.type === 'ArrowFunctionExpression' ||
-              arg.type === 'FunctionExpression',
-          )
+          .find((arg) => {
+            const callback = unwrapped(arg)
+            return (
+              callback.type === 'ArrowFunctionExpression' ||
+              callback.type === 'FunctionExpression'
+            )
+          })
       }
       if (shortcut(target, node, loop) && !documented(text, node, target, live))
         report(node, called, scope)
@@ -373,11 +402,10 @@ function findings({ path, text }: SourceFile): string[] {
             hook.test(target) ||
             (option.type === 'Literal' && typeof option.value === 'number') ||
             option.type === 'BinaryExpression' ||
-            ((option.type === 'Identifier' ||
-              option.type === 'MemberExpression') &&
-              options.length === 2 &&
+            (options.length === 2 &&
               option === options[1] &&
-              options[0]?.type !== 'ObjectExpression')
+              option.type !== 'ObjectExpression' &&
+              option !== callbackOf(target, node))
           )
             report(option, 'timeout', scope)
           for (const entry of optionsOf(option)) {
@@ -481,6 +509,8 @@ test('the guide catches waits and retries in executable code, including helper c
     import * as E from 'effect'
     import * as T from '@effect/vitest'
     import { yieldNow as pauseFiber } from 'effect/Effect'
+    import type { yieldNow as pauseType } from 'effect/Effect'
+    type Action = typeof pauseType | typeof pauseFiber
     const example = 'await pause(1)'
     // untilTask(id, done)
     async function check() {
@@ -506,6 +536,8 @@ test('the guide catches waits and retries in executable code, including helper c
       for (const step in steps) await TestClock.adjust(steps[step])
       steps.forEach(() => fiber.pollUnsafe())
       await Promise.all(steps.map(() => Promise.resolve()))
+      steps.forEach((() => fiber.pollUnsafe()) as Check)
+      steps.map((async () => { await 0 }) satisfies Check)
       const advances = [1, 2].map(n => TestClock.adjust(n))
       Fx.forEach(steps, step => TestClock.adjust(step))
       Effect.map(TestClock.adjust(1), complete)
@@ -522,9 +554,20 @@ test('the guide catches waits and retries in executable code, including helper c
     Clock.withLive(/* virtual timer: expiry */ Tasks.sleep(5))
     V.vi.waitFor(read)
     V.vitest.setConfig({retry: 3})
+    ;(Fx.retry as typeof Fx.retry)(action, policy)
+    ;(V.vi as typeof V.vi).waitFor(read)
+    ;(performance as Performance).now()
+    ;(it.effect as typeof it.effect)('wrapped', check, {retry: 1})
     T.live('case', () => /* virtual timer: expiry */ Fx.sleep(1))
     T.it.live.only('case', () => /* virtual timer: expiry */ Fx.sleep(1))
     Tasks.gen(function* () { yield* pauseFiber })
+    Fx.runPromise(pauseFiber)
+    Fx.forkChild(pauseFiber as Effect<void>)
+    Fx.all([pauseFiber])
+    const pauseAction = pauseFiber
+    function shadow(pauseFiber) { return read(pauseFiber) }
+    const settings = { pauseFiber: true }
+    read(settings.pauseFiber)
     for (const n of [1, 2]) it.effect('expiry', () => TestClock.adjust(n))
     for (const n of [1, 2]) describe('group', () => {
       fiber.pollUnsafe()
@@ -541,6 +584,12 @@ test('the guide catches waits and retries in executable code, including helper c
     test('finish', check, 9000)
     it.effect('slow', check, limits.slow)
     test('slow', check, config.timeout)
+    it.effect('conditional', check, slow ? 30000 : 5000)
+    it.effect('fallback', check, configured ?? 30000)
+    test('computed', check, getTimeout())
+    test('with options', { concurrent: true }, slow ? slowCase : fastCase)
+    test('with callback', settings, () => nextReceipt())
+    test('callback', slow ? slowCase : fastCase)
     it.effect('retry', check, { retry: 2 } as const)
     test('timeout', { timeout: 9000 } satisfies TestOptions, cases.check)
     it.effect('member callback', cases.check)
@@ -570,6 +619,8 @@ test('the guide catches waits and retries in executable code, including helper c
     'TestClock.adjust',
     'fiber.pollUnsafe',
     'Promise.resolve',
+    'fiber.pollUnsafe',
+    'await',
     'TestClock.adjust',
     'TestClock.adjust',
     'pause',
@@ -581,8 +632,16 @@ test('the guide catches waits and retries in executable code, including helper c
     'Tasks.sleep',
     'V.vi.waitFor',
     'retry',
+    'Fx.retry',
+    'V.vi.waitFor',
+    'performance.now',
+    'retry',
     'Fx.sleep',
     'Fx.sleep',
+    'pauseFiber',
+    'pauseFiber',
+    'pauseFiber',
+    'pauseFiber',
     'pauseFiber',
     'fiber.pollUnsafe',
     'Promise.resolve',
@@ -592,6 +651,9 @@ test('the guide catches waits and retries in executable code, including helper c
     'flakyTest',
     'retry',
     'Effect.sleep',
+    'timeout',
+    'timeout',
+    'timeout',
     'timeout',
     'timeout',
     'timeout',
@@ -647,6 +709,12 @@ test('a reason covers just the matching timer, probe or external operation', () 
       it.effect('wait', () => /* virtual timer: setup */ Effect.sleep(5))
       it.effect('uses the same clock', layered)
     })
+    layer(db, {excludeTestServices: true as const})(it => {
+      it.effect('live', () => /* virtual timer: setup */ Effect.delay(action, 5))
+    })
+    layer(db, {excludeTestServices: false as const})(it => {
+      it.effect('virtual', () => /* virtual timer: setup */ Effect.sleep(5))
+    })
     prop('retry', {timeout: input}, check, {retry: 2})
     await /* external poll: wait for writes */ vi.waitFor(read)
     await /* external poll: wait for writes */ vi.waitFor(read, {timeout: Infinity})
@@ -681,6 +749,7 @@ test('a reason covers just the matching timer, probe or external operation', () 
     'timeout',
     'timeout',
     'Effect.sleep',
+    'Effect.delay',
     'retry',
     'vi.waitFor',
     'vi.waitFor',
