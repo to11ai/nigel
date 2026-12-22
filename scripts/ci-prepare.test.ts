@@ -1,0 +1,87 @@
+import assert from 'node:assert/strict'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { type TestContext, test } from 'node:test'
+import { preparationCache, preparationKeys } from './ci-prepare.ts'
+
+const main = { event: 'push', ref: 'refs/heads/main' }
+
+function fixture(t: TestContext) {
+  const root = mkdtempSync(join(tmpdir(), 'preparation-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const source = join(root, 'source')
+  mkdirSync(source)
+  writeFileSync(join(source, 'module'), 'original')
+  const shared = join(root, 'shared')
+  const target = join(root, 'target')
+  return { cache: preparationCache(shared), source, shared, target }
+}
+
+test('only a main push can populate or replace shared Vitest transforms', (t) => {
+  const { cache, source, target } = fixture(t)
+  const pr = { event: 'pull_request', ref: main.ref }
+  assert.equal(cache.save(pr, 'transforms', 'key', source), 'denied')
+  assert.equal(cache.restore('transforms', 'key', target), false)
+  assert.equal(cache.save(main, 'transforms', 'key', source), 'saved')
+  writeFileSync(join(source, 'module'), 'replacement')
+  for (const writer of [pr, { ...main, ref: 'refs/heads/topic' }]) {
+    assert.equal(cache.save(writer, 'transforms', 'key', source), 'denied')
+  }
+  assert.equal(cache.restore('transforms', 'key', target), true)
+  assert.equal(readFileSync(join(target, 'module'), 'utf8'), 'original')
+})
+
+test('no partial or altered cache entry reaches a fresh checkout', (t) => {
+  const { cache, source, shared, target } = fixture(t)
+  for (const kind of ['store', 'transforms', 'schemas'] as const) {
+    assert.equal(cache.save(main, kind, 'key', source), 'saved')
+    const file = join(shared, kind, 'module')
+    writeFileSync(file, 'tampered')
+    assert.equal(cache.restore(kind, 'key', target), false)
+    assert.equal(existsSync(target), false)
+    rmSync(file)
+    assert.equal(cache.restore(kind, 'key', target), false)
+    assert.equal(existsSync(target), false)
+    assert.equal(cache.save(main, kind, 'key', source), 'saved')
+    assert.equal(cache.restore(kind, 'key', target), true)
+    assert.equal(readFileSync(join(target, 'module'), 'utf8'), 'original')
+    rmSync(target, { recursive: true })
+  }
+})
+
+test('changed execution inputs cannot restore stale code', (t) => {
+  const { cache, source, target } = fixture(t)
+  const inputs = {
+    node: '24.22.3',
+    pnpm: '11.29.0',
+    platform: 'linux',
+    arch: 'x64',
+    dependencies: 'frozen installation',
+    tree: 'first tree',
+    checkout: '/work',
+  }
+  const keys = preparationKeys(inputs)
+  for (const kind of ['store', 'transforms', 'schemas'] as const) {
+    assert.equal(cache.save(main, kind, keys[kind], source), 'saved')
+    for (const change of [
+      { node: '24.22.4' },
+      { pnpm: '11.29.1' },
+      { platform: 'darwin' },
+      { arch: 'arm64' },
+      { dependencies: 'new lock' },
+      ...(kind === 'store' ? [] : [{ tree: 'other tree' }]),
+      ...(kind === 'transforms' ? [{ checkout: '/elsewhere' }] : []),
+    ]) {
+      const changed = preparationKeys({ ...inputs, ...change })
+      assert.equal(cache.restore(kind, changed[kind], target), false)
+    }
+  }
+})
