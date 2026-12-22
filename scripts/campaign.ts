@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
-import { files, probes, settings } from './probes.ts'
+import { campaignSeed, files, probes, settings } from './probes.ts'
 
 const {
   GITHUB_EVENT_NAME: event,
@@ -20,7 +20,7 @@ if (
 const revision = execFileSync('git', ['rev-parse', 'HEAD'], {
   encoding: 'utf8',
 }).trim()
-const seed = SEED ? Number(SEED) : Number(BigInt(run) % 2147483647n) + 1
+const seed = SEED ? Number(SEED) : campaignSeed(run)
 const attempt = Number(process.env.GITHUB_RUN_ATTEMPT)
 const startMs = Number(process.env.START_MS)
 const timed =

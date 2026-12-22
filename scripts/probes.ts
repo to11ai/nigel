@@ -7,6 +7,10 @@ export const probes = [
   { phase: 'concurrency', workers: 2, shuffle: false },
 ] as const
 
+export function campaignSeed(run: string) {
+  return Number(BigInt(run) % 2147483647n) + 1
+}
+
 export function settings(seed: number, workers: number, shuffle: boolean) {
   const reporter = resolve(
     import.meta.dirname,

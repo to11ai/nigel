@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process'
 import { isDeepStrictEqual } from 'node:util'
 import { occurrence, type Run } from './investigations.ts'
 
-type Attempt = Run & {
+export type Attempt = Run & {
   workflow_id: number
   run_number: number
   head_repository: { full_name: string }
@@ -10,7 +10,7 @@ type Attempt = Run & {
   updated_at: string
 }
 
-function get(path: string, paginate = false) {
+export function get(path: string, paginate = false) {
   const result = spawnSync(
     'gh',
     [
@@ -142,5 +142,5 @@ export function scheduled(workflow: number, expected: unknown) {
     else if (attempt.run_attempt === 1)
       passes.set(attempt.id, { revision: attempt.head_sha, started })
   }
-  return { failures, passes, candidates }
+  return { failures, passes, candidates, runs }
 }
