@@ -14,6 +14,8 @@ import {
   feedbackTiming,
   hostedBaseline,
   pool,
+  readReports,
+  repositoryBaseline,
   utcDate,
 } from './ci-baseline.ts'
 
@@ -123,6 +125,25 @@ function reconcile(
 function requireCompleteDay(day: string) {
   utcDate(day)
   if (day >= today()) throw new Error('Refresh only complete UTC days')
+}
+
+export function snapshot(
+  dir: string,
+  { checks, work }: ReturnType<typeof repositoryBaseline>,
+) {
+  const { day } = checks
+  requireCompleteDay(day)
+  const daily = reconcile(checks, load(dir, day))
+  return {
+    day,
+    feedbackTiming,
+    work,
+    groups: daily.groups.map(({ workload, runnerClass, data }) => ({
+      workload,
+      runnerClass,
+      ...pool([data]),
+    })),
+  }
 }
 
 export function refresh(dir: string, report: ReturnType<typeof baseline>) {
@@ -266,11 +287,20 @@ if (import.meta.main) {
     // Why: collecting a partial day can take until after midnight.
     requireCompleteDay(date)
     refresh(dir, hostedBaseline(date, reports))
+  } else if (command === 'snapshot' && dir && date) {
+    requireCompleteDay(date)
+    const sample = repositoryBaseline(
+      date,
+      undefined,
+      undefined,
+      readReports(reports),
+    )
+    console.log(JSON.stringify(snapshot(dir, sample), null, 2))
   } else if (command === 'compare' && dir && !reports.length) {
     console.log(JSON.stringify(compare(dir, date), null, 2))
   } else {
     throw new Error(
-      'Expected refresh DIR DATE [check.json ...] or compare DIR [AS_OF]',
+      'Expected refresh|snapshot DIR DATE [check.json ...] or compare DIR [AS_OF]',
     )
   }
 }

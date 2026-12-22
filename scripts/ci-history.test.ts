@@ -10,12 +10,16 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { type TestContext, test } from 'node:test'
-import { baseline } from './ci-baseline.ts'
-import { compare, refresh } from './ci-history.ts'
+import { repositoryBaseline } from './ci-baseline.ts'
+import { compare, refresh, snapshot } from './ci-history.ts'
 import { recommendations } from './ci-recommendations.ts'
 
 type Sample = {
   duration: number
+  workflow?: string
+  event?: string
+  status?: string
+  base?: string
   conclusion?: string
   integration?: string
   labels?: string[]
@@ -26,20 +30,27 @@ type Sample = {
 }
 
 function replay(day: string, samples: Sample[]) {
+  return repositoryReplay(day, samples).checks
+}
+
+function repositoryReplay(day: string, samples: Sample[]) {
   const time = (seconds: number) =>
     new Date(Date.parse(day) + seconds * 1000).toISOString()
   const runs = samples.map((sample, index) => ({
     id: index + 1,
-    event: sample.workload === 'main' ? 'push' : 'pull_request',
+    path: `.github/workflows/${sample.workflow ?? 'check'}.yml`,
+    event:
+      sample.event ?? (sample.workload === 'main' ? 'push' : 'pull_request'),
+    status: sample.status ?? 'completed',
     head_branch: sample.workload === 'main' ? 'main' : 'private-topic',
     head_sha: 'a'.repeat(40),
     created_at: time(0),
     run_attempt: sample.retry ? 2 : 1,
   }))
-  return baseline(
+  return repositoryBaseline(
     day,
     (path) => {
-      if (path.startsWith('workflows/'))
+      if (path === `runs?created=${day}`)
         return [{ total_count: runs.length, workflow_runs: runs }]
       const id = Number(path.split('/')[1])
       const sample = samples[id - 1]
@@ -80,15 +91,15 @@ function replay(day: string, samples: Sample[]) {
         })
       return [{ total_count: jobs.length, jobs }]
     },
-    undefined,
-    samples.flatMap(({ integration }, i) =>
+    () => [],
+    samples.flatMap(({ integration, base }, i) =>
       integration
         ? [
             {
               run: String(i + 1),
               attempt: 1,
               head: 'a'.repeat(40),
-              base: 'b'.repeat(40),
+              base: (base ?? 'b').repeat(40),
               integration:
                 integration.length === 1 ? integration.repeat(40) : integration,
             },
@@ -112,6 +123,62 @@ function fullHistory(t: TestContext) {
   }
   return dir
 }
+
+test('all workflows cost runner time but only checks supply verified integrations', (t) => {
+  const dir = history(t)
+  const day = '2026-02-07'
+  const samples = [
+    { duration: 100, integration: 'd', workload: 'Compare static' },
+    { duration: 100, integration: 'e', base: 'c', conclusion: 'failure' },
+    { duration: 100, integration: 'd' },
+    {
+      duration: 30,
+      workflow: 'suite',
+      event: 'workflow_dispatch',
+      conclusion: 'cancelled',
+    },
+    { duration: 100, event: 'schedule', retry: 15 },
+  ]
+  const complete = repositoryReplay(day, samples)
+  const result = snapshot(dir, complete)
+  assert.deepEqual(result.work, {
+    checks: 400,
+    scheduled: 115,
+    other: 30,
+    total: 545,
+  })
+  const ordinary = result.groups[0]
+  assert.ok(ordinary)
+  assert.equal(ordinary.verdict.median, 100)
+  assert.equal(ordinary.runner.verifiedIntegrations, 2)
+  assert.equal(ordinary.runner.perVerifiedIntegration, 200)
+  const missing = repositoryReplay(
+    day,
+    samples.map((s) => ({ ...s, integration: undefined })),
+  )
+  assert.equal(
+    snapshot(dir, missing).groups[0]?.runner.perVerifiedIntegration,
+    null,
+  )
+  refresh(dir, complete.checks)
+  assert.deepEqual(snapshot(dir, missing), result)
+  const incomplete = repositoryReplay(
+    day,
+    samples.map((s) => ({ ...s, missingRetry: true })),
+  )
+  assert.deepEqual(snapshot(dir, incomplete).work, {
+    ...result.work,
+    scheduled: null,
+    total: null,
+  })
+  assert.throws(
+    () =>
+      repositoryReplay(day, [
+        { duration: 30, workflow: 'suite', status: 'in_progress' },
+      ]),
+    /Unfinished/,
+  )
+})
 
 test('ordinary budgets need a complete week and enough verdicts for each rank, not a prior window', (t) => {
   for (const [n, median, tail, medianBudget, p95Budget] of [

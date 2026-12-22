@@ -11,6 +11,8 @@ export type Report = {
 
 export type Run = {
   id: number
+  path?: string
+  status?: string
   event: string
   head_branch: string
   head_sha: string
@@ -150,6 +152,10 @@ export const runnerClasses = [
   'unknown',
 ] as const
 
+function completeAttempts(run: Run, jobs: Job[]) {
+  return new Set(jobs.map((job) => job.run_attempt)).size === run.run_attempt
+}
+
 export function measure(
   run: Run,
   all: Job[],
@@ -158,8 +164,7 @@ export function measure(
   report: Report | undefined,
 ) {
   const jobs = first.filter((job) => !outsideGate(job))
-  const complete =
-    new Set(all.map((job) => job.run_attempt)).size === run.run_attempt
+  const complete = completeAttempts(run, all)
   const earliest = (group: Job[]) =>
     Math.min(
       ...group.map((job) => Date.parse(job.started_at)).filter(Number.isFinite),
@@ -393,6 +398,80 @@ export function baseline(
     read(`workflows/check.yml/runs?created=${day}`),
     (page) => page.workflow_runs,
   )
+  return checkBaseline(day, runs, read, messages, reports)
+}
+
+function jobsFor(day: string, run: Run, read: typeof pages) {
+  const jobs = collect(
+    read(`runs/${run.id}/jobs?filter=all`),
+    (page) => page.jobs,
+  )
+  if (
+    !/^[a-f0-9]{40}$/.test(run.head_sha) ||
+    !run.created_at.startsWith(`${day}T`) ||
+    !Number.isFinite(Date.parse(run.created_at)) ||
+    !Number.isSafeInteger(run.run_attempt) ||
+    run.run_attempt < 1 ||
+    jobs.some(
+      (job) =>
+        job.run_id !== run.id ||
+        job.head_sha !== run.head_sha ||
+        !Number.isInteger(job.run_attempt) ||
+        job.run_attempt < 1 ||
+        job.run_attempt > run.run_attempt,
+    )
+  )
+    throw new Error(`Stale Actions input for run ${run.id}`)
+  return jobs
+}
+
+export function repositoryBaseline(
+  day: string,
+  read = pages,
+  messages = annotations,
+  reports: Report[] = [],
+) {
+  utcDate(day)
+  const runs = collect(
+    read(`runs?created=${day}`),
+    (page) => page.workflow_runs,
+  )
+  const checkRuns: Run[] = []
+  const scheduled: (number | null)[] = []
+  const other: (number | null)[] = []
+  for (const run of runs) {
+    if (run.status !== 'completed') throw new Error(`Unfinished run ${run.id}`)
+    if (!run.path || !run.event)
+      throw new Error(`Unknown workflow for run ${run.id}`)
+    if (
+      run.event !== 'schedule' &&
+      run.path === '.github/workflows/check.yml'
+    ) {
+      checkRuns.push(run)
+      continue
+    }
+    const jobs = jobsFor(day, run, read)
+    const group = run.event === 'schedule' ? scheduled : other
+    group.push(completeAttempts(run, jobs) ? work(jobs) : null)
+  }
+  const checks = checkBaseline(day, checkRuns, read, messages, reports)
+  const seconds = {
+    checks: total(
+      workloads.flatMap((key) => checks[key].attempts.map((row) => row.runner)),
+    ),
+    scheduled: total(scheduled),
+    other: total(other),
+  }
+  return { checks, work: { ...seconds, total: total(Object.values(seconds)) } }
+}
+
+function checkBaseline(
+  day: string,
+  runs: Run[],
+  read: typeof pages,
+  messages: typeof annotations,
+  reports: Report[],
+) {
   const byRun = new Map(reports.map((report) => [report.run, report]))
   if (byRun.size !== reports.length) throw new Error('Duplicate attempt report')
   const groups: Record<
@@ -401,30 +480,16 @@ export function baseline(
   > = { ordinary: [], extended: [], main: [], stress: [] }
   const comparisons = []
   for (const run of runs) {
-    const jobs = collect(
-      read(`runs/${run.id}/jobs?filter=all`),
-      (page) => page.jobs,
-    )
+    const jobs = jobsFor(day, run, read)
     const report = byRun.get(String(run.id))
     byRun.delete(String(run.id))
     if (
-      !/^[a-f0-9]{40}$/.test(run.head_sha) ||
-      !run.created_at.startsWith(`${day}T`) ||
-      !Number.isFinite(Date.parse(run.created_at)) ||
-      jobs.some(
-        (job) =>
-          job.run_id !== run.id ||
-          job.head_sha !== run.head_sha ||
-          !Number.isInteger(job.run_attempt) ||
-          job.run_attempt < 1 ||
-          job.run_attempt > run.run_attempt,
-      ) ||
-      (report &&
-        (report.attempt !== 1 ||
-          report.head !== run.head_sha ||
-          !/^[a-f0-9]{40}$/.test(report.base) ||
-          !/^[a-f0-9]{40}$/.test(report.integration) ||
-          (run.event === 'push' && report.integration !== run.head_sha)))
+      report &&
+      (report.attempt !== 1 ||
+        report.head !== run.head_sha ||
+        !/^[a-f0-9]{40}$/.test(report.base) ||
+        !/^[a-f0-9]{40}$/.test(report.integration) ||
+        (run.event === 'push' && report.integration !== run.head_sha))
     )
       throw new Error(`Stale Actions input for run ${run.id}`)
     const first = jobs.filter(
@@ -507,9 +572,12 @@ export function timeoutFlags(reports: ReturnType<typeof baseline>[]) {
   })
 }
 
+export function readReports(paths: string[]): Report[] {
+  return paths.map((path) => JSON.parse(readFileSync(path, 'utf8')))
+}
+
 export function hostedBaseline(day: string, paths: string[]) {
-  const reports = paths.map((path) => JSON.parse(readFileSync(path, 'utf8')))
-  return baseline(day, pages, annotations, reports)
+  return baseline(day, pages, annotations, readReports(paths))
 }
 
 if (import.meta.main) {
