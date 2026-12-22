@@ -872,6 +872,15 @@ const workflowFiles = (): ReadonlyArray<string> =>
     )
     .sort()
 
+test('hosted workflows have no live credentials or qualification steps', () => {
+  for (const file of workflowFiles()) {
+    const workflow = parse(readFileSync(join(repositoryRoot, file), 'utf8'))
+    expect(JSON.stringify(workflow), file).not.toMatch(
+      /\bsecrets\b|"environment":|NIGEL_LIVE_|ANTHROPIC_|CLAUDE_CODE_OAUTH_TOKEN|test:live|test\/live\//i,
+    )
+  }
+})
+
 test('every workflow installs with the frozen lock file and pins its actions', () => {
   const files = workflowFiles()
   expect(
