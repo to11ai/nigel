@@ -56,7 +56,7 @@ function digest(root: string) {
 export function preparationCache(root: string) {
   // Why: the copy cannot vouch for its own key or bytes. Only this trial
   // holds the expected digests, separately from the disposable storage.
-  const saved = new Map<Kind, { key: string; digest: string }>()
+  const saved = new Map<Kind, { key: string; digest: string; mode: number }>()
   return {
     save(writer: Writer, kind: Kind, key: string, source: string) {
       if (writer.event !== 'push' || writer.ref !== 'refs/heads/main')
@@ -64,10 +64,11 @@ export function preparationCache(root: string) {
       const entry = join(root, kind)
       saved.delete(kind)
       try {
+        const mode = lstatSync(source).mode
         const expected = digest(source)
         rmSync(entry, { recursive: true, force: true })
         cpSync(source, entry, { recursive: true })
-        saved.set(kind, { key, digest: expected })
+        saved.set(kind, { key, digest: expected, mode })
         return 'saved'
       } catch {
         return 'unavailable'
@@ -78,8 +79,12 @@ export function preparationCache(root: string) {
       if (!expected || expected.key !== key) return false
       mkdirSync(target)
       try {
-        cpSync(join(root, kind), target, { recursive: true })
-        if (digest(target) === expected.digest) return true
+        // Why: copying into a fresh directory keeps its own root mode.
+        const entry = join(root, kind)
+        if (lstatSync(entry).mode === expected.mode) {
+          cpSync(entry, target, { recursive: true })
+          if (digest(target) === expected.digest) return true
+        }
       } catch {
         // An unavailable entry is a miss, even after a partial copy.
       }

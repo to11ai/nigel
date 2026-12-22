@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import {
+  chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -43,7 +45,15 @@ test('no partial or altered cache entry reaches a fresh checkout', (t) => {
   const { cache, source, shared, target } = fixture(t)
   for (const kind of ['store', 'transforms', 'schemas'] as const) {
     assert.equal(cache.save(main, kind, 'key', source), 'saved')
-    const file = join(shared, kind, 'module')
+    const entry = join(shared, kind)
+    if (process.platform !== 'win32') {
+      const mode = lstatSync(entry).mode
+      chmodSync(entry, mode ^ 0o002)
+      assert.equal(cache.restore(kind, 'key', target), false)
+      assert.equal(existsSync(target), false)
+      chmodSync(entry, mode)
+    }
+    const file = join(entry, 'module')
     writeFileSync(file, 'tampered')
     assert.equal(cache.restore(kind, 'key', target), false)
     assert.equal(existsSync(target), false)
