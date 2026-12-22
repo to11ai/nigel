@@ -747,13 +747,13 @@ const apiPort = 4646
 const up = {
   name: 'up',
   description:
-    'Run a local deployment in the foreground. Press Ctrl+C to stop.',
+    'Run a local deployment in the foreground. Check dependencies with nigel doctor. Press Ctrl+C to stop.',
   arguments: [],
   options: [
     ...globalOptions,
     flag(
       '--trusted-local',
-      'Trust every project to run as your OS user, with access to files, credentials and named environment values',
+      'Trust every project to run as your OS user, with access to files, credentials and named environment values. Required without remembered consent in CI, with --json or with redirected input or output.',
     ),
     {
       ...flag('--data', 'Use <dir> instead of NIGEL_DATA or ~/.nigel'),
@@ -843,7 +843,8 @@ const root: Command = {
     },
     {
       name: 'doctor',
-      description: 'Check local requirements offline without starting a model',
+      description:
+        'Check local requirements and NIGEL_DATA (default: ~/.nigel) offline. No service or model login checks.',
       arguments: [],
       options: globalOptions,
       examples: ['nigel doctor'],
