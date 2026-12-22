@@ -10,10 +10,12 @@ type Family = {
 
 export type DatabaseCase = { file: string; name: string; projectName: string }
 
-export function reconcile(collection: DatabaseCase[], families: Family[]) {
+function classify(collection: DatabaseCase[], families: Family[]) {
   const counts = { mandatory: 0, affected: 0, scheduled: 0 }
   const reviewed = new Map<string, Family['tier']>()
   const overlaps = new Set<string>()
+  const files = new Map<string, Family['tier']>()
+  const mixed = new Set<string>()
   for (const family of families) {
     if (
       !Object.hasOwn(counts, family.tier) ||
@@ -26,6 +28,10 @@ export function reconcile(collection: DatabaseCase[], families: Family[]) {
     for (const id of family.cases) {
       if (reviewed.has(id)) overlaps.add(id)
       reviewed.set(id, family.tier)
+      const file = id.slice(0, id.indexOf(' > '))
+      const prior = files.get(`test/${file}`)
+      if (prior && prior !== family.tier) mixed.add(file)
+      files.set(`test/${file}`, mixed.has(file) ? 'mandatory' : family.tier)
     }
   }
   const seen = new Map<string, number>()
@@ -59,40 +65,34 @@ export function reconcile(collection: DatabaseCase[], families: Family[]) {
     !missing.length &&
     !overlaps.size &&
     !duplicates.length
-  return {
+  const review = {
     complete,
     counts,
+    mixed: [...mixed].sort(),
     added: added.sort(),
     missing: missing.sort(),
     overlaps: [...overlaps].sort(),
     duplicates: duplicates.sort(),
   }
+  if (!complete) files.clear()
+  return { files, review }
+}
+
+export function reconcile(collection: DatabaseCase[], families: Family[]) {
+  return classify(collection, families).review
 }
 
 // Why whole files: the affected graph follows file imports. A mixed file
 // must keep its mandatory cases even without a known path to the edit.
 export function databaseTiers(collection: DatabaseCase[]) {
-  const files = new Map<string, Family['tier']>()
-  let families: Family[]
-  let review: ReturnType<typeof reconcile>
   try {
-    families = JSON.parse(
+    const families = JSON.parse(
       readFileSync('scripts/database-inventory.json', 'utf8'),
     )
-    review = reconcile(collection, families)
+    return classify(collection, families)
   } catch {
-    return { files, review: null }
+    return { files: new Map<string, Family['tier']>(), review: null }
   }
-  if (review.complete) {
-    for (const { tier, cases } of families) {
-      for (const id of cases) {
-        const file = `test/${id.split(' > ')[0]}`
-        const prior = files.get(file)
-        files.set(file, prior && prior !== tier ? 'mandatory' : tier)
-      }
-    }
-  }
-  return { files, review }
 }
 
 if (import.meta.main) {
