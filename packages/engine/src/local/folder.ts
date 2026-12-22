@@ -39,6 +39,8 @@ function probe(path: string) {
   })
 }
 
+export class RunningDeployment extends LocalError {}
+
 // Publish a listening socket in one rename. A dead owner's socket has a
 // unique name: two contenders cleaning it cannot unlink a successor's socket.
 async function claim(candidate: string, lock: string) {
@@ -64,6 +66,8 @@ async function claim(candidate: string, lock: string) {
         await unlink(socket)
         continue
       }
+      if (status === 'running')
+        throw new RunningDeployment('Another local deployment is running')
       throw new LocalError(`Another local deployment is ${status}`)
     } catch (error) {
       if (code(error) !== 'ENOENT') throw error
@@ -79,12 +83,7 @@ const markers = {
 
 type State = 'new' | keyof typeof markers
 
-async function secure(
-  dir: string,
-  uid: bigint,
-  finishing = false,
-): Promise<State> {
-  const names = await readdir(dir)
+function layout(names: string[], finishing: boolean): State {
   const state = names.includes(markers.initialized)
     ? 'initialized'
     : names.includes(markers.interrupted)
@@ -130,6 +129,24 @@ async function secure(
   }
   if (names.includes('pg') && !names.includes('db.json'))
     throw new LocalError('Missing db.json for existing database')
+  return state
+}
+
+// Why only the layout: a running owner has secured the tree and may be
+// changing database files. Never walk or chmod those files during rotation.
+export async function initializedMarker(dir: string) {
+  if (layout(await readdir(dir), false) !== 'initialized')
+    throw new LocalError('Expected an initialized deployment')
+  return join(dir, markers.initialized)
+}
+
+async function secure(
+  dir: string,
+  uid: bigint,
+  finishing = false,
+): Promise<State> {
+  const names = await readdir(dir)
+  const state = layout(names, finishing)
 
   // Inspect the full managed tree before changing even the root mode.
   const changes: { path: string; mode: number; ino: bigint; dev: bigint }[] = []
