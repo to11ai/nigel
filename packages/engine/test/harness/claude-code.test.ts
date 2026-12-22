@@ -10,7 +10,7 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, it } from '@effect/vitest'
-import { Deferred, Effect, Fiber } from 'effect'
+import { Deferred, Effect, Fiber, Scheduler } from 'effect'
 import {
   claudeCodeAdapter,
   claudeCodeForAcceptance,
@@ -55,6 +55,24 @@ it.effect('only the corrected read releases steering and gets the nonce', () =>
     ])
     assert.isFalse(fixture.invalid)
   }),
+)
+
+it.effect('overlapping malformed reads permanently fail qualification', () =>
+  Effect.gen(function* () {
+    const fixture = yield* qualificationCalls()
+    yield* Effect.all(
+      [
+        fixture.call('get_task', { extra: true }),
+        fixture.call('get_task', { extra: true }),
+      ],
+      { concurrency: 2 },
+    )
+    assert.deepStrictEqual(fixture.refused, ['get_task'])
+    assert.isTrue(fixture.invalid)
+    assert.isFalse((yield* fixture.call('get_task', {})).ok)
+    assert.isUndefined(fixture.value)
+    assert.isFalse(yield* Deferred.isDone(fixture.started))
+  }).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 1)),
 )
 
 it.effect(

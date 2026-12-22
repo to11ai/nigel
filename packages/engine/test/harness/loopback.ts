@@ -41,9 +41,10 @@ export const qualificationCalls = Effect.fnUntraced(function* (
   const calls: unknown[] = []
   const refused: string[] = []
   let value: string | undefined
+  let checking = false
   let invalid = false
   const call = Effect.fnUntraced(function* (name: string, input: unknown) {
-    if (!invalid && name === 'get_task' && calls.length === 0) {
+    if (!invalid && !checking && name === 'get_task' && calls.length === 0) {
       if (isDeepStrictEqual(input, {})) {
         calls.push([name, input])
         yield* Deferred.succeed(started, undefined)
@@ -59,7 +60,7 @@ export const qualificationCalls = Effect.fnUntraced(function* (
         Object.keys(input).some((field) => field !== 'files')
       ) {
         // Why: an unknown field must fail the engine decoder before any state read.
-        invalid = true
+        checking = true
         const state = new Proxy(Object.create(null), {
           get() {
             throw new Error('Unexpected engine state access')
@@ -72,7 +73,7 @@ export const qualificationCalls = Effect.fnUntraced(function* (
         )
         if (!appended && !reply.ok && reply.fault === 'arguments') {
           refused.push(name)
-          invalid = false
+          checking = false
           return reply
         }
       }
@@ -106,7 +107,7 @@ export const qualificationCalls = Effect.fnUntraced(function* (
       return value
     },
     get invalid() {
-      return invalid
+      return invalid || checking
     },
   }
 })
