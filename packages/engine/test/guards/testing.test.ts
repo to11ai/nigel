@@ -46,8 +46,9 @@ const deadline =
 const childProcess = /(?:^|\.)(?:exec(?:File)?|spawn)(?:Sync)?$/
 const clock = /^(?:(?:Date|performance)\.now|process\.hrtime(?:\.bigint)?)$/
 const nodeTest = /^(test|it)(\.(only|skip|todo))?$/
+const nodeHook = /^(before|after)(Each)?$/
 const hook =
-  /^(?:before|after|around)(?:Each|All)$|(?:^|\.)onTest(?:Finished|Failed)$/
+  /^(?:before|after)(?:Each|All)?$|^around(?:Each|All)$|(?:^|\.)onTest(?:Finished|Failed)$/
 
 function registration(target: string) {
   return /^(?:it|test|describe|suite)(?:\.|$)/.test(target) || hook.test(target)
@@ -295,7 +296,9 @@ function findings({ path, text }: SourceFile): string[] {
   function callTarget(node: Call, called: string) {
     const receiver = receivers.get(node)
     if (receiver && testContexts.has(receiver))
-      return called.endsWith('.test') ? 'test' : 'TestContext.waitFor'
+      return called.endsWith('.waitFor')
+        ? 'TestContext.waitFor'
+        : called.slice(called.lastIndexOf('.') + 1)
     return resolve(called)
   }
 
@@ -344,7 +347,8 @@ function findings({ path, text }: SourceFile): string[] {
       const callee = unwrapped(node.callee)
       if (
         callee.type === 'MemberExpression' &&
-        /^(test|waitFor)$/.test(name(callee.property))
+        (/^(test|waitFor)$/.test(name(callee.property)) ||
+          nodeHook.test(name(callee.property)))
       ) {
         const object = unwrapped(callee.object)
         const receiver =
@@ -394,9 +398,7 @@ function findings({ path, text }: SourceFile): string[] {
               caseBodies.add(body)
             if (
               body.params[0] &&
-              (nodeTest.test(target) ||
-                target === 'beforeEach' ||
-                target === 'afterEach')
+              (nodeTest.test(target) || nodeHook.test(target))
             )
               testContexts.add(body.params[0])
           }
@@ -544,7 +546,7 @@ function findings({ path, text }: SourceFile): string[] {
           const value = namedOptions.get(option) ?? option
           const values = optionValues(value)
           if (
-            hook.test(target) ||
+            (hook.test(target) && !hasOptions(value)) ||
             (option.type === 'Literal' && typeof option.value === 'number') ||
             option.type === 'BinaryExpression' ||
             (options.length === 2 &&
@@ -961,8 +963,10 @@ test('a reason covers just the matching timer, probe or external operation', () 
     vi.setConfig({retry: 3})
     const config = { retry: 2 }
     vi.setConfig(config)
+    beforeEach(cleanup, { signal })
     test(async context => { await context.waitFor(read) })
     test('ready', async t => {
+      t.after(cleanup, { timeout: 60000 })
       await t.test({ timeout: 60000 }, async child => child.waitFor(read))
       await t.waitFor(() => assert.ok(ready))
       await /* external poll: child writes without a signal */ t.waitFor(read, { timeout: 500 })
@@ -1015,6 +1019,7 @@ test('a reason covers just the matching timer, probe or external operation', () 
     'retry',
     'retry',
     'context.waitFor',
+    'timeout',
     'timeout',
     'child.waitFor',
     't.waitFor',
