@@ -33,6 +33,7 @@ import {
   currentTiming,
   type Timing,
 } from '../helpers/timing.ts'
+import { observeStartup } from './startup.ts'
 
 const quiet = { stdout: () => {}, stderr: () => {} }
 const startOptions = (data: string, port: number, ...args: string[]) =>
@@ -702,6 +703,7 @@ it('reports lock loss even after the last runner report', async () => {
 }, 20000)
 
 it('keeps four default places available after a missing setup tool', async () => {
+  using _startup = observeStartup()
   await using data = await mkdtempDisposable(join(tmpdir(), 'nigel-places-'))
   const port = await freePort()
   const up = startOptions(data.path, port)

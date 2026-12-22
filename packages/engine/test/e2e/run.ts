@@ -1,0 +1,37 @@
+import { writeFileSync } from 'node:fs'
+import { startVitest } from 'vitest/node'
+import { select, verify } from './scenarios.ts'
+
+const selected = select(process.argv.slice(2))
+const names = selected.map(({ name }) =>
+  name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+)
+const vitest = await startVitest([], {
+  config: false,
+  run: true,
+  allowOnly: false,
+  include: [...new Set(selected.map(({ file }) => file))],
+  testNamePattern: new RegExp(`^(?:${names.join('|')})$`),
+  globalSetup: ['test/setup/database.ts'],
+})
+try {
+  const results = vitest.state.getTestModules().flatMap((module) =>
+    [...module.children.allTests()].map((test) => ({
+      file: module.relativeModuleId,
+      name: test.name,
+      state: test.result().state,
+    })),
+  )
+  if (process.env.NIGEL_CASE_STATES) {
+    const states = selected.map(({ file, name }) => {
+      const matches = results.filter((r) => r.file === file && r.name === name)
+      if (matches.length !== 1) return '?'
+      const state = matches[0]?.state
+      return state === 'passed' ? 'P' : state === 'failed' ? 'F' : '?'
+    })
+    writeFileSync(process.env.NIGEL_CASE_STATES, states.join(''))
+  }
+  verify(selected, results)
+} finally {
+  await vitest.close()
+}

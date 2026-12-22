@@ -1,7 +1,66 @@
 import { spawnSync } from 'node:child_process'
 import { assert, it, vi } from 'vitest'
-import type { TestModule } from 'vitest/node'
+import type { TestCase, TestModule } from 'vitest/node'
 import TimingReporter from '../helpers/timing-reporter.ts'
+
+it('samples completed cases without identifying them or counting skips', () => {
+  const reporter = new TimingReporter(false)
+  const sample = (state: string) =>
+    ({ name: 'private', result: () => ({ state }) }) as unknown as TestCase
+  const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(0)
+  try {
+    reporter.onTestCaseReady?.(sample('pending'))
+    reporter.onTestCaseResult?.(sample('skipped'))
+    assert.deepEqual(log.mock.calls, [['nigel-progress tests-start']])
+    reporter.onTestCaseResult?.(sample('passed'))
+    clock.mockReturnValue(9999)
+    reporter.onTestCaseResult?.(sample('passed'))
+    clock.mockReturnValue(10000)
+    reporter.onTestCaseResult?.(sample('failed'))
+    assert.deepEqual(log.mock.calls, [
+      ['nigel-progress tests-start'],
+      ['nigel-progress case'],
+      ['nigel-progress case'],
+    ])
+  } finally {
+    clock.mockRestore()
+    log.mockRestore()
+  }
+})
+
+it.each([
+  ['clean', '1 passed'],
+  ['repeated', 'Repeated test file:'],
+  ['missing', 'Unfinished test files:'],
+  ['unexpected', 'Unexpected test result:'],
+])(
+  'checks the file inventory exit status: %s',
+  (inventory, message) => {
+    const run = spawnSync(
+      process.execPath,
+      [
+        'node_modules/vitest/vitest.mjs',
+        'run',
+        '--config',
+        'test/setup/inventory-run/vitest.config.ts',
+      ],
+      {
+        encoding: 'utf8',
+        timeout: 10000,
+        env: {
+          PATH: process.env.PATH,
+          HOME: process.env.HOME,
+          INVENTORY: inventory,
+        },
+      },
+    )
+    const output = run.stdout + run.stderr
+    assert.equal(run.status, inventory === 'clean' ? 0 : 1, output)
+    assert.include(output, message)
+  },
+  15000,
+)
 
 it('keeps started pending cases and ranks passes by overlap before truncating', async () => {
   const sample = (

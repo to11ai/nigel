@@ -68,17 +68,25 @@ test('init refuses hidden entries without writing and accepts an empty folder', 
   const hidden = join(dir, '.keep')
   await writeFile(hidden, 'keep')
   const lines: string[] = []
+  const errors: string[] = []
   const io = {
     stdout: (s: string) => lines.push(s),
-    stderr: (s: string) => lines.push(s),
+    stderr: (s: string) => errors.push(s),
   }
+  const message = `${dir} is not empty. nigel init writes into a new or an empty folder.`
   expect(await runCli(['init', dir], io)).toBe(1)
-  expect(lines.splice(0)).toEqual([
-    `error: ${dir} is not empty. nigel init writes into a new or an empty folder.`,
-  ])
+  expect(errors.splice(0)).toEqual([`error: ${message} [init_failed]`])
+  expect(lines).toEqual([])
+  expect(await runCli(['init', dir, '--json'], io)).toBe(1)
+  expect(errors).toEqual([])
+  expect(JSON.parse(lines.splice(0).join(''))).toEqual({
+    error: { code: 'init_failed', message },
+  })
   expect(await readdir(dir)).toEqual(['.keep'])
+  expect(await readFile(hidden, 'utf8')).toBe('keep')
   await unlink(hidden)
   expect(await runCli(['init', dir, '--json'], io)).toBe(0)
+  expect(errors).toEqual([])
   expect(JSON.parse(lines.join(''))).toEqual({ dir, name: 'project', files })
 })
 
@@ -170,11 +178,13 @@ test('init never sends a follow-up command to a redacted path', async () => {
   const lines: string[] = []
   expect(
     await runCli(['init', dir], {
+      env: { HOME: home.path, NIGEL_DATA: '.' },
       stdout: (s) => lines.push(s),
       stderr: (s) => lines.push(s),
     }),
   ).toBe(0)
   expect(lines.join('\n')).not.toContain('\u202e')
+  expect(lines).toContain('  export NIGEL_DATA="$HOME/.nigel-data"')
   expect(lines.join('\n')).toContain('Change into the starter folder')
   expect(lines).toContain('  nigel test .')
   expect(lines).toContain('  nigel apply .')

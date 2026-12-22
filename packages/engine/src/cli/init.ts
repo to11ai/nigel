@@ -140,7 +140,7 @@ async function writeStarter(
   }
 }
 
-async function dataHint(root: string, io: CliIo) {
+async function dataHint(root: string, io: CliIo, cwd: string) {
   const home = io.env?.HOME
   const data =
     io.env?.NIGEL_DATA ?? io.dataDir?.() ?? join(home ?? homedir(), '.nigel')
@@ -148,7 +148,7 @@ async function dataHint(root: string, io: CliIo) {
     return [
       'NIGEL_DATA is blank. Export a separate, unused data folder in both terminals.',
     ]
-  const folder = await stat(resolve(data), { bigint: true }).catch(
+  const folder = await stat(resolve(cwd, data), { bigint: true }).catch(
     () => undefined,
   )
   if (!folder) return []
@@ -172,13 +172,15 @@ async function dataHint(root: string, io: CliIo) {
 
 export async function init(dir: string, io: CliIo, json: boolean) {
   const { signal } = io
+  const enterStarter = summary(dir) !== dir
   let hints: string[] = []
   let root: string
   let name: string
   let files: string[]
   function fail(message: string) {
-    if (json) io.stdout(jsonLine({ error: { code: 'init_failed', message } }))
-    else io.stderr(`error: ${summary(message)}`)
+    const code = 'init_failed'
+    if (json) io.stdout(jsonLine({ error: { code, message } }))
+    else io.stderr(`error: ${summary(message)} [${code}]`)
     return 1
   }
   try {
@@ -192,7 +194,7 @@ export async function init(dir: string, io: CliIo, json: boolean) {
     name = projectName(root)
     const starter = starterFiles(name)
     files = Object.keys(starter)
-    if (!json) hints = await dataHint(root, io)
+    if (!json) hints = await dataHint(root, io, enterStarter ? root : '.')
     await writeStarter(root, starter, signal)
   } catch {
     if (signal?.aborted) return signal.reason === 'SIGTERM' ? 143 : 130
@@ -207,7 +209,7 @@ export async function init(dir: string, io: CliIo, json: boolean) {
     io.stdout('next:')
     for (const hint of hints) io.stdout(`  ${hint}`)
     let argument = '.'
-    if (summary(dir) !== dir) {
+    if (enterStarter) {
       io.stdout('  Change into the starter folder in both terminals first.')
     } else {
       const path = /^[a-zA-Z0-9_./-]+$/u.test(dir)

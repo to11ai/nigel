@@ -322,6 +322,90 @@ describe('the names of the stored secrets', () => {
   })
 })
 
+describe('a possible secret in env', () => {
+  test('warns once at each variable, never copies its value and leaves with alone', async () => {
+    const file = 'environments/docker-node.yaml'
+    const validated = validateDefinition(
+      await changed(
+        'project.yaml',
+        '            environment: docker-node\n',
+        `            environment: docker-node
+            env:
+              GH: ' ghp_synthetic-action'
+              CACHE_KEY: synthetic-cache
+              TOKEN_URL: https://example.test
+              EMPTY_SECRET: '  '
+            with: { PLAN_TOKEN: task.results.plan.plan }
+`,
+        {
+          [file]: `${(await fixture('issue-to-pr'))[file]}env:
+  service_token: ghp_synthetic-overlap
+  API_KEY: synthetic-name
+`,
+        },
+      ),
+    )
+    expect(validated.ok).toBe(true)
+    const found = withCode(validated.problems, 'secret_in_env')
+    expect(found).toHaveLength(3)
+    for (const [source, path, line, column, name] of [
+      [file, '/env/service_token', 11, 3, 'service_token'],
+      [file, '/env/API_KEY', 12, 3, 'API_KEY'],
+      ['project.yaml', `${check}/env/GH`, 46, 15, 'GH'],
+    ] as const) {
+      expect(found).toContainEqual({
+        level: 'warning',
+        code: 'secret_in_env',
+        file: source,
+        path,
+        line,
+        column,
+        message: `"${name}" may hold a secret. Name it under secrets: instead of putting its value in env.`,
+      })
+    }
+    expect(JSON.stringify(validated.problems)).not.toContain('synthetic')
+  })
+
+  test('recognizes credential names and prefixes in an agent stage', async () => {
+    const validated = validateDefinition(
+      await changed(
+        'project.yaml',
+        '            agent: builder\n',
+        `            agent: builder
+            env:
+              PASSWORD: synthetic
+              app_Secret: synthetic
+              SSH_PRIVATE_KEY: synthetic
+              PAT: github_pat_synthetic
+              AI: sk-synthetic
+              BOT: xoxb-synthetic
+              AWS: AKIAsynthetic
+              PEM: |
+                -----BEGIN RSA PRIVATE KEY-----
+                synthetic
+              PUBLIC: '-----BEGIN PUBLIC KEY-----'
+              NOTOKEN: prefix-ghp_synthetic
+              REGION: akiasynthetic
+`,
+      ),
+    )
+    expect(validated.ok).toBe(true)
+    const found = withCode(validated.problems, 'secret_in_env')
+    expect(found.map(({ path }) => path).sort()).toEqual(
+      [
+        'AI',
+        'AWS',
+        'BOT',
+        'PASSWORD',
+        'PAT',
+        'PEM',
+        'SSH_PRIVATE_KEY',
+        'app_Secret',
+      ].map((name) => `${stages}/build/loop/stages/implement/env/${name}`),
+    )
+  })
+})
+
 describe('a variable whose name starts with NIGEL_', () => {
   test('is nigel_variable in an environment and in with and env of a stage, and the definition stays valid', async () => {
     const validated = validateDefinition(

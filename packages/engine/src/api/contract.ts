@@ -154,6 +154,39 @@ const recovery = {
   keepPossibleSecrets: Schema.optionalKey(Schema.Boolean),
 }
 export const Recovery = Schema.Struct(recovery).pipe(Schema.encodeKeys(keep))
+export const Move = Schema.Struct({ ...recovery, stage: text }).pipe(
+  Schema.encodeKeys(keep),
+)
+export const ManualResult = Schema.Struct({
+  ...recovery,
+  stage: text,
+  comment: text,
+  result: Schema.Json,
+}).pipe(Schema.encodeKeys(keep))
+export const ManualReceipt = Schema.Struct({
+  ...Steering.fields,
+  run: Schema.NonEmptyString,
+})
+export const RemovePayload = Schema.Struct({
+  cursor: text,
+  reason: text,
+  keepPossibleSecrets: Schema.optionalKey(Schema.Boolean),
+}).pipe(Schema.encodeKeys(keep))
+const removed = eventTypes['payload.removed'].payload.fields
+export const Removal = Schema.Struct({
+  ...Steering.fields,
+  removed: Schema.Literal(true),
+  emptied: removed.emptied,
+  deleted: removed.deleted,
+  prompts: removed.prompts,
+  runs: removed.runs,
+  same: Schema.Array(
+    Schema.Struct({
+      cursor: Schema.NonEmptyString,
+      type: Schema.NonEmptyString,
+    }),
+  ),
+})
 export const AcceptRisk = Schema.Struct({
   inspection: Text.check(Schema.isNonEmpty()),
   note: Text,
