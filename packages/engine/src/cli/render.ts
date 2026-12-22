@@ -1,6 +1,7 @@
 import type { CaseResult } from '../cases/suite.ts'
 import type { Problem } from '../definition/problem.ts'
 import type { parse } from './commands.ts'
+import type { CliIo } from './run.ts'
 
 export interface Terminal {
   tty?: boolean
@@ -101,6 +102,11 @@ export function jsonLine(value: unknown): string {
 
 export function summary(text: string): string {
   return plain(text).replace(/[\n\t\u2028\u2029]/gu, ' ')
+}
+
+export function interrupted(io: CliIo, json: boolean, message: string) {
+  if (json) io.stdout(jsonLine({ error: { code: 'interrupted', message } }))
+  return io.signal?.reason === 'SIGTERM' ? 143 : 130
 }
 
 export function renderProblem(p: Problem, grouped = false): string {
