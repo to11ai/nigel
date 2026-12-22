@@ -11,6 +11,7 @@ import type { Actor, Event } from '../store/event.ts'
 import { noUsage, type PayloadOf, type Usage } from '../store/event-types.ts'
 import { Name, storeInput } from '../store/input.ts'
 import { NotFoundError } from '../store/not-found.ts'
+import { newest } from '../store/readers.ts'
 import { loadDefinition } from '../store/snapshots.ts'
 import { isObject, withStructure } from '../store/structure.ts'
 import type { TaskState } from '../store/task.ts'
@@ -231,7 +232,8 @@ export function foldEvents(
     leave(name)
     keepResult(name, payload.entry)
   }
-  for (const event of withStructure(events)) {
+  for (const stored of withStructure(events)) {
+    const event = newest(stored)
     if (event.class !== 'process' || !isObject(event.payload)) continue
     const payload = event.payload
     let outcome: AttemptHistory['outcome'] | undefined

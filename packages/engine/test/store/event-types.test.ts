@@ -4,6 +4,7 @@ import { Exit, Schema } from 'effect'
 import { describe, expect, test } from 'vitest'
 import { eventTypes } from '../../src/store/event-types.ts'
 import { publishedPayloadSchemas } from '../../src/store/json-schema.ts'
+import { readers } from '../../src/store/readers.ts'
 import { engineRoot } from '../guards/source.ts'
 
 // The JSON Schemas of the payloads are committed under schemas/events, one
@@ -654,11 +655,20 @@ describe('the published JSON Schemas of the payloads', () => {
     },
   )
 
-  test('there is no committed schema of a type that is not registered', () => {
-    const committed = readdirSync(join(engineRoot, 'schemas/events')).filter(
-      (name) => name !== 'vectors.json',
+  test('each version has a schema and exactly the earlier versions have readers', () => {
+    const schemas = ['vectors.json']
+    const earlier = []
+    for (const { type, entry } of registered) {
+      for (let v = 1; v <= entry.v; v++) {
+        const name = `${type}.v${v}`
+        schemas.push(`${name}.json`)
+        if (v < entry.v) earlier.push(name)
+      }
+    }
+    expect(readdirSync(join(engineRoot, 'schemas/events')).sort()).toEqual(
+      schemas.sort(),
     )
-    expect(committed.sort()).toEqual(registered.map(({ file }) => file).sort())
+    expect(Object.keys(readers).sort()).toEqual(earlier.sort())
   })
 
   test.each(registered)(
