@@ -1,7 +1,13 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
-import { files, probes, settings } from './probes.ts'
+import {
+  campaignPhases,
+  campaignSeed,
+  files,
+  isCaseId,
+  settings,
+} from './probes.ts'
 
 const {
   GITHUB_EVENT_NAME: event,
@@ -20,7 +26,7 @@ if (
 const revision = execFileSync('git', ['rev-parse', 'HEAD'], {
   encoding: 'utf8',
 }).trim()
-const seed = SEED ? Number(SEED) : Number(BigInt(run) % 2147483647n) + 1
+const seed = SEED ? Number(SEED) : campaignSeed(run)
 const attempt = Number(process.env.GITHUB_RUN_ATTEMPT)
 const startMs = Number(process.env.START_MS)
 const timed =
@@ -40,11 +46,7 @@ function results(path: string) {
 }
 
 function caseId(row: { id?: unknown }) {
-  return typeof row?.id === 'string' &&
-    /^-?\d+(?:_\d+)*$/.test(row.id) &&
-    row.id.length <= 64
-    ? row.id
-    : null
+  return isCaseId(row?.id) ? row.id : null
 }
 
 function observe(
@@ -116,10 +118,6 @@ function observe(
   }
 }
 
-const phases = [
-  ...probes,
-  { phase: 'crash', workers: 1, shuffle: false },
-] as const
 let firstFailure: string | null = null
 if (
   revision !== process.env.GITHUB_SHA ||
@@ -132,7 +130,7 @@ if (
   firstFailure = 'setup'
 } else {
   let control: Set<string> | undefined
-  for (const { phase, workers, shuffle } of phases) {
+  for (const { phase, workers, shuffle } of campaignPhases) {
     const start = performance.now()
     const path = join(dir, phase)
     const command =
