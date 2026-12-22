@@ -74,7 +74,11 @@ const diff = git(
   .split('\0')
   .slice(0, -1)
 const changed = diff.filter((_, i) => i % 2 === 1)
-const edits = changed.filter((path) => !/^(?:docs\/.*|[^/]+)\.md$/s.test(path))
+// Why only these documents: the guards read them. Other files can feed
+// tests outside the graph, such as the design table read by store/defaults.
+const edits = changed.filter(
+  (path) => !['README.md', 'AGENTS.md', 'SECURITY.md'].includes(path),
+)
 const files = git('ls-tree', '-r', '--name-only', '-z', commit, '--', engine)
   .split('\0')
   .map((file) => file.slice(engine.length + 1))

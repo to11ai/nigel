@@ -82,7 +82,12 @@ describe('outer', () => describe('inner', () => test('parser', () => {})))`,
   for (const name of Object.keys(env))
     if (name.startsWith('GIT_')) delete env[name]
   const git = (...args: string[]) =>
-    execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim()
+    execFileSync('git', args, {
+      cwd,
+      env,
+      encoding: 'utf8',
+      timeout: 30_000,
+    }).trim()
   git('init', '-q')
   writeFileSync(`${cwd}/.gitignore`, 'node_modules\n.amp/\n')
   git('add', '.')
@@ -113,7 +118,7 @@ test('pre-install selection keeps transitive, mandatory and media checks on a mi
   git('add', '.')
   const base = git('commit-tree', git('write-tree'), '-m', 'base')
   put('src/value.ts', 'export const value = 2')
-  put('../../docs/example.md', 'new value')
+  put('../../README.md', 'new value')
   git('add', '.')
   const tree = git('write-tree')
   const head = git('commit-tree', tree, '-p', base, '-m', 'edit')
@@ -132,23 +137,32 @@ test('pre-install selection keeps transitive, mandatory and media checks on a mi
       'database: test/other.test.ts > second',
     ],
   }
-  const select = (changes = {}, input: unknown = inventory) =>
-    spawnSync(process.execPath, [resolve('scripts/ci-selection.ts')], {
-      cwd,
-      encoding: 'utf8',
-      input: JSON.stringify(input),
-      env: {
-        ...env,
-        GITHUB_EVENT_NAME: 'pull_request',
-        GITHUB_RUN_ATTEMPT: '1',
-        BASE: base,
-        HEAD_SHA: head,
-        GITHUB_SHA: merge,
-        TREE: tree,
-        FORCED: 'false',
-        ...changes,
+  function select(changes = {}, input: unknown = inventory) {
+    const result = spawnSync(
+      process.execPath,
+      [resolve('scripts/ci-selection.ts')],
+      {
+        cwd,
+        timeout: 30_000,
+        encoding: 'utf8',
+        input: JSON.stringify(input),
+        env: {
+          ...env,
+          GITHUB_EVENT_NAME: 'pull_request',
+          GITHUB_RUN_ATTEMPT: '1',
+          BASE: base,
+          HEAD_SHA: head,
+          GITHUB_SHA: merge,
+          TREE: tree,
+          FORCED: 'false',
+          ...changes,
+        },
       },
-    })
+    )
+    assert.ifError(result.error)
+    assert.equal(result.signal, null)
+    return result
+  }
   const result = select()
   assert.equal(result.status, 0, result.stderr)
   const plan = JSON.parse(result.stdout)
@@ -181,11 +195,9 @@ test('pre-install selection keeps transitive, mandatory and media checks on a mi
   assert.deepEqual(deferred.extended.names, forced.extended.names)
   const push = select({ GITHUB_EVENT_NAME: 'push', HEAD_SHA: merge })
   assert.equal(push.status, 0, push.stderr)
-  assert.deepEqual(JSON.parse(push.stdout).selected, deferred.selected)
-  assert.deepEqual(
-    JSON.parse(push.stdout).extended.names,
-    forced.extended.names,
-  )
+  const main = JSON.parse(push.stdout)
+  assert.deepEqual(main.selected, deferred.selected)
+  assert.deepEqual(main.extended.names, forced.extended.names)
 
   for (const stale of [
     { BASE: head },
