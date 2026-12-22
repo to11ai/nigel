@@ -5,14 +5,15 @@ import { createTask } from '../../src/engine/create.ts'
 import { acceptanceFakes } from '../helpers/acceptance.ts'
 import { approve, newTask, readOpenGate, signal } from '../helpers/engine.ts'
 import { runWithFakes, untilTask } from '../helpers/execution.ts'
-import { applyFiles } from '../helpers/snapshots.ts'
+import { applyFiles, named } from '../helpers/snapshots.ts'
 import { withStore } from '../helpers/store.ts'
+import { storeMissing } from '../helpers/stored.ts'
 import { timed } from '../helpers/timing.ts'
 
 it.effect(
   'an issue goes from triage to a met outcome',
   () =>
-    withStore(() =>
+    withStore(({ owner }) =>
       Effect.gen(function* () {
         const {
           files,
@@ -24,7 +25,14 @@ it.effect(
           problems,
           script,
         } = yield* acceptanceFakes()
-        const { project } = yield* applyFiles(files)
+        // Why before apply: the snapshot digest must cover the fake destination.
+        const definition = Object.fromEntries(
+          Object.entries(files).map(([path, text]) => [
+            path,
+            text.replaceAll('to11ai/nigel', 'acme/api'),
+          ]),
+        )
+        const { project } = yield* applyFiles(named(definition, 'api'))
         const { id } = yield* createTask(newTask(project, task))
         const options = {
           provider: () => sandbox,
@@ -33,6 +41,8 @@ it.effect(
         let interrupted: unknown
         const runner = yield* runWithFakes((turn, message, session) => {
           const steps = script(turn, message, session)
+          if (session.env.NIGEL_STAGE === 'triage')
+            steps.unshift({ type: 'say', text: 'Checking expiry.' })
           if (session.env.NIGEL_STAGE !== 'plan_review') return steps
           interrupted = steps
           return [{ type: 'hang' }]
@@ -84,6 +94,7 @@ it.effect(
         assert.deepInclude((yield* readOpenGate(id, 'plan_approval')).subject, {
           result: planned.results.plan,
         })
+        yield* storeMissing(owner, '0.1', 'waits-for-approval')
         yield* approve(id, 'plan_approval')
         yield* untilTask(id, (t) => t.visits.correct === 1).pipe(
           timed('e2e.correction'),
@@ -146,6 +157,7 @@ it.effect(
           landed: 'f'.repeat(40),
         })
         assert.deepStrictEqual(problems(), [])
+        yield* storeMissing(owner, '0.1', 'issue-to-merged')
       }),
     ),
   30_000,

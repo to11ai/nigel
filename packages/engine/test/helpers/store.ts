@@ -128,6 +128,16 @@ export const comment = (task: string, text: string) =>
     append({ type: 'comment.added', payload: { text }, actor: alice }),
   )
 
+/** Give the comments marked 'future' version 2 until the teardown fold. */
+export const futureComments = (owner: Statements, task: string) => {
+  const set = (v: number) =>
+    owner.query(
+      `update events set v = $2 where task = $1 and type = 'comment.added' and payload->>'text' = 'future'`,
+      [task, v],
+    )
+  return Effect.acquireRelease(set(2), () => set(1).pipe(Effect.orDie))
+}
+
 /** The message of the defect that an effect died with. */
 export const defectOf = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.map(Effect.exit(effect), (exit) => {

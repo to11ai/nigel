@@ -88,6 +88,7 @@ type StartFailure = { readonly start?: number } & (
 export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
   function* (options: {
     readonly name?: string
+    readonly recordSessions?: boolean
     readonly cleanup?: Effect.Effect<void>
     readonly versions?: ReadonlyArray<string>
     readonly failStart?: StartFailure
@@ -184,7 +185,7 @@ export const fakeHarnessAdapter = Effect.fn('fakeHarnessAdapter')(
           interrupts: 0,
           ended: false,
         }
-      record.push(entry)
+      if (options.recordSessions !== false) record.push(entry)
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
           entry.ended = true

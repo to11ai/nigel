@@ -1,10 +1,13 @@
+import { Result, Schema } from 'effect'
 import { parseDuration } from '../definition/duration.ts'
 import { validDestinations } from '../definition/file-path.ts'
 import { stageNamePattern } from '../definition/stage.ts'
 import { didYouMean } from '../definition/words.ts'
+import { secretNamePattern } from '../local/secrets.ts'
 import { defaults } from '../store/defaults.ts'
 import { isId } from '../store/ids.ts'
 import { engineVersion } from '../store/snapshots.ts'
+import { TaskState } from '../store/task.ts'
 
 export const release = { name: 'nigel', version: engineVersion }
 
@@ -144,10 +147,25 @@ const signal = {
 }
 const list = {
   name: 'list',
-  description: `List the ${defaults.inspection.recentTasks} newest tasks across projects, newest first`,
+  description: `List the ${defaults.inspection.recentTasks} newest matching tasks, newest first`,
   arguments: [],
-  options: globalOptions,
-  examples: ['nigel task list', 'nigel task list --json'],
+  options: [
+    ...globalOptions,
+    {
+      ...projectOption,
+      type: 'name',
+      description: 'Filter by current project name',
+    },
+    {
+      ...flag('--state', `Filter by state: ${TaskState.literals.join(', ')}`),
+      type: 'state',
+      default: null,
+    },
+  ],
+  examples: [
+    'nigel task list',
+    'nigel task list --project api --state open --json',
+  ],
   commands: [],
 }
 const questionArgs = [
@@ -389,14 +407,6 @@ const resultShow = {
   examples: ['nigel task result show api#42 check'],
   commands: [],
 }
-const result = {
-  name: 'result',
-  description: 'Inspect stage results',
-  arguments: [],
-  options: globalOptions,
-  examples: resultShow.examples,
-  commands: [resultShow],
-}
 const approvalShow = {
   name: 'show',
   description:
@@ -465,6 +475,65 @@ const commentOption = {
   ),
   type: 'text',
   default: null,
+}
+const keepPossible = flag(
+  '--keep-possible-secrets',
+  'Keep suspected text after checking it is safe. Known secrets are still masked.',
+)
+const move = {
+  name: 'move',
+  description:
+    'Move to a stage, ending live runs. Closing a gate requires --comment.',
+  arguments: resultShow.arguments,
+  options: [...globalOptions, commentOption, keepPossible],
+  examples: ['nigel task move api#42 plan --comment "Revise the plan"'],
+  commands: [],
+}
+const result = {
+  name: 'result',
+  description:
+    'Hand in a result for a failed stage, or use show to inspect one',
+  arguments: resultShow.arguments,
+  options: [
+    ...globalOptions,
+    {
+      ...flag('--result', 'Supply the complete JSON result'),
+      type: 'json',
+      default: null,
+    },
+    commentOption,
+    keepPossible,
+  ],
+  examples: [
+    `nigel task result api#42 plan --result '{"plan":"Go"}' --comment "Checked by hand"`,
+    ...resultShow.examples,
+  ],
+  commands: [resultShow],
+}
+const removePayload = {
+  name: 'remove-payload',
+  description:
+    'Remove one event payload as owner and report affected copies and readers',
+  arguments: [
+    taskId,
+    { name: 'cursor', type: 'event cursor', required: true, default: null },
+  ],
+  options: [
+    ...globalOptions,
+    {
+      ...flag(
+        '--reason',
+        'Explain the removal. Use --reason -- <text> for a leading dash.',
+      ),
+      type: 'text',
+      default: null,
+    },
+    keepPossible,
+  ],
+  examples: [
+    'nigel task remove-payload api#42 e7.12345678 --reason "Private information"',
+  ],
+  commands: [],
 }
 const recovery = {
   name: 'recovery',
@@ -640,7 +709,9 @@ const task = {
     create,
     list,
     show,
+    move,
     result,
+    removePayload,
     approvalCommands,
     approve,
     reject,
@@ -707,13 +778,62 @@ const up = {
   commands: [],
 }
 
+const secretSet = {
+  name: 'set',
+  description:
+    'Store or replace a local secret offline. Pipe the UTF-8 value on standard input, never as an argument. Whitespace is preserved.',
+  arguments: [
+    {
+      name: 'name',
+      type: 'secret name matching [A-Za-z_][A-Za-z0-9_]*',
+      required: true,
+      default: null,
+    },
+  ],
+  options: globalOptions,
+  examples: ['nigel secret set API_KEY < private-file'],
+  commands: [],
+}
+const secret = {
+  name: 'secret',
+  description: 'Manage local secrets in NIGEL_DATA or ~/.nigel',
+  arguments: [],
+  options: globalOptions,
+  examples: secretSet.examples,
+  commands: [secretSet],
+}
+
 const root: Command = {
   name: '',
   description: 'Work with nigel processes',
   arguments: [],
   options: globalOptions,
   examples: ['nigel test --help'],
-  commands: [validate, test, up, apply, task],
+  commands: [
+    {
+      name: 'init',
+      description:
+        'Write a tested starting definition in a new or empty directory',
+      arguments: directory,
+      options: globalOptions,
+      examples: ['nigel init', 'nigel init ./example'],
+      commands: [],
+    },
+    {
+      name: 'doctor',
+      description: 'Check local requirements offline without starting a model',
+      arguments: [],
+      options: globalOptions,
+      examples: ['nigel doctor'],
+      commands: [],
+    },
+    validate,
+    test,
+    up,
+    apply,
+    task,
+    secret,
+  ],
 }
 
 export function parse(argv: string[], tty = false) {
@@ -731,8 +851,11 @@ export function parse(argv: string[], tty = false) {
   let bodyFile: string | undefined
   let run: string | undefined
   let comment: string | undefined
+  let reason: string | undefined
+  let manual: Schema.Json | undefined
   let failure: string | undefined
   let project: string | undefined
+  let state: TaskState | undefined
   let title: string | undefined
   let body: string | undefined
   let start: string | undefined
@@ -754,7 +877,11 @@ export function parse(argv: string[], tty = false) {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i] ?? ''
     if (literal || !arg.startsWith('-') || arg === '-') {
-      if (!current.commands.length) args.push(arg)
+      if (
+        !current.commands.length ||
+        (current === result && (args.length > 0 || arg !== 'show'))
+      )
+        args.push(arg)
       else {
         const next: Command | undefined = current.commands.find(
           (c) => c.name === arg,
@@ -971,7 +1098,21 @@ export function parse(argv: string[], tty = false) {
         if (duration === undefined)
           error ??= 'Expected a duration such as 30s after --duration.'
         else i++
-      } else if (arg === commentOption.name || arg === '--note') {
+      } else if (current === result && arg === '--result') {
+        const decoded = Schema.decodeResult(Schema.fromJsonString(Schema.Json))(
+          argv[i + 1] ?? '',
+        )
+        if (Result.isFailure(decoded))
+          error ??= 'Provide valid JSON after --result.'
+        else {
+          manual = decoded.success
+          i++
+        }
+      } else if (
+        arg === commentOption.name ||
+        arg === '--note' ||
+        (current === removePayload && arg === '--reason')
+      ) {
         if (
           arg === '--note' &&
           current !== approve &&
@@ -984,10 +1125,13 @@ export function parse(argv: string[], tty = false) {
         if (
           arg === commentOption.name &&
           current !== cancel &&
+          current !== move &&
+          current !== result &&
           current !== retry &&
           current !== raise
         ) {
-          error ??= 'Use --comment after task cancel, task retry or task raise.'
+          error ??=
+            'Use --comment after task cancel, move, result, retry or raise.'
           continue
         }
         if (argv[i + 1] === '--') {
@@ -1003,17 +1147,36 @@ export function parse(argv: string[], tty = false) {
           error ??= `Expected nonblank text after ${arg}.`
         else {
           if (arg === '--note') note = value
+          else if (arg === '--reason') reason = value
           else comment = value
           i++
         }
+      } else if (arg === '--state') {
+        if (current !== list) {
+          error ??= 'Use --state after task list.'
+          continue
+        }
+        const value = argv[i + 1]
+        if (Schema.is(TaskState)(value)) {
+          state = value
+          i++
+        } else
+          error ??= `Expected one of ${TaskState.literals.join(', ')} after --state.`
       } else if (arg === projectOption.name) {
-        if (current !== apply) {
-          error ??= 'Use --project after apply.'
+        if (current !== apply && current !== list) {
+          error ??= 'Use --project after apply, task create or task list.'
           continue
         }
         project = argv[i + 1]
-        if (!project?.trim() || project.startsWith('-'))
-          error ??= 'Expected a project id or name after --project.'
+        if (
+          !project?.trim() ||
+          project.startsWith('-') ||
+          project.includes('\0')
+        )
+          error ??=
+            current === list
+              ? 'Expected a project name after --project.'
+              : 'Expected a project id or name after --project.'
         else i++
       }
     }
@@ -1040,6 +1203,13 @@ export function parse(argv: string[], tty = false) {
   const numbered = (current === answer && !walk) || current === skip
   const message = current === postComment || current === redirect
   const decision = current === approve || current === reject
+  const keep = flags.has(keepPossible.name) ? { keepPossibleSecrets: true } : {}
+  const bareResult =
+    current === result &&
+    !args.length &&
+    !flags.has(keepPossible.name) &&
+    !flags.has('--result') &&
+    !flags.has('--comment')
   const singleTask =
     decision ||
     current === wait ||
@@ -1054,6 +1224,9 @@ export function parse(argv: string[], tty = false) {
     current === approvalShow ||
     current === recovery ||
     current === raise ||
+    current === move ||
+    current === removePayload ||
+    (current === result && !bareResult) ||
     current === retry ||
     current === resultShow
   const execute = !flags.has('--help') && !flags.has('--version')
@@ -1090,8 +1263,17 @@ export function parse(argv: string[], tty = false) {
       error ??=
         'Use --creation-ref with a lowercase UUID v4 and --project <id>.'
   }
-  if (args.length > current.arguments.length) error ??= 'Too many arguments.'
+  if (current === secretSet) {
+    if (value === undefined ? execute : !secretNamePattern.test(value))
+      error ??= 'Expected a secret name matching [A-Za-z_][A-Za-z0-9_]*.'
+    if (args.length > 1) error ??= 'Supply the value only on standard input.'
+  } else if (args.length > current.arguments.length)
+    error ??= 'Too many arguments.'
   else if (singleTask || numbered || walk) {
+    if (current === result && execute && (manual === undefined || !comment))
+      error ??= 'Provide --result and a nonblank --comment.'
+    if (current === removePayload && execute && (!second?.trim() || !reason))
+      error ??= 'Provide an event cursor and a nonblank --reason.'
     if (current === signal) {
       if (second === undefined ? execute : !stageNamePattern.test(second))
         error ??= 'Expected a gate name.'
@@ -1145,7 +1327,11 @@ export function parse(argv: string[], tty = false) {
     if (decision && digest && !/^[0-9a-f]{64}$/u.test(digest))
       error ??= 'Expected a full lowercase SHA-256 digest after --digest.'
     if (
-      (current === resultShow || current === approvalShow || decision) &&
+      (current === resultShow ||
+        current === result ||
+        current === move ||
+        current === approvalShow ||
+        decision) &&
       (second === undefined ? execute : !stageNamePattern.test(second))
     )
       error ??=
@@ -1170,7 +1356,7 @@ export function parse(argv: string[], tty = false) {
   } else if (value === '') error ??= 'Expected a directory.'
   const usage = [
     command,
-    ...(current.commands.length ? ['[command]'] : []),
+    ...(current.commands.length && current !== result ? ['[command]'] : []),
     ...(current === answer
       ? ['<id> [<number> (<text> | --body-file <path>)]']
       : current.arguments.map((a) =>
@@ -1183,6 +1369,8 @@ export function parse(argv: string[], tty = false) {
                 : `[<${a.name}>]`,
         )),
     ...(current === raise ? ['--duration <duration>'] : []),
+    ...(current === result ? ['--result <json> --comment <text>'] : []),
+    ...(current === removePayload ? ['--reason <text>'] : []),
     ...(current === signal
       ? ['--digest <digest> (--payload <json> | --payload-file <path>)']
       : []),
@@ -1196,6 +1384,9 @@ export function parse(argv: string[], tty = false) {
     arguments: current.arguments,
     options,
     requiredTogether: current === recovery ? [['--accept-risk', '--note']] : [],
+    ...(current === result && { requiredOptions: ['--result', '--comment'] }),
+    ...(current === removePayload && { requiredOptions: ['--reason'] }),
+    ...(current === move && { requiredWhenClosingGate: ['--comment'] }),
     ...(current === create && {
       requiredOutsideInteractive: ['--project', '--title'],
       requires: {
@@ -1248,7 +1439,9 @@ export function parse(argv: string[], tty = false) {
         ? { data, port, capacity }
         : undefined,
     help,
-    showHelp: current.commands.length > 0 || flags.has('--help'),
+    showHelp:
+      (current === result ? bareResult : current.commands.length > 0) ||
+      flags.has('--help'),
     dir:
       current.arguments === directory
         ? (value ?? directory[0]?.default)
@@ -1276,6 +1469,24 @@ export function parse(argv: string[], tty = false) {
         ? (lines ?? recentCount)
         : undefined,
     id: singleTask ? value : undefined,
+    secretName: current === secretSet ? value : undefined,
+    change:
+      current === move && second
+        ? {
+            kind: 'move' as const,
+            input: { stage: second, ...(comment && { comment }), ...keep },
+          }
+        : current === result && second && manual !== undefined && comment
+          ? {
+              kind: 'result' as const,
+              input: { stage: second, result: manual, comment, ...keep },
+            }
+          : current === removePayload && second && reason
+            ? {
+                kind: 'remove-payload' as const,
+                input: { cursor: second, reason, ...keep },
+              }
+            : undefined,
     head,
     path: current === download ? second : undefined,
     cursor,
@@ -1298,6 +1509,7 @@ export function parse(argv: string[], tty = false) {
         ? { id: value, question: Number(second), text, bodyFile }
         : undefined,
     project,
+    filters: { ...(project && { project }), ...(state && { state }) },
     duration,
     timeout,
   }

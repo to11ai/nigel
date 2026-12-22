@@ -6,12 +6,12 @@
 import { Effect } from 'effect'
 import { ProjectFile } from '../definition/project.ts'
 import type { Statements } from './database.ts'
-import { eventTypes } from './event-types.ts'
+import { readable } from './readers.ts'
 
 /**
  * A task that this engine cannot read, and why: its snapshot has a version of
  * the definition schema that this engine does not read, or its thread holds
- * an event whose type and version the registry lacks.
+ * an event with no path to its current version.
  */
 export type UnreadableTask =
   | {
@@ -34,7 +34,7 @@ const schemaVersions: ReadonlyArray<string> = [
 /**
  * Every task that has not ended and that this engine cannot read, by the id
  * of the task: first the version of its snapshot, then each type and version
- * of an event that the registry lacks. A task that has ended is not named.
+ * of an event it cannot read. A task that has ended is not named.
  */
 export const unreadableTasks = Effect.fnUntraced(function* (on: Statements) {
   const snapshots = yield* on.query(
@@ -46,7 +46,7 @@ export const unreadableTasks = Effect.fnUntraced(function* (on: Statements) {
         and definitions.schema_version <> all ($1::text[])`,
     [schemaVersions],
   )
-  const registered = Object.entries(eventTypes)
+  const versions = readable()
   const events = yield* on.query(
     `select distinct events.task, events.type collate "C" as type, events.v
        from events join tasks on tasks.id = events.task
@@ -55,7 +55,7 @@ export const unreadableTasks = Effect.fnUntraced(function* (on: Statements) {
           select 1 from unnest($1::text[], $2::int[]) as known (type, v)
            where known.type = events.type and known.v = events.v)
       order by type, events.v`,
-    [registered.map(([type]) => type), registered.map(([, entry]) => entry.v)],
+    [versions.map(({ type }) => type), versions.map(({ v }) => v)],
   )
   const found: Array<UnreadableTask> = [
     ...snapshots.map(
