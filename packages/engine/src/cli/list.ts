@@ -1,9 +1,11 @@
 import { Effect, Exit } from 'effect'
+import type { TaskFilters } from '../engine/inspection.ts'
 import { configuredClient, readFault, reportReadFailure } from './client.ts'
 import { jsonLine, type renderer, summary } from './render.ts'
 import type { CliIo } from './run.ts'
 
 export async function listTasks(
+  filters: typeof TaskFilters.Type,
   io: CliIo,
   json: boolean,
   out: ReturnType<typeof renderer>,
@@ -12,7 +14,7 @@ export async function listTasks(
   const result = await Effect.runPromiseExit(
     Effect.gen(function* () {
       const client = yield* configuredClient(io.env ?? {})
-      return yield* client.listTasks().pipe(
+      return yield* client.listTasks(filters).pipe(
         Effect.mapError((error) => {
           if (error._tag === 'ApiError' && error.status === 404)
             return {

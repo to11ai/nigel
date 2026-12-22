@@ -127,19 +127,47 @@ it.effect(
         assert.include(narrow.stdout.join(''), '\n  | Check ? Approve �[31')
         const wide = yield* list(port, [], { tty: true, columns: 100 })
         assert.include(wide.stdout.join(''), '\x1b[36mweb#2\x1b[0m')
+        const filtered = yield* list(port, [
+          '--project',
+          'web',
+          '--state',
+          'open',
+          '--json',
+        ])
+        assert.equal(filtered.code, 0)
+        assert.deepEqual(
+          JSON.parse(filtered.stdout.join('')).tasks.map(
+            (t: { id: string }) => t.id,
+          ),
+          [id],
+        )
+        const blocked = yield* list(port, ['--state', 'blocked'])
+        assert.include(blocked.stdout.join(''), 'web#2')
+        assert.notInclude(blocked.stdout.join(''), 'api#')
+        assert.deepEqual((yield* list(port, ['--project', 'unknown'])).stdout, [
+          'No tasks.',
+        ])
       }),
     ),
 )
 
 it.effect(
-  'rejects filters before connecting and distinguishes authentication failure',
+  'rejects invalid filters before connecting and distinguishes authentication failure',
   () =>
     withStore(() =>
       Effect.gen(function* () {
         const port = yield* listenForApi('local', yield* Database)
-        const usage = yield* list(port, ['--state', 'open', '--json'])
-        assert.equal(usage.code, 2)
-        assert.equal(JSON.parse(usage.stdout.join('')).error.code, 'usage')
+        for (const args of [
+          ['--state', 'unknown'],
+          ['--state', 'open', '--state', 'waiting'],
+          ['--project', ' '],
+        ]) {
+          const usage = yield* list(port, [...args, '--json'], {
+            env: { NIGEL_URL: 'invalid' },
+          })
+          assert.equal(usage.code, 2)
+          assert.equal(JSON.parse(usage.stdout.join('')).error.code, 'usage')
+        }
         const refused = yield* list(port, ['--json'], {
           env: { NIGEL_URL: `http://127.0.0.1:${port}`, NIGEL_TOKEN: 'wrong' },
         })

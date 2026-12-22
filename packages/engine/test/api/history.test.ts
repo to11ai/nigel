@@ -11,7 +11,7 @@ import { applyRetention } from '../../src/store/retention.ts'
 import { withTask } from '../../src/store/with-task.ts'
 import { createProjectAndTask, newTask } from '../helpers/engine.ts'
 import { claimed, report, submit } from '../helpers/runner.ts'
-import { alice, comment, withStore } from '../helpers/store.ts'
+import { alice, comment, futureComments, withStore } from '../helpers/store.ts'
 
 it.effect('pages matching events and keeps the cursor on an empty page', () =>
   withStore(({ app }) =>
@@ -115,10 +115,7 @@ it.effect(
             { discard: true },
           ),
         )
-        yield* owner.query(
-          `update events set v = 2 where task = $1 and payload->>'text' = 'future'`,
-          [task],
-        )
+        yield* futureComments(owner, task)
         const end = yield* comment(task, 'last')
         const client = apiClient(yield* listenForApi('local', app), 'local')
         const page = yield* client.events(task, { after })
