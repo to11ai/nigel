@@ -1546,7 +1546,7 @@ it.effect(
                   Effect.andThen(Deferred.await(online), form.heartbeat(input)),
                   () =>
                     Effect.sync(() => {
-                      // A second heartbeat can return during confirmation.
+                      // Why: another heartbeat can return during confirmation.
                       if (waiting === 'lateHeartbeat.heartbeat')
                         waiting = 'lateHeartbeat.cleanup'
                     }),
