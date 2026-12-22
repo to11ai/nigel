@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash, hash } from 'node:crypto'
 import {
+  chmodSync,
   cpSync,
   lstatSync,
   mkdirSync,
@@ -53,6 +54,24 @@ function digest(root: string) {
   return result.digest('hex')
 }
 
+function removeDisposable(root: string) {
+  const options = { recursive: true, force: true }
+  try {
+    rmSync(root, options)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EACCES') throw error
+    // Why: a damaged copy can deny its owner access to nested directories.
+    // Change only directories inside the disposable tree, never link targets.
+    function unlock(path: string) {
+      if (!lstatSync(path).isDirectory()) return
+      chmodSync(path, 0o700)
+      for (const name of readdirSync(path)) unlock(join(path, name))
+    }
+    unlock(root)
+    rmSync(root, options)
+  }
+}
+
 export function preparationCache(root: string) {
   // Why: the copy cannot vouch for its own key or bytes. Only this trial
   // holds the expected digests, separately from the disposable storage.
@@ -66,7 +85,7 @@ export function preparationCache(root: string) {
       try {
         const mode = lstatSync(source).mode
         const expected = digest(source)
-        rmSync(entry, { recursive: true, force: true })
+        removeDisposable(entry)
         cpSync(source, entry, { recursive: true })
         saved.set(kind, { key, digest: expected, mode })
         return 'saved'
@@ -88,7 +107,7 @@ export function preparationCache(root: string) {
       } catch {
         // An unavailable entry is a miss, even after a partial copy.
       }
-      rmSync(target, { recursive: true, force: true })
+      removeDisposable(target)
       return false
     },
   }
@@ -356,6 +375,6 @@ if (import.meta.main) {
     )
     if (!demonstratedReuse(cold, warm)) process.exitCode = 1
   } finally {
-    rmSync(root, { recursive: true, force: true })
+    removeDisposable(root)
   }
 }

@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -70,6 +71,25 @@ test('no partial or altered cache entry reaches a fresh checkout', (t) => {
     assert.equal(readFileSync(join(target, 'module'), 'utf8'), 'original')
     rmSync(target, { recursive: true })
   }
+})
+
+test('a read-only nested cache directory permits a fresh rebuild', (t) => {
+  if (process.platform === 'win32') return
+  const { cache, source, shared, target } = fixture(t)
+  mkdirSync(join(source, 'nested'))
+  writeFileSync(join(source, 'nested/module'), 'original')
+  assert.equal(cache.save(main, 'store', 'key', source), 'saved')
+  const nested = join(shared, 'store/nested')
+  chmodSync(source, 0o755)
+  for (const mode of [0o555, 0o000]) {
+    if (mode === 0) symlinkSync(source, join(nested, 'link'))
+    chmodSync(nested, mode)
+    assert.equal(cache.restore('store', 'key', target), false)
+    assert.equal(existsSync(target), false)
+    assert.equal(cache.save(main, 'store', 'key', source), 'saved')
+    assert.equal(lstatSync(source).mode & 0o777, 0o755)
+  }
+  assert.equal(cache.restore('store', 'key', target), true)
 })
 
 test('changed execution inputs cannot restore stale code', (t) => {
