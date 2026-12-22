@@ -45,7 +45,19 @@ const registration =
   /^(?:it|test|describe|suite|beforeEach|afterEach|beforeAll|afterAll)(?:\.|$)/
 const hook = /^(before|after)(Each|All)$/
 
+function unwrapped(node: Node): Node {
+  while (
+    node.type === 'TSAsExpression' ||
+    node.type === 'TSSatisfiesExpression' ||
+    node.type === 'TSNonNullExpression' ||
+    node.type === 'TSTypeAssertion'
+  )
+    node = node.expression
+  return node
+}
+
 function optionsOf(node: Node) {
+  node = unwrapped(node)
   if (node.type !== 'ObjectExpression') return []
   return node.properties.filter((entry) => entry.type === 'Property')
 }
@@ -53,7 +65,7 @@ function optionsOf(node: Node) {
 type Call = Extract<Node, { type: 'CallExpression' }>
 
 function callbackOf(target: string, node: Call) {
-  const args = node.arguments
+  const args = node.arguments.map(unwrapped)
   if (hook.test(target)) return args[0]
   if (target === 'TestClock.withLive' || target.endsWith('.layer'))
     return args.at(-1)
@@ -126,22 +138,27 @@ function documented(text: string, node: Call, target: string, live: boolean) {
         childProcess.test(target)
       )
     case 'external poll': {
-      const options = node.arguments[1]
-      if (options?.type !== 'ObjectExpression') return false
+      const argument = node.arguments[1]
+      if (
+        !argument ||
+        !/^(vi\.waitFor|vi\.waitUntil|expect\.poll)$/.test(target)
+      )
+        return false
+      const options = unwrapped(argument)
+      if (options.type !== 'ObjectExpression') return false
       const timeout = options.properties.findLast(
         (entry) =>
           entry.type !== 'Property' ||
           entry.computed ||
           name(entry.key) === 'timeout',
       )
+      if (timeout?.type !== 'Property' || timeout.computed) return false
+      const bound = unwrapped(timeout.value)
       return (
-        /^(vi\.waitFor|vi\.waitUntil|expect\.poll)$/.test(target) &&
-        timeout?.type === 'Property' &&
-        !timeout.computed &&
-        timeout.value.type === 'Literal' &&
-        typeof timeout.value.value === 'number' &&
-        Number.isFinite(timeout.value.value) &&
-        timeout.value.value > 0
+        bound.type === 'Literal' &&
+        typeof bound.value === 'number' &&
+        Number.isFinite(bound.value) &&
+        bound.value > 0
       )
     }
     default:
@@ -281,6 +298,15 @@ function findings({ path, text }: SourceFile): string[] {
         context: `${scope.context}\0${node.type}:${text.slice(node.test.start, node.test.end)}`,
       }
     }
+    if (loop && node.type === 'AwaitExpression') {
+      const value = unwrapped(node.argument)
+      if (
+        value.type === 'Literal' ||
+        (value.type === 'Identifier' && value.name === 'undefined') ||
+        (value.type === 'UnaryExpression' && value.operator === 'void')
+      )
+        report(node, 'await', scope)
+    }
     if (
       node.type === 'YieldExpression' &&
       node.argument?.type === 'Identifier' &&
@@ -295,6 +321,7 @@ function findings({ path, text }: SourceFile): string[] {
     if (configuration && node.type === 'Property' && name(node.key) === 'retry')
       report(node, 'retry', scope)
     let repeated: Node | undefined
+    let caseBody: Node | undefined
     if (node.type === 'CallExpression') {
       const called = name(node.callee)
       const target = resolve(called)
@@ -319,8 +346,13 @@ function findings({ path, text }: SourceFile): string[] {
         const config = target === 'vi.setConfig'
         const title = node.arguments[0]
         if (!config && title) {
-          // A loop registering cases does not repeat the work in each case.
-          loop = false
+          // Only the test body runs once per case. Suite setup and hooks repeat.
+          if (
+            loop &&
+            /^(it|test)(\.|$)/.test(target) &&
+            !target.endsWith('.layer')
+          )
+            caseBody = callbackOf(target, node)
           scope = {
             start: node.start,
             context: `${scope.context}\0${text.slice(node.start, title.end)}`,
@@ -333,15 +365,16 @@ function findings({ path, text }: SourceFile): string[] {
           }
         }
         // Property tests take generators before the callback and options.
-        const options = node.arguments.slice(
-          config ? 0 : target.endsWith('.prop') ? 2 : 1,
-        )
+        const options = node.arguments
+          .slice(config ? 0 : target.endsWith('.prop') ? 2 : 1)
+          .map(unwrapped)
         for (const option of options) {
           if (
             hook.test(target) ||
             (option.type === 'Literal' && typeof option.value === 'number') ||
             option.type === 'BinaryExpression' ||
-            (option.type === 'Identifier' &&
+            ((option.type === 'Identifier' ||
+              option.type === 'MemberExpression') &&
               options.length === 2 &&
               option === options[1] &&
               options[0]?.type !== 'ObjectExpression')
@@ -359,7 +392,7 @@ function findings({ path, text }: SourceFile): string[] {
       if (child === repeated) {
         const context = `${scope.context}\0${text.slice(node.start, child.start)}`
         visit(child, { ...scope, context }, true, live)
-      } else visit(child, scope, loop, live)
+      } else visit(child, scope, loop && unwrapped(child) !== caseBody, live)
     }
   }
   visit(program, module, false, false)
@@ -460,6 +493,13 @@ test('the guide catches waits and retries in executable code, including helper c
         .poll(read).toBe(true)
       await untilTask(id, done, 'hold')
       while (!ready) await Promise.resolve()
+      while (!ready) await 0
+      do { await (null as null) } while (!ready)
+      while (!ready) await undefined
+      while (!ready) await void 0
+      await 0
+      for (const receipt of receipts) await receipt
+      while (!ready) await nextReceipt()
       while (!ready) await TestClock.adjust(100)
       while (!ready) await Effect.yieldNowWith(1)
       for (const step of steps) await Promise.resolve()
@@ -486,12 +526,25 @@ test('the guide catches waits and retries in executable code, including helper c
     T.it.live.only('case', () => /* virtual timer: expiry */ Fx.sleep(1))
     Tasks.gen(function* () { yield* pauseFiber })
     for (const n of [1, 2]) it.effect('expiry', () => TestClock.adjust(n))
+    for (const n of [1, 2]) describe('group', () => {
+      fiber.pollUnsafe()
+      beforeEach(async () => { await Promise.resolve() })
+      it.effect('single advance', () => TestClock.adjust(n))
+    })
+    steps.forEach(n => suite('group', () => TestClock.adjust(n)))
+    for (const n of steps) test(String(fiber.pollUnsafe()), () => nextReceipt(n))
     it.flakyTest(action)
     flakyTest(action)
     it.effect('setup', () => TestClock.withLive(Effect.sleep(5)), { retry: 1 })
     beforeEach(check, limit)
     afterAll(cleanup, config.timeout)
     test('finish', check, 9000)
+    it.effect('slow', check, limits.slow)
+    test('slow', check, config.timeout)
+    it.effect('retry', check, { retry: 2 } as const)
+    test('timeout', { timeout: 9000 } satisfies TestOptions, cases.check)
+    it.effect('member callback', cases.check)
+    test('options first', { concurrent: true } as const, cases.check)
     test('elapsed', () => expect(performance.now() - start).toBeLessThan(100))
   `
   expect(
@@ -507,6 +560,10 @@ test('the guide catches waits and retries in executable code, including helper c
     'expect.poll',
     'untilTask',
     'Promise.resolve',
+    'await',
+    'await',
+    'await',
+    'await',
     'TestClock.adjust',
     'Effect.yieldNowWith',
     'Promise.resolve',
@@ -527,12 +584,20 @@ test('the guide catches waits and retries in executable code, including helper c
     'Fx.sleep',
     'Fx.sleep',
     'pauseFiber',
+    'fiber.pollUnsafe',
+    'Promise.resolve',
+    'TestClock.adjust',
+    'fiber.pollUnsafe',
     'it.flakyTest',
     'flakyTest',
     'retry',
     'Effect.sleep',
     'timeout',
     'timeout',
+    'timeout',
+    'timeout',
+    'timeout',
+    'retry',
     'timeout',
     'performance.now',
   ])
@@ -569,6 +634,7 @@ test('a reason covers just the matching timer, probe or external operation', () 
     const start = /* performance probe: definition budget */ performance.now()
     const signal = /* external deadline: hung listener */ AbortSignal.timeout(3000)
     await /* external poll: child writes a file without a signal */ vi.waitFor(read, {timeout: 500})
+    await /* external poll: child writes a file without a signal */ vi.waitFor(read, {timeout: 500 as const} as const)
     await /* virtual timer: setup */ setTimeout(5)
     await /* external deadline: waiting */ setTimeout(5)
     TestClock.withLive(/* virtual timer: setup */ Effect.sleep(5))
@@ -584,6 +650,7 @@ test('a reason covers just the matching timer, probe or external operation', () 
     prop('retry', {timeout: input}, check, {retry: 2})
     await /* external poll: wait for writes */ vi.waitFor(read)
     await /* external poll: wait for writes */ vi.waitFor(read, {timeout: Infinity})
+    await /* external poll: wait for writes */ vi.waitFor(read, {timeout: 0 as const} as const)
     await /* external poll: wait for writes */ vi.waitFor(read, {timeout: Number.NaN})
     await /* external poll: wait for writes */ vi.waitFor(read, {timeout: 1 / 0})
     test('flaky', {timeout: 4000}, check)
@@ -615,6 +682,7 @@ test('a reason covers just the matching timer, probe or external operation', () 
     'timeout',
     'Effect.sleep',
     'retry',
+    'vi.waitFor',
     'vi.waitFor',
     'vi.waitFor',
     'vi.waitFor',
