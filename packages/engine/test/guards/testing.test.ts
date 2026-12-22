@@ -37,15 +37,21 @@ function name(node: Node): string {
 }
 
 const polling =
-  /^(?:untilTask|untilWaiting(?:ForLock)?|waitFor|waitUntil|eventually|vi\.waitFor|vi\.waitUntil|expect\.poll|Effect\.(?:(?:retry|repeat)(?:OrElse)?|schedule(?:From)?|eventually))$/
+  /^(?:untilTask|untilWaiting(?:ForLock)?|waitFor|waitUntil|eventually|Effect\.(?:(?:retry|repeat)(?:OrElse)?|schedule(?:From)?|eventually))$/
+const boundedPoll =
+  /^(?:vi\.waitFor|vi\.waitUntil|expect\.poll|TestContext\.waitFor)$/
 const timer = /(?:^|\.)(?:setTimeout|setInterval|setImmediate|sleep|delay)$/
 const deadline =
   /^(?:AbortSignal\.timeout|Effect\.timeout(?:Option|OrElse|Fail)?)$/
 const childProcess = /(?:^|\.)(?:exec(?:File)?|spawn)(?:Sync)?$/
 const clock = /^(?:(?:Date|performance)\.now|process\.hrtime(?:\.bigint)?)$/
-const registration =
-  /^(?:it|test|describe|suite|beforeEach|afterEach|beforeAll|afterAll)(?:\.|$)/
-const hook = /^(before|after)(Each|All)$/
+const nodeTest = /^(test|it)(\.(only|skip|todo))?$/
+const hook =
+  /^(?:before|after|around)(?:Each|All)$|(?:^|\.)onTest(?:Finished|Failed)$/
+
+function registration(target: string) {
+  return /^(?:it|test|describe|suite)(?:\.|$)/.test(target) || hook.test(target)
+}
 
 function unwrapped(node: Node): Node {
   while (
@@ -60,10 +66,14 @@ function unwrapped(node: Node): Node {
   return node
 }
 
-function optionsOf(node: Node) {
+function optionsOf(node: Node): Extract<Node, { type: 'Property' }>[] {
   node = unwrapped(node)
   if (node.type !== 'ObjectExpression') return []
-  return node.properties.filter((entry) => entry.type === 'Property')
+  return node.properties.flatMap((entry) =>
+    entry.type === 'Property'
+      ? [entry]
+      : optionValues(entry.argument).flatMap(optionsOf),
+  )
 }
 
 function optionValues(node: Node): Node[] {
@@ -73,6 +83,10 @@ function optionValues(node: Node): Node[] {
   if (node.type === 'LogicalExpression')
     return [node.left, node.right].flatMap(optionValues)
   return [node]
+}
+
+function hasOptions(node: Node) {
+  return optionValues(node).some((value) => value.type === 'ObjectExpression')
 }
 
 type Call = Extract<Node, { type: 'CallExpression' }>
@@ -108,17 +122,14 @@ function callbackOf(
   namedOptions: Map<Node, Node>,
 ) {
   if (hook.test(target)) return args[0]
+  if (args.length === 1 && nodeTest.test(target)) return args[0]
   if (target === 'TestClock.withLive' || target.endsWith('.layer'))
     return args.at(-1)
   if (target.endsWith('.prop')) return args[2]
   // Vitest accepts options before the callback. Effect testers take them last.
   const second = args[1]
   if (
-    (second &&
-      (namedOptions.has(second) ||
-        optionValues(second).some(
-          (value) => value.type === 'ObjectExpression',
-        ))) ||
+    (second && (namedOptions.has(second) || hasOptions(second))) ||
     args[2]?.type === 'ArrowFunctionExpression' ||
     args[2]?.type === 'FunctionExpression'
   )
@@ -153,6 +164,7 @@ function usesLiveClock(
 function shortcut(target: string, loop: boolean) {
   return (
     polling.test(target) ||
+    boundedPoll.test(target) ||
     timer.test(target) ||
     deadline.test(target) ||
     clock.test(target) ||
@@ -204,11 +216,7 @@ function documented(
       )
     case 'external poll': {
       const argument = node.arguments[1]
-      if (
-        !argument ||
-        !/^(vi\.waitFor|vi\.waitUntil|expect\.poll)$/.test(target)
-      )
-        return false
+      if (!argument || !boundedPoll.test(target)) return false
       const options = unwrapped(argument)
       if (options.type !== 'ObjectExpression') return false
       const timeout = options.properties.findLast(
@@ -281,7 +289,16 @@ function findings({ path, text }: SourceFile): string[] {
   const timedChildren = new Set<Node>()
   const callbacks = new Set<Node>()
   const caseBodies = new Set<Node>()
+  const testContexts = new Set<Node>()
+  const receivers = new Map<Node, Node>()
   const yieldReferences = new Set<Node>()
+  function callTarget(node: Call, called: string) {
+    const receiver = receivers.get(node)
+    if (receiver && testContexts.has(receiver))
+      return called.endsWith('.test') ? 'test' : 'TestContext.waitFor'
+    return resolve(called)
+  }
+
   function collectReferences(
     node: Node,
     live: boolean,
@@ -324,7 +341,17 @@ function findings({ path, text }: SourceFile): string[] {
       bind(bindings, header)
     }
     if (node.type === 'CallExpression') {
-      const target = resolve(name(node.callee))
+      const callee = unwrapped(node.callee)
+      if (
+        callee.type === 'MemberExpression' &&
+        /^(test|waitFor)$/.test(name(callee.property))
+      ) {
+        const object = unwrapped(callee.object)
+        const receiver =
+          object.type === 'Identifier' && bindings.get(object.name)
+        if (receiver) receivers.set(node, receiver)
+      }
+      const target = callTarget(node, name(callee))
       if (
         childProcess.test(target) &&
         node.arguments.some((arg) =>
@@ -335,7 +362,7 @@ function findings({ path, text }: SourceFile): string[] {
       )
         timedChildren.add(node)
       if (
-        registration.test(target) ||
+        registration(target) ||
         target === 'TestClock.withLive' ||
         target === 'vi.setConfig'
       ) {
@@ -347,7 +374,7 @@ function findings({ path, text }: SourceFile): string[] {
         for (const arg of args) {
           if (arg.type !== 'Identifier') continue
           const value = bindings.get(arg.name)
-          if (value?.type === 'ObjectExpression') namedOptions.set(arg, value)
+          if (value && hasOptions(value)) namedOptions.set(arg, value)
         }
         const callback = callbackOf(target, args, namedOptions)
         if (callback) {
@@ -359,13 +386,20 @@ function findings({ path, text }: SourceFile): string[] {
           if (body && live) liveScopes.add(body)
           // Only a test body runs once per case. Suite setup and hooks repeat.
           if (
-            (body?.type === 'ArrowFunctionExpression' ||
-              body?.type === 'FunctionExpression' ||
-              body?.type === 'FunctionDeclaration') &&
-            /^(it|test)(\.|$)/.test(target) &&
-            !target.endsWith('.layer')
-          )
-            caseBodies.add(body)
+            body?.type === 'ArrowFunctionExpression' ||
+            body?.type === 'FunctionExpression' ||
+            body?.type === 'FunctionDeclaration'
+          ) {
+            if (/^(it|test)(\.|$)/.test(target) && !target.endsWith('.layer'))
+              caseBodies.add(body)
+            if (
+              body.params[0] &&
+              (nodeTest.test(target) ||
+                target === 'beforeEach' ||
+                target === 'afterEach')
+            )
+              testContexts.add(body.params[0])
+          }
         }
       }
     }
@@ -452,7 +486,7 @@ function findings({ path, text }: SourceFile): string[] {
     let repeated: Node | undefined
     if (node.type === 'CallExpression') {
       const called = name(node.callee)
-      const target = resolve(called)
+      const target = callTarget(node, called)
       // Collection callbacks repeat, but the receiver and initial value do not.
       if (
         target === 'Effect.forEach' ||
@@ -474,7 +508,7 @@ function findings({ path, text }: SourceFile): string[] {
         !documented(text, node, target, live, previousEnd)
       )
         report(node, called, scope)
-      if (registration.test(target) || target === 'vi.setConfig') {
+      if (registration(target) || target === 'vi.setConfig') {
         if (/^(describe|suite)\..*\b(each|for)$/.test(target))
           repeated = node.arguments.find((arg) => callbacks.has(unwrapped(arg)))
         const config = target === 'vi.setConfig'
@@ -496,10 +530,16 @@ function findings({ path, text }: SourceFile): string[] {
               .trim(),
           }
         }
-        // Property tests take generators before the callback and options.
-        const options = node.arguments
-          .slice(config ? 0 : target.endsWith('.prop') ? 2 : 1)
-          .map(unwrapped)
+        // Node accepts test(options, fn). Property tests take generators first.
+        const args = node.arguments.map(unwrapped)
+        const first = args[0]
+        const unnamed =
+          nodeTest.test(target) &&
+          first &&
+          (namedOptions.has(first) || hasOptions(first))
+        const options = args.slice(
+          config || unnamed ? 0 : target.endsWith('.prop') ? 2 : 1,
+        )
         for (const option of options) {
           const value = namedOptions.get(option) ?? option
           const values = optionValues(value)
@@ -515,7 +555,12 @@ function findings({ path, text }: SourceFile): string[] {
             report(option, 'timeout', scope)
           for (const entry of values.flatMap(optionsOf)) {
             const key = name(entry.key)
-            if (key === 'timeout' || key === 'retry' || key === 'testTimeout')
+            if (
+              key === 'timeout' ||
+              key === 'retry' ||
+              key === 'testTimeout' ||
+              key === 'hookTimeout'
+            )
               report(value === option ? entry : option, key, scope)
           }
         }
@@ -736,6 +781,17 @@ test('the guide catches waits and retries in executable code, including helper c
     test('timeout', { timeout: 9000 } satisfies TestOptions, cases.check)
     test('conditional retry', slow ? { retry: 2 } : {}, cases.check)
     vi.setConfig(configured ?? { testTimeout: 9000 })
+    const opts = slow ? { retry: 2 } : {}
+    test('case', opts, () => {})
+    test('spread', { ...(ci && { retry: 2 }) }, check)
+    it.effect('spread', check, { ...(ci && { timeout: 30000 }) })
+    aroundEach(setup, 60_000)
+    aroundAll(setup, 60_000)
+    onTestFinished(cleanup, 60_000)
+    onTestFailed(cleanup, 60_000)
+    vi.setConfig({ hookTimeout: 60_000 })
+    test.for(rows)('context hook', (row, ctx) => ctx.onTestFinished(cleanup, 60_000))
+    test.each(rows)('data', async row => { await row.waitFor(event) })
     it.effect('member callback', cases.check)
     test('options first', { concurrent: true } as const, cases.check)
     test('elapsed', () => expect(performance.now() - start).toBeLessThan(100))
@@ -814,6 +870,15 @@ test('the guide catches waits and retries in executable code, including helper c
     'timeout',
     'retry',
     'testTimeout',
+    'retry',
+    'retry',
+    'timeout',
+    'timeout',
+    'timeout',
+    'timeout',
+    'timeout',
+    'hookTimeout',
+    'timeout',
     'performance.now',
   ])
   expect(
@@ -896,6 +961,14 @@ test('a reason covers just the matching timer, probe or external operation', () 
     vi.setConfig({retry: 3})
     const config = { retry: 2 }
     vi.setConfig(config)
+    test(async context => { await context.waitFor(read) })
+    test('ready', async t => {
+      await t.test({ timeout: 60000 }, async child => child.waitFor(read))
+      await t.waitFor(() => assert.ok(ready))
+      await /* external poll: child writes without a signal */ t.waitFor(read, { timeout: 500 })
+      await /* external poll: child writes without a signal */ t.waitFor(read, { timeout: 0 })
+      await receipt.waitFor(event)
+    })
     // /* virtual timer: disabled example */
     Effect.sleep(10)
     read('https://example.org', /* virtual timer: expiry */
@@ -941,6 +1014,11 @@ test('a reason covers just the matching timer, probe or external operation', () 
     'fiber.pollUnsafe',
     'retry',
     'retry',
+    'context.waitFor',
+    'timeout',
+    'child.waitFor',
+    't.waitFor',
+    't.waitFor',
     'Effect.sleep',
     'Date.now',
   ])
