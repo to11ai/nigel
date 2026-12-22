@@ -273,7 +273,7 @@ export const startAcpSession = Effect.fnUntraced(function* (
     const delivered = prompts.delivered()
     if (reserve(bytes)) Queue.offerUnsafe(events, { item, bytes, delivered })
   }
-  const permissions = acpPermissions(source, enqueue, inventory !== undefined)
+  const permissions = acpPermissions(source, enqueue)
   const sessionError = (cause: unknown) => {
     const lost =
       cause instanceof HarnessStartError && cause.reason === 'not_started'
@@ -560,8 +560,9 @@ export const startAcpSession = Effect.fnUntraced(function* (
     interrupted = { turn, sent }
     yield* Fiber.join(sent)
   })
+  // Why no inventory: the pinned wrapper never reports the accepted tools
+  // before a prompt. The runner refuses an unconfirmed selection.
   return {
-    ...(inventory && { inventory }),
     raw,
     ready: Effect.gen(function* () {
       yield* Effect.raceFirst(

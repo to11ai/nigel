@@ -379,11 +379,14 @@ it.effect(
         ),
         { delegation: true },
         { model: 'other' },
-        { env: { ANTHROPIC_DEFAULT_SONNET_MODEL: 'other' } },
+        ...['ANTHROPIC_DEFAULT_SONNET_MODEL', 'MAX_THINKING_TOKENS'].map(
+          (key) => ({ env: { [key]: '0' } }),
+        ),
       ]) {
         const fault = yield* Effect.flip(
           adapter.start({ ...input, model: 'sonnet', ...selected, ...change }),
         )
+        assert.strictEqual(fault._tag, 'HarnessStartError')
         assert.strictEqual(fault.reason, 'protocol')
       }
     }),
@@ -565,6 +568,7 @@ it.effect(
           },
         }),
       )
+      assert.strictEqual(rejected._tag, 'HarnessStartError')
       assert.strictEqual(rejected.reason, 'protocol')
       yield* candidate.start(yield* spec)
       const normal = yield* claudeCodeAdapter(

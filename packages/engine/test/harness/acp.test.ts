@@ -17,8 +17,10 @@ import {
   Stream,
 } from 'effect'
 import { TestClock } from 'effect/testing'
+import { policyFor } from '../../src/definition/working-tools.ts'
 import { startAcpSession } from '../../src/harness/acp.ts'
 import { openAcpStdio } from '../../src/harness/acp-stdio.ts'
+import { claudeWorkingTools } from '../../src/harness/claude-tools.ts'
 import type {
   EngineTools,
   HarnessEvent,
@@ -66,6 +68,11 @@ const tools: EngineTools = {
 const start = (box: Sandbox, engine = tools, model?: string, empty = false) =>
   startAcpSession(installation, {
     sandbox: box,
+    ...(model === 'sonnet' &&
+      policyFor(
+        { capabilities: { files: 'read' } },
+        claudeWorkingTools('desk'),
+      )),
     ...(empty && { inventory: { qualification: null, slots: [] } as const }),
     env: { ATTEMPT: 'acp' },
     delegation: false,
@@ -78,7 +85,7 @@ function options(mode: string, model = 'small') {
   return (
     [
       ['mode', mode, ['auto', 'default']],
-      ['model', model, ['small', 'large']],
+      ['model', model, ['small', 'large', 'sonnet']],
     ] as const
   ).map(([configId, currentValue, values]) => ({
     type: 'select',
@@ -96,7 +103,12 @@ const scriptedSession = Effect.fnUntraced(function* (
   beforeReply: Effect.Effect<void> = Effect.void,
   empty = false,
 ) {
-  const model = scenario === 'minimal' ? undefined : 'large'
+  const model =
+    scenario === 'minimal'
+      ? undefined
+      : scenario === 'reader'
+        ? 'sonnet'
+        : 'large'
   let current = 'small'
   const provider = yield* fakeSandboxProvider({ name: 'peer' })
   const box = yield* provider.create({ id: 'acp' })
@@ -221,7 +233,7 @@ const scriptedSession = Effect.fnUntraced(function* (
             sessionId: 'root',
             configId: 'model',
             type: 'id',
-            value: 'large',
+            value: model,
           })
           if (scenario !== 'wrong-model') current = params.value
           yield* send({
@@ -326,7 +338,11 @@ const scriptedSession = Effect.fnUntraced(function* (
         assert.isUndefined(options.allowedTools)
         assert.sameMembers(
           options.tools,
-          empty ? [] : ['Read', 'Write', 'Edit', 'Bash'],
+          empty
+            ? []
+            : scenario === 'reader'
+              ? ['Read', 'Glob', 'Grep']
+              : ['Read', 'Write', 'Edit', 'Bash'],
         )
         assert.strictEqual(options.settings.autoMemoryEnabled, false)
         assert.strictEqual(options.settings.disableSkillShellExecution, true)
@@ -1704,6 +1720,78 @@ it.live('interrupt withdraws a pending write before a late allowance', () =>
 )
 
 it.live(
+  'discovery permissions bind one search path and a one-shot choice',
+  () =>
+    Effect.gen(function* () {
+      const peer = yield* scriptedSession('reader', {
+        ...tools,
+        connected: Effect.void,
+      })
+      assert.strictEqual(yield* peer.send('Start', 'first'), 'next_turn')
+      const events = yield* Queue.unbounded<HarnessEvent>()
+      yield* Effect.forkScoped(
+        Stream.runForEach(peer.events, (event) => Queue.offer(events, event)),
+      )
+      for (const [name, source, decision, optionId] of [
+        ['Glob', 1, 'deny', 'a'],
+        ['Grep', 2, 'allow', 'z'],
+      ] as const) {
+        const call = { toolCallId: name, name, kind: 'search' }
+        for (const rawInput of [
+          { pattern: '*' },
+          { path: 'src', command: 'pwd' },
+          { path: 'src', file_path: 'other' },
+        ]) {
+          yield* peer.sendFrame(request(name, { ...call, rawInput }))
+          assert.strictEqual((yield* Queue.take(events)).type, 'notice')
+          assert.deepStrictEqual(yield* peer.reply, {
+            id: name,
+            result: cancelled,
+          })
+        }
+        yield* peer.sendFrame(
+          request(name, {
+            ...call,
+            rawInput: { path: 'src', pattern: 'tree' },
+          }),
+        )
+        const event = yield* Queue.take(events)
+        if (event.type !== 'permission')
+          return assert.fail('Missing permission')
+        assert.deepStrictEqual(
+          [event.source, event.kind, event.subject],
+          [source, 'search', 'src'],
+        )
+        yield* peer.decidePermission(event.id, decision)
+        assert.deepStrictEqual(yield* peer.reply, {
+          id: name,
+          result: { outcome: { outcome: 'selected', optionId } },
+        })
+      }
+    }),
+)
+
+it.live.each(['mcp__ambient__read', 'mcp__nigel__unknown', 'ExitPlanMode'])(
+  '%s permission is prohibited even on the original root',
+  (name) =>
+    Effect.gen(function* () {
+      const peer = yield* permissionPeer
+      yield* peer.sendFrame(
+        request('foreign', {
+          ...bash,
+          name,
+          kind: name === 'ExitPlanMode' ? 'execute' : 'other',
+        }),
+      )
+      assert.strictEqual((yield* peer.permission).source, 'prohibited')
+      assert.deepStrictEqual(yield* peer.reply, {
+        id: 'foreign',
+        result: cancelled,
+      })
+    }),
+)
+
+it.live(
   'an excluded permission is cancelled and reported even without a call',
   () =>
     Effect.gen(function* () {
@@ -2043,10 +2131,8 @@ it.live(
       const session = yield* permissionPeer
       for (const call of [
         { toolCallId: 'unknown' },
-        { ...bash, name: 'ExitPlanMode' },
         { ...bash, kind: 'switch_mode' },
         { ...bash, status: 'completed' },
-        { ...bash, name: 'mcp__nigel__unknown', kind: 'other' },
         { ...bash, rawInput: { command: 'pwd', file_path: 'notes' } },
         { ...bash, rawInput: { command: ' ', file_path: 'notes' } },
       ]) {

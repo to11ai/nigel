@@ -65,9 +65,10 @@ export function claudeSelection({
   if (
     Object.keys(env).some(
       (key) =>
-        /^(CLAUDE_|ANTHROPIC_)/.test(key) &&
-        key !== 'ANTHROPIC_API_KEY' &&
-        key !== 'ANTHROPIC_BASE_URL',
+        key === 'MAX_THINKING_TOKENS' ||
+        (/^(CLAUDE_|ANTHROPIC_)/.test(key) &&
+          key !== 'ANTHROPIC_API_KEY' &&
+          key !== 'ANTHROPIC_BASE_URL'),
     )
   )
     return

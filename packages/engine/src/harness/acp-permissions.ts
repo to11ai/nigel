@@ -20,6 +20,19 @@ function operation(
   if (kind === 'other' && name && typeof source === 'object')
     return { kind, subject: name }
   if (!Predicate.isObject(rawInput)) return
+  if ((name === 'Glob' || name === 'Grep') && kind === 'search') {
+    if (
+      'command' in rawInput ||
+      ('path' in rawInput && 'file_path' in rawInput)
+    )
+      return
+    const path =
+      name === 'Grep' && !('path' in rawInput)
+        ? rawInput.file_path
+        : rawInput.path
+    if (Predicate.isString(path)) return { kind, subject: path }
+    return
+  }
   if ('command' in rawInput && 'file_path' in rawInput) return
   if (
     name === 'Bash' &&
@@ -56,7 +69,6 @@ function inactive(status: ToolCallUpdate['status']) {
 export function acpPermissions(
   identify: IdentifyTool,
   emit: (event: HarnessEvent) => void,
-  hasInventory: boolean,
 ) {
   let next = 0
   const pending = new Map<string, (decision?: Decision) => void>()
@@ -123,7 +135,6 @@ export function acpPermissions(
     const call = { ...previous, ...patch }
     const origin = identify(call.name ?? '')
     if (origin.source === 'prohibited') {
-      if (!hasInventory) return refuse()
       emit({
         type: 'permission',
         id: String(++next),

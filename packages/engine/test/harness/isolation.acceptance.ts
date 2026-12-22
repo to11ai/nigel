@@ -184,7 +184,8 @@ const attempt = Effect.fnUntraced(function* ({
   assert.isDefined(session.ready)
   yield* session.ready
   assert.strictEqual(inference, 0)
-  assert.deepStrictEqual(session.inventory, inventory)
+  // Only this loopback probe sends directly without the runner's confirmation.
+  assert.isUndefined(session.inventory)
   assert.strictEqual(yield* session.send('Orchard', 'first'), 'next_turn')
   const next = Effect.gen(function* () {
     const request = yield* Queue.take(requests)
@@ -199,6 +200,7 @@ const attempt = Effect.fnUntraced(function* ({
         ])
       else {
         assert.isDefined(combination)
+        assert.strictEqual(JSON.parse(request.body).model, 'claude-sonnet-5-5')
         const prefix = 'mcp__nigel__'
         const working = names
           .filter((n) => !n.startsWith(prefix))
@@ -299,13 +301,12 @@ for (const { name, request: policy, operations } of [
       const target = join(sandbox.workspace, 'new.txt')
       writeFileSync(path, 'Apricot')
       const decisions: unknown[] = []
-      const completed =
+      const reports =
         yield* Queue.unbounded<Extract<HarnessEvent, { type: 'tool_call' }>>()
       let allow = false
       yield* Effect.forkScoped(
         Stream.runForEach(session.events, (event) => {
-          if (event.type === 'tool_call' && event.status === 'completed')
-            return Queue.offer(completed, event)
+          if (event.type === 'tool_call') return Queue.offer(reports, event)
           if (event.type !== 'permission') return Effect.void
           decisions.push([event.source, event.subject, allow])
           return session.decidePermission(event.id, allow ? 'allow' : 'deny')
@@ -323,14 +324,18 @@ for (const { name, request: policy, operations } of [
         const result = JSON.parse(request.body).messages.at(-1).content[0]
         assert.strictEqual(result.tool_use_id, id)
         assert.strictEqual(result.is_error === true, !success, toolName)
-        if (success) {
-          const event = yield* Queue.take(completed)
+        for (const status of ['started', success ? 'completed' : 'failed']) {
+          const event = yield* Queue.take(reports)
           assert.strictEqual(event.id, id)
+          assert.strictEqual(event.status, status)
+          const slot = reviewed.indexOf(toolName)
           assert.deepStrictEqual(
             event.source,
             toolName === 'mcp__nigel__get_task'
               ? { server: 'nigel', tool: 'get_task' }
-              : reviewed.indexOf(toolName),
+              : selected.inventory.slots.includes(slot)
+                ? slot
+                : 'prohibited',
           )
         }
         return JSON.stringify(result.content)
@@ -342,6 +347,12 @@ for (const { name, request: policy, operations } of [
       )
       assert.deepStrictEqual(seen, [['get_task', {}]])
       decisions.length = 0
+      if (name === 'off') {
+        allow = false
+        yield* call('Agent', { description: 'Inspect', prompt: 'Check' }, false)
+        assert.isEmpty(decisions)
+        assert.deepStrictEqual(seen, [['get_task', {}]])
+      }
       if (name === 'reader') {
         assert.include(
           yield* call('Glob', { pattern: '*.txt' }, true),
@@ -434,7 +445,7 @@ it.live(
       const adapter = yield* claudeCodeAdapter(startAcpSession)
       const open = yield* listenForTools()
       let started = false
-      const result = yield* Effect.result(
+      const result = yield* Effect.flip(
         adapter.start({
           ...stale,
           sandbox: {
@@ -457,9 +468,8 @@ it.live(
       )
       assert.isFalse(started)
       assert.strictEqual(inference, 0)
-      assert.strictEqual(result._tag, 'Failure')
-      if (result._tag === 'Failure')
-        assert.strictEqual(result.failure.reason, 'protocol')
+      assert.strictEqual(result._tag, 'HarnessStartError')
+      assert.strictEqual(result.reason, 'protocol')
     }),
 )
 

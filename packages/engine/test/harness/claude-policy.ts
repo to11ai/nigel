@@ -6,24 +6,23 @@ export function checkPolicy(
   request: 'baseline' | NonNullable<Agent['capabilities']>,
 ) {
   const proof = claudeWorkingTools('desk')
-  const checked = validateDefinition(
-    {
-      'project.yaml': `schema: v1
+  const files = {
+    'project.yaml': `schema: v1
 name: orchard
 process:
   start: plan
   stages:
     plan: { agent: planner, prompt: Check }
 `,
-      'environments/desk.yaml': 'sandbox: local\n',
-      'agents/planner.md': `---
+    'environments/desk.yaml': 'sandbox: local\n',
+    'agents/planner.md': `---
 harness: { type: claude-code, model: sonnet }
 environment: desk
 ${request === 'baseline' ? '' : `capabilities: ${JSON.stringify(request)}`}
 ---
 Check.`,
-    },
-    { workingTools: new Map([['planner', proof]]) },
-  )
-  return { checked, proof }
+  }
+  const deployment = { workingTools: new Map([['planner', proof]]) }
+  const checked = validateDefinition(files, deployment)
+  return { checked, proof, files, deployment }
 }
