@@ -1,5 +1,14 @@
+import { randomUUID } from 'node:crypto'
 import type { BigIntStats } from 'node:fs'
-import { constants, lstat, open, readdir } from 'node:fs/promises'
+import {
+  constants,
+  lstat,
+  mkdir,
+  open,
+  readdir,
+  rename,
+  unlink,
+} from 'node:fs/promises'
 import { userInfo } from 'node:os'
 import { join } from 'node:path'
 import { Effect, TxReentrantLock } from 'effect'
@@ -13,9 +22,10 @@ import {
 import { Secrets } from '../runner/secrets.ts'
 import type { Statements } from '../store/database.ts'
 import { maskingDefinitions } from '../store/snapshots.ts'
+import { withFolder } from './folder.ts'
 
 type Environment = Readonly<Record<string, string | undefined>>
-const valid = /^[A-Za-z_][A-Za-z0-9_]*$/
+export const secretNamePattern = /^[A-Za-z_][A-Za-z0-9_]*$/
 
 async function inspect(path: string) {
   const stat = await lstat(path, { bigint: true }).catch(
@@ -65,11 +75,68 @@ async function storedValue(path: string) {
   return { value, stat }
 }
 
+export async function storeSecret(
+  data: string,
+  name: string,
+  value: string,
+  signal?: AbortSignal,
+) {
+  if (!data || !secretNamePattern.test(name) || !value || value.includes('\0'))
+    throw new Error('Invalid credential')
+  async function publish() {
+    const dir = join(data, 'secrets')
+    await mkdir(dir, { recursive: true, mode: 0o700 })
+    const folder = await directory(dir)
+    if (!folder || (folder.mode & 0o777n) !== 0o700n)
+      throw new Error('Expected private directory')
+    const path = join(dir, name)
+    const existing = await inspect(path)
+    if (
+      existing &&
+      (!existing.isFile() ||
+        existing.nlink !== 1n ||
+        !(await readdir(dir)).includes(name))
+    )
+      throw new Error('Unsafe credential path')
+    // A temporary name cannot be mistaken for a credential by a concurrent reader.
+    const draft = join(dir, `.${randomUUID()}`)
+    await using file = await open(draft, 'wx', 0o600)
+    try {
+      await file.writeFile(value, { signal })
+      await file.chmod(0o600)
+      await file.sync()
+      signal?.throwIfAborted()
+      await rename(draft, path)
+    } catch (error) {
+      await unlink(draft)
+      throw error
+    }
+  }
+  // Why separate paths: a running deployment holds the startup lock. Its
+  // readers can see either complete value across the rename.
+  if (
+    (await directory(join(data, '.nigel-initialized'))) &&
+    (await directory(data))
+  )
+    return publish()
+  await withFolder(data, async (folder) => {
+    if (folder.state === 'new') {
+      await mkdir(join(data, '.nigel-prepared'), { mode: 0o700 })
+      await using root = await open(
+        data,
+        constants.O_DIRECTORY | constants.O_NOFOLLOW,
+      )
+      await root.sync()
+    }
+    await publish()
+  })
+}
+
 export function localSecrets(data: string, environment: Environment) {
   const dir = join(data, 'secrets')
   return Secrets.of({
     get: (name) =>
-      !valid.test(name)
+      !secretNamePattern.test(name)
         ? Effect.fail('invalid' as const)
         : Effect.tryPromise({
             try: async () => {
@@ -100,7 +167,7 @@ async function storedSecrets(dir: string) {
   for (const entry of await readdir(dir, { withFileTypes: true })) {
     if (!entry.isFile()) throw new Error('Expected a regular credential file')
     const name = entry.name
-    if (!valid.test(name)) continue
+    if (!secretNamePattern.test(name)) continue
     const path = join(dir, name)
     const file = await storedValue(path)
     stored.set(name, file.value)
@@ -115,7 +182,7 @@ async function storedSecrets(dir: string) {
 function declaredNames(definitions: ReadDefinition[]) {
   const names = new Set<string>()
   function add(name: string | undefined) {
-    if (name !== undefined && valid.test(name)) names.add(name)
+    if (name !== undefined && secretNamePattern.test(name)) names.add(name)
   }
   for (const { agents, environments, project } of definitions) {
     for (const agent of Object.values(agents)) {

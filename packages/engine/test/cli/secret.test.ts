@@ -1,0 +1,127 @@
+import {
+  chmod,
+  mkdir,
+  mkdtempDisposable,
+  readdir,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Readable } from 'node:stream'
+import { expect, it } from '@effect/vitest'
+import { Effect } from 'effect'
+import { runCli } from '../../src/cli/run.ts'
+import { withFolder } from '../../src/local/folder.ts'
+import { localSecrets } from '../../src/local/secrets.ts'
+
+async function set(data: string, input: string | Buffer, ...args: string[]) {
+  const stdout: string[] = []
+  const stderr: string[] = []
+  const code = await runCli(['secret', 'set', ...args], {
+    env: { NIGEL_URL: 'invalid', NIGEL_DATA: data },
+    stdin: Readable.from([input]),
+    stdout: (line) => stdout.push(line),
+    stderr: (line) => stderr.push(line),
+  })
+  return { code, stdout: stdout.join('\n'), stderr: stderr.join('\n') }
+}
+
+it('prepares private local storage and replaces the exact value without disclosing it', async () => {
+  await using root = await mkdtempDisposable(join(tmpdir(), 'secret-'))
+  const data = join(root.path, 'data')
+  const dir = join(data, 'secrets')
+  const name = 'Example_1'
+  const read = localSecrets(data, {}).get(name)
+  const first = ' sample\n'
+  const stored = await set(data, first, name, '--json')
+  expect(stored.code).toBe(0)
+  expect(JSON.parse(stored.stdout)).toEqual({ name, masked: true })
+  expect(stored.stderr).toBe('')
+  expect(await Effect.runPromise(read)).toBe(first)
+  expect((await stat(dir)).mode & 0o777).toBe(0o700)
+  expect((await stat(join(dir, name))).mode & 0o777).toBe(0o600)
+  expect(await withFolder(data, async (folder) => folder.state)).toBe(
+    'prepared',
+  )
+  const short = '🐳abcdef'
+  const replaced = await set(data, short, name)
+  expect(replaced.code).toBe(0)
+  expect(replaced.stdout).toContain(name)
+  expect(replaced.stderr).toContain('not masked')
+  expect(JSON.stringify(replaced)).not.toContain(short)
+  expect(await Effect.runPromise(read)).toBe(short)
+  expect((await stat(join(dir, name))).mode & 0o777).toBe(0o600)
+  expect(await readdir(dir)).toEqual([name])
+})
+
+it('secures an empty folder and rotates a secret during local operation', async () => {
+  await using root = await mkdtempDisposable(join(tmpdir(), 'secret-'))
+  const data = root.path
+  await chmod(data, 0o755)
+  const first = await set(data, 'first-example', 'EXAMPLE')
+  expect(first.code).toBe(0)
+  expect((await stat(data)).mode & 0o777).toBe(0o700)
+  await withFolder(data, async (folder) => {
+    await folder.begin()
+    await mkdir(join(data, 'pg'))
+    await writeFile(join(data, 'pg/PG_VERSION'), '18')
+    await writeFile(join(data, 'db.json'), '{}')
+    await writeFile(join(data, 'token'), 'test')
+    await folder.finish()
+    folder.running()
+    const rotated = await set(data, 'second-example', 'EXAMPLE')
+    expect(rotated.code).toBe(0)
+    expect(JSON.stringify(rotated)).not.toContain('second-example')
+    expect(await Effect.runPromise(localSecrets(data, {}).get('EXAMPLE'))).toBe(
+      'second-example',
+    )
+  })
+})
+
+it('rejects unsafe input and linked destinations without printing the value', async () => {
+  await using root = await mkdtempDisposable(join(tmpdir(), 'secret-'))
+  const data = root.path
+  const value = 'synthetic-example'
+  for (const flags of [[], ['--json']]) {
+    for (const args of [
+      [],
+      ['../NAME'],
+      ['3BAD'],
+      ['A-B'],
+      ['NAME', value],
+      ['NAME', `--value=${value}`],
+    ]) {
+      const result = await set(data, value, ...flags, ...args)
+      expect(result.code).toBe(2)
+      expect(JSON.stringify(result)).not.toContain(value)
+      if (flags.length)
+        expect(JSON.parse(result.stdout).error.code).toBe('usage')
+    }
+  }
+  expect(await readdir(data)).toEqual([])
+  const stored = await set(data, 'abcdefg', 'NAME', '--json')
+  expect(JSON.parse(stored.stdout)).toMatchObject({
+    name: 'NAME',
+    masked: false,
+    warning: expect.stringContaining('not masked'),
+  })
+  expect(JSON.stringify(stored)).not.toContain('abcdefg')
+  await symlink('NAME', join(data, 'secrets', 'LINK'))
+  for (const flags of [[], ['--json']]) {
+    for (const input of [`${value}\0`, Buffer.from([0xff]), '']) {
+      const failed = await set(data, input, 'NAME', ...flags)
+      expect(failed.code).toBe(1)
+      expect(JSON.stringify(failed)).not.toContain(value)
+    }
+    const linked = await set(data, value, 'LINK', ...flags)
+    expect(linked.code).toBe(1)
+    expect(JSON.stringify(linked)).not.toContain(value)
+    if (flags.length)
+      expect(JSON.parse(linked.stdout).error.code).toBe('write_failed')
+  }
+  expect(await Effect.runPromise(localSecrets(data, {}).get('NAME'))).toBe(
+    'abcdefg',
+  )
+})
