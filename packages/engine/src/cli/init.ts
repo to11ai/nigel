@@ -234,6 +234,9 @@ export async function init(
         : `'${dir.replaceAll("'", "'\\''")}'`
       argument = dir.startsWith('-') ? `-- ${path}` : path
     }
+    io.stdout(
+      `  ${out.command('nigel doctor')}                (offline; the starter needs no Claude Code)`,
+    )
     io.stdout(`  ${out.command(`nigel test ${argument}`)}`)
     io.stdout(
       `  ${out.command('nigel up')}                    (in a second terminal)`,

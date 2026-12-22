@@ -1,5 +1,11 @@
-import { withLocalApi } from '../local/api.ts'
+import { createRequire } from 'node:module'
+import { localData } from '../local/environment.ts'
 import { LocalError } from '../local/error.ts'
+import {
+  missingPostgres,
+  platform,
+  postgresEntry,
+} from '../local/postgres-installation.ts'
 import { type parse, release } from './commands.ts'
 import { jsonLine, type renderer, summary } from './render.ts'
 import type { CliIo } from './run.ts'
@@ -13,6 +19,21 @@ export async function up(
   const json = parsed.flags.has('--json')
   let started = false
   try {
+    io.signal?.throwIfAborted()
+    const entry = postgresEntry()
+    try {
+      if (!entry) throw new Error()
+      // Why first: the driver imports the platform without awaiting it.
+      createRequire(import.meta.url)(entry)
+      if (io.loadPostgres) await io.loadPostgres()
+      else await import('embedded-postgres')
+    } catch {
+      const data = localData(io, parsed.local?.data)
+      throw new LocalError(
+        `${missingPostgres(platform)} Data: ${data ?? 'invalid NIGEL_DATA'}`,
+      )
+    }
+    const { withLocalApi } = await import('../local/api.ts')
     await withLocalApi(
       parsed,
       io,
@@ -22,6 +43,10 @@ export async function up(
       ) => {
         io.signal?.throwIfAborted()
         const held = status === 'recovery_required'
+        if (held)
+          notes.push(
+            'Inspect each affected task with nigel task recovery <id>. After resolving all termination holds, restart nigel up with the same data folder.',
+          )
         const references = executions.map(
           ({ task, run, attempt, terminationPending }) => ({
             task,

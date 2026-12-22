@@ -37,7 +37,7 @@ test('doctor checks the Node boundary without a client or credentials', async ()
     'ok: the data folder /home/alice/.nigel (nigel up creates it)',
     'ok: sh',
     'ok: the harness claude-code',
-    'not checked: the model credential of an agent. nigel doctor sends no model request.',
+    'not checked: model credentials, remembered consent or service readiness. nigel doctor sends no model request. Unattended nigel up requires --trusted-local unless consent is remembered. All projects run as your OS user.',
     'nothing is missing',
   ])
   expect(
@@ -62,6 +62,26 @@ test('doctor checks the Node boundary without a client or credentials', async ()
     not_checked: expect.stringContaining('model credential'),
   })
   expect(await runCli(['doctor', 'extra'], io)).toBe(2)
+})
+
+test('offline checks distinguish an optional harness from service readiness', async () => {
+  const lines: string[] = []
+  const result = await runCli(['doctor', '--json'], {
+    machine: async () => ({ ...sound, claudeProblem: 'Missing installation.' }),
+    stdout: (line) => lines.push(line),
+    stderr: (line) => expect.fail(line),
+  })
+  expect(result).toBe(1)
+  const report = JSON.parse(lines.join(''))
+  expect(report).not.toHaveProperty('status')
+  expect(report.checks[4]).toEqual({
+    name: 'harness claude-code',
+    ok: false,
+    message: expect.stringMatching(/Missing installation.*optional.*starter/),
+  })
+  expect(report.not_checked).toMatch(
+    /service readiness.*--trusted-local.*OS user/,
+  )
 })
 
 test('doctor keeps each diagnostic on one line and preserves the JSON path', async () => {
