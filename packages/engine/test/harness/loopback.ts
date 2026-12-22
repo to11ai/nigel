@@ -1,22 +1,44 @@
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
-import type { Server } from 'node:http'
+import { request, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { Deferred, Effect, Sink } from 'effect'
+import { Deferred, Effect, Schema, Sink } from 'effect'
 import { engineTools } from '../../src/engine/tools.ts'
 import { localSandboxProvider } from '../../src/sandbox/local.ts'
 import type { Process } from '../../src/sandbox/types.ts'
 
-export function qualification(input: NodeJS.ProcessEnv) {
+class QualificationError extends Schema.TaggedError<QualificationError>()(
+  'QualificationError',
+  {
+    outcome: Schema.Literals(['untested', 'unsupported']),
+    code: Schema.optional(Schema.String),
+    message: Schema.String,
+    cause: Schema.Defect(),
+  },
+) {}
+
+const untested = (detail: string, cause?: NodeJS.ErrnoException) =>
+  new QualificationError({
+    outcome: 'untested',
+    message: `untested: ${detail}`,
+    code: cause?.code,
+    cause,
+  })
+
+export const qualification = Effect.fnUntraced(function* (
+  input: NodeJS.ProcessEnv,
+) {
   const origin = input.ANTHROPIC_BASE_URL
   const model = input.NIGEL_LIVE_CLAUDE_MODEL
   const port =
     origin && /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})$/.exec(origin)?.[1]
   if (!origin || !port || Number(port) > 65535)
-    throw new Error('Expected a loopback gateway at http://127.0.0.1:<port>.')
+    return yield* untested(
+      'expected a loopback gateway at http://127.0.0.1:<port>.',
+    )
   if (
     !model?.trim() ||
     input.NIGEL_LIVE_ANTHROPIC_API_KEY !== 'dummy' ||
@@ -24,14 +46,90 @@ export function qualification(input: NodeJS.ProcessEnv) {
     input.ANTHROPIC_AUTH_TOKEN ||
     input.CLAUDE_CODE_OAUTH_TOKEN
   )
-    throw new Error(
-      'Qualification requires an explicit model picker and only the dummy credential.',
+    return yield* untested(
+      'qualification requires an explicit model picker and only the dummy credential.',
+    )
+  const trigger = input.NIGEL_LIVE_TRIGGER
+  const limit = input.NIGEL_LIVE_LIMIT_MICROS_USD
+  if (
+    input.GITHUB_ACTIONS !== undefined ||
+    input.GITHUB_EVENT_NAME !== undefined ||
+    (trigger !== 'manual' && trigger !== 'scheduled') ||
+    !limit ||
+    !/^[1-9]\d*$/.test(limit) ||
+    !Number.isSafeInteger(Number(limit))
+  )
+    return yield* untested(
+      'expected a separate manual or scheduled run with a positive spending limit.',
     )
   return {
+    trigger,
+    limitMicrosUSD: Number(limit),
     model,
     env: { ANTHROPIC_BASE_URL: origin, ANTHROPIC_API_KEY: 'dummy' },
   }
-}
+})
+
+export const startQualification = Effect.fnUntraced(function* (
+  input: NodeJS.ProcessEnv,
+  scenario: 'result' | 'steering' | 'isolated' | 'settings control',
+  create: typeof freshSandbox,
+) {
+  const { env, ...scope } = yield* qualification(input)
+  const nonce = randomUUID()
+  const refused = untested(
+    'gateway did not confirm approval, credential and limit.',
+  )
+  // Why: a dedicated connection to the literal loopback address must not
+  // follow redirects or use an ambient proxy.
+  yield* Effect.callback<void, QualificationError>((resume) => {
+    const check = request(
+      `${env.ANTHROPIC_BASE_URL}/nigel/qualification`,
+      {
+        method: 'POST',
+        agent: false,
+        headers: { 'content-type': 'application/json' },
+      },
+      (response) => {
+        response.destroy()
+        const { headers, statusCode } = response
+        if (headers['nigel-nonce'] !== nonce) return resume(refused)
+        if (statusCode === 422)
+          return resume(
+            new QualificationError({
+              outcome: 'unsupported',
+              message: 'unsupported: gateway rejected this combination.',
+              cause: undefined,
+            }),
+          )
+        if (
+          statusCode === 204 &&
+          headers['nigel-approved'] === scope.trigger &&
+          headers['nigel-credential'] === 'ready' &&
+          headers['nigel-limit-micros-usd'] === String(scope.limitMicrosUSD)
+        )
+          resume(Effect.void)
+        else resume(refused)
+      },
+    )
+    check.on(
+      'error',
+      (cause: NodeJS.ErrnoException & { rawPacket?: Buffer }) => {
+        // Why: HTTP parser errors carry the gateway's unfiltered response bytes.
+        delete cause.rawPacket
+        resume(untested('gateway request failed.', cause))
+      },
+    )
+    check.end(JSON.stringify({ ...scope, scenario, nonce }))
+    return Effect.sync(() => {
+      check.destroy()
+    })
+  }).pipe(
+    /* external deadline: abort a stalled loopback gateway preflight */
+    Effect.timeoutOrElse({ duration: '5 seconds', orElse: () => refused }),
+  )
+  return { env, ...scope, sandbox: yield* create }
+})
 
 export const qualificationCalls = Effect.fnUntraced(function* (
   suffix?: string,
