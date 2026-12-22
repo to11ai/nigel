@@ -66,6 +66,15 @@ function optionsOf(node: Node) {
   return node.properties.filter((entry) => entry.type === 'Property')
 }
 
+function optionValues(node: Node): Node[] {
+  node = unwrapped(node)
+  if (node.type === 'ConditionalExpression')
+    return [node.consequent, node.alternate].flatMap(optionValues)
+  if (node.type === 'LogicalExpression')
+    return [node.left, node.right].flatMap(optionValues)
+  return [node]
+}
+
 type Call = Extract<Node, { type: 'CallExpression' }>
 
 function bind(bindings: Map<string, Node>, pattern: Node, value = pattern) {
@@ -105,8 +114,11 @@ function callbackOf(
   // Vitest accepts options before the callback. Effect testers take them last.
   const second = args[1]
   if (
-    second?.type === 'ObjectExpression' ||
-    (second && namedOptions.has(second)) ||
+    (second &&
+      (namedOptions.has(second) ||
+        optionValues(second).some(
+          (value) => value.type === 'ObjectExpression',
+        ))) ||
     args[2]?.type === 'ArrowFunctionExpression' ||
     args[2]?.type === 'FunctionExpression'
   )
@@ -117,7 +129,7 @@ function callbackOf(
 function localOptions(node: Node, bindings: Map<string, Node>) {
   const arg = unwrapped(node)
   const value = arg.type === 'Identifier' ? bindings.get(arg.name) : arg
-  return value ? optionsOf(value) : []
+  return value ? optionValues(value).flatMap(optionsOf) : []
 }
 
 function usesLiveClock(
@@ -157,14 +169,20 @@ function shortcut(target: string, loop: boolean) {
 }
 
 // A reason belongs to one expression. Review checks the stated boundary.
-function documented(text: string, node: Call, target: string, live: boolean) {
+function documented(
+  text: string,
+  node: Call,
+  target: string,
+  live: boolean,
+  previousEnd: number,
+) {
   const reason =
     /\/\* (virtual timer|performance probe|external deadline|external poll): [^*\n]*\S \*\/\s*$/.exec(
       text.slice(0, node.start),
     )
   if (!reason) return false
-  // The marker must start its own token, not sit inside a line comment.
-  const start = text.lastIndexOf('\n', reason.index) + 1
+  // Scan from a token boundary: the line may start inside a template.
+  const start = previousEnd <= reason.index ? previousEnd : 0
   const scanner = createScanner(false, undefined, text, start)
   do scanner.scan()
   while (scanner.getTokenEnd() <= reason.index)
@@ -385,6 +403,7 @@ function findings({ path, text }: SourceFile): string[] {
   }
 
   const configuration = path.endsWith('.config.ts')
+  let previousEnd = 0
   function visit(
     node: Node,
     scope: typeof module,
@@ -452,10 +471,12 @@ function findings({ path, text }: SourceFile): string[] {
       }
       if (
         (shortcut(target, loop) || timedChildren.has(node)) &&
-        !documented(text, node, target, live)
+        !documented(text, node, target, live, previousEnd)
       )
         report(node, called, scope)
       if (registration.test(target) || target === 'vi.setConfig') {
+        if (/^(describe|suite)\..*\b(each|for)$/.test(target))
+          repeated = node.arguments.find((arg) => callbacks.has(unwrapped(arg)))
         const config = target === 'vi.setConfig'
         const title =
           target.endsWith('.layer') &&
@@ -481,17 +502,18 @@ function findings({ path, text }: SourceFile): string[] {
           .map(unwrapped)
         for (const option of options) {
           const value = namedOptions.get(option) ?? option
+          const values = optionValues(value)
           if (
             hook.test(target) ||
             (option.type === 'Literal' && typeof option.value === 'number') ||
             option.type === 'BinaryExpression' ||
             (options.length === 2 &&
               option === options[1] &&
-              value.type !== 'ObjectExpression' &&
+              values.some((branch) => branch.type !== 'ObjectExpression') &&
               !callbacks.has(option))
           )
             report(option, 'timeout', scope)
-          for (const entry of optionsOf(value)) {
+          for (const entry of values.flatMap(optionsOf)) {
             const key = name(entry.key)
             if (key === 'timeout' || key === 'retry' || key === 'testTimeout')
               report(value === option ? entry : option, key, scope)
@@ -505,6 +527,7 @@ function findings({ path, text }: SourceFile): string[] {
         visit(child, { ...scope, context }, true, live)
       } else visit(child, scope, loop, live)
     }
+    previousEnd = node.end
   }
   visit(program, module, false, false)
   return found
@@ -683,6 +706,13 @@ test('the guide catches waits and retries in executable code, including helper c
     })
     steps.forEach(n => suite('group', () => TestClock.adjust(n)))
     for (const n of steps) test(String(fiber.pollUnsafe()), () => nextReceipt(n))
+    describe.each([1, 2])('group %s', n => {
+      fiber.pollUnsafe()
+      it.effect('single advance', () => TestClock.adjust(n))
+    })
+    describe.for([1, 2])('group %s', n => {
+      beforeEach(async () => { await Promise.resolve() })
+    })
     it.flakyTest(action)
     flakyTest(action)
     it.effect('setup', () => TestClock.withLive(Effect.sleep(5)), { retry: 1 })
@@ -704,6 +734,8 @@ test('the guide catches waits and retries in executable code, including helper c
     test('callback', slow ? slowCase : fastCase)
     it.effect('retry', check, { retry: 2 } as const)
     test('timeout', { timeout: 9000 } satisfies TestOptions, cases.check)
+    test('conditional retry', slow ? { retry: 2 } : {}, cases.check)
+    vi.setConfig(configured ?? { testTimeout: 9000 })
     it.effect('member callback', cases.check)
     test('options first', { concurrent: true } as const, cases.check)
     test('elapsed', () => expect(performance.now() - start).toBeLessThan(100))
@@ -763,6 +795,8 @@ test('the guide catches waits and retries in executable code, including helper c
     'Promise.resolve',
     'TestClock.adjust',
     'fiber.pollUnsafe',
+    'fiber.pollUnsafe',
+    'Promise.resolve',
     'it.flakyTest',
     'flakyTest',
     'retry',
@@ -778,6 +812,8 @@ test('the guide catches waits and retries in executable code, including helper c
     'retry',
     'retry',
     'timeout',
+    'retry',
+    'testTimeout',
     'performance.now',
   ])
   expect(
@@ -837,6 +873,9 @@ test('a reason covers just the matching timer, probe or external operation', () 
     layer(db, virtualSettings)(it => {
       it.effect('virtual', () => /* virtual timer: setup */ Effect.sleep(5))
     })
+    layer(db, live ? { excludeTestServices: true } : {})(it => {
+      it.effect('possibly live', () => /* virtual timer: setup */ Effect.sleep(5))
+    })
     prop('retry', {timeout: input}, check, {retry: 2})
     await /* external poll: wait for writes */ vi.waitFor(read)
     await /* external poll: wait for writes */ vi.waitFor(read, {timeout: Infinity})
@@ -851,6 +890,7 @@ test('a reason covers just the matching timer, probe or external operation', () 
     const childOptions = { timeout: 1000 } as const
     spawn(bin, args, childOptions)
     /* external deadline: stop a hung child */ spawn(bin, args, childOptions)
+    spawn(bin, args, slow ? {timeout: 5000} : {})
     it('stuck', () => {}, limit)
     while (!fiber.pollUnsafe()) await next()
     vi.setConfig({retry: 3})
@@ -860,6 +900,8 @@ test('a reason covers just the matching timer, probe or external operation', () 
     Effect.sleep(10)
     read('https://example.org', /* virtual timer: expiry */
       Effect.sleep(10))
+    read(\`first
+      second\`, /* external deadline: stalled listener */ AbortSignal.timeout(500))
     const sample = \`setTimeout(\${Date.now()})\`
   `
   expect(
@@ -882,6 +924,7 @@ test('a reason covers just the matching timer, probe or external operation', () 
     'Effect.sleep',
     'Effect.delay',
     'Effect.sleep',
+    'Effect.sleep',
     'retry',
     'vi.waitFor',
     'vi.waitFor',
@@ -892,6 +935,7 @@ test('a reason covers just the matching timer, probe or external operation', () 
     'timeout',
     'Effect.retry',
     'execFileSync',
+    'spawn',
     'spawn',
     'timeout',
     'fiber.pollUnsafe',
