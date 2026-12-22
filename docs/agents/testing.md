@@ -21,12 +21,12 @@ Observe existing interfaces from test infrastructure. Await the specific receipt
 
 Hold virtual time during setup. To test a timer, observe its start, advance `TestClock` explicitly and check just before and at expiry. Never advance time to search for work. No in-process polling, yield loops, fixed sleeps or retries to get a pass. Use the suite safety ceiling. Do not extend an individual test's timeout. Assert on events, outcomes and counts. Only dedicated performance tests may measure elapsed time.
 
-Use bounded safety deadlines for real subprocesses and network calls. Only poll a condition at an external boundary with no notification, with an explicit finite timeout. A deadline must fail a hung operation, never signal success. Explain each permitted use in a block comment immediately before the call, for example:
+Use bounded safety deadlines for real subprocesses and network calls. Only poll a condition at an external boundary with no notification. Give the poll a positive, finite timeout in milliseconds as a numeric literal so the guard can verify the bound. A deadline must fail a hung operation, never signal success. Explain each permitted use in a block comment immediately before the call, for example:
 
 - `/* virtual timer: simulate lease expiry */ Effect.sleep(lease)`
 - `/* performance probe: measure the definition size budget */ performance.now()`
 - `/* external deadline: abort a stalled HTTP read */ AbortSignal.timeout(limit)`
-- `/* external poll: the child publishes a file without a signal */ vi.waitFor(readFileState, { timeout: limit })`
+- `/* external poll: the child publishes a file without a signal */ vi.waitFor(readFileState, { timeout: 500 })`
 
 ## Make each run independent
 
