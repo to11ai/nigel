@@ -132,7 +132,12 @@ test('label changes cannot replace a same-head decision or prove a head transiti
   )
 })
 
-test('supersession needs an independent observation of a distinct, complete head', () => {
+test('supersession needs the exact predecessor and a distinct, independently observed head', () => {
+  const unrelated = { ...update, before: 'e'.repeat(40) }
+  assert.equal(
+    replayCancellation(oldRun, unrelated, current).outcomes.pure,
+    'in_progress',
+  )
   for (const observation of [
     null,
     { ...current, pr: 8 },
