@@ -8,11 +8,11 @@ test('independent runners agree on whole files even when imports outweigh tests'
     { file: 'a', importMs: 11, testMs: 1 },
     { file: 'b', importMs: 1, testMs: 9 },
     { file: 'c', importMs: 2, testMs: 2 },
-    { file: 'd', importMs: 1, testMs: 1 },
+    { file: 'd', importMs: 1, testMs: 2 },
   ]
   // The unseen file weighs 7. After c, the loads are 16 and 17.
   const expected = [
-    { files: ['a', 'c', 'd'], weightMs: 18 },
+    { files: ['a', 'c', 'd'], weightMs: 19 },
     { files: ['b', 'e'], weightMs: 17 },
   ]
   assert.deepEqual(partition(files, history, 2), expected)
