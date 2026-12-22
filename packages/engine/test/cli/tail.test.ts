@@ -16,7 +16,7 @@ import {
   newTask,
   succeed,
 } from '../helpers/engine.ts'
-import { alice, comment, withStore } from '../helpers/store.ts'
+import { alice, comment, futureComments, withStore } from '../helpers/store.ts'
 
 function tail(
   port: number,
@@ -91,10 +91,7 @@ it.effect(
           )
           yield* comment(task, 'future')
         }
-        yield* owner.query(
-          `update events set v=2 where task=$1 and payload->>'text'='future'`,
-          [task],
-        )
+        yield* futureComments(owner, task)
         yield* owner.query(
           `update events set actor='{"kind":"visitor","id":"hidden"}' where task=$1 and cursor=$2`,
           [task, matches[0]],
