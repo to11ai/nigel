@@ -16,6 +16,14 @@ function isNode(value: unknown): value is Node {
   )
 }
 
+function* children(node: Node) {
+  for (const child of Object.values(node)) {
+    if (Array.isArray(child)) {
+      for (const item of child) if (isNode(item)) yield item
+    } else if (isNode(child)) yield child
+  }
+}
+
 function name(node: Node): string {
   if (node.type === 'Identifier') return node.name
   if (node.type === 'Literal') return String(node.value)
@@ -48,6 +56,22 @@ function timeoutOf(node: Call) {
     .find((entry) => name(entry.key) === 'timeout')?.value
 }
 
+function usesLiveClock(target: string, node: Call) {
+  return (
+    target === 'TestClock.withLive' ||
+    /^(it|test)\.live(\.|$)/.test(target) ||
+    (/^(it|test)\.layer$/.test(target) &&
+      node.callee.type === 'CallExpression' &&
+      node.callee.arguments
+        .flatMap(optionsOf)
+        .some(
+          (entry) =>
+            name(entry.key) === 'excludeTestServices' &&
+            name(entry.value) === 'true',
+        ))
+  )
+}
+
 function shortcut(target: string, node: Call, loop: boolean) {
   return (
     polling.test(target) ||
@@ -55,6 +79,9 @@ function shortcut(target: string, node: Call, loop: boolean) {
     deadline.test(target) ||
     clock.test(target) ||
     target === 'Atomics.wait' ||
+    target === 'Atomics.waitAsync' ||
+    target === 'scheduler.wait' ||
+    target === 'scheduler.yield' ||
     target === 'Effect.yieldNowWith' ||
     /(?:^|\.)flakyTest$/.test(target) ||
     (childProcess.test(target) && timeoutOf(node) !== undefined) ||
@@ -117,6 +144,8 @@ const namespaces = new Map([
   ['effect/testing/TestClock', 'TestClock'],
   ['vitest', ''],
   ['@effect/vitest', '@effect/vitest'],
+  ['node:timers/promises', ''],
+  ['timers/promises', ''],
 ])
 
 function findings({ path, text }: SourceFile): string[] {
@@ -129,7 +158,9 @@ function findings({ path, text }: SourceFile): string[] {
   const aliases = new Map<string, string>()
   for (const item of program.body) {
     if (item.type !== 'ImportDeclaration') continue
-    const prefix = namespaces.get(item.source.value)
+    const prefix = item.source.value.startsWith('.')
+      ? ''
+      : namespaces.get(item.source.value)
     for (const binding of item.specifiers) {
       if (binding.type === 'ImportNamespaceSpecifier' && prefix !== undefined)
         aliases.set(binding.local.name, prefix)
@@ -148,6 +179,27 @@ function findings({ path, text }: SourceFile): string[] {
       .replace(/^@effect\/vitest\.(live|effect|layer|prop)\b/, 'it.$1')
       .replace(/^(?:@effect\/vitest)?\./, '')
       .replace(/^vitest\./, 'vi.')
+
+  // A named callback can precede or follow its live registration.
+  const liveCallbacks = new Set<string>()
+  function collectLive(node: Node, live: boolean) {
+    if (node.type === 'CallExpression') {
+      const target = resolve(name(node.callee))
+      live ||= usesLiveClock(target, node)
+      if (
+        live &&
+        (registration.test(target) || target === 'TestClock.withLive')
+      ) {
+        const callback =
+          target === 'TestClock.withLive' || target.endsWith('.layer')
+            ? node.arguments.at(-1)
+            : node.arguments[target.endsWith('.prop') ? 2 : 1]
+        if (callback?.type === 'Identifier') liveCallbacks.add(callback.name)
+      }
+    }
+    for (const child of children(node)) collectLive(child, live)
+  }
+  if (text.includes('/* virtual timer:')) collectLive(program, false)
 
   // Why relative to the case: removing one test must not move every allowance
   // in the rest of the file. Bind enclosing suites, inline rows and the use.
@@ -171,6 +223,13 @@ function findings({ path, text }: SourceFile): string[] {
     loop: boolean,
     live: boolean,
   ) {
+    if (
+      (node.type === 'FunctionDeclaration' ||
+        node.type === 'VariableDeclarator') &&
+      node.id?.type === 'Identifier' &&
+      liveCallbacks.has(node.id.name)
+    )
+      live = true
     if (
       node.type === 'ForOfStatement' ||
       node.type === 'ForInStatement' ||
@@ -202,20 +261,7 @@ function findings({ path, text }: SourceFile): string[] {
     if (node.type === 'CallExpression') {
       const called = name(node.callee)
       const target = resolve(called)
-      if (
-        target === 'TestClock.withLive' ||
-        /^(it|test)\.live(\.|$)/.test(target) ||
-        (/^(it|test)\.layer$/.test(target) &&
-          node.callee.type === 'CallExpression' &&
-          node.callee.arguments
-            .flatMap(optionsOf)
-            .some(
-              (entry) =>
-                name(entry.key) === 'excludeTestServices' &&
-                name(entry.value) === 'true',
-            ))
-      )
-        live = true
+      live ||= usesLiveClock(target, node)
       if (shortcut(target, node, loop) && !documented(text, node, target, live))
         report(node, called, scope)
       if (registration.test(target) || target === 'vi.setConfig') {
@@ -241,6 +287,7 @@ function findings({ path, text }: SourceFile): string[] {
         )
         for (const option of options) {
           if (
+            /^(before|after)(Each|All)$/.test(target) ||
             (option.type === 'Literal' && typeof option.value === 'number') ||
             option.type === 'BinaryExpression' ||
             (option.type === 'Identifier' &&
@@ -257,12 +304,7 @@ function findings({ path, text }: SourceFile): string[] {
         }
       }
     }
-    for (const child of Object.values(node)) {
-      if (Array.isArray(child)) {
-        for (const item of child)
-          if (isNode(item)) visit(item, scope, loop, live)
-      } else if (isNode(child)) visit(child, scope, loop, live)
-    }
+    for (const child of children(node)) visit(child, scope, loop, live)
   }
   visit(program, module, false, false)
   return found
@@ -324,6 +366,9 @@ test('an allowance cannot move or cover a replacement at the same site', () => {
 test('the guide catches waits and retries in executable code, including helper calls', () => {
   const text = `
     import { setTimeout as pause } from 'node:timers/promises'
+    import { scheduler as times } from 'node:timers/promises'
+    import * as timers from 'node:timers/promises'
+    import * as helpers from './execution.ts'
     import { Effect as Fx } from 'effect'
     import * as Tasks from 'effect/Effect'
     import * as Clock from 'effect/testing/TestClock'
@@ -335,6 +380,10 @@ test('the guide catches waits and retries in executable code, including helper c
     // untilTask(id, done)
     async function check() {
       await pause(5)
+      await times.wait(5)
+      await timers.scheduler.yield()
+      await Atomics.waitAsync(buffer, 0, 0, 5).value
+      await helpers.untilTask(id, done)
       await expect
         .poll(read).toBe(true)
       await untilTask(id, done, 'hold')
@@ -359,6 +408,8 @@ test('the guide catches waits and retries in executable code, including helper c
     it.flakyTest(action)
     flakyTest(action)
     it.effect('setup', () => TestClock.withLive(Effect.sleep(5)), { retry: 1 })
+    beforeEach(check, limit)
+    afterAll(cleanup, config.timeout)
     test('finish', check, 9000)
     test('elapsed', () => expect(performance.now() - start).toBeLessThan(100))
   `
@@ -368,6 +419,10 @@ test('the guide catches waits and retries in executable code, including helper c
     ),
   ).toEqual([
     'pause',
+    'times.wait',
+    'timers.scheduler.yield',
+    'Atomics.waitAsync',
+    'helpers.untilTask',
     'expect.poll',
     'untilTask',
     'Promise.resolve',
@@ -391,6 +446,8 @@ test('the guide catches waits and retries in executable code, including helper c
     'retry',
     'Effect.sleep',
     'timeout',
+    'timeout',
+    'timeout',
     'performance.now',
   ])
   expect(
@@ -406,6 +463,13 @@ test('a reason covers just the matching timer, probe or external operation', () 
     import { live as runLive, effect, layer, prop } from '@effect/vitest'
     const timer = /* virtual timer: expire the lease */ Effect.sleep(100)
     TestClock.adjust(100)
+    const virtualCase = () => /* virtual timer: expiry */ Effect.sleep(10)
+    effect('ok', virtualCase)
+    const realCase = () => /* virtual timer: expiry */ Effect.sleep(10)
+    runLive('real', realCase)
+    it.live.each([5])('wait', sleepFor)
+    function sleepFor(n) { return /* virtual timer: expiry */ Effect.delay(action, n) }
+    const layered = () => /* virtual timer: expiry */ Effect.sleep(5)
     for (let attempt = 0; attempt < 3; attempt++) {
       /* virtual timer: cross each retry deadline */ TestClock.adjust(100)
       checkAttempt(attempt)
@@ -421,6 +485,7 @@ test('a reason covers just the matching timer, probe or external operation', () 
     effect('timeout', check, {timeout: 9000})
     layer(db, {timeout: 8000, excludeTestServices: true})(it => {
       it.effect('wait', () => /* virtual timer: setup */ Effect.sleep(5))
+      it.effect('uses the same clock', layered)
     })
     prop('retry', {timeout: input}, check, {retry: 2})
     await /* external poll: wait for writes */ vi.waitFor(read)
@@ -442,6 +507,9 @@ test('a reason covers just the matching timer, probe or external operation', () 
       (site) => site.split(' ')[1],
     ),
   ).toEqual([
+    'Effect.sleep',
+    'Effect.delay',
+    'Effect.sleep',
     'setTimeout',
     'setTimeout',
     'Effect.sleep',
