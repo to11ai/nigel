@@ -63,9 +63,10 @@ const tools: EngineTools = {
   call: () => Effect.die('unexpected call'),
 }
 
-const start = (box: Sandbox, engine = tools, model?: string) =>
+const start = (box: Sandbox, engine = tools, model?: string, empty = false) =>
   startAcpSession(installation, {
     sandbox: box,
+    ...(empty && { inventory: { qualification: null, slots: [] } as const }),
     env: { ATTEMPT: 'acp' },
     delegation: false,
     instructions: 'Check',
@@ -93,6 +94,7 @@ const scriptedSession = Effect.fnUntraced(function* (
   engine = tools,
   prompts: string[] = [],
   beforeReply: Effect.Effect<void> = Effect.void,
+  empty = false,
 ) {
   const model = scenario === 'minimal' ? undefined : 'large'
   let current = 'small'
@@ -322,7 +324,10 @@ const scriptedSession = Effect.fnUntraced(function* (
         assert.strictEqual(options.strictMcpConfig, true)
         assert.strictEqual(options.promptSuggestions, false)
         assert.isUndefined(options.allowedTools)
-        assert.sameMembers(options.tools, ['Read', 'Write', 'Edit', 'Bash'])
+        assert.sameMembers(
+          options.tools,
+          empty ? [] : ['Read', 'Write', 'Edit', 'Bash'],
+        )
         assert.strictEqual(options.settings.autoMemoryEnabled, false)
         assert.strictEqual(options.settings.disableSkillShellExecution, true)
         assert.strictEqual(options.settings.disableBundledSkills, true)
@@ -405,6 +410,7 @@ const scriptedSession = Effect.fnUntraced(function* (
     },
     engine,
     model,
+    empty,
   )
   return {
     ...session,
@@ -1695,6 +1701,31 @@ it.live('interrupt withdraws a pending write before a late allowance', () =>
       result: { outcome: { outcome: 'cancelled' } },
     })
   }),
+)
+
+it.live(
+  'an excluded permission is cancelled and reported even without a call',
+  () =>
+    Effect.gen(function* () {
+      const peer = yield* scriptedSession(
+        'minimal',
+        { ...tools, connected: Effect.void },
+        [],
+        Effect.void,
+        true,
+      )
+      assert.strictEqual(yield* peer.send('Start', 'first'), 'next_turn')
+      yield* peer.sendFrame(request('forbidden', bash))
+      const event = yield* Stream.runHead(peer.events)
+      if (event._tag !== 'Some' || event.value.type !== 'permission')
+        return assert.fail('Missing request')
+      assert.strictEqual(event.value.source, 'prohibited')
+      yield* peer.decidePermission(event.value.id, 'allow')
+      assert.deepStrictEqual(yield* peer.reply, {
+        id: 'forbidden',
+        result: cancelled,
+      })
+    }),
 )
 
 it.live('identifies a prohibited call by its name, never its title', () =>

@@ -21,18 +21,9 @@ function text(block: ContentBlock) {
 const idBytes = (id: string) => 64 + Buffer.byteLength(id)
 type Texts = Map<string, { value: string; bytes: number }>
 
-export function conversation(
-  builtins: readonly string[],
-  engine: ReadonlySet<string>,
-) {
-  function source(name: string) {
-    if (!name.trim() || builtins.includes(name)) return {}
-    const tool = name.slice('mcp__nigel__'.length)
-    if (name.startsWith('mcp__nigel__') && engine.has(tool))
-      return { source: { server: 'nigel', tool } }
-    return { source: 'prohibited' as const }
-  }
+export type IdentifyTool = (name: string) => Pick<Call, 'source'>
 
+export function conversation(source: IdentifyTool) {
   const snapshot = snapshots()
   let retained = 0
   let active = false
