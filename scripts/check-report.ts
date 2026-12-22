@@ -12,7 +12,7 @@ import {
 import { posix } from 'node:path'
 import { createInterface } from 'node:readline'
 import { stripVTControlCharacters } from 'node:util'
-import { checkpoint, postgresFailure } from './checkpoint.ts'
+import { checkpoint, postgresFailure, waitClaims } from './checkpoint.ts'
 
 const start = performance.now()
 const args = process.argv.slice(2)
@@ -199,6 +199,7 @@ function collectTiming(text: string) {
             sessions: integer('sessions' in wait && wait.sessions),
             entered: integer('entered' in wait && wait.entered),
             returned: integer('returned' in wait && wait.returned),
+            claims: waitClaims(data.file, wait),
             events: wait.events
               .slice(-16)
               .filter((type) => waitEvents.has(type)),

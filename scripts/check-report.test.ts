@@ -125,6 +125,47 @@ test('Actions keeps runner activity only for failed queued evaluate samples', (t
   )
 })
 
+test('Actions keeps claim counts only for a failed initial wait without a session', (t) => {
+  const { cwd, run } = checkout(t)
+  const path = join(cwd, 'package.json')
+  const manifest = JSON.parse(readFileSync(path, 'utf8'))
+  manifest.scripts.check = 'node lint.js'
+  writeFileSync(path, JSON.stringify(manifest))
+  writeFileSync(
+    join(cwd, 'lint.js'),
+    `const held = {started:1, empty:0, pending:true, extra:'private'}
+    const initial = {phase:'initial', sessions:0, events:['run.queued'], claims:held}
+    for (const [state, wait] of [
+      ['failed', initial],
+      ['failed', {...initial, claims:{started:21, empty:21, pending:false}}],
+      ['passed', initial], ['pending', initial],
+      ['failed', {...initial, phase:'completion'}], ['failed', {...initial, sessions:1}],
+      ...[{started:22}, {started:-1}, {started:1.5}, {started:2, empty:0.5}, {empty:-1}, {empty:1},
+          {pending:'private'}, {started:'1'}].map(bad => ['failed', {...initial, claims:{...held,...bad}}])
+    ]) console.log('@nigel/engine:test: nigel-timing', JSON.stringify({
+      id:'-1_2', file:'test/runner/wait.test.ts', state, wait
+    }))
+    process.exitCode = 23`,
+  )
+  const result = run('--actions')
+  assert.equal(result.status, 23)
+  assert.doesNotMatch(result.stdout + result.stderr, /private/)
+  const { timings } = JSON.parse(result.stdout)
+  assert.deepEqual(timings[0].wait.claims, {
+    started: 1,
+    empty: 0,
+    pending: true,
+  })
+  assert.deepEqual(timings[1].wait.claims, {
+    started: 21,
+    empty: 21,
+    pending: false,
+  })
+  assert.equal(timings.length, 14)
+  for (const row of timings.slice(2)) assert.equal(row.wait?.claims, undefined)
+  assert.deepEqual(timings[6].wait.events, ['run.queued'])
+})
+
 test('Actions keeps only bounded factory progress on a failed wait', (t) => {
   const { cwd, run } = checkout(t)
   const path = join(cwd, 'package.json')

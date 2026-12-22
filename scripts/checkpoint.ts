@@ -217,6 +217,34 @@ export function postgresFailure(value: unknown) {
   if (reasons.some((name) => name === reason)) return { phase, reason }
 }
 
+export function waitClaims(file: unknown, wait: unknown) {
+  if (file !== 'test/runner/wait.test.ts' || !wait || typeof wait !== 'object')
+    return
+  const { phase, sessions, claims } = wait as Record<string, unknown>
+  if (
+    phase !== 'initial' ||
+    sessions !== 0 ||
+    !claims ||
+    typeof claims !== 'object'
+  )
+    return
+  const { started, empty, pending } = claims as Record<string, unknown>
+  // One immediate claim and one per second over 200 advances of 100 ms.
+  if (
+    typeof started === 'number' &&
+    Number.isInteger(started) &&
+    started <= 21 &&
+    typeof empty === 'number' &&
+    Number.isInteger(empty) &&
+    empty >= 0 &&
+    typeof pending === 'boolean' &&
+    empty + Number(pending) <= started
+  )
+    return { started, empty, pending }
+}
+
+export type WaitClaims = NonNullable<ReturnType<typeof waitClaims>>
+
 function runnerClaims(value: unknown) {
   if (!value || typeof value !== 'object') return
   const { polls, pendingAtFirst, started, pending, empty } = value as Record<
