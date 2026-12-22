@@ -26,7 +26,7 @@ type Incident = {
   }
 }
 
-type Snapshot = {
+export type Snapshot = {
   revision: string
   workflow: number
   schedule: unknown
@@ -45,7 +45,11 @@ const passes = Object.fromEntries(
   ]),
 )
 
-function passed(report: Report | undefined, event: string, revision: string) {
+export function passed(
+  report: Report | undefined,
+  event: string,
+  revision: string,
+) {
   return (
     report?.event === event &&
     report.revision === revision &&
@@ -163,13 +167,26 @@ export function checkIncidents(
   const history = assess
     ? scheduled(snapshot.workflow, snapshot.schedule)
     : undefined
+  if (
+    history &&
+    !pr &&
+    (!snapshot.candidateRun ||
+      history.candidates.get(snapshot.candidateRun) !== commit)
+  )
+    throw new Error('Unverified candidate tag run')
+  const { lines, held } = incidentReport(snapshot, history, pr)
+  for (const line of lines) console.log(line)
+  if (held) throw new Error('Unresolved scheduled failure')
+}
+
+export function incidentReport(
+  snapshot: Snapshot,
+  history: ReturnType<typeof scheduled> | undefined,
+  pr: { base: string; names: string[] } | null,
+) {
+  if (snapshot.complete !== true || !Array.isArray(snapshot.incidents))
+    throw new Error('Incomplete incident inventory')
   if (history) {
-    if (
-      !pr &&
-      (!snapshot.candidateRun ||
-        history.candidates.get(snapshot.candidateRun) !== commit)
-    )
-      throw new Error('Unverified candidate tag run')
     const classified = new Set<string>()
     const issues = new Set<number>()
     for (const { journal } of snapshot.incidents) {
@@ -185,6 +202,7 @@ export function checkIncidents(
       throw new Error('Unclassified or stale scheduled failures')
   }
 
+  const lines: string[] = []
   let held = false
   for (const incident of snapshot.incidents) {
     const { scenario, journal } = incident
@@ -199,10 +217,10 @@ export function checkIncidents(
       !pr ||
       (scenario === 'suite' ? pr.names.length > 0 : pr.names.includes(scenario))
     const result = affected
-      ? disposition(incident, commit, history, pr?.base)
+      ? disposition(incident, snapshot.revision, history, pr?.base)
       : 'unrelated'
-    console.log(`${issue}: ${scenario} ${result}`)
+    lines.push(`${issue}: ${scenario} ${result}`)
     if (result === 'held') held = true
   }
-  if (held) throw new Error('Unresolved scheduled failure')
+  return { lines, held }
 }
