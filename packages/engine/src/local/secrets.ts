@@ -75,6 +75,14 @@ async function storedValue(path: string) {
   return { value, stat }
 }
 
+async function syncDirectory(path: string) {
+  await using dir = await open(
+    path,
+    constants.O_DIRECTORY | constants.O_NOFOLLOW,
+  )
+  await dir.sync()
+}
+
 export async function storeSecret(
   path: string,
   name: string,
@@ -90,6 +98,8 @@ export async function storeSecret(
     const folder = await directory(dir)
     if (!folder || (folder.mode & 0o777n) !== 0o700n)
       throw new Error('Expected private directory')
+    // Why even on replacement: another writer may have just created the directory.
+    await syncDirectory(data)
     const path = join(dir, name)
     const existing = await inspect(path)
     if (
@@ -112,16 +122,13 @@ export async function storeSecret(
       await unlink(draft)
       throw error
     }
+    await syncDirectory(dir)
   }
   try {
     await withFolder(data, async (folder) => {
       if (folder.state === 'new') {
         await mkdir(join(data, '.nigel-prepared'), { mode: 0o700 })
-        await using root = await open(
-          data,
-          constants.O_DIRECTORY | constants.O_NOFOLLOW,
-        )
-        await root.sync()
+        await syncDirectory(data)
       }
       await publish()
     })

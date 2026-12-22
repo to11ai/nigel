@@ -1,7 +1,9 @@
 import {
   chmod,
+  type FileHandle,
   mkdir,
   mkdtempDisposable,
+  open,
   readdir,
   stat,
   symlink,
@@ -12,9 +14,10 @@ import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { expect, it } from '@effect/vitest'
 import { Effect } from 'effect'
+import { vi } from 'vitest'
 import { runCli } from '../../src/cli/run.ts'
 import { withFolder } from '../../src/local/folder.ts'
-import { localSecrets } from '../../src/local/secrets.ts'
+import { localSecrets, storeSecret } from '../../src/local/secrets.ts'
 
 async function set(data: string, input: string | Buffer, ...args: string[]) {
   const stdout: string[] = []
@@ -54,6 +57,48 @@ it('prepares private local storage and replaces the exact value without disclosi
   expect(await Effect.runPromise(read)).toBe(short)
   expect((await stat(join(dir, name))).mode & 0o777).toBe(0o600)
   expect(await readdir(dir)).toEqual([name])
+})
+
+it('does not report success before syncing the new directory and the published replacement', async () => {
+  await using root = await mkdtempDisposable(join(tmpdir(), 'secret-'))
+  const data = root.path
+  const dir = join(data, 'secrets')
+  await using handle = await open(data, 'r')
+  const prototype: FileHandle = Object.getPrototypeOf(handle)
+  const sync = prototype.sync
+  const rootId = (await handle.stat()).ino
+  const failure = new Error('Cannot sync after publication')
+  let created = false
+  const published: (string | undefined)[] = []
+  const read = localSecrets(data, {}).get('EXAMPLE')
+  using _sync = vi.spyOn(prototype, 'sync').mockImplementation(async function (
+    this: FileHandle,
+  ) {
+    const info = await this.stat()
+    if (info.ino === rootId && (await readdir(data)).includes('secrets'))
+      created = true
+    if (
+      info.isDirectory() &&
+      info.ino !== rootId &&
+      info.ino === (await stat(dir)).ino
+    ) {
+      published.push(await Effect.runPromise(read))
+      if (published.length > 1) throw failure
+    }
+    await sync.call(this)
+  })
+  expect((await set(data, 'original-example', 'EXAMPLE')).code).toBe(0)
+  expect.soft(created).toBe(true)
+  expect.soft(published).toEqual(['original-example'])
+  await expect(
+    storeSecret(data, 'EXAMPLE', 'replacement-example'),
+  ).rejects.toBe(failure)
+  expect(published).toEqual(['original-example', 'replacement-example'])
+  expect(await readdir(dir)).toEqual(['EXAMPLE'])
+  const result = await set(data, 'last-example', 'EXAMPLE', '--json')
+  expect(result.code).toBe(1)
+  expect(JSON.stringify(result)).not.toContain('last-example')
+  expect(await Effect.runPromise(read)).toBe('last-example')
 })
 
 async function running(data: string, use: () => Promise<void>) {
