@@ -570,7 +570,9 @@ When the starter occupies the configured data folder, the next commands first sh
 
 If terminal output would change the starter path, `init` asks the user to enter the folder in both terminals and shows `test` and `apply` with `.`. It checks relative data paths from that folder, where the user will run `up`. **Why.** A path with a replacement character can name a different project.
 
-`init` refuses a nonempty directory without writing to it. A refusal or write failure exits 1 and ends the text explanation with `[init_failed]`. JSON keeps the code in `error.code` and the explanation in `error.message`.
+`init` refuses a nonempty directory without writing to it. If the path contains `..`, the part through the last `..` must already exist. **Why.** Creating `missing` in `occupied/missing/..` would change the folder before refusing it. A refusal or write failure exits 1 and ends the text explanation with `[init_failed]`. JSON keeps the code in `error.code` and the explanation in `error.message`.
+
+When interrupted, `init` and `doctor` exit 130 for SIGINT or 143 for SIGTERM. With `--json` they report one error with code `interrupted`.
 
 If a write fails or setup is interrupted, `init` tries to remove the unchanged files and empty subdirectories it created. It leaves the destination for another attempt. A concurrent save can leave the directory nonempty, in which case the next attempt still refuses it.
 

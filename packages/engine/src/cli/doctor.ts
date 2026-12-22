@@ -6,7 +6,7 @@ import { delimiter, isAbsolute, join, resolve } from 'node:path'
 import { Effect } from 'effect'
 import { claudeInstallationProblem } from '../harness/claude-code.ts'
 import { defaultPath } from '../local/environment.ts'
-import { jsonLine, summary } from './render.ts'
+import { interrupted, jsonLine, summary } from './render.ts'
 import type { CliIo } from './run.ts'
 
 export interface MachineFacts {
@@ -23,6 +23,7 @@ export interface MachineFacts {
       | 'open'
       | 'not_yours'
       | 'no_folder'
+      | 'link'
       | 'unreadable'
   }
   sh: boolean
@@ -35,6 +36,7 @@ async function dataState(
   if (!path.trim()) return 'unreadable'
   try {
     const info = await lstat(path)
+    if (info.isSymbolicLink()) return 'link'
     if (!info.isDirectory()) return 'no_folder'
     if (info.uid !== process.getuid?.()) return 'not_yours'
     if ((info.mode & 0o700) !== 0o700) return 'unreadable'
@@ -95,7 +97,8 @@ function checkMachine(facts: MachineFacts) {
     private: `the data folder ${path}`,
     open: `a data folder that only you can enter. Others can enter ${path}. nigel up sets its mode at the next start.`,
     not_yours: `a data folder that belongs to you. ${path} belongs to another user.`,
-    no_folder: `a folder at ${path}. A file or link is in its place.`,
+    no_folder: `a folder at ${path}. A file is in its place.`,
+    link: `a folder at ${path}. A link is in its place.`,
     unreadable: `an accessible data folder. Check NIGEL_DATA and permissions for ${path}.`,
   }
   return [
@@ -138,10 +141,9 @@ function checkMachine(facts: MachineFacts) {
 }
 
 export async function doctor(io: CliIo, json: boolean) {
-  const interrupted = () => (io.signal?.reason === 'SIGTERM' ? 143 : 130)
-  if (io.signal?.aborted) return interrupted()
+  if (io.signal?.aborted) return interrupted(io, json, 'Doctor interrupted.')
   const checks = checkMachine(await (io.machine?.() ?? readMachine(io)))
-  if (io.signal?.aborted) return interrupted()
+  if (io.signal?.aborted) return interrupted(io, json, 'Doctor interrupted.')
   const missing = checks.filter((c) => !c.ok).length
   const not_checked =
     'the model credential of an agent. nigel doctor sends no model request.'

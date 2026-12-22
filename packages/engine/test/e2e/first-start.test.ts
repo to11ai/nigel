@@ -1,9 +1,11 @@
 import { spawnSync } from 'node:child_process'
 import {
+  mkdir,
   mkdtempDisposable,
   readdir,
   readFile,
   realpath,
+  writeFile,
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -20,8 +22,8 @@ test('installed init and up finish a first task without edits or a login', async
     PATH: `${home.path}/node_modules/.bin:${dirname(process.execPath)}:/usr/bin:/bin`,
     NIGEL_DATA: join(home.path, 'data'),
   }
-  function run(command: string, options = {}) {
-    return spawnSync('nigel', [command, '--json'], {
+  function run(args: string[], options = {}) {
+    return spawnSync('nigel', [...args, '--json'], {
       cwd: home.path,
       env: { ...env, ...options },
       timeout: 15000,
@@ -35,7 +37,7 @@ test('installed init and up finish a first task without edits or a login', async
       if (name === 'embedded-postgres') return {url:pathToFileURL('postgres.js').href,shortCircuit:true}
       return next(name, context)
     }})`
-  const missing = run('doctor', {
+  const missing = run(['doctor'], {
     NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(hook)}`,
   })
   expect(missing.stderr).toBe('')
@@ -44,7 +46,7 @@ test('installed init and up finish a first task without edits or a login', async
     name: 'database',
     ok: false,
   })
-  const doctor = run('doctor')
+  const doctor = run(['doctor'])
   const report = JSON.parse(doctor.stdout)
   expect(report.checks).toMatchObject([
     { ok: true },
@@ -54,7 +56,16 @@ test('installed init and up finish a first task without edits or a login', async
     { name: 'harness claude-code' },
   ])
   expect(doctor.status).toBe(report.checks[4].ok ? 0 : 1)
-  const init = run('init')
+  const occupied = join(home.path, 'occupied')
+  await mkdir(occupied)
+  await writeFile(join(occupied, '.keep'), 'original')
+  const refused = run(['init', 'occupied/missing/..'])
+  expect(refused.status).toBe(1)
+  expect(refused.stderr).toBe('')
+  expect(JSON.parse(refused.stdout).error.code).toBe('init_failed')
+  expect(await readdir(occupied)).toEqual(['.keep'])
+  expect(await readFile(join(occupied, '.keep'), 'utf8')).toBe('original')
+  const init = run(['init'])
   expect(init.status, init.stderr).toBe(0)
   const { dir, name, files } = JSON.parse(init.stdout)
   expect(dir).toBe('.nigel')

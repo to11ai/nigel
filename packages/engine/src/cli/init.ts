@@ -10,8 +10,8 @@ import {
   unlink,
 } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
-import { jsonLine, summary } from './render.ts'
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
+import { interrupted, jsonLine, type renderer, summary } from './render.ts'
 import type { CliIo } from './run.ts'
 
 function starterFiles(name: string) {
@@ -140,7 +140,12 @@ async function writeStarter(
   }
 }
 
-async function dataHint(root: string, io: CliIo, cwd: string) {
+async function dataHint(
+  root: string,
+  io: CliIo,
+  cwd: string,
+  out: ReturnType<typeof renderer>,
+) {
   const home = io.env?.HOME
   const data =
     io.env?.NIGEL_DATA ?? io.dataDir?.() ?? join(home ?? homedir(), '.nigel')
@@ -164,13 +169,18 @@ async function dataHint(root: string, io: CliIo, cwd: string) {
       await lstat(join(home, name))
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT')
-        return [collision, `export NIGEL_DATA="$HOME/${name}"`]
+        return [collision, out.command(`export NIGEL_DATA="$HOME/${name}"`)]
     }
   }
   return [collision, manual]
 }
 
-export async function init(dir: string, io: CliIo, json: boolean) {
+export async function init(
+  dir: string,
+  io: CliIo,
+  json: boolean,
+  out: ReturnType<typeof renderer>,
+) {
   const { signal } = io
   const enterStarter = summary(dir) !== dir
   let hints: string[] = []
@@ -185,6 +195,11 @@ export async function init(dir: string, io: CliIo, json: boolean) {
   }
   try {
     signal?.throwIfAborted()
+    // Why: recursive mkdir can create a child inside the folder that ..
+    // returns to, before we discover that the folder is occupied.
+    const parts = dir.split(sep)
+    const parent = parts.lastIndexOf('..')
+    if (parent >= 0) await stat(parts.slice(0, parent + 1).join(sep))
     await mkdir(dir, { recursive: true })
     root = await realpath(dir)
     if ((await readdir(root)).length)
@@ -194,10 +209,10 @@ export async function init(dir: string, io: CliIo, json: boolean) {
     name = projectName(root)
     const starter = starterFiles(name)
     files = Object.keys(starter)
-    if (!json) hints = await dataHint(root, io, enterStarter ? root : '.')
+    if (!json) hints = await dataHint(root, io, enterStarter ? root : '.', out)
     await writeStarter(root, starter, signal)
   } catch {
-    if (signal?.aborted) return signal.reason === 'SIGTERM' ? 143 : 130
+    if (signal?.aborted) return interrupted(io, json, 'Init interrupted.')
     return fail(
       `Could not write the starting definition in ${dir}. Check the directory and its permissions.`,
     )
@@ -206,7 +221,7 @@ export async function init(dir: string, io: CliIo, json: boolean) {
   else {
     for (const file of files)
       io.stdout(`wrote ${summary(dir.replace(/\/+$/u, ''))}/${file}`)
-    io.stdout('next:')
+    io.stdout(out.heading('next:'))
     for (const hint of hints) io.stdout(`  ${hint}`)
     let argument = '.'
     if (enterStarter) {
@@ -217,12 +232,16 @@ export async function init(dir: string, io: CliIo, json: boolean) {
         : `'${dir.replaceAll("'", "'\\''")}'`
       argument = dir.startsWith('-') ? `-- ${path}` : path
     }
-    io.stdout(`  nigel test ${argument}`)
-    io.stdout('  nigel up                    (in a second terminal)')
-    io.stdout(`  nigel apply ${argument}`)
-    io.stdout(`  nigel task create --project ${name} --title "A first task"`)
+    io.stdout(`  ${out.command(`nigel test ${argument}`)}`)
     io.stdout(
-      '  nigel task approve <id> approval       (<id>: the id that "task create" printed)',
+      `  ${out.command('nigel up')}                    (in a second terminal)`,
+    )
+    io.stdout(`  ${out.command(`nigel apply ${argument}`)}`)
+    io.stdout(
+      `  ${out.command(`nigel task create --project ${name} --title "A first task"`)}`,
+    )
+    io.stdout(
+      `  ${out.command('nigel task approve <id> approval')}       (<id>: the id that "task create" printed)`,
     )
   }
   return 0

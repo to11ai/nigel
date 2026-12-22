@@ -117,7 +117,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
   }
   if (!showHelp && name === 'doctor') return doctor(io, json)
   if (!showHelp && name === 'init' && dir !== undefined)
-    return init(dir, io, json)
+    return init(dir, io, json, out)
   if (!showHelp && parsed.creation)
     return createTask(parsed.creation, parsed, io, out, err, usage)
   if (!showHelp && id !== undefined && name === 'tail')

@@ -126,6 +126,22 @@ test('init separates deployment data from the starter in both terminals', async 
   expect(lines.join('\n')).toContain('in both terminals')
   expect(lines).toContain('  export NIGEL_DATA="$HOME/.nigel-data"')
   expect(await readdir(home.path)).toEqual(['.nigel'])
+  for (const noColor of [false, true]) {
+    lines.length = 0
+    const target = join(home.path, noColor ? 'plain' : 'colour')
+    expect(
+      await runCli(['init', target], {
+        tty: true,
+        noColor,
+        stdout: (s) => lines.push(s),
+        stderr: (s) => expect.fail(s),
+      }),
+    ).toBe(0)
+    const command = `nigel apply ${target}`
+    expect(lines).toContain(
+      noColor ? `  ${command}` : `  \x1b[36m${command}\x1b[0m`,
+    )
+  }
 })
 
 test('init skips aliases of the starter when suggesting a data folder', async () => {
@@ -249,14 +265,21 @@ test.each([false, true])(
 
 test('interrupted setup does not create a starter or report success', async () => {
   await using home = await mkdtempDisposable(join(tmpdir(), 'starter-'))
+  const lines: string[] = []
   const io = {
     signal: AbortSignal.abort('SIGTERM'),
-    stdout: () => {},
-    stderr: () => {},
+    stdout: (line: string) => lines.push(line),
+    stderr: (line: string) => expect.fail(line),
   }
   expect(await runCli(['init', home.path], io)).toBe(143)
+  const stopped = { ...io, signal: AbortSignal.abort('SIGINT') }
+  expect(await runCli(['doctor'], stopped)).toBe(130)
+  expect(lines).toEqual([])
+  expect(await runCli(['init', home.path, '--json'], io)).toBe(143)
+  expect(await runCli(['doctor', '--json'], stopped)).toBe(130)
+  expect(lines.map((line) => JSON.parse(line))).toEqual([
+    { error: { code: 'interrupted', message: 'Init interrupted.' } },
+    { error: { code: 'interrupted', message: 'Doctor interrupted.' } },
+  ])
   expect(await readdir(home.path)).toEqual([])
-  expect(
-    await runCli(['doctor'], { ...io, signal: AbortSignal.abort('SIGINT') }),
-  ).toBe(130)
 })

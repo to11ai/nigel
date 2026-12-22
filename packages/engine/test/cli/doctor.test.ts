@@ -4,6 +4,7 @@ import {
   mkdtempDisposable,
   readFile,
   stat,
+  symlink,
   writeFile,
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -125,7 +126,16 @@ test('doctor reports local faults without touching data or printing configuratio
   expect((await inspect())[2].ok).toBe(true)
   io.env.NIGEL_DATA = join(path, 'file')
   await writeFile(io.env.NIGEL_DATA, '')
-  expect((await inspect())[2].ok).toBe(false)
+  expect((await inspect())[2]).toMatchObject({
+    ok: false,
+    message: `a folder at ${io.env.NIGEL_DATA}. A file is in its place.`,
+  })
+  io.env.NIGEL_DATA = join(home.path, 'link')
+  await symlink(path, io.env.NIGEL_DATA)
+  expect((await inspect())[2]).toMatchObject({
+    ok: false,
+    message: `a folder at ${io.env.NIGEL_DATA}. A link is in its place.`,
+  })
 })
 
 test('doctor opens no connection', async () => {
