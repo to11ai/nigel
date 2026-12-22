@@ -43,6 +43,7 @@ const childProcess = /(?:^|\.)(?:exec(?:File)?|spawn)(?:Sync)?$/
 const clock = /^(?:(?:Date|performance)\.now|process\.hrtime(?:\.bigint)?)$/
 const registration =
   /^(?:it|test|describe|suite|beforeEach|afterEach|beforeAll|afterAll)(?:\.|$)/
+const hook = /^(before|after)(Each|All)$/
 
 function optionsOf(node: Node) {
   if (node.type !== 'ObjectExpression') return []
@@ -50,6 +51,17 @@ function optionsOf(node: Node) {
 }
 
 type Call = Extract<Node, { type: 'CallExpression' }>
+
+function callbackOf(target: string, node: Call) {
+  const args = node.arguments
+  if (hook.test(target)) return args[0]
+  if (target === 'TestClock.withLive' || target.endsWith('.layer'))
+    return args.at(-1)
+  if (target.endsWith('.prop')) return args[2]
+  // Vitest accepts options before the callback. Effect testers take them last.
+  if (args[1]?.type === 'ObjectExpression') return args[2]
+  return args[1]
+}
 
 function timeoutOf(node: Call) {
   return node.arguments
@@ -215,10 +227,7 @@ function findings({ path, text }: SourceFile): string[] {
         live &&
         (registration.test(target) || target === 'TestClock.withLive')
       ) {
-        const callback =
-          target === 'TestClock.withLive' || target.endsWith('.layer')
-            ? node.arguments.at(-1)
-            : node.arguments[target.endsWith('.prop') ? 2 : 1]
+        const callback = callbackOf(target, node)
         if (callback?.type === 'Identifier') {
           const declaration = bindings.get(callback.name)
           if (declaration) liveCallbacks.add(declaration)
@@ -265,8 +274,13 @@ function findings({ path, text }: SourceFile): string[] {
         context: `${scope.context}\0${text.slice(node.start, end)}`,
       }
     }
-    if (node.type === 'WhileStatement' || node.type === 'DoWhileStatement')
+    if (node.type === 'WhileStatement' || node.type === 'DoWhileStatement') {
       loop = true
+      scope = {
+        ...scope,
+        context: `${scope.context}\0${node.type}:${text.slice(node.test.start, node.test.end)}`,
+      }
+    }
     if (
       node.type === 'YieldExpression' &&
       node.argument?.type === 'Identifier' &&
@@ -324,7 +338,7 @@ function findings({ path, text }: SourceFile): string[] {
         )
         for (const option of options) {
           if (
-            /^(before|after)(Each|All)$/.test(target) ||
+            hook.test(target) ||
             (option.type === 'Literal' && typeof option.value === 'number') ||
             option.type === 'BinaryExpression' ||
             (option.type === 'Identifier' &&
@@ -411,6 +425,14 @@ test('an allowance cannot move or cover a replacement at the same site', () => {
   expect(findings({ path, text: rows.replace('2', '3') })).not.toEqual(
     findings({ path, text: rows }),
   )
+  for (const wait of [
+    'while (ok) await Promise.resolve()',
+    'do await Promise.resolve(); while (ok)',
+  ]) {
+    expect(findings({ path, text: wait.replace('ok', 'no') })).not.toEqual(
+      findings({ path, text: wait }),
+    )
+  }
 })
 
 test('the guide catches waits and retries in executable code, including helper calls', () => {
@@ -538,6 +560,8 @@ test('a reason covers just the matching timer, probe or external operation', () 
     it.live.each([5])('wait', sleepFor)
     function sleepFor(n) { return /* virtual timer: expiry */ Effect.delay(action, n) }
     const layered = () => /* virtual timer: expiry */ Effect.sleep(5)
+    const setup = () => Effect.runPromise(/* virtual timer: expiry */ Effect.sleep(10))
+    const cases = () => test('a', () => Effect.runPromise(/* virtual timer: expiry */ Effect.delay(action, 1)))
     for (let attempt = 0; attempt < 3; attempt++) {
       /* virtual timer: cross each retry deadline */ TestClock.adjust(100)
       checkAttempt(attempt)
@@ -552,6 +576,8 @@ test('a reason covers just the matching timer, probe or external operation', () 
     runLive('wait', () => /* virtual timer: setup */ Effect.sleep(5))
     effect('timeout', check, {timeout: 9000})
     layer(db, {timeout: 8000, excludeTestServices: true})(it => {
+      beforeEach(setup)
+      describe('group', { concurrent: true }, cases)
       it.effect('wait', () => /* virtual timer: setup */ Effect.sleep(5))
       it.effect('uses the same clock', layered)
     })
@@ -578,6 +604,8 @@ test('a reason covers just the matching timer, probe or external operation', () 
     'Effect.sleep',
     'Effect.delay',
     'Effect.sleep',
+    'Effect.sleep',
+    'Effect.delay',
     'setTimeout',
     'setTimeout',
     'Effect.sleep',
