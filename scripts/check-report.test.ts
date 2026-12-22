@@ -681,6 +681,49 @@ test('Actions keeps only fixed held-comment redirect waits on failure', (t) => {
   )
 })
 
+test('Actions keeps only the step for failed late heartbeat checks', (t) => {
+  const { cwd, run } = checkout(t)
+  const path = join(cwd, 'package.json')
+  const manifest = JSON.parse(readFileSync(path, 'utf8'))
+  manifest.scripts.check = 'node lint.js'
+  writeFileSync(path, JSON.stringify(manifest))
+  const steps = [
+    'lateHeartbeat.startup',
+    'lateHeartbeat.expiry',
+    'lateHeartbeat.heartbeat',
+    'lateHeartbeat.cleanup',
+    'lateHeartbeat.confirm',
+    'lateHeartbeat.lateConfirm',
+    'lateHeartbeat.final',
+  ]
+  writeFileSync(
+    join(cwd, 'lint.js'),
+    `function emit(step, state = 'failed') {
+      console.log('@nigel/engine:test: nigel-timing', JSON.stringify({
+        id:'-1_2', state, checkpoint:{step, stage:'plan', run:'running', attempt:1,
+          progress:{entry:1}, runnerClaims:{polls:1}, payload:'fake-secret'}
+      }))
+    }
+    for (const step of ${JSON.stringify(steps)}) emit(step)
+    emit('lateHeartbeat.fake-secret')
+    emit('lateHeartbeat.confirm ')
+    emit({step:'lateHeartbeat.final'})
+    emit(null)
+    emit('lateHeartbeat.final', 'passed')
+    emit('lateHeartbeat.startup', 'pending')
+    process.exitCode = 1`,
+  )
+  const result = run('--actions')
+  assert.equal(result.status, 1)
+  assert.doesNotMatch(result.stdout + result.stderr, /fake-secret/)
+  const { timings, exit } = JSON.parse(result.stdout)
+  assert.equal(exit, 1)
+  assert.deepEqual(
+    timings.map((row: { checkpoint?: unknown }) => row.checkpoint),
+    [...steps.map((step) => ({ step })), ...Array(6).fill(undefined)],
+  )
+})
+
 test('Actions keeps only the nine fixed replacement correction waits', (t) => {
   const { cwd, run } = checkout(t)
   const path = join(cwd, 'package.json')

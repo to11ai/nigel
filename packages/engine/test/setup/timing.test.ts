@@ -117,6 +117,7 @@ it('keeps started pending cases and ranks passes by overlap before truncating', 
     state: string,
     startTime?: number,
     duration?: number,
+    step = 'lateHeartbeat.lateConfirm',
   ) => ({
     id,
     module: {
@@ -130,6 +131,7 @@ it('keeps started pending cases and ranks passes by overlap before truncating', 
         : {
             timing: {
               spans: [],
+              checkpoint: { step, stage: 'plan', run: 'running', attempt: 1 },
               postgres: { phase: 'initdb', reason: 'storage', text: 'private' },
             },
           },
@@ -147,7 +149,7 @@ it('keeps started pending cases and ranks passes by overlap before truncating', 
     sample('5_0', 'pending', 120),
     sample('-6_0', 'failed', 100, 100),
     sample('7_0', 'failed', 110),
-    sample('8_0', 'failed', 115, 0),
+    sample('8_0', 'failed', 115, 0, 'lateHeartbeat.lateConfirm '),
   ]
   const file = {
     project: { name: 'database' },
@@ -171,6 +173,10 @@ it('keeps started pending cases and ranks passes by overlap before truncating', 
     assert.deepEqual(rows[0].postgres, { phase: 'initdb', reason: 'storage' })
     assert.isUndefined(rows[3].postgres)
     assert.isUndefined(rows[4].postgres)
+    assert.deepEqual(rows[0].checkpoint, { step: 'lateHeartbeat.lateConfirm' })
+    assert.isUndefined(rows[2].checkpoint)
+    assert.isUndefined(rows[3].checkpoint)
+    assert.isUndefined(rows[4].checkpoint)
   } finally {
     log.mockRestore()
   }

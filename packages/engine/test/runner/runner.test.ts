@@ -10,6 +10,7 @@ import {
   Stream,
 } from 'effect'
 import { TestClock } from 'effect/testing'
+import type { Step } from '../../../../scripts/checkpoint.ts'
 import { commentTask } from '../../src/engine/comment.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { foldTask } from '../../src/engine/fold.ts'
@@ -45,6 +46,7 @@ import { runWithFakes, untilTask } from '../helpers/execution.ts'
 import { passing } from '../helpers/runner.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
+import { clearCheckpoint, currentTiming } from '../helpers/timing.ts'
 
 const plan = `process:
   start: plan
@@ -1518,6 +1520,12 @@ it.effect(
   () =>
     withStore(() =>
       Effect.gen(function* () {
+        const timing = currentTiming.getStore()
+        const phase = (step: Step) => {
+          if (timing)
+            timing.checkpoint = { step, stage: null, run: null, attempt: null }
+        }
+        phase('lateHeartbeat.startup')
         const { project } = yield* applyProcess(plan)
         const { id } = yield* createTask(newTask(project))
         const run = yield* queuedRun(id)
@@ -1525,6 +1533,7 @@ it.effect(
         const online = yield* Deferred.make<void>()
         const replies: boolean[] = []
         const logs: unknown[] = []
+        let waiting: Step = 'lateHeartbeat.heartbeat'
         const { sessions, sandboxes } = yield* runWithFakes(
           [{ type: 'hang' }],
           {
@@ -1533,13 +1542,23 @@ it.effect(
               claim: (input) =>
                 replies.length ? Effect.succeed(undefined) : form.claim(input),
               heartbeat: (input) =>
-                Effect.andThen(Deferred.await(online), form.heartbeat(input)),
-              confirm: (input) =>
-                Effect.tap(form.confirm(input), (reply) =>
+                Effect.tap(
+                  Effect.andThen(Deferred.await(online), form.heartbeat(input)),
+                  () =>
+                    Effect.sync(() => {
+                      // Why: another heartbeat can return during confirmation.
+                      if (waiting === 'lateHeartbeat.heartbeat')
+                        waiting = 'lateHeartbeat.cleanup'
+                    }),
+                ),
+              confirm: (input) => {
+                waiting = 'lateHeartbeat.confirm'
+                return Effect.tap(form.confirm(input), (reply) =>
                   Effect.sync(() => {
                     replies.push(reply.held)
                   }),
-                ),
+                )
+              },
             },
             cleanup: Effect.sleep(16_000),
           },
@@ -1553,12 +1572,28 @@ it.effect(
           ),
         )
         yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+        phase('lateHeartbeat.expiry')
         yield* passing('65 seconds')
         const expired = yield* eventsOf(id)
         assert.strictEqual(expired.at(-1)?.type, 'run.lease_expired')
         assert.isFalse(sessions[0]?.ended)
+        phase(waiting)
         yield* Deferred.succeed(online, undefined)
-        yield* untilTask(id, () => replies.length > 0)
+        let polls = 0
+        yield* untilTask(id, () => {
+          polls++
+          phase(waiting)
+          return replies.length > 0
+        }).pipe(
+          Effect.tapDefect(() =>
+            Effect.sync(() => {
+              // Why: the clock advances once more after the last observation.
+              if (polls === 200 && replies.length > 0)
+                phase('lateHeartbeat.lateConfirm')
+            }),
+          ),
+        )
+        phase('lateHeartbeat.final')
         assert.deepStrictEqual(replies, [false])
         assert.isTrue(sandboxes[0]?.ended)
         assert.deepStrictEqual(yield* eventsOf(id), expired)
@@ -1568,6 +1603,7 @@ it.effect(
         ])
         yield* TestClock.adjust(1000)
         assert.isTrue(sessions[0]?.ended)
+        clearCheckpoint()
       }),
     ),
 )
