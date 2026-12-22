@@ -164,7 +164,10 @@ function selectTools(choices: Agent['capabilities'], proof: ToolEvidence) {
   return { defaults, operations, missing, report, slots }
 }
 
-export function policyFor(agent: Agent, proof: QualifiedTools) {
+export function policyFor(
+  agent: Pick<Agent, 'capabilities'>,
+  proof: ToolEvidence & Pick<QualifiedTools, 'qualification'>,
+) {
   const { defaults, operations, missing, report, slots } = selectTools(
     agent.capabilities,
     proof,

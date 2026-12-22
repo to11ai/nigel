@@ -6,26 +6,33 @@ import {
   type ToolCallUpdate,
 } from '@agentclientprotocol/sdk/experimental/v2'
 import { Predicate } from 'effect'
-import type { EngineTools, HarnessEvent, Session } from './types.ts'
+import type { IdentifyTool } from './acp-conversation.ts'
+import type { HarnessEvent, Session } from './types.ts'
 
 type Decision = Parameters<Session['decidePermission']>[1]
 type Permission = Extract<HarnessEvent, { type: 'permission' }>
 
 function operation(
   call: ToolCallUpdate,
-  tools: EngineTools['tools'],
-): Pick<Permission, 'kind' | 'subject' | 'source'> | undefined {
+  source: Permission['source'],
+): Pick<Permission, 'kind' | 'subject'> | undefined {
   const { name, kind, rawInput } = call
-  if (kind === 'other' && name) {
-    const tool = tools.find((tool) => name === `mcp__nigel__${tool.name}`)
-    if (tool)
-      return {
-        kind,
-        subject: name,
-        source: { server: 'nigel', tool: tool.name },
-      }
-  }
+  if (kind === 'other' && name && typeof source === 'object')
+    return { kind, subject: name }
   if (!Predicate.isObject(rawInput)) return
+  if ((name === 'Glob' || name === 'Grep') && kind === 'search') {
+    if (
+      'command' in rawInput ||
+      ('path' in rawInput && 'file_path' in rawInput)
+    )
+      return
+    const path =
+      name === 'Grep' && !('path' in rawInput)
+        ? rawInput.file_path
+        : rawInput.path
+    if (Predicate.isString(path)) return { kind, subject: path }
+    return
+  }
   if ('command' in rawInput && 'file_path' in rawInput) return
   if (
     name === 'Bash' &&
@@ -60,7 +67,7 @@ function inactive(status: ToolCallUpdate['status']) {
 }
 
 export function acpPermissions(
-  tools: EngineTools['tools'],
+  identify: IdentifyTool,
   emit: (event: HarnessEvent) => void,
 ) {
   let next = 0
@@ -126,7 +133,19 @@ export function acpPermissions(
     )
       return refuse()
     const call = { ...previous, ...patch }
-    const target = operation(call, tools)
+    const origin = identify(call.name ?? '')
+    if (origin.source === 'prohibited') {
+      emit({
+        type: 'permission',
+        id: String(++next),
+        title,
+        kind: 'other',
+        subject: call.name ?? '',
+        ...origin,
+      })
+      return cancelled
+    }
+    const target = operation(call, origin.source)
     if (!toolCallId.trim() || !target?.subject.trim()) return refuse()
 
     const id = String(++next)
@@ -151,7 +170,7 @@ export function acpPermissions(
       pending.set(id, finish)
       waiting.set(toolCallId, { call, withdraw })
       signal.addEventListener('abort', withdraw, { once: true })
-      emit({ type: 'permission', id, title, ...target })
+      emit({ type: 'permission', id, title, ...target, ...origin })
     })
   }
 

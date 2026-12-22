@@ -28,6 +28,7 @@ import { acpPermissions } from './acp-permissions.ts'
 import { acpPrompts } from './acp-prompts.ts'
 import { openAcpStdio } from './acp-stdio.ts'
 import type { ClaudeInstallation } from './claude-code.ts'
+import { claudeSelection } from './claude-tools.ts'
 import {
   HarnessError,
   type HarnessEvent,
@@ -56,7 +57,6 @@ function rejected(cause: unknown) {
 }
 
 const requestedMode = 'default'
-const rootTools = ['Read', 'Write', 'Edit', 'Bash']
 
 function selectOption(options: SessionConfigOption[], id: string) {
   const [option, duplicate] = options.filter((item) => item.configId === id)
@@ -202,6 +202,10 @@ export const startAcpSession = Effect.fnUntraced(function* (
   installation: ClaudeInstallation,
   spec: SessionSpec,
 ): Effect.fn.Return<Session, HarnessStartError, Scope.Scope> {
+  const selection = claudeSelection(spec)
+  if (!selection)
+    return yield* failure('protocol', 'Unsupported Claude Code inventory.')
+  const { builtins, inventory } = selection
   const names = new Set(spec.tools.tools.map((tool) => tool.name))
   const expected = catalogue()
   if (
@@ -230,7 +234,19 @@ export const startAcpSession = Effect.fnUntraced(function* (
   let fault: HarnessStartError | undefined
   let exited = false
   let buffered = 0
-  const { collect, finish, retainedBytes } = conversation(rootTools, names)
+  const source = (name: string) => {
+    if (!name.trim()) return {}
+    const index = builtins.indexOf(name)
+    if (index >= 0) {
+      const slot = inventory?.slots[index]
+      return slot === undefined ? {} : { source: slot }
+    }
+    const tool = name.slice('mcp__nigel__'.length)
+    if (name.startsWith('mcp__nigel__') && names.has(tool))
+      return { source: { server: 'nigel', tool } }
+    return { source: 'prohibited' as const }
+  }
+  const { collect, finish, retainedBytes } = conversation(source)
   type Item = UpdateSessionNotification | HarnessEvent
   const events = yield* Queue.unbounded<
     { item: Item; bytes: number; delivered: number },
@@ -257,7 +273,7 @@ export const startAcpSession = Effect.fnUntraced(function* (
     const delivered = prompts.delivered()
     if (reserve(bytes)) Queue.offerUnsafe(events, { item, bytes, delivered })
   }
-  const permissions = acpPermissions(spec.tools.tools, enqueue)
+  const permissions = acpPermissions(source, enqueue)
   const sessionError = (cause: unknown) => {
     const lost =
       cause instanceof HarnessStartError && cause.reason === 'not_started'
@@ -377,7 +393,7 @@ export const startAcpSession = Effect.fnUntraced(function* (
               settingSources: [],
               strictMcpConfig: true,
               promptSuggestions: false,
-              tools: rootTools,
+              tools: builtins,
               settings: {
                 autoMemoryEnabled: false,
                 disableBundledSkills: true,
@@ -544,6 +560,8 @@ export const startAcpSession = Effect.fnUntraced(function* (
     interrupted = { turn, sent }
     yield* Fiber.join(sent)
   })
+  // Why no inventory: the pinned wrapper never reports the accepted tools
+  // before a prompt. The runner refuses an unconfirmed selection.
   return {
     raw,
     ready: Effect.gen(function* () {

@@ -11,15 +11,19 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, it } from '@effect/vitest'
 import { Deferred, Effect, Fiber, Scheduler } from 'effect'
+import { policyFor } from '../../src/definition/working-tools.ts'
+import { startAcpSession } from '../../src/harness/acp.ts'
 import {
   claudeCodeAdapter,
   claudeCodeForAcceptance,
   claudeInstallationProblem,
 } from '../../src/harness/claude-code.ts'
+import { claudeWorkingTools } from '../../src/harness/claude-tools.ts'
 import { fakeHarnessAdapter } from '../../src/harness/fake.ts'
 import { HarnessAdapters } from '../../src/runner/plugins.ts'
 import type { Dispatch } from '../../src/runs/admission.ts'
 import { fakeSandboxProvider } from '../../src/sandbox/fake.ts'
+import { checkPolicy } from './claude-policy.ts'
 import { qualification, qualificationCalls } from './loopback.ts'
 
 it.effect.each([{ extra: true }, { files: {} }])(
@@ -327,6 +331,83 @@ it.effect(
     }),
 )
 
+it.effect(
+  'only the tested model and installation qualify without starting a session',
+  () =>
+    Effect.gen(function* () {
+      const { root, executable } = yield* fixture
+      const adapter = yield* claudeCodeAdapter(
+        () => Effect.die('unexpected start'),
+        root,
+      )
+      const { sandbox } = yield* spec
+      assert.isDefined(adapter.versions)
+      assert.isDefined(adapter.inspect)
+      assert.isUndefined(yield* adapter.inspect(sandbox, 'small'))
+      assert.isUndefined(yield* adapter.inspect(sandbox, undefined))
+      const combination = yield* adapter.inspect(sandbox, 'sonnet')
+      if (native === `${sdk}-linux-x64`)
+        assert.deepStrictEqual(combination, {
+          harness: 'claude-code',
+          versions: adapter.versions,
+          model: 'sonnet',
+          provider: 'local',
+          placement: 'inside',
+          services: [],
+        })
+      else assert.isUndefined(combination)
+      rmSync(executable)
+      assert.isUndefined(yield* adapter.inspect(sandbox, 'sonnet'))
+    }),
+)
+
+it.effect(
+  'refuses unknown or partial inventories and changed conditions before spawn',
+  () =>
+    Effect.gen(function* () {
+      const { root } = yield* fixture
+      const adapter = yield* claudeCodeAdapter(startAcpSession, root)
+      const input = yield* spec
+      const proof = claudeWorkingTools('desk')
+      const { qualification } = proof
+      const selected = policyFor({ capabilities: { files: 'read' } }, proof)
+      assert.isDefined(selected)
+      for (const change of [
+        { inventory: { qualification: '0'.repeat(32), slots: [0, 1, 2] } },
+        ...[[0, 1], [3], [0, 1, 2, 6], [1, 0, 2], [0, 1, 2, 2]].map(
+          (slots) => ({ inventory: { qualification, slots } }),
+        ),
+        { delegation: true },
+        { model: 'other' },
+        ...['ANTHROPIC_DEFAULT_SONNET_MODEL', 'MAX_THINKING_TOKENS'].map(
+          (key) => ({ env: { [key]: '0' } }),
+        ),
+      ]) {
+        const fault = yield* Effect.flip(
+          adapter.start({ ...input, model: 'sonnet', ...selected, ...change }),
+        )
+        assert.strictEqual(fault._tag, 'HarnessStartError')
+        assert.strictEqual(fault.reason, 'protocol')
+      }
+    }),
+)
+
+it('the pinned policy refuses web tools, required delegation and local enforcement offline', () => {
+  for (const [request, code] of [
+    [{ web: 'fetch' }, 'operation_unavailable'],
+    [{ web: 'search' }, 'operation_unavailable'],
+    [{ delegation: 'required' }, 'delegation_unavailable'],
+    [{ files: 'read', enforcement: 'required' }, 'enforcement_gap'],
+  ] as const) {
+    const { checked } = checkPolicy(request)
+    assert.isFalse(checked.ok)
+    assert.deepStrictEqual(
+      checked.problems.filter((p) => p.level === 'error').map((p) => p.code),
+      [code],
+    )
+  }
+})
+
 it.effect('follows the wrapper link to its own pnpm dependencies', () =>
   Effect.gen(function* () {
     const { root, agent } = yield* fixture
@@ -434,6 +515,10 @@ it.effect.each([
       assert.notDeepEqual(harnesses['claude-code'], before.versions)
     }
     for (const adapter of [before, after]) {
+      assert.isDefined(adapter.inspect)
+      assert.isUndefined(
+        yield* adapter.inspect((yield* spec).sandbox, 'sonnet'),
+      )
       const error = yield* Effect.flip(adapter.start(yield* spec))
       assert.strictEqual(error.reason, 'harness_version')
       assert.include(error.message, 'Install')
@@ -469,6 +554,22 @@ it.effect(
       assert.include(candidate.versions ?? [], 'selection@operator-acceptance')
       assert.include(candidate.versions ?? [], `${wrapper}@0.118.0`)
       assert.isFalse(Object.values(candidate.capabilities).some(Boolean))
+      assert.isDefined(candidate.inspect)
+      assert.isUndefined(
+        yield* candidate.inspect((yield* spec).sandbox, 'sonnet'),
+      )
+      const rejected = yield* Effect.flip(
+        candidate.start({
+          ...(yield* spec),
+          model: 'sonnet',
+          inventory: {
+            qualification: claudeWorkingTools('desk').qualification,
+            slots: [0, 1, 2],
+          },
+        }),
+      )
+      assert.strictEqual(rejected._tag, 'HarnessStartError')
+      assert.strictEqual(rejected.reason, 'protocol')
       yield* candidate.start(yield* spec)
       const normal = yield* claudeCodeAdapter(
         () => Effect.die('unexpected start'),

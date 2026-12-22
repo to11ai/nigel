@@ -788,6 +788,7 @@ const attemptWork = Effect.fn('runner.attemptWork')(function* (
               {
                 sandbox,
                 instructions: spec.instructions,
+                ...(spec.policy && { policy: structuredClone(spec.policy) }),
                 ...(spec.inventory && {
                   inventory: structuredClone(spec.inventory),
                 }),

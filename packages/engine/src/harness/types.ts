@@ -67,6 +67,7 @@ export interface HarnessAdapter {
 }
 
 export interface SessionSpec {
+  readonly policy?: LaunchQualification['policy']
   readonly inventory?: LaunchQualification['inventory']
   readonly delegation: boolean
   readonly sandbox: Sandbox

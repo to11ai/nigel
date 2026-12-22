@@ -9,6 +9,7 @@ import {
 import { createRequire } from 'node:module'
 import { join, sep } from 'node:path'
 import { Effect, Result, Schema } from 'effect'
+import { testedCombination } from './claude-tools.ts'
 import {
   type HarnessAdapter,
   HarnessStartError,
@@ -192,13 +193,20 @@ const adapter = Effect.fnUntraced(function* (
     root,
     candidate,
   )
+  const pins = found && [
+    candidate ? 'selection@operator-acceptance' : 'selection@shipped',
+    ...found,
+  ]
   return {
     name: 'claude-code',
     engineTools: 'http',
-    versions: found && [
-      candidate ? 'selection@operator-acceptance' : 'selection@shipped',
-      ...found,
-    ],
+    versions: pins,
+    inspect: Effect.fnUntraced(function* (_sandbox, model) {
+      if (refused) return
+      const local = yield* Effect.result(check)
+      if (Result.isFailure(local) || validate(local.success)) return
+      return testedCombination(pins, model)
+    }),
     capabilities: {
       resume: false,
       injectMidTurn: false,
@@ -217,6 +225,18 @@ const adapter = Effect.fnUntraced(function* (
       const local = yield* check
       const mismatch = validate(local)
       if (mismatch) return yield* mismatch
+      if (
+        spec.inventory &&
+        (candidate ||
+          (spec.inventory.qualification !== null &&
+            !testedCombination(pins, spec.model)))
+      )
+        return yield* new HarnessStartError({
+          reason: 'protocol',
+          message:
+            'This Claude Code installation has no matching tool qualification.',
+          cause: undefined,
+        })
       return yield* start(local.installation, spec)
     }),
   }
