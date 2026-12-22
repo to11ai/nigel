@@ -110,10 +110,16 @@ function findings({ path, text }: SourceFile): string[] {
   for (const item of program.body) {
     if (item.type !== 'ImportDeclaration') continue
     for (const binding of item.specifiers) {
-      if (binding.type === 'ImportSpecifier')
-        aliases.set(binding.local.name, name(binding.imported))
+      if (binding.type !== 'ImportSpecifier') continue
+      const imported = name(binding.imported)
+      const tester =
+        item.source.value === '@effect/vitest' &&
+        (imported === 'live' || imported === 'effect')
+      aliases.set(binding.local.name, tester ? `it.${imported}` : imported)
     }
   }
+  const resolve = (called: string) =>
+    called.replace(/^[\w$]+/, (id) => aliases.get(id) ?? id)
 
   // Why relative to the case: removing one test must not move every allowance
   // in the rest of the file. Bind enclosing suites, inline rows and the use.
@@ -137,7 +143,8 @@ function findings({ path, text }: SourceFile): string[] {
     loop: boolean,
     live: boolean,
   ) {
-    if (node.type === 'ForOfStatement') {
+    if (node.type === 'ForOfStatement' || node.type === 'ForInStatement') {
+      loop = true
       scope = {
         ...scope,
         context: `${scope.context}\0${text.slice(node.start, node.right.end)}`,
@@ -149,20 +156,29 @@ function findings({ path, text }: SourceFile): string[] {
       node.type === 'DoWhileStatement'
     )
       loop = true
-    if (node.type === 'MemberExpression' && name(node) === 'Effect.yieldNow')
-      report(node, 'Effect.yieldNow', scope)
+    if (
+      node.type === 'MemberExpression' &&
+      resolve(name(node)) === 'Effect.yieldNow'
+    )
+      report(node, name(node), scope)
     if (configuration && node.type === 'Property' && name(node.key) === 'retry')
       report(node, 'retry', scope)
     if (node.type === 'CallExpression') {
       const called = name(node.callee)
-      const target = called.replace(/^\w+/, (id) => aliases.get(id) ?? id)
-      if (target === 'TestClock.withLive' || target === 'it.live') live = true
+      const target = resolve(called)
+      if (
+        target === 'TestClock.withLive' ||
+        /^(it|test)\.live(\.|$)/.test(target)
+      )
+        live = true
       if (shortcut(target, node, loop) && !documented(text, node, target, live))
         report(node, called, scope)
       if (registration.test(target) || target === 'vi.setConfig') {
         const config = target === 'vi.setConfig'
         const title = node.arguments[0]
         if (!config && title) {
+          // A loop registering cases does not repeat the work in each case.
+          loop = false
           scope = {
             start: node.start,
             context: `${scope.context}\0${text.slice(node.start, title.end)}`,
@@ -256,6 +272,7 @@ test('an allowance cannot move or cover a replacement at the same site', () => {
 test('the guide catches waits and retries in executable code, including helper calls', () => {
   const text = `
     import { setTimeout as pause } from 'node:timers/promises'
+    import { Effect as Fx } from 'effect'
     const example = 'await pause(1)'
     // untilTask(id, done)
     async function check() {
@@ -266,10 +283,14 @@ test('the guide catches waits and retries in executable code, including helper c
       while (!ready) await Promise.resolve()
       while (!ready) await TestClock.adjust(100)
       while (!ready) await Effect.yieldNowWith(1)
+      for (const step of steps) await Promise.resolve()
+      for (const step in steps) await TestClock.adjust(steps[step])
     }
+    Fx.gen(function* () { yield* Fx.yieldNow })
+    for (const n of [1, 2]) it.effect('expiry', () => TestClock.adjust(n))
     it.flakyTest(action)
     flakyTest(action)
-    it.effect('setup', { retry: 1 }, () => TestClock.withLive(Effect.sleep(5)))
+    it.effect('setup', () => TestClock.withLive(Effect.sleep(5)), { retry: 1 })
     test('finish', check, 9000)
     test('elapsed', () => expect(performance.now() - start).toBeLessThan(100))
   `
@@ -284,6 +305,9 @@ test('the guide catches waits and retries in executable code, including helper c
     'Promise.resolve',
     'TestClock.adjust',
     'Effect.yieldNowWith',
+    'Promise.resolve',
+    'TestClock.adjust',
+    'Fx.yieldNow',
     'it.flakyTest',
     'flakyTest',
     'retry',
@@ -301,6 +325,7 @@ test('the guide catches waits and retries in executable code, including helper c
 
 test('a reason covers just the matching timer, probe or external operation', () => {
   const text = `
+    import { live as runLive, effect } from '@effect/vitest'
     const timer = /* virtual timer: expire the lease */ Effect.sleep(100)
     TestClock.adjust(100)
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -313,6 +338,9 @@ test('a reason covers just the matching timer, probe or external operation', () 
     await /* virtual timer: setup */ setTimeout(5)
     await /* external deadline: waiting */ setTimeout(5)
     TestClock.withLive(/* virtual timer: setup */ Effect.sleep(5))
+    it.live.each([5])('wait', n => /* virtual timer: setup */ Effect.sleep(n))
+    runLive('wait', () => /* virtual timer: setup */ Effect.sleep(5))
+    effect('timeout', check, {timeout: 9000})
     await /* external poll: wait for writes */ vi.waitFor(read)
     await /* external poll: wait for writes */ vi.waitFor(read, {timeout: Infinity})
     test('flaky', {timeout: 4000}, check)
@@ -333,6 +361,9 @@ test('a reason covers just the matching timer, probe or external operation', () 
     'setTimeout',
     'setTimeout',
     'Effect.sleep',
+    'Effect.sleep',
+    'Effect.sleep',
+    'timeout',
     'vi.waitFor',
     'vi.waitFor',
     'timeout',
