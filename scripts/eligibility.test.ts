@@ -1350,6 +1350,7 @@ function report(
         encoding: 'utf8',
         env: {
           PATH: ghPath,
+          GH_TOKEN: 'private-test-token',
           GITHUB_REPOSITORY: 'acme/api',
           TRUSTED_SHA: trusted,
           GITHUB_EVENT_NAME: signal ? 'workflow_run' : 'workflow_dispatch',
@@ -1362,10 +1363,26 @@ function report(
     assert.equal(run.status, 0, run.stderr)
     const output = readFileSync(`${dir}/output`, 'utf8')
     assert.match(output, /^report=.+\n$/)
-    return {
-      result: JSON.parse(output.slice(7)),
-      summary: readFileSync(`${dir}/summary`, 'utf8'),
-    }
+    const markdown = readFileSync(`${dir}/summary`, 'utf8')
+    const retained = /\n```json\n([^\n]+)\n```\n$/.exec(markdown)
+    assert.ok(retained?.[1], 'Missing copyable JSON in the Actions summary')
+    assert.equal(`report=${retained[1]}\n`, output)
+    const result = JSON.parse(retained[1])
+    // Why: the retained JSON must not satisfy assertions about the human text.
+    const summary = markdown.slice(0, retained.index)
+    const lines = summary.split('\n')
+    const shown = result.revision
+    for (const line of [
+      `${result.repository} #${result.number ?? 'unknown'} | ${result.observation} | ${result.status} | ${result.elapsedMs} ms`,
+      `Target ${shown?.branch || 'unknown'} | Updated ${shown?.updatedAt || 'unknown'}`,
+      `Base  ${shown?.base || 'unknown'}`,
+      `Head  ${shown?.head || 'unknown'}`,
+      `Merge ${shown?.merge || 'unknown'}`,
+      `Tree  ${shown?.tree || 'unknown'}`,
+      ...result.reasons,
+    ])
+      assert.ok(lines.includes(line), line)
+    return { result, summary, markdown }
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -1694,17 +1711,6 @@ test('a fork gets the same advisory reasons as eligibility, even after a hold is
     assert.ok(summary.includes(reason.reason))
     assert.ok(result.reasons.includes(reason.reason))
   }
-  for (const value of [
-    'acme/api',
-    '#7',
-    'main',
-    revision.base,
-    revision.head,
-    revision.tree,
-    'unknown',
-    `${result.elapsedMs} ms`,
-  ])
-    assert.ok(summary.includes(value), value)
 })
 
 test('refresh reads draft and objections, stale events never report a current decision', () => {
@@ -1878,12 +1884,16 @@ test('a retargeted PR cannot be refreshed into a supported target', () => {
 test('the summary and single output bound hostile check names and exclude private text', () => {
   const contexts = connection(
     ...Array.from({ length: 100 }, (_, i) => ({
-      context: `${i}\n\x60\x60\x60\n<img>\u202e${'x'.repeat(500)}private`,
+      context: `${i}\r\n\x60\x60\x60json\n~~~\n<img>\u202e\u2028"\\${'x'.repeat(500)}private`,
       isRequired: true,
       state: 'FAILURE',
     })),
   )
-  const { result, summary } = report(page({ body: 'private' }, contexts))
+  const { result, summary, markdown } = report({
+    ...page({ body: 'private body' }, contexts),
+    errors: [{ message: 'private diagnostic' }],
+  })
+  assert.equal(result.observation, 'incomplete')
   assert.equal(result.status, 'blocked')
   assert.equal(result.reasons.length, 20)
   for (const reason of result.reasons) assert.ok(reason.length <= 180)
@@ -1891,9 +1901,15 @@ test('the summary and single output bound hostile check names and exclude privat
   for (const text of [summary, JSON.stringify(result)]) {
     assert.ok(text.length < 6000)
     assert.match(text, /Required check 0.*: FAILURE/)
-    assert.doesNotMatch(text, /<img>|\u202e|private/)
   }
-  assert.equal(summary.match(/```/g)?.length, 2)
+  assert.ok(Buffer.byteLength(markdown) < 12 * 1024)
+  assert.doesNotMatch(markdown, /<img>|\u202e|\u2028|private/)
+  assert.deepEqual(markdown.match(/```\w*/g), [
+    '```text',
+    '```',
+    '```json',
+    '```',
+  ])
 })
 
 test('attention keeps verification, invitations and objections visible together and never completes a missing PR', (t) => {
