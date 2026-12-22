@@ -3976,10 +3976,28 @@ it.effect(
         let delay = false
         let entered: number | null = null
         let returned: number | null = null
+        const form = yield* inProcess
+        const claims = { started: 0, empty: 0, pending: false }
         const { sessions } = yield* runWithFakes(
           (turn) =>
             turn === 1 ? [ask] : [{ type: 'wait', duration: 5000 }, submit],
           {
+            overrides: {
+              // The runner serializes claims. A failed call is not an empty reply.
+              claim: (input) =>
+                Effect.suspend(() => {
+                  claims.started++
+                  claims.pending = true
+                  return form.claim(input)
+                }).pipe(
+                  Effect.onExit((exit) =>
+                    Effect.sync(() => {
+                      claims.pending = false
+                      if (exit._tag === 'Success' && !exit.value) claims.empty++
+                    }),
+                  ),
+                ),
+            },
             adapter: (fake) => ({
               ...fake,
               start: (spec) =>
@@ -4022,6 +4040,10 @@ it.effect(
                 sessions: sessions.length,
                 entered,
                 returned,
+                ...(phase === 'initial' &&
+                  sessions.length === 0 && {
+                    claims: { ...claims },
+                  }),
                 events: [],
               }
               const events = yield* readThread(yield* Database, id)

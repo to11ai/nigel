@@ -6,6 +6,7 @@ import type {
   RunnerClaims,
   RunnerPhase,
   Step,
+  WaitClaims,
 } from '../../../../scripts/checkpoint.ts'
 import type { FoldedTask } from '../../src/engine/fold.ts'
 
@@ -51,6 +52,7 @@ export interface Timing {
     sessions: number
     entered: number | null
     returned: number | null
+    claims?: WaitClaims
     events: string[]
   }
 }
