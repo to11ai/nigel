@@ -21,8 +21,9 @@ import {
 } from '../definition/parse.ts'
 import { Secrets } from '../runner/secrets.ts'
 import type { Statements } from '../store/database.ts'
+import { defaults } from '../store/defaults.ts'
 import { maskingDefinitions } from '../store/snapshots.ts'
-import { initializedMarker, RunningDeployment, withFolder } from './folder.ts'
+import { initializedMarker, withFolder } from './folder.ts'
 
 type Environment = Readonly<Record<string, string | undefined>>
 export const secretNamePattern = /^[A-Za-z_][A-Za-z0-9_]*$/
@@ -57,10 +58,15 @@ function unchanged(stat: BigIntStats, current: BigIntStats | undefined) {
     throw new Error('Credential changed')
 }
 
-async function storedValue(path: string) {
+async function credentialFile(path: string) {
   const stat = await inspect(path)
   if (!stat?.isFile() || stat.nlink !== 1n)
     throw new Error('Expected a regular credential file')
+  return stat
+}
+
+async function storedValue(path: string) {
+  const stat = await credentialFile(path)
   await using handle = await open(
     path,
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
@@ -83,6 +89,65 @@ async function syncDirectory(path: string) {
   await dir.sync()
 }
 
+async function withSecrets<A>(
+  data: string,
+  mode: 'check' | 'prepare',
+  use: (dir: string, fresh: boolean) => Promise<A>,
+) {
+  const dir = join(data, 'secrets')
+  return withFolder(data, (folder) => use(dir, folder.state === 'new'), {
+    mode,
+    async whileRunning() {
+      if (!(await directory(data))) throw new Error('Missing data folder')
+      const marker = await initializedMarker(data)
+      if (!(await directory(marker)) || (await readdir(marker)).length)
+        throw new Error('Invalid initialization marker')
+      return use(dir, false)
+    },
+  })
+}
+
+function meetsMaskingThreshold(value: string) {
+  let count = 0
+  for (const _ of value) if (++count >= defaults.runner.maskedChars) return true
+  return false
+}
+
+export async function listSecrets(path: string) {
+  if (!path) throw new Error('Expected a data folder')
+  const data = resolve(path)
+  if (!(await directory(data))) return []
+  return withSecrets(data, 'check', async (dir) => {
+    const stored = await storedSecrets(dir)
+    return Array.from(stored, ([name, value]) => ({
+      name,
+      masked: meetsMaskingThreshold(value),
+    })).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+  })
+}
+
+export async function removeSecret(
+  path: string,
+  name: string,
+  signal?: AbortSignal,
+) {
+  if (!path || !secretNamePattern.test(name))
+    throw new Error('Invalid credential')
+  const data = resolve(path)
+  if (!(await directory(data))) return false
+  return withSecrets(data, 'check', async (dir) => {
+    const before = await directory(dir)
+    if (!before || !(await readdir(dir)).includes(name)) return false
+    const file = join(dir, name)
+    await credentialFile(file)
+    unchanged(before, await directory(dir))
+    signal?.throwIfAborted()
+    await unlink(file)
+    await syncDirectory(dir)
+    return true
+  })
+}
+
 export async function storeSecret(
   path: string,
   name: string,
@@ -92,8 +157,11 @@ export async function storeSecret(
   if (!path || !secretNamePattern.test(name) || !value || value.includes('\0'))
     throw new Error('Invalid credential')
   const data = resolve(path)
-  async function publish() {
-    const dir = join(data, 'secrets')
+  return withSecrets(data, 'prepare', async (dir, fresh) => {
+    if (fresh) {
+      await mkdir(join(data, '.nigel-prepared'), { mode: 0o700 })
+      await syncDirectory(data)
+    }
     await mkdir(dir, { recursive: true, mode: 0o700 })
     const folder = await directory(dir)
     if (!folder || (folder.mode & 0o777n) !== 0o700n)
@@ -123,23 +191,11 @@ export async function storeSecret(
       throw error
     }
     await syncDirectory(dir)
-  }
-  try {
-    await withFolder(data, async (folder) => {
-      if (folder.state === 'new') {
-        await mkdir(join(data, '.nigel-prepared'), { mode: 0o700 })
-        await syncDirectory(data)
-      }
-      await publish()
-    })
-  } catch (error) {
-    if (!(error instanceof RunningDeployment)) throw error
-    if (!(await directory(data))) throw error
-    const marker = await initializedMarker(data)
-    if (!(await directory(marker)) || (await readdir(marker)).length)
-      throw error
-    await publish()
-  }
+    return {
+      replaced: existing !== undefined,
+      masked: meetsMaskingThreshold(value),
+    }
+  })
 }
 
 export function localSecrets(data: string, environment: Environment) {

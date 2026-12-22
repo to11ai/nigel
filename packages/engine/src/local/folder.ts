@@ -39,7 +39,7 @@ function probe(path: string) {
   })
 }
 
-export class RunningDeployment extends LocalError {}
+class RunningDeployment extends LocalError {}
 
 // Publish a listening socket in one rename. A dead owner's socket has a
 // unique name: two contenders cleaning it cannot unlink a successor's socket.
@@ -143,10 +143,10 @@ export async function initializedMarker(dir: string) {
 async function secure(
   dir: string,
   uid: bigint,
-  finishing = false,
+  mode: 'check' | 'prepare' | 'finish',
 ): Promise<State> {
   const names = await readdir(dir)
-  const state = layout(names, finishing)
+  const state = layout(names, mode === 'finish')
 
   // Inspect the full managed tree before changing even the root mode.
   const changes: { path: string; mode: number; ino: bigint; dev: bigint }[] = []
@@ -232,6 +232,8 @@ async function secure(
         throw new LocalError('Invalid initialization marker')
     } else await inspect(path, 'file')
   }
+  if (mode === 'check' && changes.length)
+    throw new LocalError('Unexpected permissions in deployment')
   for (const change of changes) {
     await using handle = await open(
       change.path,
@@ -256,12 +258,14 @@ export type Folder = {
 export async function withFolder<A>(
   path: string,
   use: (folder: Folder) => Promise<A>,
+  secrets?: { mode: 'check' | 'prepare'; whileRunning: () => Promise<A> },
 ) {
   const uid = process.getuid?.()
   if (uid === undefined || !path)
     throw new LocalError('Expected a local data folder on Linux or macOS')
   const dir = resolve(path)
-  await mkdir(dir, { recursive: true, mode: 0o700 })
+  if (secrets?.mode !== 'check')
+    await mkdir(dir, { recursive: true, mode: 0o700 })
   const root = await lstat(dir, { bigint: true })
   if (!root.isDirectory() || root.uid !== BigInt(uid))
     throw new LocalError('Expected your own data directory')
@@ -288,7 +292,68 @@ export async function withFolder<A>(
     (parent.mode & 0o777n) !== 0o700n
   )
     throw new LocalError('Unsafe local lock directory')
-  const lock = join(base, `${root.dev.toString(36)}-${root.ino.toString(36)}`)
+  const device = root.dev.toString(36)
+  const inode = root.ino.toString(36)
+  const acquire = () =>
+    withLock(base, `${device}-${inode}`, async (lease) => {
+      await using directory = await open(
+        dir,
+        constants.O_DIRECTORY | constants.O_NOFOLLOW,
+      )
+      const current = await directory.stat({ bigint: true })
+      if (current.dev !== root.dev || current.ino !== root.ino)
+        throw new LocalError('Data folder changed during startup')
+      let state = await secure(dir, root.uid, secrets?.mode ?? 'prepare')
+      return await use({
+        path: dir,
+        get state() {
+          return state
+        },
+        async begin() {
+          if (!lease.owned || (state !== 'new' && state !== 'prepared'))
+            throw new LocalError('Cannot begin initialization')
+          const target = join(dir, markers.interrupted)
+          if (state === 'new') await mkdir(target, { mode: 0o700 })
+          else await rename(join(dir, markers.prepared), target)
+          await directory.sync()
+          state = 'interrupted'
+        },
+        async finish() {
+          if (
+            !lease.owned ||
+            state !== 'interrupted' ||
+            (await secure(dir, root.uid, 'finish')) !== 'interrupted'
+          )
+            throw new LocalError('Cannot finish initialization')
+          await rename(
+            join(dir, markers.interrupted),
+            join(dir, markers.initialized),
+          )
+          await directory.sync()
+          state = 'initialized'
+        },
+        running: lease.running,
+      })
+    })
+  if (!secrets) return acquire()
+  // Why a second lock: a running deployment keeps the first one. Serialize
+  // secret commands across both paths, even if the deployment stops.
+  return withLock(base, `${device}_${inode}`, async () => {
+    try {
+      return await acquire()
+    } catch (error) {
+      if (!(error instanceof RunningDeployment)) throw error
+      return secrets.whileRunning()
+    }
+  })
+}
+
+async function withLock<A>(
+  base: string,
+  key: string,
+  use: (lease: { readonly owned: boolean; running: () => void }) => Promise<A>,
+) {
+  const lock = join(base, key)
   const name = randomBytes(16).toString('base64url')
   // Why check both paths: Unix socket names can be truncated by the runtime.
   if (
@@ -311,41 +376,9 @@ export async function withFolder<A>(
     })
     await claim(candidate, lock)
     owned = true
-    await using directory = await open(
-      dir,
-      constants.O_DIRECTORY | constants.O_NOFOLLOW,
-    )
-    const current = await directory.stat({ bigint: true })
-    if (current.dev !== root.dev || current.ino !== root.ino)
-      throw new LocalError('Data folder changed during startup')
-    let state = await secure(dir, root.uid)
     return await use({
-      path: dir,
-      get state() {
-        return state
-      },
-      async begin() {
-        if (!owned || (state !== 'new' && state !== 'prepared'))
-          throw new LocalError('Cannot begin initialization')
-        const target = join(dir, markers.interrupted)
-        if (state === 'new') await mkdir(target, { mode: 0o700 })
-        else await rename(join(dir, markers.prepared), target)
-        await directory.sync()
-        state = 'interrupted'
-      },
-      async finish() {
-        if (
-          !owned ||
-          state !== 'interrupted' ||
-          (await secure(dir, root.uid, true)) !== 'interrupted'
-        )
-          throw new LocalError('Cannot finish initialization')
-        await rename(
-          join(dir, markers.interrupted),
-          join(dir, markers.initialized),
-        )
-        await directory.sync()
-        state = 'initialized'
+      get owned() {
+        return owned
       },
       running: () => {
         status = 'running'
