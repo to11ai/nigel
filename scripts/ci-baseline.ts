@@ -360,10 +360,10 @@ export function summary<T extends (ReturnType<typeof measure> | null)[]>(
   return { attempts: rows, ...pool([aggregate(rows)]) }
 }
 
-function collect<T extends Run | Job>(
-  data: Page[],
-  items: (page: Page) => T[] | undefined,
-) {
+export function collect<
+  P extends { total_count: number },
+  T extends { id: number },
+>(data: P[], items: (page: P) => T[] | undefined) {
   const rows = data.flatMap((page) => items(page) ?? [])
   if (
     !data.length ||
