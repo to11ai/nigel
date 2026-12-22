@@ -10,7 +10,7 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, it } from '@effect/vitest'
-import { Effect } from 'effect'
+import { Deferred, Effect, Fiber, Scheduler } from 'effect'
 import {
   claudeCodeAdapter,
   claudeCodeForAcceptance,
@@ -20,7 +20,128 @@ import { fakeHarnessAdapter } from '../../src/harness/fake.ts'
 import { HarnessAdapters } from '../../src/runner/plugins.ts'
 import type { Dispatch } from '../../src/runs/admission.ts'
 import { fakeSandboxProvider } from '../../src/sandbox/fake.ts'
-import { qualification } from './loopback.ts'
+import { qualification, qualificationCalls } from './loopback.ts'
+
+it.effect.each([{ extra: true }, { files: {} }])(
+  'only the corrected read after %j releases steering and gets the nonce',
+  (malformed) =>
+    Effect.gen(function* () {
+      const fixture = yield* qualificationCalls('suffix')
+      assert.deepStrictEqual(yield* fixture.call('get_task', malformed), {
+        ok: false,
+        fault: 'arguments',
+        message: 'get_task takes {} or a continuation cursor in files.after',
+      })
+      assert.isFalse(yield* Deferred.isDone(fixture.started))
+      assert.isFalse(yield* Deferred.isDone(fixture.release))
+      const beforeRead = fixture.value
+      assert.isUndefined(beforeRead)
+      assert.isEmpty(fixture.calls)
+      const read = yield* Effect.forkChild(fixture.call('get_task', {}))
+      yield* Deferred.await(fixture.started)
+      const beforeRelease = fixture.value
+      assert.isUndefined(beforeRelease)
+      yield* Deferred.succeed(fixture.release, undefined)
+      const reply = yield* Fiber.join(read)
+      const value = fixture.value
+      assert.isDefined(value)
+      assert.deepStrictEqual(reply, { ok: true, message: value })
+      const input = { result: `${value}:suffix` }
+      assert.deepStrictEqual(yield* fixture.call('submit_result', input), {
+        ok: true,
+        message: 'Received',
+      })
+      assert.deepStrictEqual(fixture.refused, ['get_task'])
+      assert.deepStrictEqual(fixture.calls, [
+        ['get_task', {}],
+        ['submit_result', input],
+      ])
+      assert.isFalse(fixture.invalid)
+    }),
+)
+
+it.effect.each(['wrong nonce', 'missing suffix', 'wrong suffix'])(
+  'a %s permanently fails qualification',
+  (fault) =>
+    Effect.gen(function* () {
+      const fixture = yield* qualificationCalls('suffix')
+      yield* Deferred.succeed(fixture.release, undefined)
+      yield* fixture.call('get_task', {})
+      const value = fixture.value
+      assert.isDefined(value)
+      const result =
+        fault === 'wrong nonce'
+          ? 'wrong:suffix'
+          : fault === 'missing suffix'
+            ? value
+            : `${value}:wrong`
+      assert.isFalse((yield* fixture.call('submit_result', { result })).ok)
+      assert.isTrue(fixture.invalid)
+      const correct = { result: `${value}:suffix` }
+      assert.isFalse((yield* fixture.call('submit_result', correct)).ok)
+      assert.deepStrictEqual(fixture.calls, [['get_task', {}]])
+    }),
+)
+
+it.effect('overlapping malformed reads permanently fail qualification', () =>
+  Effect.gen(function* () {
+    const fixture = yield* qualificationCalls()
+    yield* Effect.all(
+      [
+        fixture.call('get_task', { extra: true }),
+        fixture.call('get_task', { extra: true }),
+      ],
+      { concurrency: 2 },
+    )
+    assert.deepStrictEqual(fixture.refused, ['get_task'])
+    assert.isTrue(fixture.invalid)
+    assert.isFalse((yield* fixture.call('get_task', {})).ok)
+    assert.isUndefined(fixture.value)
+    assert.isFalse(yield* Deferred.isDone(fixture.started))
+  }).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 1)),
+)
+
+it.effect('qualification refuses cursors and mixed fields even first', () =>
+  Effect.gen(function* () {
+    for (const input of [
+      { files: { after: 'cursor' } },
+      { files: { after: null } },
+      { files: { extra: true } },
+      { files: {}, extra: true },
+      { files: { after: 'cursor' }, extra: true },
+    ]) {
+      const fixture = yield* qualificationCalls()
+      assert.isFalse((yield* fixture.call('get_task', input)).ok)
+      assert.isTrue(fixture.invalid)
+      assert.isEmpty(fixture.refused)
+      assert.isFalse((yield* fixture.call('get_task', {})).ok)
+      assert.isUndefined(fixture.value)
+      assert.isFalse(yield* Deferred.isDone(fixture.started))
+    }
+  }),
+)
+
+it.effect.each([{ extra: true }, { files: {} }])(
+  'qualification permits no second refusal, cursor or early submission after %j',
+  (malformed) =>
+    Effect.gen(function* () {
+      for (const [name, input] of [
+        ['get_task', { extra: true }],
+        ['get_task', { files: {} }],
+        ['get_task', { files: { after: 'cursor' } }],
+        ['submit_result', { result: 'early' }],
+      ] as const) {
+        const fixture = yield* qualificationCalls()
+        yield* fixture.call('get_task', malformed)
+        assert.isFalse((yield* fixture.call(name, input)).ok)
+        assert.isTrue(fixture.invalid)
+        assert.isFalse((yield* fixture.call('get_task', {})).ok)
+        assert.isUndefined(fixture.value)
+        assert.isFalse(yield* Deferred.isDone(fixture.started))
+        assert.deepStrictEqual(fixture.refused, ['get_task'])
+      }
+    }),
+)
 
 it('qualification forwards only the loopback origin and dummy key', () => {
   const env = {

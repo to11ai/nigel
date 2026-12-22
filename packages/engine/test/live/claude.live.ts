@@ -10,6 +10,7 @@ import type { Process, Sandbox } from '../../src/sandbox/types.ts'
 import {
   freshSandbox,
   qualification,
+  qualificationCalls,
   releaseAfterNote,
 } from '../harness/loopback.ts'
 
@@ -73,26 +74,15 @@ it.live.each(['result', 'steering', 'isolated', 'settings control'] as const)(
       }
       const adapter = yield* claudeCodeAdapter(startAcpSession)
       yield* Effect.logInfo({ scenario, versions: adapter.versions, model })
-      const value = randomUUID()
       const suffix = randomUUID()
-      const started = yield* Deferred.make<void>()
-      const release = yield* Deferred.make<void>()
-      const calls: unknown[] = []
+      const fixture = yield* qualificationCalls(steering ? suffix : undefined)
       const open = yield* listenForTools()
-      const tools = yield* open((name, input) =>
-        Effect.gen(function* () {
-          calls.push([name, input])
-          if (name === 'get_task') {
-            yield* Deferred.succeed(started, undefined)
-            if (steering) yield* Deferred.await(release)
-            return { ok: true as const, message: value }
-          }
-          return { ok: true as const, message: 'Received' }
-        }),
-      )
+      const tools = yield* open(fixture.call)
       const session = yield* adapter.start({
         sandbox: steering
-          ? withStdin(sandbox, (stdin) => releaseAfterNote(stdin, release))
+          ? withStdin(sandbox, (stdin) =>
+              releaseAfterNote(stdin, fixture.release),
+            )
           : control
             ? withStdin(sandbox, enableSettings)
             : sandbox,
@@ -106,6 +96,7 @@ it.live.each(['result', 'steering', 'isolated', 'settings control'] as const)(
       assert.isDefined(session.ready)
       yield* session.ready
       const completed: string[] = []
+      const failed: string[] = []
       const end = yield* Effect.forkScoped(
         session.events.pipe(
           Stream.tap((event) => {
@@ -121,10 +112,12 @@ it.live.each(['result', 'steering', 'isolated', 'settings control'] as const)(
             }
             if (
               event.type === 'tool_call' &&
-              event.status === 'completed' &&
               typeof event.source === 'object'
-            )
-              completed.push(event.source.tool)
+            ) {
+              if (event.status === 'completed')
+                completed.push(event.source.tool)
+              if (event.status === 'failed') failed.push(event.source.tool)
+            }
             return Effect.void
           }),
           Stream.filter((event) => event.type === 'turn_end'),
@@ -141,7 +134,7 @@ it.live.each(['result', 'steering', 'isolated', 'settings control'] as const)(
       )
       if (steering) {
         const early = yield* Effect.raceFirst(
-          Deferred.await(started),
+          Deferred.await(fixture.started),
           Fiber.join(end),
         )
         if (early) assert.fail(`Turn ended before get_task: ${early.reason}`)
@@ -156,6 +149,10 @@ it.live.each(['result', 'steering', 'isolated', 'settings control'] as const)(
       const turn = yield* Fiber.join(end)
       assert.strictEqual(turn.reason, 'end')
       assert.strictEqual(turn.delivered, steering ? 2 : 1)
+      const { value, calls, refused, invalid } = fixture
+      assert.isFalse(invalid)
+      assert.isString(value)
+      assert.deepStrictEqual(failed, refused)
       assert.deepStrictEqual(completed, ['get_task', 'submit_result'])
       assert.deepStrictEqual(calls, [
         ['get_task', {}],
