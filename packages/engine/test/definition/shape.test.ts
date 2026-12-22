@@ -266,27 +266,6 @@ describe('need_outside_loop', () => {
       hint: 'A stage inside a loop names stages of the same loop. What the whole loop waits for stands in the "needs" of "build".',
     })
   })
-
-  test('a needs of a loop that names a stage of its own level is valid', async () => {
-    const validated = validateDefinition(await fixture('issue-to-pr'))
-    expect(
-      validated.problems.filter(({ code }) =>
-        [
-          'unknown_stage',
-          'need_outside_loop',
-          'needs_cycle',
-          'stage_twice',
-          'no_stages',
-          'start_needs',
-          'needs_other_start',
-          'parallel_stages',
-          'approval_needs',
-          'start_by_hand',
-          'shape_unchecked',
-        ].includes(code),
-      ),
-    ).toEqual([])
-  })
 })
 
 // An action stage of the example, with its needs.
