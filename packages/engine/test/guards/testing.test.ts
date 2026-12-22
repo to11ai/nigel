@@ -70,6 +70,10 @@ type Call = Extract<Node, { type: 'CallExpression' }>
 
 function bind(bindings: Map<string, Node>, pattern: Node, value = pattern) {
   switch (pattern.type) {
+    case 'VariableDeclaration':
+      for (const variable of pattern.declarations)
+        bind(bindings, variable.id, unwrapped(variable.init ?? variable.id))
+      break
     case 'Identifier':
       bindings.set(pattern.name, value)
       break
@@ -110,10 +114,10 @@ function callbackOf(
   return second
 }
 
-function timeoutOf(node: Call) {
-  return node.arguments
-    .flatMap(optionsOf)
-    .find((entry) => name(entry.key) === 'timeout')?.value
+function localOptions(node: Node, bindings: Map<string, Node>) {
+  const arg = unwrapped(node)
+  const value = arg.type === 'Identifier' ? bindings.get(arg.name) : arg
+  return value ? optionsOf(value) : []
 }
 
 function usesLiveClock(
@@ -128,19 +132,13 @@ function usesLiveClock(
     return false
   const options = callee.arguments[1]
   if (!options) return false
-  const arg = unwrapped(options)
-  const value = arg.type === 'Identifier' ? bindings.get(arg.name) : arg
-  return (
-    value !== undefined &&
-    optionsOf(value).some(
-      (entry) =>
-        name(entry.key) === 'excludeTestServices' &&
-        name(entry.value) === 'true',
-    )
+  return localOptions(options, bindings).some(
+    (entry) =>
+      name(entry.key) === 'excludeTestServices' && name(entry.value) === 'true',
   )
 }
 
-function shortcut(target: string, node: Call, loop: boolean) {
+function shortcut(target: string, loop: boolean) {
   return (
     polling.test(target) ||
     timer.test(target) ||
@@ -151,7 +149,6 @@ function shortcut(target: string, node: Call, loop: boolean) {
     /(?:^|\.)scheduler\.(wait|yield)$/.test(target) ||
     target === 'Effect.yieldNowWith' ||
     /(?:^|\.)flakyTest$/.test(target) ||
-    (childProcess.test(target) && timeoutOf(node) !== undefined) ||
     (loop &&
       (target === 'Promise.resolve' ||
         target === 'TestClock.adjust' ||
@@ -263,6 +260,7 @@ function findings({ path, text }: SourceFile): string[] {
   // Index a block before visiting registrations: functions may be declared later.
   const liveScopes = new Set<Node>()
   const namedOptions = new Map<Node, Node>()
+  const timedChildren = new Set<Node>()
   const callbacks = new Set<Node>()
   const caseBodies = new Set<Node>()
   const yieldReferences = new Set<Node>()
@@ -281,10 +279,8 @@ function findings({ path, text }: SourceFile): string[] {
             : statement
         if (declaration?.type === 'FunctionDeclaration' && declaration.id)
           bindings.set(declaration.id.name, declaration)
-        if (declaration?.type === 'VariableDeclaration') {
-          for (const variable of declaration.declarations)
-            bind(bindings, variable.id, unwrapped(variable.init ?? variable.id))
-        }
+        if (declaration?.type === 'VariableDeclaration')
+          bind(bindings, declaration)
       }
     }
     if (
@@ -299,8 +295,27 @@ function findings({ path, text }: SourceFile): string[] {
       bindings = new Map(bindings)
       bind(bindings, node.param)
     }
+    const header =
+      node.type === 'ForStatement'
+        ? node.init
+        : node.type === 'ForOfStatement' || node.type === 'ForInStatement'
+          ? node.left
+          : undefined
+    if (header?.type === 'VariableDeclaration') {
+      bindings = new Map(bindings)
+      bind(bindings, header)
+    }
     if (node.type === 'CallExpression') {
       const target = resolve(name(node.callee))
+      if (
+        childProcess.test(target) &&
+        node.arguments.some((arg) =>
+          localOptions(arg, bindings).some(
+            (entry) => name(entry.key) === 'timeout',
+          ),
+        )
+      )
+        timedChildren.add(node)
       if (
         registration.test(target) ||
         target === 'TestClock.withLive' ||
@@ -435,7 +450,10 @@ function findings({ path, text }: SourceFile): string[] {
             )
           })
       }
-      if (shortcut(target, node, loop) && !documented(text, node, target, live))
+      if (
+        (shortcut(target, loop) || timedChildren.has(node)) &&
+        !documented(text, node, target, live)
+      )
         report(node, called, scope)
       if (registration.test(target) || target === 'vi.setConfig') {
         const config = target === 'vi.setConfig'
@@ -643,6 +661,9 @@ test('the guide catches waits and retries in executable code, including helper c
     function shadow(pauseFiber) { return read(pauseFiber) }
     function destructured({ pauseFiber }) { return read(pauseFiber) }
     try { read() } catch (pauseFiber) { log(pauseFiber) }
+    for (const pauseFiber of steps) read(pauseFiber)
+    for (let pauseFiber = 0; pauseFiber < 2; pauseFiber++) read(pauseFiber)
+    read({ pauseFiber })
     const flags = { pauseFiber: true }
     read(flags.pauseFiber)
     const settings = { concurrent: true } as const
@@ -731,6 +752,7 @@ test('the guide catches waits and retries in executable code, including helper c
     'Fx.sleep',
     'Fx.sleep',
     'Fx.sleep',
+    'pauseFiber',
     'pauseFiber',
     'pauseFiber',
     'pauseFiber',
@@ -826,6 +848,9 @@ test('a reason covers just the matching timer, probe or external operation', () 
     Effect.retry(action, schedule)
     execFileSync(bin, args, {timeout: 1000})
     /* external deadline: stop a hung child */ execFileSync(bin, args, {timeout: 1000})
+    const childOptions = { timeout: 1000 } as const
+    spawn(bin, args, childOptions)
+    /* external deadline: stop a hung child */ spawn(bin, args, childOptions)
     it('stuck', () => {}, limit)
     while (!fiber.pollUnsafe()) await next()
     vi.setConfig({retry: 3})
@@ -867,6 +892,7 @@ test('a reason covers just the matching timer, probe or external operation', () 
     'timeout',
     'Effect.retry',
     'execFileSync',
+    'spawn',
     'timeout',
     'fiber.pollUnsafe',
     'retry',
