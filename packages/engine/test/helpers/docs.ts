@@ -35,34 +35,44 @@ export async function readDocs(root: string): Promise<Doc[]> {
 
 function* prose(text: string) {
   let fence: string | undefined
-  for (const line of text.split(/\r?\n/)) {
+  for (const [index, line] of text.split(/\r?\n/).entries()) {
     const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1]
     if (fence) {
       if (marker?.startsWith(fence) && line.trim() === marker) fence = undefined
     } else if (marker) fence = marker
-    else yield line
+    else yield { index, line }
   }
 }
 
 const linkTarget = /\]\([^)]*\)/g
 
-function anchors(text: string) {
+export function outline(text: string) {
   const used = new Set<string>()
-  for (const line of prose(text)) {
+  const sections: { index: number; fragment: string; links: string[] }[] = []
+  const preamble: string[] = []
+  let links = preamble
+  for (const { index, line } of prose(text)) {
     const title = /^ {0,3}#{1,6}\s+(.+)/.exec(line)?.[1]
-    if (!title) continue
-    const base = title
-      .replace(/\s+#+\s*$/, '')
-      .replace(linkTarget, ']')
-      .trim()
-      .toLowerCase()
-      .replace(/[^\p{L}\p{N}_ -]/gu, '')
-      .replaceAll(' ', '-')
-    let anchor = base
-    for (let n = 1; used.has(anchor); n++) anchor = `${base}-${n}`
-    used.add(anchor)
+    if (title) {
+      const base = title
+        .replace(/\s+#+\s*$/, '')
+        .replace(linkTarget, ']')
+        .trim()
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}_ -]/gu, '')
+        .replaceAll(' ', '-')
+      let anchor = base
+      for (let n = 1; used.has(anchor); n++) anchor = `${base}-${n}`
+      used.add(anchor)
+      links = []
+      sections.push({ index, fragment: `#${anchor}`, links })
+    }
+    for (const [match] of line.matchAll(linkTarget))
+      links.push(match.slice(2, -1))
   }
-  return used
+  if (sections[0]?.index !== 0)
+    sections.unshift({ index: 0, fragment: '', links: preamble })
+  return sections
 }
 
 export interface BrokenLink {
@@ -97,12 +107,20 @@ export async function brokenLinks(
   docs: Doc[],
 ): Promise<BrokenLink[]> {
   const directory = await realpath(root)
-  const headings = new Map(docs.map((doc) => [doc.path, anchors(doc.text)]))
+  const outlines = docs.map(({ path, text }) => ({
+    path,
+    sections: outline(text),
+  }))
+  const headings = new Map(
+    outlines.map(({ path, sections }) => [
+      path,
+      new Set(sections.map((s) => s.fragment)),
+    ]),
+  )
   const broken: BrokenLink[] = []
-  for (const { path: from, text } of docs) {
-    for (const line of prose(text)) {
-      for (const [match] of line.matchAll(linkTarget)) {
-        const link = match.slice(2, -1)
+  for (const { path: from, sections } of outlines) {
+    for (const { links } of sections) {
+      for (const link of links) {
         if (/^(https?:\/\/|mailto:)/i.test(link)) continue
         const hash = link.indexOf('#')
         const path = hash < 0 ? link : link.slice(0, hash)
@@ -110,7 +128,7 @@ export async function brokenLinks(
         const target = path ? join(dirname(from), path) : from
         const names = headings.get(target)
         if (names) {
-          if (fragment && !names.has(fragment))
+          if (fragment && !names.has(`#${fragment}`))
             broken.push({ from, link, reason: 'heading' })
         } else if (!(await localTarget(directory, target))) {
           broken.push({ from, link, reason: 'file' })
@@ -129,7 +147,7 @@ export interface CopiedLine {
 export function copiedLines(docs: Doc[], minLength = 80): CopiedLine[] {
   const homes = new Map<string, Set<string>>()
   for (const { path, text } of docs) {
-    for (const raw of prose(text)) {
+    for (const { line: raw } of prose(text)) {
       const line = raw.trim()
       if ([...line].length < minLength) continue
       const paths = homes.get(line)
