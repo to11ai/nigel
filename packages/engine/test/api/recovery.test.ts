@@ -100,6 +100,50 @@ const administration = Effect.map(listener, (port) => {
   return (...args: string[]) => Effect.promise(() => invoke(args, { env }))
 })
 
+it.effect(
+  'keeps suspected text only on explicit resubmission and still masks known secrets',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { task } = yield* createProjectAndTask
+        yield* report(yield* claimed, {
+          state: 'failed',
+          reason: 'setup_failed',
+        })
+        yield* TestClock.adjust(1)
+        const cli = yield* administration
+        const suspect = `sk-${'example'.repeat(5)}`
+        const text = `${suspect} ${token}`
+        function* submit(...args: string[]) {
+          const refused = yield* cli(...args, '--json')
+          assert.equal(refused.code, 1)
+          const { error } = JSON.parse(refused.stdout.join(''))
+          assert.equal(error.code, 'possible_secret')
+          assert.include(error.message, 'nigel secret set')
+          assert.include(error.message, '--keep-possible-secrets')
+          const kept = yield* cli(...args, '--json', '--keep-possible-secrets')
+          assert.equal(kept.code, 0)
+          assert.notInclude(JSON.stringify([refused, kept]), suspect)
+          assert.notInclude(JSON.stringify([refused, kept]), token)
+          const reply = JSON.parse(kept.stdout.join(''))
+          assert.equal(reply.masking.replacements, 1)
+          return reply.cursor
+        }
+        const cursor = yield* submit(
+          'result',
+          task,
+          'plan',
+          '--result',
+          '{"plan":"Go"}',
+          '--comment',
+          text,
+        )
+        yield* submit('remove-payload', task, cursor, '--reason', text)
+        yield* submit('move', task, 'plan', '--comment', text)
+      }),
+    ),
+)
+
 it.effect.each([false, true])(
   'records, inspects and removes a manual result (JSON: %s)',
   (json) =>

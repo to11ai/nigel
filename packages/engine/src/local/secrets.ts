@@ -10,7 +10,7 @@ import {
   unlink,
 } from 'node:fs/promises'
 import { userInfo } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { Effect, TxReentrantLock } from 'effect'
 import { ContentCheck } from '../api/content.ts'
 import { everyStage } from '../definition/checks/stages.ts'
@@ -22,7 +22,7 @@ import {
 import { Secrets } from '../runner/secrets.ts'
 import type { Statements } from '../store/database.ts'
 import { maskingDefinitions } from '../store/snapshots.ts'
-import { withFolder } from './folder.ts'
+import { initializedMarker, RunningDeployment, withFolder } from './folder.ts'
 
 type Environment = Readonly<Record<string, string | undefined>>
 export const secretNamePattern = /^[A-Za-z_][A-Za-z0-9_]*$/
@@ -76,13 +76,14 @@ async function storedValue(path: string) {
 }
 
 export async function storeSecret(
-  data: string,
+  path: string,
   name: string,
   value: string,
   signal?: AbortSignal,
 ) {
-  if (!data || !secretNamePattern.test(name) || !value || value.includes('\0'))
+  if (!path || !secretNamePattern.test(name) || !value || value.includes('\0'))
     throw new Error('Invalid credential')
+  const data = resolve(path)
   async function publish() {
     const dir = join(data, 'secrets')
     await mkdir(dir, { recursive: true, mode: 0o700 })
@@ -112,24 +113,26 @@ export async function storeSecret(
       throw error
     }
   }
-  // Why separate paths: a running deployment holds the startup lock. Its
-  // readers can see either complete value across the rename.
-  if (
-    (await directory(join(data, '.nigel-initialized'))) &&
-    (await directory(data))
-  )
-    return publish()
-  await withFolder(data, async (folder) => {
-    if (folder.state === 'new') {
-      await mkdir(join(data, '.nigel-prepared'), { mode: 0o700 })
-      await using root = await open(
-        data,
-        constants.O_DIRECTORY | constants.O_NOFOLLOW,
-      )
-      await root.sync()
-    }
+  try {
+    await withFolder(data, async (folder) => {
+      if (folder.state === 'new') {
+        await mkdir(join(data, '.nigel-prepared'), { mode: 0o700 })
+        await using root = await open(
+          data,
+          constants.O_DIRECTORY | constants.O_NOFOLLOW,
+        )
+        await root.sync()
+      }
+      await publish()
+    })
+  } catch (error) {
+    if (!(error instanceof RunningDeployment)) throw error
+    if (!(await directory(data))) throw error
+    const marker = await initializedMarker(data)
+    if (!(await directory(marker)) || (await readdir(marker)).length)
+      throw error
     await publish()
-  })
+  }
 }
 
 export function localSecrets(data: string, environment: Environment) {

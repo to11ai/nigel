@@ -24,9 +24,15 @@ const refusals = new Map([
   ['invalid_cursor', 'Use an event cursor from this task.'],
   ['unknown_event', 'The thread does not hold this event.'],
   ['already_removed', 'The payload was already removed.'],
-  ['secret_in_input', 'Remove secrets from the input.'],
+  [
+    'secret_in_input',
+    'Remove secrets from the input. Store them with nigel secret set.',
+  ],
   ['body_too_large', 'Shorten the input.'],
-  ['possible_secret', 'Remove possible secrets from the input.'],
+  [
+    'possible_secret',
+    'Remove secrets and store them with nigel secret set. For a false positive, repeat with --keep-possible-secrets.',
+  ],
   [
     'masking_unavailable',
     'Cannot check for secrets. Check the server configuration.',

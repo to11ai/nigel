@@ -56,13 +56,7 @@ it('prepares private local storage and replaces the exact value without disclosi
   expect(await readdir(dir)).toEqual([name])
 })
 
-it('secures an empty folder and rotates a secret during local operation', async () => {
-  await using root = await mkdtempDisposable(join(tmpdir(), 'secret-'))
-  const data = root.path
-  await chmod(data, 0o755)
-  const first = await set(data, 'first-example', 'EXAMPLE')
-  expect(first.code).toBe(0)
-  expect((await stat(data)).mode & 0o777).toBe(0o700)
+async function running(data: string, use: () => Promise<void>) {
   await withFolder(data, async (folder) => {
     await folder.begin()
     await mkdir(join(data, 'pg'))
@@ -71,6 +65,18 @@ it('secures an empty folder and rotates a secret during local operation', async 
     await writeFile(join(data, 'token'), 'test')
     await folder.finish()
     folder.running()
+    await use()
+  })
+}
+
+it('secures an empty folder and rotates a secret during local operation', async () => {
+  await using root = await mkdtempDisposable(join(tmpdir(), 'secret-'))
+  const data = root.path
+  await chmod(data, 0o755)
+  const first = await set(data, 'first-example', 'EXAMPLE')
+  expect(first.code).toBe(0)
+  expect((await stat(data)).mode & 0o777).toBe(0o700)
+  await running(data, async () => {
     const rotated = await set(data, 'second-example', 'EXAMPLE')
     expect(rotated.code).toBe(0)
     expect(JSON.stringify(rotated)).not.toContain('second-example')
@@ -79,6 +85,30 @@ it('secures an empty folder and rotates a secret during local operation', async 
     )
   })
 })
+
+it.each(['/', '/.', 'conflicting', 'nonempty', 'unknown'])(
+  'preserves the secret in an unsafe initialized folder: %s',
+  async (fault) => {
+    await using root = await mkdtempDisposable(join(tmpdir(), 'secret-'))
+    const data = join(root.path, 'data')
+    const link = join(root.path, 'alias')
+    await symlink(data, link)
+    await set(data, 'original-example', 'EXAMPLE')
+    await running(data, async () => {
+      if (fault === 'conflicting') await mkdir(join(data, '.nigel-prepared'))
+      if (fault === 'nonempty')
+        await writeFile(join(data, '.nigel-initialized/extra'), '')
+      if (fault === 'unknown') await writeFile(join(data, 'extra'), '')
+      const path = fault.startsWith('/') ? link + fault : data
+      const failed = await set(path, 'replacement-example', 'EXAMPLE', '--json')
+      expect(failed.code).toBe(1)
+      expect(JSON.stringify(failed)).not.toContain('replacement-example')
+      expect(
+        await Effect.runPromise(localSecrets(data, {}).get('EXAMPLE')),
+      ).toBe('original-example')
+    })
+  },
+)
 
 it('rejects unsafe input and linked destinations without printing the value', async () => {
   await using root = await mkdtempDisposable(join(tmpdir(), 'secret-'))

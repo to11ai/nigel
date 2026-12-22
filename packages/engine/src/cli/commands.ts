@@ -476,12 +476,16 @@ const commentOption = {
   type: 'text',
   default: null,
 }
+const keepPossible = flag(
+  '--keep-possible-secrets',
+  'Keep suspected text after checking it is safe. Known secrets are still masked.',
+)
 const move = {
   name: 'move',
   description:
     'Move to a stage, ending live runs. Closing a gate requires --comment.',
   arguments: resultShow.arguments,
-  options: [...globalOptions, commentOption],
+  options: [...globalOptions, commentOption, keepPossible],
   examples: ['nigel task move api#42 plan --comment "Revise the plan"'],
   commands: [],
 }
@@ -498,6 +502,7 @@ const result = {
       default: null,
     },
     commentOption,
+    keepPossible,
   ],
   examples: [
     `nigel task result api#42 plan --result '{"plan":"Go"}' --comment "Checked by hand"`,
@@ -523,6 +528,7 @@ const removePayload = {
       type: 'text',
       default: null,
     },
+    keepPossible,
   ],
   examples: [
     'nigel task remove-payload api#42 e7.12345678 --reason "Private information"',
@@ -1173,9 +1179,11 @@ export function parse(argv: string[], tty = false) {
   const numbered = (current === answer && !walk) || current === skip
   const message = current === postComment || current === redirect
   const decision = current === approve || current === reject
+  const keep = flags.has(keepPossible.name) ? { keepPossibleSecrets: true } : {}
   const bareResult =
     current === result &&
     !args.length &&
+    !flags.has(keepPossible.name) &&
     !flags.has('--result') &&
     !flags.has('--comment')
   const singleTask =
@@ -1442,17 +1450,17 @@ export function parse(argv: string[], tty = false) {
       current === move && second
         ? {
             kind: 'move' as const,
-            input: { stage: second, ...(comment && { comment }) },
+            input: { stage: second, ...(comment && { comment }), ...keep },
           }
         : current === result && second && manual !== undefined && comment
           ? {
               kind: 'result' as const,
-              input: { stage: second, result: manual, comment },
+              input: { stage: second, result: manual, comment, ...keep },
             }
           : current === removePayload && second && reason
             ? {
                 kind: 'remove-payload' as const,
-                input: { cursor: second, reason },
+                input: { cursor: second, reason, ...keep },
               }
             : undefined,
     head,
