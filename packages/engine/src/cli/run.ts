@@ -28,7 +28,7 @@ import {
   type Terminal,
 } from './render.ts'
 import { retryTask } from './retry.ts'
-import { setSecret } from './secret.ts'
+import { manageSecret } from './secret.ts'
 import { showTask } from './show.ts'
 import { signalTask } from './signal.ts'
 import { tailTask } from './tail.ts'
@@ -178,10 +178,10 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
       )
     return walkQuestions(walk, input, io, out, err, usage)
   }
+  if (!showHelp && parsed.secret)
+    return manageSecret(parsed.secret, io, json, out, err, usage)
   if (!showHelp && name === 'list')
     return listTasks(parsed.filters, io, json, out, err)
-  if (!showHelp && parsed.secretName)
-    return setSecret(parsed.secretName, io, json, out, err, usage)
   if (!showHelp && submission)
     return (await submitQuestion(submission, io, json, out, err, usage)).status
   if (showHelp || dir === undefined) {
