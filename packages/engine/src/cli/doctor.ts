@@ -1,11 +1,14 @@
 import { accessSync, constants, statSync } from 'node:fs'
 import { lstat } from 'node:fs/promises'
-import { createRequire } from 'node:module'
-import { homedir } from 'node:os'
-import { delimiter, isAbsolute, join, resolve } from 'node:path'
+import { delimiter, isAbsolute } from 'node:path'
 import { Effect } from 'effect'
 import { claudeInstallationProblem } from '../harness/claude-code.ts'
-import { defaultPath } from '../local/environment.ts'
+import { defaultPath, localData } from '../local/environment.ts'
+import {
+  missingPostgres,
+  platform,
+  postgresEntry,
+} from '../local/postgres-installation.ts'
 import { interrupted, jsonLine, summary } from './render.ts'
 import type { CliIo } from './run.ts'
 
@@ -48,21 +51,9 @@ async function dataState(
   }
 }
 
-function installed(platform: string) {
-  try {
-    const postgres = createRequire(import.meta.resolve('embedded-postgres'))
-    postgres.resolve(`@embedded-postgres/${platform}`)
-    return true
-  } catch {
-    return false
-  }
-}
-
 async function readMachine(io: CliIo): Promise<MachineFacts> {
   const env = io.env ?? {}
-  const data = env.NIGEL_DATA ?? io.dataDir?.() ?? join(homedir(), '.nigel')
-  const path = data.trim() ? resolve(data) : data
-  const platform = `${process.platform === 'win32' ? 'windows' : process.platform}-${process.arch}`
+  const path = localData(io) ?? ''
   const sh = (env.PATH ?? defaultPath).split(delimiter).some((dir) => {
     if (!isAbsolute(dir)) return false
     // Why: normalizing .. can skip a file or follow a different link than the runner.
@@ -81,7 +72,7 @@ async function readMachine(io: CliIo): Promise<MachineFacts> {
       env.NIGEL_DATABASE_URL !== undefined ||
       env.NIGEL_DATABASE_OWNER_URL !== undefined,
     platform,
-    embeddedPostgres: installed(platform),
+    embeddedPostgres: postgresEntry() !== undefined,
     dataDir: { path, state: await dataState(path) },
     sh,
     claudeProblem: await Effect.runPromise(claudeInstallationProblem()),
@@ -100,7 +91,9 @@ function checkMachine(facts: MachineFacts) {
     not_yours: `a data folder that belongs to you. ${path} belongs to another user.`,
     no_folder: `a folder at ${path}. A file is in its place.`,
     link: `a folder at ${path}. A link is in its place.`,
-    unreadable: `an accessible data folder. Check NIGEL_DATA and permissions for ${path}.`,
+    unreadable: path
+      ? `an accessible data folder. Check NIGEL_DATA and permissions for ${path}.`
+      : 'a data folder. Set NIGEL_DATA to a nonempty path.',
   }
   return [
     {
@@ -119,7 +112,7 @@ function checkMachine(facts: MachineFacts) {
           ? 'a user that is not root. nigel up does not run as root, because Postgres does not.'
           : facts.embeddedPostgres
             ? `the embedded Postgres for ${facts.platform}`
-            : `a Postgres for ${facts.platform}. Install the optional embedded Postgres package.`,
+            : missingPostgres(facts.platform),
     },
     {
       name: 'data',
@@ -136,7 +129,10 @@ function checkMachine(facts: MachineFacts) {
     {
       name: 'harness claude-code',
       ok: facts.claudeProblem === undefined,
-      message: facts.claudeProblem ?? 'the harness claude-code',
+      message:
+        facts.claudeProblem === undefined
+          ? 'the harness claude-code'
+          : `${facts.claudeProblem} Claude Code is optional for the fake starter.`,
     },
   ]
 }
@@ -147,7 +143,7 @@ export async function doctor(io: CliIo, json: boolean) {
   if (io.signal?.aborted) return interrupted(io, json, 'Doctor interrupted.')
   const missing = checks.filter((c) => !c.ok).length
   const not_checked =
-    'the model credential of an agent. nigel doctor sends no model request.'
+    'model credentials, remembered consent or service readiness. nigel doctor sends no model request. Unattended nigel up requires --trusted-local unless consent is remembered. All projects run as your OS user.'
   if (json) io.stdout(jsonLine({ ok: !missing, checks, not_checked }))
   else {
     for (const check of checks)

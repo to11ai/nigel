@@ -1,11 +1,12 @@
 import { once } from 'node:events'
 import { constants, lstat, open, readFile } from 'node:fs/promises'
-import { homedir, userInfo } from 'node:os'
-import { join, resolve } from 'node:path'
+import { userInfo } from 'node:os'
+import { join } from 'node:path'
 import type { parse } from '../cli/commands.ts'
 import type { CliIo } from '../cli/run.ts'
 import { startProcess } from '../sandbox/process-guard.mjs'
 import { sha256 } from '../store/hash.ts'
+import { localData } from './environment.ts'
 import { LocalError } from './error.ts'
 import { type Folder, withFolder } from './folder.ts'
 
@@ -46,9 +47,11 @@ async function localContext() {
   return { username, uid, machine }
 }
 
-async function confirm(io: CliIo, json: boolean) {
+async function confirm(io: CliIo, json: boolean, data: string) {
   if (io.ci || json || !io.tty || !io.readLine)
-    throw new LocalError('Local execution requires --trusted-local.')
+    throw new LocalError(
+      `No local consent. Pass --trusted-local only if you trust every project to run as your OS user with access to your files and credentials. Data: ${data}`,
+    )
   io.stdout(
     'All projects in this deployment run as your OS user. They can access your files and credentials, request named environment values from startup when stored secrets are missing, and leave detached work running after a crash.',
   )
@@ -78,19 +81,13 @@ export async function withLocalStart<A>(
     if (io.env?.[name] !== undefined)
       throw new LocalError(`Unset ${name} before starting nigel.`)
   const { port, capacity } = parsed.local
-  const path =
-    parsed.local.data ??
-    io.env?.NIGEL_DATA ??
-    io.dataDir?.() ??
-    join(homedir(), '.nigel')
-  if (!path.trim() || path.includes('\0'))
-    throw new LocalError('Expected a directory in NIGEL_DATA.')
-  const data = resolve(path)
+  const data = localData(io, parsed.local.data)
+  if (!data) throw new LocalError('Expected a directory in NIGEL_DATA.')
   io.signal?.throwIfAborted()
   const explicit = parsed.flags.has('--trusted-local')
   const json = parsed.flags.has('--json')
   const missing = !(await inspect(data))
-  if (missing && !explicit) await confirm(io, json)
+  if (missing && !explicit) await confirm(io, json, data)
   return withFolder(data, async (folder) => {
     if (missing && !explicit && folder.state !== 'new')
       throw new LocalError(
@@ -130,7 +127,7 @@ export async function withLocalStart<A>(
       saved.size === 64n &&
       (await readFile(file, 'utf8')) === record(saved, stamp)
     if (!remembered) {
-      if (!missing && !explicit) await confirm(io, json)
+      if (!missing && !explicit) await confirm(io, json, data)
       io.signal?.throwIfAborted()
       if (folder.state === 'new' || folder.state === 'prepared')
         await folder.begin()

@@ -21,18 +21,22 @@ function interrupt(signal) {
 }
 for (const signal of signals) process.on(signal, () => interrupt(signal))
 const hooks = up ? [...signals, 'exit'] : signals
-const keep = new Set(hooks.flatMap((signal) => process.listeners(signal)))
 const shutdown = new Map()
-// Why: importing the library loads the platform package that doctor diagnoses.
-if (command !== 'init' && command !== 'doctor')
-  await import('embedded-postgres')
-for (const signal of hooks) {
-  for (const listener of process.listeners(signal)) {
-    if (keep.has(listener)) continue
-    process.off(signal, listener)
-    shutdown.set(signal, listener)
+async function loadPostgres() {
+  const keep = new Set(hooks.flatMap((signal) => process.listeners(signal)))
+  try {
+    await import('embedded-postgres')
+  } finally {
+    for (const signal of hooks) {
+      for (const listener of process.listeners(signal)) {
+        if (keep.has(listener)) continue
+        process.off(signal, listener)
+        shutdown.set(signal, listener)
+      }
+    }
   }
 }
+if (command !== 'init' && command !== 'doctor' && !up) await loadPostgres()
 const { runCli } = await import('../src/cli/run.ts')
 const { CI, NO_COLOR, TERM, LC_ALL, LC_CTYPE, LANG } = process.env
 let writingBytes = false
@@ -49,6 +53,7 @@ function restore() {
 process.exitCode = await runCli(args, {
   env: process.env,
   stdin: process.stdin,
+  loadPostgres,
   dataDir: () => process.env.NIGEL_DATA || join(homedir(), '.nigel'),
   stdout: console.log,
   stderr: console.error,
