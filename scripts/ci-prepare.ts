@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash, hash } from 'node:crypto'
 import {
   chmodSync,
-  cpSync,
+  copyFileSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -54,6 +54,25 @@ function digest(root: string) {
   return result.digest('hex')
 }
 
+// Why: recursive cpSync on Node 24 can abort the process instead of throwing
+// when a nested directory is unreadable. A failed read must be a cache miss.
+function copyContents(source: string, target: string) {
+  for (const name of readdirSync(source)) {
+    const from = join(source, name)
+    const to = join(target, name)
+    const stat = lstatSync(from)
+    if (stat.isFile()) {
+      copyFileSync(from, to)
+      // Why: a copy can drop permission bits and hide a changed mode.
+      if (lstatSync(to).mode !== stat.mode) throw Error('File mode changed')
+    } else if (stat.isDirectory()) {
+      mkdirSync(to)
+      copyContents(from, to)
+      chmodSync(to, stat.mode)
+    } else throw Error('Unexpected link or device')
+  }
+}
+
 function removeDisposable(root: string) {
   const options = { recursive: true, force: true }
   try {
@@ -86,7 +105,9 @@ export function preparationCache(root: string) {
         const mode = lstatSync(source).mode
         const expected = digest(source)
         removeDisposable(entry)
-        cpSync(source, entry, { recursive: true })
+        mkdirSync(entry, { recursive: true })
+        copyContents(source, entry)
+        chmodSync(entry, mode)
         saved.set(kind, { key, digest: expected, mode })
         return 'saved'
       } catch {
@@ -101,7 +122,7 @@ export function preparationCache(root: string) {
         // Why: copying into a fresh directory keeps its own root mode.
         const entry = join(root, kind)
         if (lstatSync(entry).mode === expected.mode) {
-          cpSync(entry, target, { recursive: true })
+          copyContents(entry, target)
           if (digest(target) === expected.digest) return true
         }
       } catch {

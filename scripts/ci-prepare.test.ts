@@ -52,14 +52,19 @@ test('no partial or altered cache entry reaches a fresh checkout', (t) => {
   for (const kind of ['store', 'transforms', 'schemas'] as const) {
     assert.equal(cache.save(main, kind, 'key', source), 'saved')
     const entry = join(shared, kind)
+    const file = join(entry, 'module')
     if (process.platform !== 'win32') {
       const mode = lstatSync(entry).mode
       chmodSync(entry, mode ^ 0o002)
       assert.equal(cache.restore(kind, 'key', target), false)
       assert.equal(existsSync(target), false)
       chmodSync(entry, mode)
+      const original = lstatSync(file).mode
+      chmodSync(file, original | 0o4000)
+      assert.equal(cache.restore(kind, 'key', target), false)
+      assert.equal(existsSync(target), false)
+      chmodSync(file, original)
     }
-    const file = join(entry, 'module')
     writeFileSync(file, 'tampered')
     assert.equal(cache.restore(kind, 'key', target), false)
     assert.equal(existsSync(target), false)
