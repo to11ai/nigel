@@ -71,16 +71,25 @@ test('a fork targeting main executes without a credential or any remote request'
   for (const request of requests) assert.equal(request.mock.callCount(), 0)
 })
 
-test('an unavailable artifact runs fresh without exposing cache diagnostics or hiding task failure', () => {
+test('a missing or unavailable artifact runs fresh without exposing cache diagnostics or hiding task failure', (t) => {
   const { workflow, remote } = fakeTaskCache(repository, [])
   const reader = workflow({ ...pull, base: 'release' })
   const key = 'private-key'
+  const execute = t.mock.fn(() => 'fresh')
+  const miss = { cache: 'miss', value: 'fresh' }
+  assert.deepEqual(restoreOrRun(remote, reader, key, execute), miss)
+  assert.equal(execute.mock.callCount(), 1)
+
   remote.upload(workflow(push), key, 'cached')
-  const execute = () => 'fresh'
   assert.deepEqual(restoreOrRun(remote, reader, key, execute), {
     cache: 'hit',
     value: 'cached',
   })
+  assert.equal(execute.mock.callCount(), 1)
+  const evicted = { ...remote, download: () => undefined }
+  assert.deepEqual(restoreOrRun(evicted, reader, key, execute), miss)
+  assert.equal(execute.mock.callCount(), 2)
+
   const offline = {
     ...remote,
     download() {
@@ -91,6 +100,7 @@ test('an unavailable artifact runs fresh without exposing cache diagnostics or h
     cache: 'unavailable',
     value: 'fresh',
   })
+  assert.equal(execute.mock.callCount(), 3)
   assert.throws(
     () =>
       restoreOrRun(offline, reader, key, () => {
