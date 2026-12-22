@@ -44,6 +44,11 @@ test('overlapping reviews and repeated collection both stay mandatory', () => {
 test('only an exact nonempty inventory with reasons and faults passes', () => {
   const cases = [collected('reply 2'), collected('reply 1')]
   assert.equal(reconcile(cases, [family]).complete, true)
+  const mixed = reconcile(cases, [
+    { ...family, cases: [family.cases[0]] },
+    { ...family, cases: [family.cases[1]], tier: 'mandatory' },
+  ])
+  assert.deepEqual(mixed.mixed, ['store/a.test.ts'])
   assert.equal(reconcile([], []).complete, false)
   assert.throws(() => reconcile(cases, [{ ...family, fault: '' }]))
   assert.throws(() => reconcile(cases, [{ ...family, reason: ' ' }]))

@@ -125,6 +125,7 @@ export const startQualification = Effect.fnUntraced(function* (
       check.destroy()
     })
   }).pipe(
+    /* external deadline: abort a stalled loopback gateway preflight */
     Effect.timeoutOrElse({ duration: '5 seconds', orElse: () => refused }),
   )
   return { env, ...scope, sandbox: yield* create }
