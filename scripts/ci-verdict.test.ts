@@ -86,6 +86,14 @@ const update = {
 test('supersession keeps failures and spent runner time and cannot pass the comparison', () => {
   const replay = replayCancellation(oldRun, update, current)
   assert.equal(replay.runnerSeconds, 28)
+  const incomplete = {
+    ...oldRun,
+    jobs: { ...oldRun.jobs, pure: { ...oldRun.jobs.pure, seconds: null } },
+  }
+  assert.equal(
+    replayCancellation(incomplete, update, current).runnerSeconds,
+    null,
+  )
   assert.deepEqual(
     verdict(pins, '1', {
       ...results,
