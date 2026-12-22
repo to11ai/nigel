@@ -201,10 +201,29 @@ it.effect('a pending pause report blocks only its own place', () =>
       const a = yield* asking()
       const form = yield* inProcess
       const report = yield* Deferred.make<void>()
+      let idle = false
       const { sessions } = yield* runWithFakes(
         (turn) => (turn === 1 ? [ask] : [submit]),
         {
           places: 2,
+          adapter: (fake) => ({
+            ...fake,
+            start: (spec) =>
+              Effect.map(fake.start(spec), (session) => ({
+                ...session,
+                events: Stream.flatMap(session.events, (event) => {
+                  const emit = Stream.succeed(event)
+                  if (event.type !== 'turn_end') return emit
+                  // The runner pulls again only after handling the turn end.
+                  return Stream.onEnd(
+                    emit,
+                    Effect.sync(() => {
+                      idle = true
+                    }),
+                  )
+                }),
+              })),
+          }),
           overrides: {
             pause: (input) =>
               Effect.andThen(Deferred.await(report), form.pause(input)),
@@ -212,6 +231,7 @@ it.effect('a pending pause report blocks only its own place', () =>
         },
       )
       yield* a.waiting
+      yield* untilTask(a.id, () => idle)
       const b = yield* asking()
       yield* b.waiting
       const c = yield* asking()
@@ -3976,42 +3996,45 @@ it.effect(
         let delay = false
         let entered: number | null = null
         let returned: number | null = null
-        const form = yield* inProcess
         const claims = { started: 0, empty: 0, pending: false }
-        const { sessions } = yield* runWithFakes(
-          (turn) =>
-            turn === 1 ? [ask] : [{ type: 'wait', duration: 5000 }, submit],
-          {
-            overrides: {
-              // The runner serializes claims. A failed call is not an empty reply.
-              claim: (input) =>
-                Effect.suspend(() => {
-                  claims.started++
-                  claims.pending = true
-                  return form.claim(input)
-                }).pipe(
-                  Effect.onExit((exit) =>
-                    Effect.sync(() => {
-                      claims.pending = false
-                      if (exit._tag === 'Success' && !exit.value) claims.empty++
-                    }),
-                  ),
-                ),
-            },
-            adapter: (fake) => ({
-              ...fake,
-              start: (spec) =>
-                Effect.map(fake.start(spec), (session) => ({
-                  ...session,
-                  send: (text, key) =>
-                    Effect.tap(session.send(text, key), () =>
+        // Why: inProcess captures the clock when it makes the form.
+        const { sessions } = yield* Effect.flatMap(inProcess, (form) =>
+          runWithFakes(
+            (turn) =>
+              turn === 1 ? [ask] : [{ type: 'wait', duration: 5000 }, submit],
+            {
+              overrides: {
+                // The runner serializes claims. A failed call is not an empty reply.
+                claim: (input) =>
+                  Effect.suspend(() => {
+                    claims.started++
+                    claims.pending = true
+                    return form.claim(input)
+                  }).pipe(
+                    Effect.onExit((exit) =>
                       Effect.sync(() => {
-                        delay = text.includes('8080.')
+                        claims.pending = false
+                        if (exit._tag === 'Success' && !exit.value)
+                          claims.empty++
                       }),
                     ),
-                })),
-            }),
-          },
+                  ),
+              },
+              adapter: (fake) => ({
+                ...fake,
+                start: (spec) =>
+                  Effect.map(fake.start(spec), (session) => ({
+                    ...session,
+                    send: (text, key) =>
+                      Effect.tap(session.send(text, key), () =>
+                        Effect.sync(() => {
+                          delay = text.includes('8080.')
+                        }),
+                      ),
+                  })),
+              }),
+            },
+          ),
         ).pipe(
           Effect.provideService(Clock.Clock, {
             ...clock,
