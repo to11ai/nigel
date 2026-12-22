@@ -149,6 +149,7 @@ case "$*" in
   *workflows/check.yml/runs?head_sha=${revision}*) echo "$CHECKS" ;;
   *workflows/campaign.yml/runs?head_sha=${revision}*) echo "$CAMPAIGNS" ;;
   *runs/13/attempts/1/jobs?per_page=100) echo "$JOBS" ;;
+  *runs/11/attempts/1) echo "$SCHEDULED_FIRST" ;;
   *runs/14/attempts/1) echo "$FIRST" ;;
   *) exit 1 ;;
 esac`,
@@ -276,6 +277,48 @@ test('the report retains an open incident and refuses an omitted first failure',
   assert.equal(run().exit, 1)
 })
 
+test('a scheduled retry preserves the first failure and cannot conceal a failed tag', (t) => {
+  const { run, scheduled, tag } = fixture(t)
+  scheduled.run_attempt = 2
+  tag.conclusion = 'failure'
+  const journal = {
+    number: 71,
+    pending: null,
+    evidence: [`Run 11 attempt 1 at ${stale}`],
+  }
+  for (const conclusion of ['startup_failure', 'stale', 'private-unknown']) {
+    const result = run(
+      {
+        schedule: [
+          [11, 1, stale, conclusion],
+          [11, 2, stale, 'success'],
+        ],
+        incidents: [{ scenario: 'suite', journal }],
+      },
+      {
+        SCHEDULED_FIRST: JSON.stringify({
+          ...scheduled,
+          run_attempt: 1,
+          conclusion,
+        }),
+      },
+    )
+    assert.equal(result.exit, 1)
+    assert.deepEqual(result.report.blockedRuns, [
+      { workflow: 'deterministic', run: 12, attempt: 1, conclusion: 'failure' },
+    ])
+    if (conclusion === 'private-unknown') {
+      assert.equal(result.report.incidents, null)
+      assert.equal(result.report.scheduledFailures, null)
+    } else {
+      assert.deepEqual(result.report.incidents, ['#71: suite held'])
+      assert.deepEqual(result.report.scheduledFailures, [
+        { run: 11, revision: stale, attempt: 1, conclusion },
+      ])
+    }
+  }
+})
+
 test('a green summary cannot replace a failed probe, missing crash sweep or prior campaign failure', (t) => {
   const { run, record, campaign } = fixture(t)
   assert.equal(run().report.campaign.drops, 91)
@@ -288,6 +331,7 @@ test('a green summary cannot replace a failed probe, missing crash sweep or prio
     rows.map((row) => ('seed' in row ? { ...row, seed: 731 } : row)),
     changed(1, { outcome: 'new_failure' }),
     changed(2, { order: ['12_0'] }),
+    changed(3, { order: ['1'.repeat(65)] }),
     changed(3, { drops: null }),
     changed(4, { firstFailure: 'stress' }),
     changed(4, { revision: stale }),
@@ -311,6 +355,31 @@ test('a green summary cannot replace a failed probe, missing crash sweep or prio
     ).exit,
     1,
   )
+})
+
+test('unverified runs cannot hide other first failures in either order', (t) => {
+  const { run, campaign } = fixture(t)
+  const failed = { ...campaign, conclusion: 'failure' }
+  for (const other of [
+    { ...campaign, id: 15, run_attempt: 2 },
+    { ...campaign, id: 15, head_sha: stale },
+  ]) {
+    for (const runs of [
+      [other, failed],
+      [failed, other],
+    ]) {
+      const result = run(
+        {},
+        {
+          CAMPAIGNS: JSON.stringify([{ total_count: 2, workflow_runs: runs }]),
+        },
+      )
+      assert.equal(result.exit, 1)
+      assert.deepEqual(result.report.blockedRuns, [
+        { workflow: 'campaign', run: 14, attempt: 1, conclusion: 'failure' },
+      ])
+    }
+  }
 })
 
 test('retain known first conclusions before and after a passing retry without exposing unknown text', (t) => {

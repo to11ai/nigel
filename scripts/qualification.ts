@@ -4,8 +4,14 @@ import { readFileSync } from 'node:fs'
 import { collect, type Job, type Report } from './ci-baseline.ts'
 import { trials } from './ci-trials.ts'
 import { incidentReport, passed, type Snapshot } from './incidents.ts'
-import { campaignSeed, probes } from './probes.ts'
-import { type Attempt, get, scheduled } from './scheduled.ts'
+import { campaignPhases, campaignSeed, isCaseId } from './probes.ts'
+import {
+  type Attempt,
+  conclusions,
+  deterministicRuns,
+  get,
+  scheduled,
+} from './scheduled.ts'
 
 type Phase = {
   phase: string
@@ -103,7 +109,10 @@ function firstPasses(
           : ['schedule', 'workflow_dispatch'].includes(run.event)))
   let success = true
   for (const run of runs) {
-    if (!matches(run) || !positive(run.run_attempt)) return false
+    if (!matches(run) || !positive(run.run_attempt)) {
+      success = false
+      continue
+    }
     if (
       run.run_attempt === 1 &&
       run.status === 'completed' &&
@@ -111,26 +120,16 @@ function firstPasses(
     )
       continue
     success = false
-    const first: Attempt =
-      run.run_attempt === 1 ? run : get(`runs/${run.id}/attempts/1`)
+    const first: Attempt | null =
+      run.run_attempt === 1 ? run : read(() => get(`runs/${run.id}/attempts/1`))
     if (
-      first.id === run.id &&
+      first?.id === run.id &&
       first.run_attempt === 1 &&
       matches(first) &&
       first.event === run.event &&
       first.head_branch === run.head_branch &&
       first.status === 'completed' &&
-      [
-        'success',
-        'failure',
-        'timed_out',
-        'cancelled',
-        'skipped',
-        'startup_failure',
-        'stale',
-        'action_required',
-        'neutral',
-      ].includes(first.conclusion)
+      conclusions.includes(first.conclusion)
     )
       blocked.push({
         workflow,
@@ -199,10 +198,9 @@ function campaign(
     !positive(crash.drops)
   )
     return null
-  const expected = [...probes, { phase: 'crash', workers: 1, shuffle: false }]
   const cases = new Set(control.order)
   for (const [i, row] of [control, stress, concurrency, crash].entries()) {
-    const plan = expected[i]
+    const plan = campaignPhases[i]
     if (
       !plan ||
       row.phase !== plan.phase ||
@@ -218,9 +216,7 @@ function campaign(
       !row.order.length ||
       row.order.length > 1024 ||
       new Set(row.order).size !== row.order.length ||
-      !row.order.every(
-        (id) => typeof id === 'string' && /^-?\d+(?:_\d+)*$/.test(id),
-      ) ||
+      !row.order.every(isCaseId) ||
       (row !== crash &&
         (row.order.length !== cases.size ||
           !row.order.every((id) => cases.has(id))))
@@ -302,7 +298,7 @@ function read<T>(verify: () => T) {
   try {
     return verify()
   } catch {
-    // Neither malformed evidence nor a subprocess error is safe to print.
+    // Why: malformed evidence and subprocess errors can contain private data.
     return null
   }
 }
@@ -327,15 +323,17 @@ function qualify() {
   )
     return null
   const blockedRuns: BlockedRun[] = []
-  const history = read(() => scheduled(record.workflow, record.schedule))
+  const runs = read(deterministicRuns)
+  const history =
+    runs && read(() => scheduled(record.workflow, record.schedule, runs))
   const incidents = history && read(() => incidentReport(record, history, null))
   const deterministic = read(() => {
     if (
-      !history ||
+      !runs ||
       !firstPasses(
         'deterministic',
         revision,
-        history.runs.filter(
+        runs.filter(
           (run) =>
             run.head_sha === revision &&
             run.event !== 'schedule' &&
@@ -343,6 +341,7 @@ function qualify() {
         ),
         blockedRuns,
       ) ||
+      !history ||
       !record.candidateRun ||
       history.candidates.get(record.candidateRun) !== revision ||
       !passed(record.candidate, 'push', revision)
@@ -363,6 +362,16 @@ function qualify() {
     ordinary: check,
     deterministic,
     incidents: incidents?.lines ?? null,
+    scheduledFailures:
+      history &&
+      history.attempts
+        .filter((attempt) => attempt.conclusion !== 'success')
+        .map(({ id, head_sha, run_attempt, conclusion }) => ({
+          run: id,
+          revision: head_sha,
+          attempt: run_attempt,
+          conclusion,
+        })),
     blockedRuns,
     campaign: campaignResult,
     live: provider,
