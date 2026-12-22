@@ -114,7 +114,7 @@ it.effect(
         const cli = yield* administration
         const suspect = `sk-${'example'.repeat(5)}`
         const text = `${suspect} ${token}`
-        function* submit(...args: string[]) {
+        const submit = Effect.fnUntraced(function* (...args: string[]) {
           const refused = yield* cli(...args, '--json')
           assert.equal(refused.code, 1)
           const { error } = JSON.parse(refused.stdout.join(''))
@@ -128,7 +128,7 @@ it.effect(
           const reply = JSON.parse(kept.stdout.join(''))
           assert.equal(reply.masking.replacements, 1)
           return reply.cursor
-        }
+        })
         const cursor = yield* submit(
           'result',
           task,
