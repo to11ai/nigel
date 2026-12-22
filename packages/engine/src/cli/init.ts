@@ -202,7 +202,9 @@ export async function init(
     if (parent >= 0) await stat(parts.slice(0, parent + 1).join(sep))
     await mkdir(dir, { recursive: true })
     root = await realpath(dir)
-    if ((await readdir(root)).length)
+    const entries = await readdir(root)
+    signal?.throwIfAborted()
+    if (entries.length)
       return fail(
         `${dir} is not empty. nigel init writes into a new or an empty folder.`,
       )

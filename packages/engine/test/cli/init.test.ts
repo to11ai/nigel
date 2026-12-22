@@ -82,6 +82,21 @@ test('init refuses hidden entries without writing and accepts an empty folder', 
   expect(JSON.parse(lines.splice(0).join(''))).toEqual({
     error: { code: 'init_failed', message },
   })
+  for (const [signal, status] of [
+    ['SIGINT', 130],
+    ['SIGTERM', 143],
+  ] as const) {
+    const stop = new AbortController()
+    const inspecting = runCli(['init', dir, '--json'], {
+      ...io,
+      signal: stop.signal,
+    })
+    stop.abort(signal)
+    expect.soft(await inspecting).toBe(status)
+    expect.soft(JSON.parse(lines.splice(0).join(''))).toEqual({
+      error: { code: 'interrupted', message: 'Init interrupted.' },
+    })
+  }
   expect(await readdir(dir)).toEqual(['.keep'])
   expect(await readFile(hidden, 'utf8')).toBe('keep')
   await unlink(hidden)

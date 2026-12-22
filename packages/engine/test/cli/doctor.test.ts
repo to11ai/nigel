@@ -113,6 +113,7 @@ test('doctor reports local faults without touching data or printing configuratio
   const shell = join(home.path, 'sh')
   await writeFile(shell, '', { mode: 0o700 })
   expect((await inspect())[3].ok).toBe(true)
+  expect((await inspect({ ...io.env, PATH: `${shell}/..` }))[3].ok).toBe(false)
   const local = relative(process.cwd(), home.path)
   expect((await inspect({ ...io.env, PATH: local }))[3].ok).toBe(false)
   await mkdir(path)

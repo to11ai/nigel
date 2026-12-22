@@ -65,7 +65,8 @@ async function readMachine(io: CliIo): Promise<MachineFacts> {
   const platform = `${process.platform === 'win32' ? 'windows' : process.platform}-${process.arch}`
   const sh = (env.PATH ?? defaultPath).split(delimiter).some((dir) => {
     if (!isAbsolute(dir)) return false
-    const shell = join(dir, 'sh')
+    // Why: normalizing .. can skip a file or follow a different link than the runner.
+    const shell = `${dir}/sh`
     try {
       accessSync(shell, constants.X_OK)
       return statSync(shell).isFile()
