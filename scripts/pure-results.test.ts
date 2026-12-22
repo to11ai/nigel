@@ -186,7 +186,8 @@ const failed = { ...pass, exit: 1, passed: false }
 
 test('a failing, incomplete or mismatched execution cannot supply a later pass', (t) => {
   const { first, second } = checkouts(t)
-  const { writer, reader, run } = cache()
+  const { writer, reader, run, remote } = cache()
+  const upload = t.mock.method(remote, 'upload')
   for (const result of [
     { ...pass, exit: 1 },
     { ...pass, passed: false },
@@ -199,6 +200,7 @@ test('a failing, incomplete or mismatched execution cannot supply a later pass',
     assert.deepEqual(run(writer, first, task, () => result).result, result)
     assert.deepEqual(run(reader, second, task, () => failed).result, failed)
   }
+  assert.equal(upload.mock.callCount(), 0)
 })
 
 test('neither changed bytes nor a new upload of identical bytes proves execution', (t) => {
@@ -216,7 +218,7 @@ test('neither changed bytes nor a new upload of identical bytes proves execution
 })
 
 test('fresh purposes and uncertain inputs neither read nor populate the cache', (t) => {
-  const { first } = checkouts(t)
+  const { first, second } = checkouts(t)
   const { writer, run, remote } = cache()
   const lookup = t.mock.method(remote, 'lookup')
   const upload = t.mock.method(remote, 'upload')
@@ -244,7 +246,7 @@ test('fresh purposes and uncertain inputs neither read nor populate the cache', 
     run(writer, first, task, () => pass),
     fresh,
   )
-  symlinkSync(resolve(first, 'units.mjs'), path)
+  symlinkSync(resolve(second, 'examples.json'), path)
   assert.deepEqual(
     run(writer, first, task, () => pass),
     fresh,
