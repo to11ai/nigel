@@ -1,0 +1,347 @@
+import { createHash } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { expect, test } from 'vitest'
+import { parseAst } from 'vitest/node'
+import { filesUnder, isCode, type SourceFile } from './source.ts'
+import baseline from './testing-baseline.json' with { type: 'json' }
+
+type Node = NonNullable<ReturnType<typeof parseAst>['body'][number]['parent']>
+
+function isNode(value: unknown): value is Node {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'type' in value &&
+    'start' in value
+  )
+}
+
+function name(node: Node): string {
+  if (node.type === 'Identifier') return node.name
+  if (node.type === 'Literal') return String(node.value)
+  if (node.type === 'MemberExpression')
+    return `${name(node.object)}.${name(node.property)}`
+  if (node.type === 'CallExpression') return name(node.callee)
+  return ''
+}
+
+const polling =
+  /^(?:untilTask|untilWaiting(?:ForLock)?|waitFor|waitUntil|eventually|vi\.waitFor|vi\.waitUntil|expect\.poll|Effect\.(?:retry|repeat|eventually))$/
+const timer = /(?:^|\.)(?:setTimeout|setInterval|setImmediate|sleep|delay)$/
+const deadline =
+  /^(?:AbortSignal\.timeout|Effect\.timeout(?:Option|OrElse|Fail)?)$/
+const childProcess = /(?:^|\.)(?:exec(?:File)?|spawn)(?:Sync)?$/
+const clock = /^(?:(?:Date|performance)\.now|process\.hrtime(?:\.bigint)?)$/
+const registration =
+  /^(?:it|test|describe|suite|beforeEach|afterEach|beforeAll|afterAll)(?:\.|$)/
+
+function optionsOf(node: Node) {
+  if (node.type !== 'ObjectExpression') return []
+  return node.properties.filter((entry) => entry.type === 'Property')
+}
+
+type Call = Extract<Node, { type: 'CallExpression' }>
+
+function timeoutOf(node: Call) {
+  return node.arguments
+    .flatMap(optionsOf)
+    .find((entry) => name(entry.key) === 'timeout')?.value
+}
+
+function shortcut(target: string, node: Call, loop: boolean) {
+  return (
+    polling.test(target) ||
+    timer.test(target) ||
+    deadline.test(target) ||
+    clock.test(target) ||
+    target === 'Atomics.wait' ||
+    target === 'Effect.yieldNowWith' ||
+    /(?:^|\.)flakyTest$/.test(target) ||
+    (childProcess.test(target) && timeoutOf(node) !== undefined) ||
+    (loop &&
+      (target === 'Promise.resolve' ||
+        target === 'TestClock.adjust' ||
+        target.endsWith('.pollUnsafe')))
+  )
+}
+
+// A reason belongs to one expression. Review checks the stated boundary.
+function documented(text: string, node: Call, target: string, live: boolean) {
+  const reason =
+    /\/\* (virtual timer|performance probe|external deadline|external poll): [^*\n]*\S \*\/\s*$/.exec(
+      text.slice(0, node.start),
+    )?.[1]
+  switch (reason) {
+    case 'virtual timer':
+      return (
+        !live &&
+        (target === 'TestClock.adjust' ||
+          /^(Effect|clock|scheduler)\.(sleep|delay)$/.test(target))
+      )
+    case 'performance probe':
+      return clock.test(target)
+    case 'external deadline':
+      return (
+        deadline.test(target) ||
+        (target === 'setTimeout' && node.arguments.length >= 2) ||
+        childProcess.test(target)
+      )
+    case 'external poll': {
+      const timeout = timeoutOf(node)
+      return (
+        /^(vi\.waitFor|vi\.waitUntil|expect\.poll)$/.test(target) &&
+        timeout !== undefined &&
+        !['Infinity', 'undefined', 'NaN', '0'].includes(name(timeout))
+      )
+    }
+    default:
+      return false
+  }
+}
+
+function findings({ path, text }: SourceFile): string[] {
+  const program = parseAst(
+    text,
+    { lang: path.endsWith('x') ? 'tsx' : 'ts' },
+    path,
+  )
+  const found: string[] = []
+  const aliases = new Map<string, string>()
+  for (const item of program.body) {
+    if (item.type !== 'ImportDeclaration') continue
+    for (const binding of item.specifiers) {
+      if (binding.type === 'ImportSpecifier')
+        aliases.set(binding.local.name, name(binding.imported))
+    }
+  }
+
+  // Why relative to the case: removing one test must not move every allowance
+  // in the rest of the file. Bind enclosing suites, inline rows and the use.
+  const module = { start: 0, context: '', label: 'module' }
+  const report = (node: Node, rule: string, scope: typeof module) => {
+    const before = text.slice(scope.start, node.start)
+    const location = `${path}:+${before.split('\n').length - 1}:${before.length - before.lastIndexOf('\n')}`
+    const digest = createHash('sha256')
+      .update(scope.context)
+      .update('\0')
+      .update(text.slice(node.start, node.end))
+      .digest('hex')
+      .slice(0, 16)
+    found.push(`${location} ${rule} ${digest} ${scope.label}`)
+  }
+
+  const configuration = path.endsWith('.config.ts')
+  function visit(
+    node: Node,
+    scope: typeof module,
+    loop: boolean,
+    live: boolean,
+  ) {
+    if (node.type === 'ForOfStatement') {
+      scope = {
+        ...scope,
+        context: `${scope.context}\0${text.slice(node.start, node.right.end)}`,
+      }
+    }
+    if (
+      node.type === 'ForStatement' ||
+      node.type === 'WhileStatement' ||
+      node.type === 'DoWhileStatement'
+    )
+      loop = true
+    if (node.type === 'MemberExpression' && name(node) === 'Effect.yieldNow')
+      report(node, 'Effect.yieldNow', scope)
+    if (configuration && node.type === 'Property' && name(node.key) === 'retry')
+      report(node, 'retry', scope)
+    if (node.type === 'CallExpression') {
+      const called = name(node.callee)
+      const target = called.replace(/^\w+/, (id) => aliases.get(id) ?? id)
+      if (target === 'TestClock.withLive' || target === 'it.live') live = true
+      if (shortcut(target, node, loop) && !documented(text, node, target, live))
+        report(node, called, scope)
+      if (registration.test(target) || target === 'vi.setConfig') {
+        const config = target === 'vi.setConfig'
+        const title = node.arguments[0]
+        if (!config && title) {
+          scope = {
+            start: node.start,
+            context: `${scope.context}\0${text.slice(node.start, title.end)}`,
+            label: text
+              .slice(title.start, title.end)
+              .replace(/^['"`]|['"`]$/g, '')
+              .replace(/\s+/g, ' ')
+              .slice(0, 40)
+              .trim(),
+          }
+        }
+        const options = node.arguments.slice(config ? 0 : 1)
+        for (const option of options) {
+          if (
+            (option.type === 'Literal' && typeof option.value === 'number') ||
+            option.type === 'BinaryExpression' ||
+            (option.type === 'Identifier' &&
+              options.length === 2 &&
+              option === options[1] &&
+              options[0]?.type !== 'ObjectExpression')
+          )
+            report(option, 'timeout', scope)
+          for (const entry of optionsOf(option)) {
+            const key = name(entry.key)
+            if (key === 'timeout' || key === 'retry' || key === 'testTimeout')
+              report(entry, key, scope)
+          }
+        }
+      }
+    }
+    for (const child of Object.values(node)) {
+      if (Array.isArray(child)) {
+        for (const item of child)
+          if (isNode(item)) visit(item, scope, loop, live)
+      } else if (isNode(child)) visit(child, scope, loop, live)
+    }
+  }
+  visit(program, module, false, false)
+  return found
+}
+
+test('engine and repository tests and helpers introduce no new waits or retries', async () => {
+  const files = await filesUnder(['test', '../../scripts'])
+  files.push({
+    path: 'vitest.config.ts',
+    text: await readFile(
+      new URL('../../vitest.config.ts', import.meta.url),
+      'utf8',
+    ),
+  })
+  const sites = files
+    .filter(
+      ({ path }) =>
+        isCode(path) &&
+        (path === 'vitest.config.ts' ||
+          path.startsWith('test/') ||
+          /\.(?:test|spec)\.|\/(?:fixtures|helpers|tests?)\//.test(path)),
+    )
+    .flatMap(findings)
+  expect(sites).toEqual(baseline)
+})
+
+test('an allowance cannot move or cover a replacement at the same site', () => {
+  const path = 'test/local.test.ts'
+  const text = `test('one', () => untilTask(id, first))`
+  const original = findings({ path, text })
+  expect(original).toHaveLength(1)
+  expect(findings({ path, text: `\n${text}` })).toEqual(original)
+  expect(findings({ path, text: text.replace('=> ', '=>\n') })).not.toEqual(
+    original,
+  )
+  expect(findings({ path, text: text.replace('one', 'two') })).not.toEqual(
+    original,
+  )
+  expect(findings({ path, text: text.replace('first', 'other') })).not.toEqual(
+    original,
+  )
+  expect(findings({ path: 'test/helper.ts', text })).not.toEqual(original)
+  const grouped = `describe('A', () => it.effect.each([1])('same', () => untilTask(id, done)))`
+  const use = findings({ path, text: grouped })
+  expect(findings({ path, text: grouped.replace('A', 'B') })).not.toEqual(use)
+  expect(findings({ path, text: grouped.replace('[1]', '[2]') })).not.toEqual(
+    use,
+  )
+  const generated = `for (const delay of [0, 4000]) ${text}`
+  expect(
+    findings({ path, text: generated.replace('4000', '2000') }),
+  ).not.toEqual(findings({ path, text: generated }))
+})
+
+test('the guide catches waits and retries in executable code, including helper calls', () => {
+  const text = `
+    import { setTimeout as pause } from 'node:timers/promises'
+    const example = 'await pause(1)'
+    // untilTask(id, done)
+    async function check() {
+      await pause(5)
+      await expect
+        .poll(read).toBe(true)
+      await untilTask(id, done, 'hold')
+      while (!ready) await Promise.resolve()
+      while (!ready) await TestClock.adjust(100)
+      while (!ready) await Effect.yieldNowWith(1)
+    }
+    it.flakyTest(action)
+    flakyTest(action)
+    it.effect('setup', { retry: 1 }, () => TestClock.withLive(Effect.sleep(5)))
+    test('finish', check, 9000)
+    test('elapsed', () => expect(performance.now() - start).toBeLessThan(100))
+  `
+  expect(
+    findings({ path: 'test/helpers/check.ts', text }).map(
+      (site) => site.split(' ')[1],
+    ),
+  ).toEqual([
+    'pause',
+    'expect.poll',
+    'untilTask',
+    'Promise.resolve',
+    'TestClock.adjust',
+    'Effect.yieldNowWith',
+    'it.flakyTest',
+    'flakyTest',
+    'retry',
+    'Effect.sleep',
+    'timeout',
+    'performance.now',
+  ])
+  expect(
+    findings({
+      path: 'vitest.config.ts',
+      text: 'export default {test:{retry: 1}}',
+    }),
+  ).toHaveLength(1)
+})
+
+test('a reason covers just the matching timer, probe or external operation', () => {
+  const text = `
+    const timer = /* virtual timer: expire the lease */ Effect.sleep(100)
+    TestClock.adjust(100)
+    for (let attempt = 0; attempt < 3; attempt++) {
+      /* virtual timer: cross each retry deadline */ TestClock.adjust(100)
+      checkAttempt(attempt)
+    }
+    const start = /* performance probe: definition budget */ performance.now()
+    const signal = /* external deadline: hung listener */ AbortSignal.timeout(3000)
+    await /* external poll: child writes a file without a signal */ vi.waitFor(read, {timeout: 500})
+    await /* virtual timer: setup */ setTimeout(5)
+    await /* external deadline: waiting */ setTimeout(5)
+    TestClock.withLive(/* virtual timer: setup */ Effect.sleep(5))
+    await /* external poll: wait for writes */ vi.waitFor(read)
+    await /* external poll: wait for writes */ vi.waitFor(read, {timeout: Infinity})
+    test('flaky', {timeout: 4000}, check)
+    test('other', check, 10 * 1000)
+    Effect.retry(action, schedule)
+    execFileSync(bin, args, {timeout: 1000})
+    /* external deadline: stop a hung child */ execFileSync(bin, args, {timeout: 1000})
+    it('stuck', () => {}, limit)
+    while (!fiber.pollUnsafe()) await next()
+    vi.setConfig({retry: 3})
+    const sample = \`setTimeout(\${Date.now()})\`
+  `
+  expect(
+    findings({ path: '../../scripts/fixtures/check.ts', text }).map(
+      (site) => site.split(' ')[1],
+    ),
+  ).toEqual([
+    'setTimeout',
+    'setTimeout',
+    'Effect.sleep',
+    'vi.waitFor',
+    'vi.waitFor',
+    'timeout',
+    'timeout',
+    'Effect.retry',
+    'execFileSync',
+    'timeout',
+    'fiber.pollUnsafe',
+    'retry',
+    'Date.now',
+  ])
+})
