@@ -1,0 +1,30 @@
+# Engine rules
+
+Apply the [repository rules](../../AGENTS.md) too. Paths here start at `packages/engine/`. Before changing or reviewing the engine, read the sections linked for every part you touch.
+
+## Definitions and processes
+
+- Read [Definitions and skills](../../docs/design/definitions.md) and [The process](../../docs/design/tasks-and-process.md#the-process). Flag any change that would reject a valid definition and propose a new version. Only a person can approve changing the version. Keep `v1` during early development.
+- Report each fault once and name every participant. Stages meeting at one stage are one problem there, not one per pair.
+- Keep time, memory and problem count linear in definition size up to its limits. Cover the worst case of every stage walk in `test/definition/scale.test.ts`. If a check cannot meet this bound, set a limit in its issue before writing code.
+
+## Tasks, writes and time
+
+- Read [Tasks and the thread](../../docs/design/tasks-and-process.md#tasks-and-the-thread) and [The database](../../docs/design/implementation.md#the-database-in-01). Saving a task without an event is a defect. Only these changes leave the task untouched and append nothing: claiming work on a task no longer blocked, counting a failure before the last attempt, marking a raw transcript object deleted, a repeat refusal by the same person at a gate or a timer finding its gate no longer open.
+- Only finishing or cancelling a task may write another task's row: add an `unblock` row per dependent without locking it. Claim each row and unblock under that task's lock alone. Take multiple task locks in id order. Record each explicit row lock and what it locks in `test/guards/named-locks.test.ts`. Never retry a deadlock; it is an engine fault.
+- For [runs and leases](../../docs/design/runs-and-sandboxes.md#runs-runners-and-workspaces), name the attempt on every run write. In the writing transaction lock the task first, then the run, and check the attempt is current.
+- In `src/store`, `src/engine` and `src/runs`, read time only from `TransactionClock` inside the transaction after locking. Only the lease check reads time at the start and saves that time in its own transaction after its changes. Use `clock_timestamp()` in production, `testTransactionClock` and `TestClock` in tests. Never read Effect's `Clock`, argumentless `Date`, `now()` or `current_timestamp` there. Follow [Time](../../docs/design/implementation.md#how-the-code-uses-effect).
+
+## Inputs, events and storage
+
+- Read [States and events](../../docs/design/implementation.md#states-and-events). Reject a zero character as an input fault; a name containing one identifies no task, project, run or content. Declare input schemas with the caller's [input function](../../docs/design/implementation.md#how-the-code-uses-effect) and `Text`, `Name`, `StoredJson` or `TextMap`. Justify missing declarations in `test/guards/ways-in.test.ts` and self-checked texts in `test/guards/typed-inputs.test.ts`. Add a case to `test/engine/zero-character.test.ts` for every new way in.
+- Generate project, task and run ids in the control plane per [Identifiers](../../docs/design/implementation.md#identifiers), never from database counters.
+- Ship an event's class, version and payload schema with its first writer: register it in `src/store/event-types.ts` and generate the file under `schemas/events/`. Payload changes require a new version; until 0.1 ships keep every version at 1. Read [Upgrades](../../docs/design/implementation.md#upgrades) for schema and migration changes.
+- Add tables, columns and grants only through new files in `src/store/migrations/`. Never edit a merged migration. No sequences, `serial`, identity columns, `nextval` or defaults that read a clock.
+- In `removePayload`, clear every column or table holding text or values from a payload or anything derived from them. Name each in the no-retained-text test in `test/store/removal.test.ts`. This is removal, never erasure. Follow [What the thread proves](../../docs/design/tasks-and-process.md#what-the-thread-proves) for allowed digests and salts. List each digest statement, its inputs and what removal does to it in `test/guards/digests.test.ts`.
+
+## Execution and access
+
+- Read [Runs and sandboxes](../../docs/design/runs-and-sandboxes.md) for execution, permissions and storage. Only `src/sandbox/process-guard.mjs` imports `node:child_process`. Pass `startProcess` an explicit environment, never the runner's.
+- Follow [Plug-ins](../../docs/design/plug-ins.md) and [the plug-in decision](../../docs/adr/0003-plug-ins-live-in-the-repository.md). Keep plug-ins in this repository. Write `src/harness/types.ts` and `src/sandbox/types.ts` with Effect. Expose no outside protocol types or library types except Effect's.
+- For identity, roles and steering read [People and boards](../../docs/design/people-and-boards.md). For writes outside nigel read [External effects](../../docs/design/external-effects.md) before deciding whether a repeat is safe.
