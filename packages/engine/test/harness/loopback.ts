@@ -1,9 +1,12 @@
+import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
 import type { Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { Deferred, Effect, Sink } from 'effect'
+import { engineTools } from '../../src/engine/tools.ts'
 import { localSandboxProvider } from '../../src/sandbox/local.ts'
 import type { Process } from '../../src/sandbox/types.ts'
 
@@ -29,6 +32,84 @@ export function qualification(input: NodeJS.ProcessEnv) {
     env: { ANTHROPIC_BASE_URL: origin, ANTHROPIC_API_KEY: 'dummy' },
   }
 }
+
+export const qualificationCalls = Effect.fnUntraced(function* (
+  suffix?: string,
+) {
+  const started = yield* Deferred.make<void>()
+  const release = yield* Deferred.make<void>()
+  const calls: unknown[] = []
+  const refused: string[] = []
+  let value: string | undefined
+  let invalid = false
+  const call = Effect.fnUntraced(function* (name: string, input: unknown) {
+    if (!invalid && name === 'get_task' && calls.length === 0) {
+      if (isDeepStrictEqual(input, {})) {
+        calls.push([name, input])
+        yield* Deferred.succeed(started, undefined)
+        if (suffix !== undefined) yield* Deferred.await(release)
+        value = randomUUID()
+        return { ok: true, message: value } as const
+      }
+      if (
+        refused.length === 0 &&
+        input &&
+        typeof input === 'object' &&
+        !Array.isArray(input) &&
+        Object.keys(input).some((field) => field !== 'files')
+      ) {
+        // Why: an unknown field must fail the engine decoder before any state read.
+        invalid = true
+        const state = new Proxy(Object.create(null), {
+          get() {
+            throw new Error('Unexpected engine state access')
+          },
+        })
+        const getTask = engineTools.get_task
+        if (!getTask) return yield* Effect.die('Missing get_task')
+        const { reply, appended } = yield* Effect.orDie(
+          getTask(state, state, input),
+        )
+        if (!appended && !reply.ok && reply.fault === 'arguments') {
+          refused.push(name)
+          invalid = false
+          return reply
+        }
+      }
+    }
+    if (
+      !invalid &&
+      name === 'submit_result' &&
+      calls.length === 1 &&
+      value &&
+      isDeepStrictEqual(input, {
+        result: suffix === undefined ? value : `${value}:${suffix}`,
+      })
+    ) {
+      calls.push([name, input])
+      return { ok: true, message: 'Received' } as const
+    }
+    invalid = true
+    return {
+      ok: false,
+      fault: 'arguments',
+      message: 'Unexpected qualification call',
+    } as const
+  })
+  return {
+    call,
+    started,
+    release,
+    calls,
+    refused,
+    get value() {
+      return value
+    },
+    get invalid() {
+      return invalid
+    },
+  }
+})
 
 export function releaseAfterNote(
   stdin: Process['stdin'],

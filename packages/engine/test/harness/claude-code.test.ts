@@ -10,7 +10,7 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, it } from '@effect/vitest'
-import { Effect } from 'effect'
+import { Deferred, Effect, Fiber } from 'effect'
 import {
   claudeCodeAdapter,
   claudeCodeForAcceptance,
@@ -19,7 +19,64 @@ import { fakeHarnessAdapter } from '../../src/harness/fake.ts'
 import { HarnessAdapters } from '../../src/runner/plugins.ts'
 import type { Dispatch } from '../../src/runs/admission.ts'
 import { fakeSandboxProvider } from '../../src/sandbox/fake.ts'
-import { qualification } from './loopback.ts'
+import { qualification, qualificationCalls } from './loopback.ts'
+
+it.effect('only the corrected read releases steering and gets the nonce', () =>
+  Effect.gen(function* () {
+    const fixture = yield* qualificationCalls('suffix')
+    assert.deepStrictEqual(yield* fixture.call('get_task', { extra: true }), {
+      ok: false,
+      fault: 'arguments',
+      message: 'get_task takes {} or a continuation cursor in files.after',
+    })
+    assert.isFalse(yield* Deferred.isDone(fixture.started))
+    assert.isFalse(yield* Deferred.isDone(fixture.release))
+    const beforeRead = fixture.value
+    assert.isUndefined(beforeRead)
+    assert.isEmpty(fixture.calls)
+    const read = yield* Effect.forkChild(fixture.call('get_task', {}))
+    yield* Deferred.await(fixture.started)
+    const beforeRelease = fixture.value
+    assert.isUndefined(beforeRelease)
+    yield* Deferred.succeed(fixture.release, undefined)
+    const reply = yield* Fiber.join(read)
+    const value = fixture.value
+    assert.isDefined(value)
+    assert.deepStrictEqual(reply, { ok: true, message: value })
+    const input = { result: `${value}:suffix` }
+    assert.deepStrictEqual(yield* fixture.call('submit_result', input), {
+      ok: true,
+      message: 'Received',
+    })
+    assert.deepStrictEqual(fixture.refused, ['get_task'])
+    assert.deepStrictEqual(fixture.calls, [
+      ['get_task', {}],
+      ['submit_result', input],
+    ])
+    assert.isFalse(fixture.invalid)
+  }),
+)
+
+it.effect(
+  'qualification permits no second refusal, cursor or early submission',
+  () =>
+    Effect.gen(function* () {
+      for (const [name, input] of [
+        ['get_task', { extra: true }],
+        ['get_task', { files: { after: 'cursor' } }],
+        ['submit_result', { result: 'early' }],
+      ] as const) {
+        const fixture = yield* qualificationCalls()
+        yield* fixture.call('get_task', { extra: true })
+        assert.isFalse((yield* fixture.call(name, input)).ok)
+        assert.isTrue(fixture.invalid)
+        assert.isFalse((yield* fixture.call('get_task', {})).ok)
+        assert.isUndefined(fixture.value)
+        assert.isFalse(yield* Deferred.isDone(fixture.started))
+        assert.deepStrictEqual(fixture.refused, ['get_task'])
+      }
+    }),
+)
 
 it('qualification forwards only the loopback origin and dummy key', () => {
   const env = {
