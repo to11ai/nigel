@@ -6,7 +6,7 @@ export const platform = `${process.platform === 'win32' ? 'windows' : process.pl
 
 // Why resolve from the driver: it imports its optional platform package as
 // soon as it loads, before startup can handle a missing dependency.
-export function postgresInstalled() {
+export function postgresEntry() {
   try {
     const driver = createRequire(import.meta.url).resolve('embedded-postgres')
     const entry = createRequire(driver).resolve(
@@ -15,13 +15,14 @@ export function postgresInstalled() {
     accessSync(driver, constants.R_OK)
     accessSync(entry, constants.R_OK)
     // The pinned package exports paths relative to dist/index.js.
-    return ['initdb', 'postgres'].every((name) => {
+    for (const name of ['initdb', 'postgres']) {
       const file = join(dirname(entry), '..', 'native', 'bin', name)
       accessSync(file, constants.X_OK)
-      return statSync(file).isFile()
-    })
+      if (!statSync(file).isFile()) return undefined
+    }
+    return entry
   } catch {
-    return false
+    return undefined
   }
 }
 

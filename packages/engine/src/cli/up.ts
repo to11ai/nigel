@@ -1,9 +1,10 @@
+import { createRequire } from 'node:module'
 import { localData } from '../local/environment.ts'
 import { LocalError } from '../local/error.ts'
 import {
   missingPostgres,
   platform,
-  postgresInstalled,
+  postgresEntry,
 } from '../local/postgres-installation.ts'
 import { type parse, release } from './commands.ts'
 import { jsonLine, type renderer, summary } from './render.ts'
@@ -19,7 +20,14 @@ export async function up(
   let started = false
   try {
     io.signal?.throwIfAborted()
-    if (!postgresInstalled()) {
+    const entry = postgresEntry()
+    try {
+      if (!entry) throw new Error()
+      // Why first: the driver imports the platform without awaiting it.
+      createRequire(import.meta.url)(entry)
+      if (io.loadPostgres) await io.loadPostgres()
+      else await import('embedded-postgres')
+    } catch {
       const data = localData(io, parsed.local?.data)
       throw new LocalError(
         `${missingPostgres(platform)} Data: ${data ?? 'invalid NIGEL_DATA'}`,
@@ -37,7 +45,7 @@ export async function up(
         const held = status === 'recovery_required'
         if (held)
           notes.push(
-            'Execution is paused. Inspect each affected task with nigel task recovery <id>. After resolving all termination holds, restart nigel up with the same data folder.',
+            'Inspect each affected task with nigel task recovery <id>. After resolving all termination holds, restart nigel up with the same data folder.',
           )
         const references = executions.map(
           ({ task, run, attempt, terminationPending }) => ({

@@ -7,7 +7,7 @@ import { defaultPath, localData } from '../local/environment.ts'
 import {
   missingPostgres,
   platform,
-  postgresInstalled,
+  postgresEntry,
 } from '../local/postgres-installation.ts'
 import { interrupted, jsonLine, summary } from './render.ts'
 import type { CliIo } from './run.ts'
@@ -72,7 +72,7 @@ async function readMachine(io: CliIo): Promise<MachineFacts> {
       env.NIGEL_DATABASE_URL !== undefined ||
       env.NIGEL_DATABASE_OWNER_URL !== undefined,
     platform,
-    embeddedPostgres: postgresInstalled(),
+    embeddedPostgres: postgresEntry() !== undefined,
     dataDir: { path, state: await dataState(path) },
     sh,
     claudeProblem: await Effect.runPromise(claudeInstallationProblem()),

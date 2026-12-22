@@ -82,6 +82,24 @@ test('installed init and up finish a first task without edits or a login', async
   await writeFile(join(home.path, 'dist/index.js'), '')
   const incomplete = run(['doctor'], { ...unavailable, INCOMPLETE: '1' })
   expect(JSON.parse(incomplete.stdout).checks[1]).toEqual(database)
+  // Both packages resolve, but loading the installation can still fail.
+  const broken = `import {registerHooks} from 'node:module';
+    registerHooks({load(url, context, next) {
+      if (url.includes(process.env.BROKEN)) throw new Error('private driver detail')
+      return next(url, context)
+    }})`
+  for (const path of [
+    '/embedded-postgres/dist/binary.js',
+    '/@embedded-postgres/',
+  ]) {
+    const result = run(['up', '--trusted-local'], {
+      NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(broken)}`,
+      BROKEN: path,
+    })
+    expect(result.status).toBe(1)
+    expect(result.stderr === '').toBe(true)
+    expect(result.stdout === failed.stdout).toBe(true)
+  }
   await expect(readdir(env.NIGEL_DATA)).rejects.toMatchObject({
     code: 'ENOENT',
   })
@@ -166,7 +184,7 @@ test('installed init and up finish a first task without edits or a login', async
   expect(restart.history(id)).toBe(history)
   const current = await credentials()
   expect(current.every((value, i) => value === saved[i])).toBe(true)
-  expect(JSON.stringify(snapshot)).not.toMatch(/[a-f0-9]{64}/)
+  expect(/[a-f0-9]{64}/.test(JSON.stringify(snapshot))).toBe(false)
   expect((await fetch(`${snapshot.url}/health`)).status).toBe(401)
   expect(await contents()).toEqual(before)
 }, 60000)

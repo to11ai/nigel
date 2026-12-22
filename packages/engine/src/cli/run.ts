@@ -48,6 +48,7 @@ export interface CliIo extends Terminal {
   readLine?: (signal: AbortSignal) => Promise<string | undefined>
   writeBytes?: (chunk: Uint8Array) => Promise<void>
   progress?: (line: string) => void
+  loadPostgres?: () => Promise<void>
   foreground?: () => Promise<void>
   errorTty?: boolean
   errorColumns?: number
