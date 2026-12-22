@@ -277,12 +277,16 @@ function findings({ path, text }: SourceFile): string[] {
       }
     }
   }
-  const resolve = (called: string) =>
-    called
+  function resolve(called: string, bindings: Map<string, Node>) {
+    const root = /^[\w$]+/.exec(called)?.[0]
+    if (root && aliases.has(root) && bindings.has(root))
+      return registration(called) ? called : ''
+    return called
       .replace(/^[\w$]+/, (id) => aliases.get(id) ?? id)
       .replace(/^@effect\/vitest\.(live|effect|layer|prop)\b/, 'it.$1')
       .replace(/^(?:@effect\/vitest)?\./, '')
       .replace(/^vitest\./, 'vi.')
+  }
 
   // Index a block before visiting registrations: functions may be declared later.
   const liveScopes = new Set<Node>()
@@ -291,16 +295,9 @@ function findings({ path, text }: SourceFile): string[] {
   const callbacks = new Set<Node>()
   const caseBodies = new Set<Node>()
   const testContexts = new Set<Node>()
-  const receivers = new Map<Node, Node>()
+  const contextCalls = new Map<Node, Array<() => void>>()
+  const targets = new Map<Call, string>()
   const yieldReferences = new Set<Node>()
-  function callTarget(node: Call, called: string) {
-    const receiver = receivers.get(node)
-    if (receiver && testContexts.has(receiver))
-      return called.endsWith('.waitFor')
-        ? 'TestContext.waitFor'
-        : called.slice(called.lastIndexOf('.') + 1)
-    return resolve(called)
-  }
 
   function collectReferences(
     node: Node,
@@ -315,7 +312,11 @@ function findings({ path, text }: SourceFile): string[] {
           statement.type === 'ExportNamedDeclaration'
             ? statement.declaration
             : statement
-        if (declaration?.type === 'FunctionDeclaration' && declaration.id)
+        if (
+          (declaration?.type === 'FunctionDeclaration' ||
+            declaration?.type === 'ClassDeclaration') &&
+          declaration.id
+        )
           bindings.set(declaration.id.name, declaration)
         if (declaration?.type === 'VariableDeclaration')
           bind(bindings, declaration)
@@ -327,7 +328,12 @@ function findings({ path, text }: SourceFile): string[] {
       node.type === 'ArrowFunctionExpression'
     ) {
       bindings = new Map(bindings)
+      if (node.type === 'FunctionExpression' && node.id) bind(bindings, node.id)
       for (const param of node.params) bind(bindings, param)
+    }
+    if (node.type === 'ClassExpression' && node.id) {
+      bindings = new Map(bindings)
+      bind(bindings, node.id)
     }
     if (node.type === 'CatchClause' && node.param) {
       bindings = new Map(bindings)
@@ -343,19 +349,15 @@ function findings({ path, text }: SourceFile): string[] {
       bindings = new Map(bindings)
       bind(bindings, header)
     }
+    if (
+      node.type === 'MemberExpression' &&
+      resolve(name(node), bindings) === 'Effect.yieldNow'
+    )
+      yieldReferences.add(node)
     if (node.type === 'CallExpression') {
       const callee = unwrapped(node.callee)
-      if (
-        callee.type === 'MemberExpression' &&
-        (/^(test|waitFor)$/.test(name(callee.property)) ||
-          nodeHook.test(name(callee.property)))
-      ) {
-        const object = unwrapped(callee.object)
-        const receiver =
-          object.type === 'Identifier' && bindings.get(object.name)
-        if (receiver) receivers.set(node, receiver)
-      }
-      const target = callTarget(node, name(callee))
+      const target = resolve(name(callee), bindings)
+      targets.set(node, target)
       if (
         childProcess.test(target) &&
         node.arguments.some((arg) =>
@@ -365,15 +367,7 @@ function findings({ path, text }: SourceFile): string[] {
         )
       )
         timedChildren.add(node)
-      if (
-        registration(target) ||
-        target === 'TestClock.withLive' ||
-        target === 'vi.setConfig'
-      ) {
-        if (!live && usesLiveClock(target, node, bindings)) {
-          live = true
-          liveScopes.add(node)
-        }
+      const register = (target: string) => {
         const args = node.arguments.map(unwrapped)
         for (const arg of args) {
           if (arg.type !== 'Identifier') continue
@@ -404,6 +398,37 @@ function findings({ path, text }: SourceFile): string[] {
           }
         }
       }
+      if (
+        registration(target) ||
+        target === 'TestClock.withLive' ||
+        target === 'vi.setConfig'
+      ) {
+        if (!live && usesLiveClock(target, node, bindings)) {
+          live = true
+          liveScopes.add(node)
+        }
+        register(target)
+      }
+      if (callee.type === 'MemberExpression') {
+        const method = name(callee.property)
+        const object = unwrapped(callee.object)
+        const receiver =
+          object.type === 'Identifier' && bindings.get(object.name)
+        if (
+          receiver &&
+          (method === 'test' || method === 'waitFor' || nodeHook.test(method))
+        ) {
+          const calls = contextCalls.get(receiver) ?? []
+          calls.push(() => {
+            targets.set(
+              node,
+              method === 'waitFor' ? 'TestContext.waitFor' : method,
+            )
+            if (method !== 'waitFor') register(method)
+          })
+          contextCalls.set(receiver, calls)
+        }
+      }
     }
     for (const child of children(node)) {
       if (
@@ -415,13 +440,23 @@ function findings({ path, text }: SourceFile): string[] {
           !node.computed &&
           node.property === child
         ) &&
-        !(node.type === 'Property' && !node.computed && node.key === child)
+        !(
+          'key' in node &&
+          node.key === child &&
+          'computed' in node &&
+          !node.computed
+        ) &&
+        !('label' in node && node.label === child)
       )
         yieldReferences.add(child)
       collectReferences(child, live, bindings)
     }
   }
   collectReferences(program, false, new Map())
+  // A named parent may be registered after its body. Subtests add their own
+  // contexts to this same iteration, independent of declaration order.
+  for (const context of testContexts)
+    for (const call of contextCalls.get(context) ?? []) call()
 
   // Why relative to the case: removing one test must not move every allowance
   // in the rest of the file. Bind enclosing suites, inline rows and the use.
@@ -477,26 +512,25 @@ function findings({ path, text }: SourceFile): string[] {
       )
         report(node, 'await', scope)
     }
-    if (
-      yieldReferences.has(node) ||
-      (node.type === 'MemberExpression' &&
-        resolve(name(node)) === 'Effect.yieldNow')
-    )
-      report(node, name(node), scope)
+    if (yieldReferences.has(node)) report(node, name(node), scope)
     if (configuration && node.type === 'Property' && name(node.key) === 'retry')
       report(node, 'retry', scope)
     let repeated: Node | undefined
     if (node.type === 'CallExpression') {
       const called = name(node.callee)
-      const target = callTarget(node, called)
+      const target = targets.get(node) ?? called
       // Collection callbacks repeat, but the receiver and initial value do not.
+      const from = /^Array\.from(?:Async)?$/.test(target)
       if (
+        from ||
         target === 'Effect.forEach' ||
         (!target.startsWith('Effect.') &&
-          /\.(forEach|map|flatMap|reduce|some|every|filter|find)$/.test(called))
+          /\.(forEach|map|flatMap|reduce|reduceRight|some|every|filter|find(?:Last)?(?:Index)?|sort|toSorted)$/.test(
+            called,
+          ))
       ) {
         repeated = node.arguments
-          .slice(0, target === 'Effect.forEach' ? 2 : 1)
+          .slice(from ? 1 : 0, from || target === 'Effect.forEach' ? 2 : 1)
           .find((arg) => {
             const callback = unwrapped(arg)
             return (
@@ -699,6 +733,8 @@ test('the guide catches waits and retries in executable code, including helper c
       await Promise.all(steps.map(() => Promise.resolve()))
       steps.forEach((() => fiber.pollUnsafe()) as Check)
       steps.map((async () => { await 0 }) satisfies Check)
+      steps.findLast(() => fiber.pollUnsafe())
+      Array.from(steps, () => Promise.resolve())
       const advances = [1, 2].map(n => TestClock.adjust(n))
       Fx.forEach(steps, step => TestClock.adjust(step))
       Effect.map(TestClock.adjust(1), complete)
@@ -729,6 +765,9 @@ test('the guide catches waits and retries in executable code, including helper c
     Fx.all([pauseFiber])
     const pauseAction = pauseFiber
     function shadow(pauseFiber) { return read(pauseFiber) }
+    function local(Fx, pause) { pause(1); Fx.retry(action); read(Fx.yieldNow) }
+    class Example { pauseFiber() {} }
+    pauseFiber: for (const step of steps) if (step) break pauseFiber
     function destructured({ pauseFiber }) { return read(pauseFiber) }
     try { read() } catch (pauseFiber) { log(pauseFiber) }
     for (const pauseFiber of steps) read(pauseFiber)
@@ -823,6 +862,8 @@ test('the guide catches waits and retries in executable code, including helper c
     'Promise.resolve',
     'fiber.pollUnsafe',
     'await',
+    'fiber.pollUnsafe',
+    'Promise.resolve',
     'TestClock.adjust',
     'TestClock.adjust',
     'pause',
@@ -964,6 +1005,8 @@ test('a reason covers just the matching timer, probe or external operation', () 
     const config = { retry: 2 }
     vi.setConfig(config)
     beforeEach(cleanup, { signal })
+    function parent(t) { return t.test('child', {signal}, child => child.waitFor(read)) }
+    test('parent', parent)
     test(async context => { await context.waitFor(read) })
     test('ready', async t => {
       t.after(cleanup, { timeout: 60000 })
@@ -1018,6 +1061,7 @@ test('a reason covers just the matching timer, probe or external operation', () 
     'fiber.pollUnsafe',
     'retry',
     'retry',
+    'child.waitFor',
     'context.waitFor',
     'timeout',
     'timeout',
