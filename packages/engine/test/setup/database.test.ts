@@ -24,7 +24,7 @@ let servers: ChildProcess[]
 let nestedRun: Promise<ChildRun> | undefined
 
 beforeEach(async () => {
-  directory = await mkdtemp(join(tmpdir(), 'nigel-setup-test-'))
+  directory = await fixtureDirectory()
   servers = []
   nestedRun = undefined
 })
@@ -474,7 +474,7 @@ describe('cleanup after an interrupted run', () => {
 
   it('only removes the directory owned when teardown starts', async () => {
     const original = directory
-    const next = await mkdtemp(join(tmpdir(), 'nigel-setup-test-'))
+    const next = await fixtureDirectory()
     try {
       const finished = tearDown(undefined)
       directory = next
@@ -646,3 +646,9 @@ it('leaves shared server folders alone when host PIDs are invisible', async () =
     syncBuiltinESMExports()
   }
 })
+
+// Why: the sweep matches the exact path in the private server's command line.
+async function fixtureDirectory() {
+  const root = await promises.realpath(tmpdir())
+  return mkdtemp(join(root, 'nigel-setup-test-'))
+}
