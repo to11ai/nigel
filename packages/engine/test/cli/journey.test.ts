@@ -8,6 +8,7 @@ import { text } from 'node:stream/consumers'
 import { fileURLToPath } from 'node:url'
 import { assert, expect, it } from '@effect/vitest'
 import { Clock, Effect } from 'effect'
+import { TestClock } from 'effect/testing'
 import { apiClient } from '../../src/api/client.ts'
 import { ContentCheck } from '../../src/api/content.ts'
 import { listenForApi } from '../../src/api/server.ts'
@@ -16,12 +17,13 @@ import type { Step } from '../../src/harness/fake.ts'
 import { localBlobs } from '../../src/runner/blobs.ts'
 import { Admission } from '../../src/runs/admission.ts'
 import { localSandboxProvider } from '../../src/sandbox/local.ts'
+import { defaults } from '../../src/store/defaults.ts'
 import { TaskState } from '../../src/store/task.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { TransactionClock } from '../../src/store/transaction-clock.ts'
 import { memoryBlobs } from '../helpers/blobs.ts'
 import { applyProcess, newTask } from '../helpers/engine.ts'
-import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import { awaitTask, runWithFakes } from '../helpers/execution.ts'
 import { fixtures } from '../helpers/fixtures.ts'
 import { claimed, report } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
@@ -37,12 +39,16 @@ async function command(
   output?: string,
 ) {
   await using file = output ? await open(output, 'wx') : undefined
-  const child = spawn(process.execPath, [bin, ...args], {
-    env: { NIGEL_URL: url, NIGEL_TOKEN: token, CI: '1' },
-    stdio: ['ignore', file?.fd ?? 'pipe', 'pipe'],
-    timeout: 15000,
-    killSignal: 'SIGKILL',
-  })
+  const child = /* external deadline: kill a stalled CLI command */ spawn(
+    process.execPath,
+    [bin, ...args],
+    {
+      env: { NIGEL_URL: url, NIGEL_TOKEN: token, CI: '1' },
+      stdio: ['ignore', file?.fd ?? 'pipe', 'pipe'],
+      timeout: 15000,
+      killSignal: 'SIGKILL',
+    },
+  )
   assert.isNotNull(child.stderr)
   const [[code], stdout, stderr] = await Promise.all([
     once(child, 'close'),
@@ -143,7 +149,7 @@ it.effect(
         }
       }),
     ),
-  30000,
+  { tags: ['journey'] },
 )
 
 function draft(greeting: string): Step[] {
@@ -176,6 +182,10 @@ async function disconnect(
     const write = req.method === 'POST'
     if (write) writes.push(req.url ?? '')
     const reply = await fetch(`${url}${req.url}`, {
+      signal:
+        /* external deadline: abort a stalled upstream reply */ AbortSignal.timeout(
+          15000,
+        ),
       method: req.method,
       headers: {
         Authorization: `Bearer ${token}`,
@@ -264,11 +274,11 @@ it.effect(
         const waiting = (
           checkpoint: 'question' | 'first review' | 'revised review',
         ) => {
-          let polls = 0
+          let observations = 0
           let state = 'unobserved'
           let stage = 'unobserved'
-          return untilTask(id, (task) => {
-            polls++
+          return awaitTask(id, (task) => {
+            observations++
             state = TaskState.literals.includes(task.state)
               ? task.state
               : 'unknown'
@@ -276,7 +286,12 @@ it.effect(
               ['editing', 'draft', 'review', 'published'].find(
                 (name) => name === task.stage,
               ) ?? (task.stage === null ? 'none' : 'unknown')
-            return task.state === 'waiting'
+            if (task.state !== 'waiting') return false
+            if (checkpoint === 'question') return task.stage === 'draft'
+            return (
+              task.stage === 'review' &&
+              task.visits.review === (checkpoint === 'first review' ? 1 : 2)
+            )
           }).pipe(
             Effect.tapCause(() =>
               Effect.gen(function* () {
@@ -291,7 +306,7 @@ it.effect(
                 )
                 // Why stderr: the smoke reporters do not show the test logger.
                 console.error(
-                  `Waiting for ${checkpoint}: state=${state}, stage=${stage}, polls=${polls}, clockMs=${clockMs}, sessions=${sessions.length}, messages=${messages}, heartbeats=${beats.length}, steering=${steering}`,
+                  `Waiting for ${checkpoint}: state=${state}, stage=${stage}, observations=${observations}, clockMs=${clockMs}, sessions=${sessions.length}, messages=${messages}, heartbeats=${beats.length}, steering=${steering}`,
                 )
               }),
             ),
@@ -304,6 +319,7 @@ it.effect(
           yield* run('task', 'answer', id, String(question.number), 'Alice'),
           'Answered',
         )
+        yield* TestClock.adjust(defaults.runner.heartbeatMs)
         yield* waiting('first review')
         assert.include(sessions[0]?.messages[1] ?? '', 'Alice')
         const inspect = ['approval', 'show', id, 'review']
@@ -315,6 +331,7 @@ it.effect(
         )
         assert.include(lost.stderr, 'outcome_unknown')
         assert.equal(lost.stdout, '')
+        yield* TestClock.adjust(defaults.runner.claimMs)
         yield* waiting('revised review')
         const current = yield* json(...inspect)
         assert.notEqual(current.digest, first.digest)
@@ -417,5 +434,5 @@ it.effect(
         assert.equal((yield* api.task(id)).head.cursor, head.cursor)
       }),
     ),
-  90000,
+  { tags: ['cli-journey'] },
 )

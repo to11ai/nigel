@@ -93,11 +93,14 @@ export function verify(
   results: (Case & { state: string })[],
 ) {
   const key = ({ file, name }: Case) => `${file}: ${name}`
+  const expected = new Set(selected.map(key))
   deepStrictEqual(
     results
-      .filter((result) => result.state === 'passed')
-      .map(key)
+      .filter(
+        (result) => result.state !== 'skipped' || expected.has(key(result)),
+      )
+      .map((result) => [key(result), result.state])
       .sort(),
-    selected.map(key).sort(),
+    selected.map((item) => [key(item), 'passed']).sort(),
   )
 }

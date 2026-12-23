@@ -13,32 +13,23 @@ import { Effect } from 'effect'
 import { expect, test } from 'vitest'
 import { inspectLocalWork } from '../../src/sandbox/local.ts'
 import { workPrefix } from '../../src/sandbox/process.ts'
-import { install, launch, notes } from './foreground.ts'
-
-const quote = (path: string) => `'${path.replaceAll("'", "'\\''")}'`
+import { fileReceipt, install, launch, notes } from './foreground.ts'
 
 test.each(['intact', 'missing'])(
   'holds detached work across repeated crashes with %s evidence',
+  { tags: ['installed-acceptance'] },
   async (records) => {
     await using home = await mkdtempDisposable(
       join(await realpath(tmpdir()), 'restart-'),
     )
     await install(home.path)
-    const child = join(import.meta.dirname, 'detached.mjs')
-    await notes(
-      home.path,
-      `exec ${quote(process.execPath)} ${quote(child)} ${quote(home.path)}`,
-    )
+    await notes(home.path, true)
     await using owner = await launch(home.path, { grantConsent: true })
     expect(await owner.snapshot()).toMatchObject({ status: 'ready' })
     const id = owner.draft()
     const { digest } = owner.task('approval', 'show', id, 'review')
     owner.task('approve', id, 'review', '--digest', digest)
-    await expect
-      .poll(() => readFile(join(home.path, 'ready'), 'utf8'), {
-        timeout: 10000,
-      })
-      .toBe('')
+    await fileReceipt(join(home.path, 'ready'), (value) => value === '')
     const { run } = owner.task('show', id)
     expect(run).toMatchObject({ stage: 'publish', attempt: 1 })
     const root = join(home.path, 'data', 'workspaces')
@@ -65,11 +56,14 @@ test.each(['intact', 'missing'])(
       )
       expect(record).toMatch(/^[1-9]\d*\n/)
       process.kill(Number(record.split('\n')[0]), 0)
-      const start = performance.now()
+      const start =
+        /* performance probe: start the competing controllers */ performance.now()
       const a = starts.use(await launch(home.path))
       const b = starts.use(await launch(home.path, { exclude: a.port }))
       const [one, two] = await Promise.all([a.snapshot(), b.snapshot()])
-      const restartMs = performance.now() - start
+      const restartMs =
+        /* performance probe: both startup replies arrived */ performance.now() -
+        start
       const [held, loser, snapshot, failure] = one.status
         ? [a, b, one, two]
         : [b, a, two, one]
@@ -86,9 +80,12 @@ test.each(['intact', 'missing'])(
           { task: id, run: run.id, attempt: 1, termination_pending: true },
         ],
       })
-      const begin = performance.now()
+      const begin =
+        /* performance probe: isolate local inspection from startup */ performance.now()
       const { groups } = await Effect.runPromise(probe)
-      const inspectionMs = performance.now() - begin
+      const inspectionMs =
+        /* performance probe: finish the workspace probe */ performance.now() -
+        begin
       expect(groups).toBe(records === 'missing' ? 'unknown' : 'absent')
       const { executions } = held.task('recovery', id)
       expect(executions).toMatchObject([
@@ -146,11 +143,11 @@ test.each(['intact', 'missing'])(
     const staging = join(home.path, 'challenge.tmp')
     await writeFile(staging, 'after restart')
     await rename(staging, join(home.path, 'challenge'))
-    await expect
-      .poll(() => readFile(join(home.path, 'answer'), 'utf8'), {
-        timeout: 3000,
-      })
-      .toBe('after restart')
+    const answer = await fileReceipt(
+      join(home.path, 'answer'),
+      (value) => value !== undefined,
+      3000,
+    )
+    expect(answer).toBe('after restart')
   },
-  120000,
 )

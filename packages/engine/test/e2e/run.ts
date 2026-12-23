@@ -1,5 +1,6 @@
 import { writeFileSync } from 'node:fs'
 import { startVitest } from 'vitest/node'
+import { journeyTags } from './limits.ts'
 import { select, verify } from './scenarios.ts'
 
 const selected = select(process.argv.slice(2))
@@ -10,6 +11,7 @@ const vitest = await startVitest([], {
   config: false,
   run: true,
   allowOnly: false,
+  tags: journeyTags,
   include: [...new Set(selected.map(({ file }) => file))],
   testNamePattern: new RegExp(`^(?:${names.join('|')})$`),
   globalSetup: ['test/setup/database.ts'],

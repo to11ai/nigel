@@ -13,7 +13,13 @@ import { dirname, join } from 'node:path'
 import { expect, test } from 'vitest'
 import { install, launch } from './foreground.ts'
 
-test('installed init and up finish a first task without edits or a login', async () => {
+test(
+  'installed init and up finish a first task without edits or a login',
+  { tags: ['cli-journey'] },
+  firstStart,
+)
+
+async function firstStart() {
   await using home = await mkdtempDisposable(
     join(await realpath(tmpdir()), 'first-'),
   )
@@ -24,13 +30,17 @@ test('installed init and up finish a first task without edits or a login', async
     NIGEL_DATA: join(home.path, 'data'),
   }
   function run(args: string[], options = {}, json = true) {
-    return spawnSync('nigel', json ? [...args, '--json'] : args, {
-      cwd: home.path,
-      env: { ...env, ...options },
-      timeout: 15000,
-      killSignal: 'SIGKILL',
-      encoding: 'utf8',
-    })
+    return /* external deadline: kill a stalled installed command */ spawnSync(
+      'nigel',
+      json ? [...args, '--json'] : args,
+      {
+        cwd: home.path,
+        env: { ...env, ...options },
+        timeout: 15000,
+        killSignal: 'SIGKILL',
+        encoding: 'utf8',
+      },
+    )
   }
   const init = run(['init'])
   expect(init.status, init.stderr).toBe(0)
@@ -185,6 +195,12 @@ test('installed init and up finish a first task without edits or a login', async
   const current = await credentials()
   expect(current.every((value, i) => value === saved[i])).toBe(true)
   expect(/[a-f0-9]{64}/.test(JSON.stringify(snapshot))).toBe(false)
-  expect((await fetch(`${snapshot.url}/health`)).status).toBe(401)
+  const health = await fetch(`${snapshot.url}/health`, {
+    signal:
+      /* external deadline: abort a stalled health check */ AbortSignal.timeout(
+        15000,
+      ),
+  })
+  expect(health.status).toBe(401)
   expect(await contents()).toEqual(before)
-}, 60000)
+}
