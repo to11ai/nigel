@@ -529,6 +529,7 @@ it.effect(
         const release = yield* Deferred.make<void>()
         const renewed = yield* Deferred.make<void>()
         const lost = yield* Deferred.make<void>()
+        let pastLease = false
         let reports = 0
         let closedAtAppend: boolean | undefined
         const { sessions, sandboxes, stop, beats } = yield* runWithFakes(
@@ -548,10 +549,11 @@ it.effect(
               ...overrides,
               heartbeat: (beat) =>
                 Effect.gen(function* () {
-                  const sent = yield* Clock.currentTimeMillis
+                  // Why: a late reply to the prior heartbeat must not count.
+                  const sentAfterLease = pastLease
                   const replies = yield* overrides.heartbeat(beat)
                   if (
-                    sent >= 65_000 &&
+                    sentAfterLease &&
                     replies.some(
                       (r) => r.run === run && r.attempt === 1 && r.alive,
                     )
@@ -597,6 +599,7 @@ it.effect(
         // Finish the in-flight heartbeat before starting one past the lease.
         yield* TestClock.adjust(65_000)
         const prior = beats.at(-1)
+        pastLease = true
         assert.isDefined(prior)
         assert.deepInclude(prior.attempts[0], { run, attempt: 1 })
         yield* awaiting(`heartbeat ${run}:1`, prior.settled)
