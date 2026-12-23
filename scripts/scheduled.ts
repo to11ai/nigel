@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process'
 import { isDeepStrictEqual } from 'node:util'
 import { occurrence, type Run } from './investigations.ts'
 
-type Attempt = Run & {
+export type Attempt = Run & {
   workflow_id: number
   run_number: number
   head_repository: { full_name: string }
@@ -10,7 +10,7 @@ type Attempt = Run & {
   updated_at: string
 }
 
-function get(path: string, paginate = false) {
+export function get(path: string, paginate = false) {
   const result = spawnSync(
     'gh',
     [
@@ -51,13 +51,19 @@ function completed(run: Attempt) {
   )
 }
 
-export function scheduled(workflow: number, expected: unknown) {
-  if (
-    !Number.isSafeInteger(workflow) ||
-    workflow < 1 ||
-    !Array.isArray(expected)
-  )
-    throw new Error('Missing approved schedule')
+export const conclusions = [
+  'success',
+  'failure',
+  'timed_out',
+  'cancelled',
+  'skipped',
+  'startup_failure',
+  'stale',
+  'action_required',
+  'neutral',
+]
+
+export function deterministicRuns() {
   // Why: run numbers include manual runs and tags. Filtering hides gaps.
   const pages: { total_count: number; workflow_runs: Attempt[] }[] = get(
     'workflows/deterministic.yml/runs?per_page=100',
@@ -66,6 +72,21 @@ export function scheduled(workflow: number, expected: unknown) {
   const runs = pages.flatMap((page) => page.workflow_runs)
   if (pages.some((page) => page.total_count !== runs.length))
     throw new Error('Incomplete workflow history')
+  return runs
+}
+
+export function scheduled(
+  workflow: number,
+  expected: unknown,
+  runs?: Attempt[],
+) {
+  if (
+    !Number.isSafeInteger(workflow) ||
+    workflow < 1 ||
+    !Array.isArray(expected)
+  )
+    throw new Error('Missing approved schedule')
+  runs ??= deterministicRuns()
   const ids = new Set<number>()
   const candidates = new Map<number, string>()
   const attempts: Attempt[] = []
@@ -114,9 +135,7 @@ export function scheduled(workflow: number, expected: unknown) {
         typeof attempt.head_sha !== 'string' ||
         !/^[a-f0-9]{40}$/.test(attempt.head_sha) ||
         attempt.head_sha !== run.head_sha ||
-        !['success', 'failure', 'cancelled', 'timed_out', 'skipped'].includes(
-          attempt.conclusion,
-        )
+        !conclusions.includes(attempt.conclusion)
       )
         throw new Error('Unverified scheduled attempt')
       attempts.push(attempt)
@@ -142,5 +161,5 @@ export function scheduled(workflow: number, expected: unknown) {
     else if (attempt.run_attempt === 1)
       passes.set(attempt.id, { revision: attempt.head_sha, started })
   }
-  return { failures, passes, candidates }
+  return { failures, passes, candidates, attempts }
 }

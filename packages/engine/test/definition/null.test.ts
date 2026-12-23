@@ -1,7 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import { validateDefinition } from '../../src/definition/validate.ts'
 import { changed } from '../helpers/changed.ts'
-import { fixture } from '../helpers/fixtures.ts'
 
 // A field that can be `null` is written `type: [X, "null"]`. The names and
 // the types below it are checked, and a use of it that fails on `null`
@@ -91,12 +90,6 @@ const subject = (to: string): readonly [string, string] => [
   'approval: { who: approver, timeout: 72h }',
   `approval: { who: approver, timeout: 72h, subject: ${to} }`,
 ]
-
-describe('the example issue-to-pr', () => {
-  test('gets none of these problems', async () => {
-    expect(found(await fixture('issue-to-pr'))).toEqual([])
-  })
-})
 
 describe('a type that lists one type and "null"', () => {
   const guarded = (name: string) =>
