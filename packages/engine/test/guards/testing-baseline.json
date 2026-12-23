@@ -508,7 +508,6 @@
   "test/runner/runner.test.ts:+51:16 untilTask 280902d4af289ab2 a held comment replaces the reminder but",
   "test/runner/runner.test.ts:+21:18 untilTask adf27af1b52fe41c writes and names skills in ${folder ?? '",
   "test/runner/runner.test.ts:+27:27 untilTask f818f5d40c7dc184 the active budget bounds a stalled skill",
-  "test/runner/runner.test.ts:+30:29 untilTask f86f174a3051169c rejects an invalid relative skill path b",
   "test/runner/runner.test.ts:+27:18 untilTask fff8e19c2090f46d reports a failed skill write (${error.re",
   "test/runner/runner.test.ts:+10:27 untilTask 8270983c08faad06 reminds once, then fails two empty turns",
   "test/runner/runner.test.ts:+28:29 untilTask 460c130e7f650714 only the parent ends the turn after over",
