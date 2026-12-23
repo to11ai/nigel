@@ -68,6 +68,7 @@ const checkDeadline = Effect.fnUntraced(function* (
   expectedInterrupts = 1,
 ) {
   yield* TestClock.adjust(4999 - activeMs)
+  assert.isFalse(session?.ended, 'session open before the budget deadline')
   assert.strictEqual(session?.interrupts, 0, 'before the budget deadline')
   yield* TestClock.adjust(1)
   assert.strictEqual(

@@ -1,5 +1,6 @@
 import { assert, it } from '@effect/vitest'
 import {
+  Clock,
   Deferred,
   Effect,
   Metric,
@@ -1761,9 +1762,21 @@ it.effect('a new event restarts both silence deadlines', () =>
     Effect.gen(function* () {
       const { ended } = yield* queued
       const { append, received } = yield* receipts
-      const { turn, sessions, batches } = yield* runWithFakes(
+      const warnings: number[] = []
+      const { turn, sessions } = yield* runWithFakes(
         [say, { type: 'wait', duration: '12 minutes' }, say, { type: 'hang' }],
-        { places: 1, overrides: { append } },
+        {
+          places: 1,
+          overrides: {
+            append: (batch) =>
+              Effect.gen(function* () {
+                // Why record dispatch: a database reply can arrive after the deadline.
+                if (batch.events.some((e) => e.type === 'harness.notice'))
+                  warnings.push(yield* Clock.currentTimeMillis)
+                return yield* append(batch)
+              }),
+          },
+        },
       )
       yield* turn(1)
       for (const prior of [0, 1]) {
@@ -1778,14 +1791,10 @@ it.effect('a new event restarts both silence deadlines', () =>
         yield* /* virtual timer: one millisecond before the silence notice */ TestClock.adjust(
           299_499,
         )
-        assert.lengthOf(
-          batches.flatMap((b) =>
-            b.events.filter((e) => e.type === 'harness.notice'),
-          ),
-          prior,
-        )
+        assert.lengthOf(warnings, prior)
         yield* /* virtual timer: five minutes of silence */ TestClock.adjust(1)
         yield* received('harness.notice')
+        assert.strictEqual(warnings[prior], prior === 0 ? 300_000 : 1_020_000)
       }
       yield* TestClock.adjust(1_499_999)
       assert.isFalse(sessions[0]?.ended)
