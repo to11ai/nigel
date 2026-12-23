@@ -11,7 +11,11 @@ import {
 } from 'node:fs'
 import { relative, resolve } from 'node:path'
 import { type TestContext, test } from 'node:test'
-import { type PureFile, pureResults } from './fixtures/pure-results.ts'
+import {
+  auditShard,
+  type PureFile,
+  pureResults,
+} from './fixtures/pure-results.ts'
 import { fakeTaskCache } from './fixtures/task-cache.ts'
 
 const file = 'elapsed.test.mjs'
@@ -149,10 +153,27 @@ test('an isolated checkout reuses a complete pure file across an unrelated edit'
   assert.equal(fresh.cache, 'miss')
   assert.equal(fresh.result.passed, true)
   const unexpected = () => assert.fail('executed on a hit')
-  const hit = { cache: 'hit', result: fresh.result }
-  assert.deepEqual(run(reader, second, task, unexpected), hit)
+  const hit = run(reader, second, task, unexpected)
+  assert.equal(hit.cache, 'hit')
+  assert.deepEqual(hit.result, fresh.result)
   writeFileSync(resolve(second, '../README.md'), 'unrelated')
-  assert.deepEqual(run(reader, second, task, unexpected), hit)
+  const rerun = t.mock.fn(execute)
+  const report = auditShard(
+    { runId: '41', attempt: 1, tasks: [task] },
+    (invocation) => ({
+      invocation,
+      exit: 0,
+      tasks: [run(reader, second, task, unexpected)],
+    }),
+    (selected) => rerun(second, selected),
+  )
+  assert.equal(report.passed, true)
+  assert.deepEqual(report.hits, { local: 0, remote: 1 })
+  assert.equal(report.avoidedMs, hit.avoidedMs)
+  assert.deepEqual(
+    rerun.mock.calls.map((call) => call.arguments),
+    [[second, { ...task, purpose: 'audit' }]],
+  )
   const moved = resolve(second, '../../moved')
   renameSync(second, moved)
   symlinkSync(moved, second, 'junction')
@@ -200,6 +221,98 @@ const secondCase = { name: 'second', status: 'passed' }
 const pair = { name: 'pair', status: 'passed' }
 const pass = { exit: 0, file, passed: true, cases: [secondCase, pair] }
 const failed = { ...pass, exit: 1, passed: false }
+
+const hit = {
+  cache: 'hit',
+  source: 'remote',
+  avoidedMs: 90,
+  result: pass,
+} as const
+
+test('one fresh audit follows the run and attempt rank regardless of hit order', () => {
+  const other = { ...task, file: 'units.test.mjs', cases: ['pair'] }
+  const local = {
+    cache: 'hit',
+    source: 'local',
+    avoidedMs: 17,
+    result: { ...pass, file: other.file, cases: [pair] },
+  } as const
+  for (const [runId, attempt, rows, selected] of [
+    ['41', 1, [hit, local], other],
+    ['41', 1, [local, hit], other],
+    ['41', 2, [local, hit], task],
+    ['42', 1, [hit, local], task],
+  ] as const) {
+    const audits: PureFile[] = []
+    const report = auditShard(
+      { runId, attempt, tasks: [task, other] },
+      (invocation) => ({ invocation, exit: 0, tasks: rows }),
+      (audit) => {
+        audits.push(audit)
+        return selected === task ? pass : local.result
+      },
+    )
+    assert.deepEqual(audits, [{ ...selected, purpose: 'audit' }])
+    assert.equal(report.passed, true)
+    assert.equal(report.verification?.task, selected.file)
+    assert.deepEqual(report.hits, { local: 1, remote: 1 })
+    assert.equal(report.avoidedMs, 107)
+    assert.equal(typeof report.elapsedMs, 'number')
+    assert.equal(typeof report.verification?.durationMs, 'number')
+  }
+})
+
+const shard = { runId: '41', attempt: 1, tasks: [task] }
+
+test('only a complete current shard with hits and a successful exit gets an audit', () => {
+  const unexpected = () => assert.fail('unexpected audit')
+  const miss = auditShard(
+    shard,
+    (invocation) => ({
+      invocation,
+      exit: 0,
+      tasks: [{ cache: 'miss', result: pass }],
+    }),
+    unexpected,
+  )
+  assert.equal(miss.passed, true)
+  assert.deepEqual(miss.hits, { local: 0, remote: 0 })
+  assert.equal(miss.verification, null)
+
+  const run = (invocation: symbol) => ({ invocation, exit: 0, tasks: [hit] })
+  for (const incomplete of [
+    () => undefined,
+    () => run(Symbol()),
+    (id: symbol) => ({ ...run(id), tasks: [] }),
+    (id: symbol) => ({ ...run(id), exit: 1 }),
+    (id: symbol) => ({ ...run(id), tasks: [{ ...hit, result: failed }] }),
+  ]) {
+    const report = auditShard(shard, incomplete, unexpected)
+    assert.equal(report.passed, false)
+    assert.equal(report.verification, null)
+  }
+})
+
+test('a failed audit or a different passing selection fails the shard', () => {
+  for (const [audit, outcome] of [
+    [() => failed, 'failed'],
+    [() => ({ ...pass, cases: [pair] }), 'disagreed'],
+    [
+      () => {
+        throw new Error('runner interrupted')
+      },
+      'failed',
+    ],
+  ] as const) {
+    const report = auditShard(
+      shard,
+      (invocation) => ({ invocation, exit: 0, tasks: [hit] }),
+      audit,
+    )
+    assert.equal(report.passed, false)
+    assert.equal(report.verification?.outcome, outcome)
+  }
+})
 
 test('a failing, incomplete or mismatched execution cannot supply a later pass', (t) => {
   const { first, second } = checkouts(t)
