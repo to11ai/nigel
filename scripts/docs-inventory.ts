@@ -142,7 +142,10 @@ const original = {
 function collect(revision: string, routes: typeof original) {
   assert.match(revision, /^[a-f0-9]{40}$/)
   const git = (args: string[], input?: string) =>
-    execFileSync('git', ['--no-replace-objects', '--no-lazy-fetch', ...args], {
+    execFileSync('git', ['--no-replace-objects', ...args], {
+      // Why: some Git versions lack --no-lazy-fetch. Deny transports even
+      // where Git does not recognise the environment setting either.
+      env: { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_ALLOW_PROTOCOL: '' },
       input,
       maxBuffer: 64 * 1024 * 1024,
     })

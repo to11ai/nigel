@@ -62,6 +62,7 @@ export function outline(text: string) {
       const base = title
         .replace(/\s+#+\s*$/, '')
         .replace(linkTarget, ']')
+        .replace(/(`[^`]*`)|(?<!\w)_([^\s_](?:[^_]*?\S)?)_(?!\w)/g, '$1$2')
         .trim()
         .toLowerCase()
         .replace(/[^\p{L}\p{N}_ -]/gu, '')
