@@ -212,22 +212,24 @@ function documented(
     case 'external deadline':
       return (
         deadline.test(target) ||
-        (target === 'setTimeout' && node.arguments.length >= 2) ||
+        ((target === 'setTimeout' || target === 'globalThis.setTimeout') &&
+          node.arguments.length >= 2) ||
         childProcess.test(target)
       )
     case 'external poll': {
       const argument = node.arguments[1]
       if (!argument || !boundedPoll.test(target)) return false
-      const options = unwrapped(argument)
-      if (options.type !== 'ObjectExpression') return false
-      const timeout = options.properties.findLast(
-        (entry) =>
-          entry.type !== 'Property' ||
-          entry.computed ||
-          name(entry.key) === 'timeout',
-      )
-      if (timeout?.type !== 'Property' || timeout.computed) return false
-      const bound = unwrapped(timeout.value)
+      let bound = unwrapped(argument)
+      if (bound.type === 'ObjectExpression') {
+        const timeout = bound.properties.findLast(
+          (entry) =>
+            entry.type !== 'Property' ||
+            entry.computed ||
+            name(entry.key) === 'timeout',
+        )
+        if (timeout?.type !== 'Property' || timeout.computed) return false
+        bound = unwrapped(timeout.value)
+      } else if (!target.startsWith('vi.')) return false
       return (
         bound.type === 'Literal' &&
         typeof bound.value === 'number' &&
@@ -247,6 +249,8 @@ const namespaces = new Map([
   ['effect/testing/TestClock', 'TestClock'],
   ['vitest', ''],
   ['@effect/vitest', '@effect/vitest'],
+  ['node:timers', ''],
+  ['timers', ''],
   ['node:timers/promises', 'timers.promises'],
   ['timers/promises', 'timers.promises'],
 ])
@@ -268,6 +272,11 @@ function findings({ path, text }: SourceFile): string[] {
     for (const binding of item.specifiers) {
       if (binding.type === 'ImportNamespaceSpecifier' && prefix !== undefined)
         aliases.set(binding.local.name, prefix)
+      if (
+        binding.type === 'ImportDefaultSpecifier' &&
+        /^(node:)?timers$/.test(item.source.value)
+      )
+        aliases.set(binding.local.name, '')
       if (binding.type === 'ImportSpecifier' && binding.importKind !== 'type') {
         const imported = name(binding.imported)
         aliases.set(
@@ -390,11 +399,11 @@ function findings({ path, text }: SourceFile): string[] {
           ) {
             if (/^(it|test)(\.|$)/.test(target) && !target.endsWith('.layer'))
               caseBodies.add(body)
-            if (
-              body.params[0] &&
-              (nodeTest.test(target) || nodeHook.test(target))
-            )
-              testContexts.add(body.params[0])
+            const context = body.params[0]
+            if (context && (nodeTest.test(target) || nodeHook.test(target)))
+              testContexts.add(
+                context.type === 'AssignmentPattern' ? context.left : context,
+              )
           }
         }
       }
@@ -956,6 +965,11 @@ test('a reason covers just the matching timer, probe or external operation', () 
     }
     const start = /* performance probe: definition budget */ performance.now()
     const signal = /* external deadline: hung listener */ AbortSignal.timeout(3000)
+    import * as callbacks from 'node:timers'
+    /* external deadline: abort hung child */ callbacks.setTimeout(abort, 500)
+    /* external deadline: abort hung child */ globalThis.setTimeout(abort, 500)
+    await /* external poll: child writes a file without a signal */ vi.waitFor(read, 500)
+    await /* external poll: child writes a file without a signal */ vi.waitUntil(read, 500)
     await /* external poll: child writes a file without a signal */ vi.waitFor(read, {timeout: 500})
     await /* external poll: child writes a file without a signal */ vi.waitFor(read, {timeout: 500 as const} as const)
     await /* virtual timer: setup */ setTimeout(5)
@@ -1005,7 +1019,7 @@ test('a reason covers just the matching timer, probe or external operation', () 
     const config = { retry: 2 }
     vi.setConfig(config)
     beforeEach(cleanup, { signal })
-    function parent(t) { return t.test('child', {signal}, child => child.waitFor(read)) }
+    function parent(t = fallback) { return t.test('child', {signal}, child => child.waitFor(read)) }
     test('parent', parent)
     test(async context => { await context.waitFor(read) })
     test('ready', async t => {
