@@ -125,6 +125,7 @@ test('a passing third repeat cannot clear two fresh failures or open another inv
     [ "$COREPACK_ENABLE_NETWORK" = 0 ]
     [ "$COREPACK_HOME" = "$PWD/tools" ]
     [ -z "\${NIGEL_TEST_DATABASE_URL:-}" ]
+    [ "$NIGEL_TEST_PRIVATE_TMPDIR" = 1 ]
     [ ! -e "$NIGEL_CASE_STATES" ]
     mkdir "$HOME/first-use" "$TMPDIR/first-temp-use"
     echo private-trace >&2

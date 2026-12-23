@@ -327,9 +327,9 @@ async function startRun(env: Record<string, string> = {}): Promise<ChildRun> {
       env: {
         PATH: process.env.PATH ?? '',
         HOME: process.env.HOME ?? '',
-        ...(process.env.TMPDIR === undefined
-          ? {}
-          : { TMPDIR: process.env.TMPDIR }),
+        // Why: the nested run shares its parent's view of process IDs.
+        TMPDIR: process.env.TMPDIR,
+        NIGEL_TEST_PRIVATE_TMPDIR: process.env.NIGEL_TEST_PRIVATE_TMPDIR,
         ...env,
       },
     },
@@ -620,4 +620,21 @@ describe('NIGEL_TEST_DATABASE_LOG=1', () => {
       await cleanUp(run)
     }
   }, 60_000)
+})
+
+it('leaves shared server folders alone when host PIDs are invisible', async () => {
+  const list = vi.spyOn(promises, 'readdir').mockResolvedValue([])
+  syncBuiltinESMExports()
+  vi.stubEnv('NIGEL_TEST_PRIVATE_TMPDIR', '1')
+  try {
+    vi.stubEnv('TMPDIR', directory)
+    assert.equal(await serverDirectory(), directory)
+    vi.stubEnv('TMPDIR', undefined)
+    await expect(serverDirectory()).rejects.toThrow(/private TMPDIR/)
+    expect(list).not.toHaveBeenCalled()
+  } finally {
+    vi.unstubAllEnvs()
+    list.mockRestore()
+    syncBuiltinESMExports()
+  }
 })

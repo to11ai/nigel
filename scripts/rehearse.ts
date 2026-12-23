@@ -122,6 +122,7 @@ async function execute(repeat: number) {
           PATH: process.env.PATH,
           HOME: temp.path,
           TMPDIR: temp.path,
+          NIGEL_TEST_PRIVATE_TMPDIR: '1',
           CI: 'true',
           COREPACK_HOME: corepackHome,
           COREPACK_ENABLE_NETWORK: '0',
@@ -180,7 +181,7 @@ for (const repeat of [1, 2, 3]) {
   const result = await execute(repeat)
   if (interrupted) {
     process.kill(process.pid, interrupted)
-    break
+    process.exit(1)
   }
   console.log(JSON.stringify(result))
   results.push(result)
