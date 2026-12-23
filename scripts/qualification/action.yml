@@ -1,0 +1,33 @@
+name: Verify candidate CI evidence
+description: Keep only the masked assessment, including on failure
+inputs:
+  revision:
+    description: Independently identified candidate commit
+    required: true
+  record:
+    description: Private record file on the trusted runner
+    required: true
+  digest:
+    description: Independently authenticated SHA-256 of the record
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: verify
+      shell: bash
+      env:
+        REVISION: ${{ inputs.revision }}
+        RECORD: ${{ inputs.record }}
+        DIGEST: ${{ inputs.digest }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        dir=$(mktemp -d "$RUNNER_TEMP/qualification.XXXXXXXX")
+        echo "report=$dir/qualification.json" >> "$GITHUB_OUTPUT"
+        node "$GITHUB_ACTION_PATH/../qualification.ts" "$REVISION" --trusted-sha256 "$DIGEST" < "$RECORD" > "$dir/qualification.json"
+    - if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: qualification-${{ github.run_id }}-${{ github.run_attempt }}
+        path: ${{ steps.verify.outputs.report }}
+        if-no-files-found: error
+        retention-days: 90
