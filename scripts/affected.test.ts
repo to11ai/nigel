@@ -81,11 +81,18 @@ describe('outer', () => describe('inner', () => test('parser', () => {})))`,
   const env = { ...process.env }
   for (const name of Object.keys(env))
     if (name.startsWith('GIT_')) delete env[name]
-  const git = (...args: string[]) => execFileSync('git', args, { cwd, env })
+  const git = (...args: string[]) =>
+    /* external deadline: stop a stalled Git command during checkout setup */
+    execFileSync('git', args, {
+      cwd,
+      env,
+      encoding: 'utf8',
+      timeout: 30_000,
+    }).trim()
   git('init', '-q')
   writeFileSync(`${cwd}/.gitignore`, 'node_modules\n.amp/\n')
   git('add', '.')
-  const base = git('write-tree').toString().trim()
+  const base = git('write-tree')
   symlinkSync(
     resolve('packages/engine/node_modules'),
     `${cwd}/packages/engine/node_modules`,
@@ -100,8 +107,134 @@ describe('outer', () => describe('inner', () => test('parser', () => {})))`,
     assert.ok(result.stdout, result.stderr)
     return { status: result.status, ...JSON.parse(result.stdout) }
   }
-  return { put, run, env }
+  return { put, run, env, cwd, git }
 }
+
+test('pre-install selection keeps transitive, mandatory and media checks on a mixed edit', (t) => {
+  const { cwd, git, put, env } = checkout(t, true)
+  rmSync(`${cwd}/packages/engine/node_modules`)
+  git('config', 'user.name', 'alice')
+  git('config', 'user.email', 'alice@example.org')
+  put('test/guards/source.test.ts', '')
+  git('add', '.')
+  const base = git('commit-tree', git('write-tree'), '-m', 'base')
+  function integrate() {
+    git('add', '.')
+    const tree = git('write-tree')
+    const head = git('commit-tree', tree, '-p', base, '-m', 'edit')
+    const merge = git(
+      'commit-tree',
+      tree,
+      '-p',
+      base,
+      '-p',
+      head,
+      '-m',
+      'merge',
+    )
+    git('update-ref', 'HEAD', merge)
+    return { TREE: tree, HEAD_SHA: head, GITHUB_SHA: merge }
+  }
+  put('src/value.ts', 'export const value = 2')
+  put('../../README.md', 'new value')
+  const pins = integrate()
+  const inventory = {
+    revision: base,
+    database: { complete: true },
+    cases: [
+      'pure: test/guards/source.test.ts > guard',
+      'pure: test/pure.test.ts > pure',
+      'database: test/mixed.test.ts > transaction',
+      'database: test/mixed.test.ts > outer > inner > parser',
+      'database: test/use.test.ts > unchanged',
+      'database: test/other.test.ts > first',
+      'database: test/other.test.ts > second',
+    ],
+  }
+  function select(changes = {}, input: unknown = inventory) {
+    const result = /* external deadline: stop a hung selector */ spawnSync(
+      process.execPath,
+      [resolve('scripts/ci-selection.ts')],
+      {
+        cwd,
+        timeout: 30_000,
+        encoding: 'utf8',
+        input: JSON.stringify(input),
+        env: {
+          ...env,
+          GITHUB_EVENT_NAME: 'pull_request',
+          GITHUB_RUN_ATTEMPT: '1',
+          BASE: base,
+          ...pins,
+          FORCED: 'false',
+          ...changes,
+        },
+      },
+    )
+    assert.ifError(result.error)
+    assert.equal(result.signal, null)
+    return result
+  }
+  function preview(changes = {}, input = inventory) {
+    const result = select(changes, input)
+    assert.equal(result.status, 0, result.stderr)
+    return JSON.parse(result.stdout)
+  }
+  const plan = preview()
+  assert.deepEqual(plan.broaden, [])
+  assert.deepEqual(plan.selected, [
+    'test/guards/source.test.ts',
+    'test/mixed.test.ts',
+    'test/other.test.ts',
+    'test/use.test.ts',
+  ])
+  assert.deepEqual(plan.excluded, ['test/pure.test.ts'])
+  assert.deepEqual(plan.mandatory, ['static', 'repository', 'smoke', 'crash'])
+  assert.deepEqual(plan.extended.names, ['issue', 'questions', 'restart'])
+  assert.equal(plan.early, 'run subset')
+  const forced = preview({ FORCED: 'true' })
+  assert.equal(forced.extended.reason, 'test:extended')
+  assert.ok(forced.extended.names.includes('publication'))
+
+  const deferred = preview(
+    {},
+    { ...inventory, cases: inventory.cases.slice(1) },
+  )
+  assert.deepEqual(
+    deferred.selected,
+    [...plan.selected, ...plan.excluded].sort(),
+  )
+  assert.equal(deferred.early, 'defer to full projects')
+  assert.equal(deferred.required, 'pnpm check')
+  assert.equal(deferred.advisory, true)
+  assert.ok(!('outcome' in deferred))
+  assert.deepEqual(deferred.extended.names, forced.extended.names)
+  const push = { GITHUB_EVENT_NAME: 'push', HEAD_SHA: pins.GITHUB_SHA }
+  const main = preview(push)
+  assert.deepEqual(main.selected, deferred.selected)
+  assert.deepEqual(main.extended.names, forced.extended.names)
+
+  for (const stale of [
+    { ...push, BASE: pins.TREE },
+    { BASE: pins.HEAD_SHA },
+    { HEAD_SHA: base },
+    { TREE: git('rev-parse', `${base}^{tree}`) },
+    { GITHUB_RUN_ATTEMPT: '2' },
+  ]) {
+    const refused = select(stale, null)
+    assert.notEqual(refused.status, 0)
+    assert.equal(refused.stdout, '')
+  }
+
+  put(
+    'src/value.ts',
+    `import { createRequire } from 'node:module'
+export const value = createRequire(import.meta.url)(process.argv[2])`,
+  )
+  const unknown = preview(integrate())
+  assert.deepEqual(unknown.selected, deferred.selected)
+  assert.deepEqual(unknown.extended.names, forced.extended.names)
+})
 
 test('an edit reaches an unchanged test through a shared re-export', (t) => {
   const { put, run } = checkout(t)

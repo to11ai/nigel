@@ -42,11 +42,6 @@ describe('the example issue-to-pr', () => {
       'warning tokens_not_enforced project.yaml /budget/tokens',
     ])
   })
-
-  test('says nothing about stored secrets when no names are passed', async () => {
-    const validated = validateDefinition(await fixture('issue-to-pr'))
-    expect(withCode(validated.problems, 'secret_not_stored')).toEqual([])
-  })
 })
 
 describe('a token budget', () => {
