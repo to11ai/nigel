@@ -27,7 +27,7 @@ import {
   queuedRun,
   withProcess,
 } from '../helpers/engine.ts'
-import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import { awaitTask, runWithFakes, untilTask } from '../helpers/execution.ts'
 import { claimed, passing, report } from '../helpers/runner.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
@@ -67,7 +67,95 @@ const asking = Effect.fnUntraced(function* (warm?: string) {
     run,
     answer,
     waiting: untilTask(id, (t) => t.runs[run]?.state === 'waiting'),
+    asked: awaitTask(
+      id,
+      (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state === 'waiting',
+    ),
   }
+})
+
+const turns = Effect.fnUntraced(function* (
+  run: string,
+  afterSecond = Effect.void,
+) {
+  const prompt = yield* Deferred.make<void>()
+  const second = yield* Deferred.make<void>()
+  const idle = yield* Queue.unbounded<void>()
+  const adapter = (fake: HarnessAdapter): HarnessAdapter => ({
+    ...fake,
+    start: (spec) =>
+      Effect.map(fake.start(spec), (session) => {
+        let watching = false
+        return {
+          ...session,
+          send: (text, key) => {
+            if (key === `${run}:1:message:1`) watching = true
+            return Effect.tap(session.send(text, key), (way) => {
+              if (way === 'not_delivered') return Effect.void
+              if (key === `${run}:1:message:1`)
+                return Deferred.succeed(prompt, undefined)
+              if (key === `${run}:1:message:2`)
+                return Effect.flatMap(
+                  Deferred.succeed(second, undefined),
+                  (first) => (first ? afterSecond : Effect.void),
+                )
+              return Effect.void
+            })
+          },
+          // Why: the next pull proves the runner handled the end, including its flush.
+          events: Stream.flatMap(session.events, (event) =>
+            watching && event.type === 'turn_end'
+              ? Stream.onEnd(
+                  Stream.succeed(event),
+                  Queue.offer(idle, undefined),
+                )
+              : Stream.succeed(event),
+          ),
+        }
+      }),
+  })
+  return {
+    adapter,
+    prompt: Deferred.await(prompt),
+    second: Deferred.await(second),
+    idle: Queue.take(idle),
+  }
+})
+
+const finished = (id: string, run: string, attempt = 1) =>
+  awaitTask(
+    id,
+    (t) => t.runs[run]?.attempt === attempt && t.state === 'finished',
+  )
+
+const paused = (id: string, run: string) =>
+  awaitTask(
+    id,
+    (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state === 'paused',
+  )
+
+const requeued = (id: string, run: string) =>
+  awaitTask(
+    id,
+    (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state === 'queued',
+  )
+
+const answerOffers = Effect.fnUntraced(function* (run: string) {
+  const form = yield* inProcess
+  const offers = yield* Queue.unbounded<void>()
+  const heartbeat: typeof form.heartbeat = (beat) =>
+    Effect.tap(form.heartbeat(beat), (replies) =>
+      replies.some(
+        (r) =>
+          r.run === run &&
+          r.attempt === 1 &&
+          r.alive &&
+          r.steering.some((m) => m.kind === 'answers'),
+      )
+        ? Queue.offer(offers, undefined)
+        : Effect.void,
+    )
+  return { heartbeat, next: Queue.take(offers) }
 })
 
 it.effect(
@@ -125,20 +213,11 @@ it.effect('only the longest idle wait gives its place to a claimed run', () =>
   withStore(() =>
     Effect.gen(function* () {
       const first = yield* asking()
-      const form = yield* inProcess
       const releaseFirst = yield* Deferred.make<void>()
-      let ends = 0
-      let idle = 0
+      const firstEnd = yield* Deferred.make<void>()
+      const idle = yield* Queue.unbounded<void>()
       const { sessions, sandboxes } = yield* runWithFakes([ask], {
         places: 2,
-        // The runner chooses before calling claim. An earlier choice must
-        // not pick up the third task while its database query is in flight.
-        overrides: {
-          claim: (input) =>
-            ends === 2 && idle < 2
-              ? Effect.succeed(undefined)
-              : form.claim(input),
-        },
         adapter: (fake) => ({
           ...fake,
           start: (spec) =>
@@ -147,43 +226,43 @@ it.effect('only the longest idle wait gives its place to a claimed run', () =>
               events: Stream.flatMap(session.events, (event) => {
                 const emit = Stream.succeed(event)
                 if (event.type !== 'turn_end') return emit
-                const end =
-                  ++ends === 1
-                    ? Stream.concat(
-                        Stream.fromEffectDrain(Deferred.await(releaseFirst)),
-                        emit,
-                      )
-                    : emit
+                const end = !Deferred.isDoneUnsafe(firstEnd)
+                  ? Stream.concat(
+                      Stream.fromEffectDrain(
+                        Effect.andThen(
+                          Deferred.succeed(firstEnd, undefined),
+                          Deferred.await(releaseFirst),
+                        ),
+                      ),
+                      emit,
+                    )
+                  : emit
                 // The runner pulls again only after handling the turn end.
-                return Stream.onEnd(
-                  end,
-                  Effect.sync(() => idle++),
-                )
+                return Stream.onEnd(end, Queue.offer(idle, undefined))
               }),
             })),
         }),
       })
-      yield* first.waiting
-      yield* untilTask(first.id, () => ends === 1)
+      yield* first.asked
+      yield* Deferred.await(firstEnd)
       const second = yield* asking()
-      yield* second.waiting
-      yield* untilTask(second.id, () => idle === 1)
+      yield* TestClock.adjust(1000)
+      yield* second.asked
+      yield* Queue.take(idle)
       yield* TestClock.adjust(1)
       yield* Deferred.succeed(releaseFirst, undefined)
-      yield* untilTask(first.id, () => idle === 2)
+      yield* Queue.take(idle)
       assert.isFalse(sessions[0]?.ended)
       assert.isFalse(sessions[1]?.ended)
       const third = yield* asking()
-      yield* third.waiting
+      yield* TestClock.adjust(999)
+      yield* third.asked
       assert.isTrue(sandboxes[1]?.ended)
       assert.isTrue(sessions[1]?.ended)
       assert.isFalse(sandboxes[0]?.ended)
       assert.isFalse(sessions[0]?.ended)
       assert.strictEqual(
-        (yield* untilTask(
-          second.id,
-          (t) => t.runs[second.run]?.state === 'paused',
-        )).state,
+        (yield* paused(second.id, second.run)).state,
         'waiting',
       )
       assert.deepInclude(
@@ -201,48 +280,42 @@ it.effect('a pending pause report blocks only its own place', () =>
       const a = yield* asking()
       const form = yield* inProcess
       const report = yield* Deferred.make<void>()
-      let idle = false
+      const reporting = yield* Deferred.make<void>()
+      const turn = yield* turns(a.run)
       const { sessions } = yield* runWithFakes(
         (turn) => (turn === 1 ? [ask] : [submit]),
         {
           places: 2,
-          adapter: (fake) => ({
-            ...fake,
-            start: (spec) =>
-              Effect.map(fake.start(spec), (session) => ({
-                ...session,
-                events: Stream.flatMap(session.events, (event) => {
-                  const emit = Stream.succeed(event)
-                  if (event.type !== 'turn_end') return emit
-                  // The runner pulls again only after handling the turn end.
-                  return Stream.onEnd(
-                    emit,
-                    Effect.sync(() => {
-                      idle = true
-                    }),
-                  )
-                }),
-              })),
-          }),
+          adapter: turn.adapter,
           overrides: {
             pause: (input) =>
-              Effect.andThen(Deferred.await(report), form.pause(input)),
+              Effect.gen(function* () {
+                if (input.run === a.run)
+                  yield* Deferred.succeed(reporting, undefined)
+                yield* Deferred.await(report)
+                return yield* form.pause(input)
+              }),
           },
         },
       )
-      yield* a.waiting
-      yield* untilTask(a.id, () => idle)
+      yield* a.asked
+      yield* turn.idle
       const b = yield* asking()
-      yield* b.waiting
+      yield* TestClock.adjust(1000)
+      yield* b.asked
       const c = yield* asking()
-      yield* untilTask(c.id, () => sessions[0]?.ended === true)
+      yield* TestClock.adjust(1000)
+      yield* Deferred.await(reporting)
+      assert.isTrue(sessions[0]?.ended)
       yield* b.answer
-      yield* untilTask(b.id, (t) => t.state === 'finished')
+      yield* TestClock.adjust(1000)
+      yield* finished(b.id, b.run)
       const d = yield* asking()
-      yield* d.waiting
+      yield* TestClock.adjust(1000)
+      yield* d.asked
       assert.lengthOf(sessions, 3)
       yield* Deferred.succeed(report, undefined)
-      yield* c.waiting
+      yield* c.asked
       assert.lengthOf(sessions, 4)
     }),
   ),
@@ -2766,8 +2839,9 @@ it.effect(
   () =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, run, answer } = yield* asking()
-        let replied = false
+        const { id, run, asked, answer } = yield* asking()
+        const receipt = yield* Deferred.make<void>()
+        const turn = yield* turns(run, Deferred.await(receipt))
         const { sessions } = yield* runWithFakes(
           [
             ask,
@@ -2777,36 +2851,29 @@ it.effect(
           ],
           {
             injectMidTurn: true,
-            ackDelay: 4000,
-            server: {
-              open: (call) =>
-                ToolServer.inProcess.open((name, args) =>
-                  Effect.map(call(name, args), (reply) => {
-                    if (name === 'ask') replied = true
-                    return reply
-                  }),
-                ),
-            },
+            adapter: turn.adapter,
           },
         )
-        // The question commits before the harness can schedule its restart.
-        yield* untilTask(
-          id,
-          (t) => replied && t.runs[run]?.state === 'waiting',
-          'hold',
-        )
+        yield* asked
+        yield* turn.idle
         yield* TestClock.adjust(500)
         yield* answer
         // Wait for insertion on the first heartbeat, not the delayed receipt.
         yield* TestClock.adjust(500)
-        yield* untilTask(id, () => sessions[0]?.messages.length === 2, 'hold')
-        yield* untilTask(id, (task) => task.state === 'finished')
+        yield* turn.second
+        yield* TestClock.adjust(1600)
+        yield* awaitTask(
+          id,
+          (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.result != null,
+        )
+        yield* Deferred.succeed(receipt, undefined)
+        yield* finished(id, run)
         assert.lengthOf(sessions[0]?.joined ?? [], 1)
-        const turns = (yield* Metric.snapshot).filter(
+        const samples = (yield* Metric.snapshot).filter(
           (m) => m.attributes?.operation === 'turn',
         )
-        assert.lengthOf(turns, 1)
-        assert.deepInclude(turns[0]?.state, { count: 1 })
+        assert.lengthOf(samples, 1)
+        assert.deepInclude(samples[0]?.state, { count: 1 })
       }).pipe(Effect.provideService(Metric.MetricRegistry, new Map())),
     ),
 )
@@ -3073,6 +3140,7 @@ it.effect('an unanswered question releases the only place at warm expiry', () =>
   withStore(() =>
     Effect.gen(function* () {
       const first = yield* asking('3s')
+      const turn = yield* turns(first.run)
       let started = 0
       const { sessions } = yield* runWithFakes(
         () =>
@@ -3084,20 +3152,23 @@ it.effect('an unanswered question releases the only place at warm expiry', () =>
                 { type: 'hang' },
               ]
             : [submit],
-        { places: 1 },
+        { places: 1, adapter: turn.adapter },
       )
-      yield* first.waiting
-      yield* TestClock.adjust('2 seconds')
+      yield* first.asked
+      yield* turn.idle
+      yield* TestClock.adjust(2999)
       assert.isFalse(sessions[0]?.ended)
-      yield* untilTask(first.id, (t) => t.runs[first.run]?.state === 'paused')
+      yield* TestClock.adjust(1)
+      yield* paused(first.id, first.run)
+      assert.isTrue(sessions[0]?.ended)
       assert.deepInclude(
         (yield* eventsOf(first.id)).find((e) => e.type === 'run.paused')
           ?.payload,
         { reason: 'warm_period' },
       )
       const next = yield* asking('3s')
-      yield* untilTask(next.id, (t) => t.state === 'finished')
-      assert.isTrue(sessions[0]?.ended)
+      yield* TestClock.adjust(1000)
+      yield* finished(next.id, next.run)
       assert.lengthOf(sessions, 2)
     }),
   ),
@@ -3111,8 +3182,11 @@ it.effect(
         const a = yield* asking()
         const form = yield* inProcess
         const flush = yield* Deferred.make<void>()
+        const turn = yield* turns(a.run)
+        const writing = yield* Deferred.make<void>()
+        const queued = yield* Deferred.make<void>()
+        const claiming = yield* Deferred.make<void>()
         let claims = 0
-        let writing = false
         yield* runWithFakes(
           [
             ask,
@@ -3124,29 +3198,53 @@ it.effect(
           ],
           {
             places: 1,
+            adapter: turn.adapter,
+            server: {
+              open: (call) =>
+                ToolServer.inProcess.open((name, args) => {
+                  if (name === submit.name)
+                    Deferred.doneUnsafe(queued, Effect.void)
+                  return call(name, args)
+                }),
+            },
             overrides: {
               claim: (input) =>
                 ++claims === 2
-                  ? Effect.delay(form.claim(input), 3500)
+                  ? Effect.gen(function* () {
+                      yield* Deferred.succeed(claiming, undefined)
+                      yield* Deferred.await(queued)
+                      return yield* form.claim(input)
+                    })
                   : form.claim(input),
               append: (batch) => {
                 if (!batch.events.some((e) => e.type === 'agent.message'))
                   return form.append(batch)
-                writing = true
+                Deferred.doneUnsafe(writing, Effect.void)
                 return Effect.andThen(Deferred.await(flush), form.append(batch))
               },
             },
           },
         )
-        yield* a.waiting
+        yield* a.asked
+        yield* turn.idle
         const b = yield* asking()
-        yield* untilTask(b.id, (t) => t.runs[b.run]?.state === 'running')
-        assert.isTrue(writing)
+        yield* TestClock.adjust(1000)
+        yield* Deferred.await(claiming)
+        yield* TestClock.adjust(1500)
+        yield* Deferred.await(writing)
+        yield* TestClock.adjust(500)
+        yield* awaitTask(
+          b.id,
+          (t) =>
+            t.runs[b.run]?.attempt === 1 && t.runs[b.run]?.state === 'running',
+        )
         yield* Deferred.succeed(flush, undefined)
-        yield* b.waiting
-        const done = yield* untilTask(
+        yield* b.asked
+        const done = yield* awaitTask(
           a.id,
-          (t) => t.state === 'finished' || t.runs[a.run]?.state === 'paused',
+          (t) =>
+            t.runs[a.run]?.attempt === 1 &&
+            (t.state === 'finished' || t.runs[a.run]?.state === 'paused'),
         )
         assert.strictEqual(done.runs[a.run]?.state, 'succeeded')
       }),
@@ -3165,9 +3263,11 @@ it.effect.each(['pause', 'result'])(
         const release = yield* Deferred.make<void>()
         const flush = yield* Deferred.make<void>()
         const handoff = yield* Deferred.make<void>()
+        const writing = yield* Deferred.make<void>()
+        const attempted = yield* Deferred.make<void>()
+        const replacement = yield* Deferred.make<void>()
+        const turn = yield* turns(a.run)
         let claims = 0
-        let writing = false
-        let attempted = false
         let calls = 0
         const { beats } = yield* runWithFakes(
           () =>
@@ -3181,48 +3281,51 @@ it.effect.each(['pause', 'result'])(
               : [ask],
           {
             places: 1,
-            adapter: (fake) => ({
-              ...fake,
-              start: (spec) =>
-                Effect.gen(function* () {
-                  if (claims !== 1) return yield* fake.start(spec)
-                  yield* Deferred.succeed(tools, spec.tools)
-                  const call: EngineTools['call'] = Effect.fnUntraced(
-                    function* (name, args) {
-                      if (name === submit.name) {
-                        yield* Deferred.await(handoff)
-                        attempted = true
-                      }
-                      return yield* spec.tools.call(name, args)
-                    },
-                  )
-                  const session = yield* fake.start({
-                    ...spec,
-                    tools: { ...spec.tools, call },
-                  })
-                  return {
-                    ...session,
-                    events: Stream.tap(session.events, (event) =>
-                      event.type === 'message'
-                        ? Deferred.await(claiming)
-                        : Effect.void,
-                    ),
-                  }
-                }),
-            }),
+            adapter: (fake) =>
+              turn.adapter({
+                ...fake,
+                start: (spec) =>
+                  Effect.gen(function* () {
+                    if (claims !== 1) return yield* fake.start(spec)
+                    yield* Deferred.succeed(tools, spec.tools)
+                    const call: EngineTools['call'] = Effect.fnUntraced(
+                      function* (name, args) {
+                        if (name === submit.name) {
+                          yield* Deferred.await(handoff)
+                          yield* Deferred.succeed(attempted, undefined)
+                        }
+                        return yield* spec.tools.call(name, args)
+                      },
+                    )
+                    const session = yield* fake.start({
+                      ...spec,
+                      tools: { ...spec.tools, call },
+                    })
+                    return {
+                      ...session,
+                      events: Stream.tap(session.events, (event) =>
+                        event.type === 'message'
+                          ? Deferred.await(claiming)
+                          : Effect.void,
+                      ),
+                    }
+                  }),
+              }),
             overrides: {
               claim: (input) =>
                 ++claims === 2
                   ? Effect.gen(function* () {
                       yield* Deferred.succeed(claiming, undefined)
                       yield* Deferred.await(release)
-                      return yield* form.claim(input)
+                      return yield* Effect.tap(form.claim(input), () =>
+                        Deferred.succeed(replacement, undefined),
+                      )
                     })
                   : form.claim(input),
               append: (batch) => {
                 if (!batch.events.some((e) => e.type === 'agent.message'))
                   return form.append(batch)
-                writing = true
+                Deferred.doneUnsafe(writing, Effect.void)
                 return Effect.andThen(Deferred.await(flush), form.append(batch))
               },
               callTool: (input) => {
@@ -3233,9 +3336,13 @@ it.effect.each(['pause', 'result'])(
           },
         )
         yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined))
-        yield* a.waiting
+        yield* a.asked
+        yield* turn.idle
         const b = yield* asking()
-        yield* untilTask(a.id, () => writing)
+        yield* TestClock.adjust(1000)
+        yield* Deferred.await(claiming)
+        yield* TestClock.adjust(500)
+        yield* Deferred.await(writing)
         if (outcome === 'result') {
           const first = yield* Deferred.await(tools)
           yield* Effect.forkChild(first.call(submit.name, submit.args), {
@@ -3245,16 +3352,25 @@ it.effect.each(['pause', 'result'])(
         yield* Deferred.succeed(release, undefined)
         // The claim commits before the runner gets its reply. A heartbeat
         // for the replacement shows the runner has taken the place.
-        yield* untilTask(b.id, () =>
-          beats.some((beat) => beat.attempts.some(({ run }) => run === b.run)),
+        yield* Deferred.await(replacement)
+        yield* beats.at(-1)?.settled ?? Effect.void
+        yield* TestClock.adjust(500)
+        assert.isTrue(
+          beats
+            .at(-1)
+            ?.attempts.some(
+              ({ run, attempt }) => run === b.run && attempt === 1,
+            ),
         )
         yield* Deferred.succeed(handoff, undefined)
-        yield* untilTask(a.id, () => attempted)
+        yield* Deferred.await(attempted)
         yield* Deferred.succeed(flush, undefined)
-        yield* b.waiting
-        const state = yield* untilTask(
+        yield* b.asked
+        const state = yield* awaitTask(
           a.id,
-          (t) => t.runs[a.run]?.state !== 'running',
+          (t) =>
+            t.runs[a.run]?.attempt === 1 &&
+            (t.runs[a.run]?.state === 'paused' || t.state === 'finished'),
         )
         assert.strictEqual(
           state.runs[a.run]?.state,
@@ -3275,6 +3391,10 @@ it.effect.each(['early', 'late'])(
         let claims = 0
         const release = yield* Deferred.make<void>()
         const cleaned = yield* Deferred.make<void>()
+        const cleaning = yield* Deferred.make<void>()
+        const claimedAgain = yield* Deferred.make<void>()
+        const submitted = yield* Deferred.make<void>()
+        const turn = yield* turns(a.run)
         const report = yield* Deferred.make<void>()
         const { sessions, sandboxes } = yield* runWithFakes(
           (_, __, session) =>
@@ -3291,17 +3411,30 @@ it.effect.each(['early', 'late'])(
               : [ask],
           {
             places: 1,
-            sandboxCleanup: Deferred.await(cleaned),
+            adapter: turn.adapter,
+            sandboxCleanup: Effect.andThen(
+              Deferred.succeed(cleaning, undefined),
+              Deferred.await(cleaned),
+            ),
             overrides: {
               claim: (input) =>
                 ++claims === 2
-                  ? Effect.andThen(Deferred.await(release), form.claim(input))
+                  ? Effect.andThen(
+                      Deferred.await(release),
+                      form.claim(input),
+                    ).pipe(
+                      Effect.tap(() =>
+                        Deferred.succeed(claimedAgain, undefined),
+                      ),
+                    )
                   : form.claim(input),
               callTool: (input) =>
                 Effect.tap(form.callTool(input), () =>
-                  input.tool === 'submit_result' && reply === 'late'
-                    ? Effect.sleep(1500)
-                    : Effect.void,
+                  Effect.gen(function* () {
+                    if (input.tool !== submit.name) return
+                    yield* Deferred.succeed(submitted, undefined)
+                    if (reply === 'late') yield* Deferred.await(claimedAgain)
+                  }),
                 ),
               end: (input) =>
                 Effect.andThen(Deferred.await(report), form.end(input)),
@@ -3309,28 +3442,34 @@ it.effect.each(['early', 'late'])(
           },
         )
         yield* Effect.addFinalizer(() => Deferred.succeed(cleaned, undefined))
-        // Why hold: the session must restart before the first claim tick.
-        yield* untilTask(
-          a.id,
-          (t) => t.runs[a.run]?.state === 'waiting',
-          'hold',
-        )
+        yield* a.asked
+        yield* turn.idle
         const b = yield* asking()
         yield* TestClock.adjust(2200)
         assert.strictEqual(claims, 1)
-        yield* untilTask(a.id, () => claims === 2)
-        yield* untilTask(a.id, (t) => t.runs[a.run]?.result != null)
+        yield* TestClock.adjust(900)
+        yield* turn.idle
+        yield* TestClock.adjust(900)
+        assert.strictEqual(claims, 2)
+        yield* TestClock.adjust(1100)
+        yield* Deferred.await(submitted)
+        yield* awaitTask(
+          a.id,
+          (t) => t.runs[a.run]?.attempt === 1 && t.runs[a.run]?.result != null,
+        )
         yield* Deferred.succeed(release, undefined)
-        yield* untilTask(b.id, () => sessions[0]?.ended === true)
+        yield* Deferred.await(cleaning)
+        assert.isTrue(sessions[0]?.ended)
         assert.lengthOf(sandboxes, 1)
         yield* Deferred.succeed(cleaned, undefined)
-        yield* b.waiting
+        yield* b.asked
         assert.isTrue(sandboxes[0]?.ended)
         const c = yield* asking()
-        yield* c.waiting
+        yield* TestClock.adjust(1000)
+        yield* c.asked
         assert.isTrue(sandboxes[1]?.ended)
         yield* Deferred.succeed(report, undefined)
-        const done = yield* untilTask(a.id, (t) => t.state === 'finished')
+        const done = yield* finished(a.id, a.run)
         assert.strictEqual(done.runs[a.run]?.state, 'succeeded')
         assert.notInclude(
           (yield* eventsOf(a.id)).map((e) => e.type),
@@ -3348,12 +3487,16 @@ it.effect.each(['empty', 'claimed'])(
         const a = yield* asking()
         const form = yield* inProcess
         const release = yield* Deferred.make<void>()
+        const turn = yield* turns(a.run)
+        const offers = yield* answerOffers(a.run)
         let claims = 0
         const { sessions, beats } = yield* runWithFakes(
           (_, text) => (text.includes('8080.') ? [submit] : [ask]),
           {
             places: 1,
+            adapter: turn.adapter,
             overrides: {
+              heartbeat: offers.heartbeat,
               claim: (input) =>
                 ++claims === 2
                   ? Effect.andThen(Deferred.await(release), form.claim(input))
@@ -3361,26 +3504,30 @@ it.effect.each(['empty', 'claimed'])(
             },
           },
         )
-        yield* a.waiting
-        yield* untilTask(a.id, () => claims === 2)
+        yield* a.asked
+        yield* turn.idle
+        yield* TestClock.adjust(1000)
+        assert.strictEqual(claims, 2)
+        assert.isDefined(beats[0])
+        yield* beats[0].settled
         const b = reply === 'claimed' ? yield* asking() : undefined
         yield* comment(a.id, 'Keep this with the answer.')
         yield* a.answer
-        yield* untilTask(a.id, () =>
-          beats.some((beat) => beat.steering.length > 0),
-        )
+        yield* TestClock.adjust(1000)
+        yield* offers.next
         yield* TestClock.adjust(500)
         assert.lengthOf(sessions[0]?.messages ?? [], 1)
         yield* Deferred.succeed(release, undefined)
         if (b) {
-          yield* b.waiting
+          yield* b.asked
           assert.deepInclude(
             (yield* eventsOf(a.id)).find((e) => e.type === 'run.paused')
               ?.payload,
             { reason: 'place' },
           )
+          yield* TestClock.adjust(1000)
         }
-        const done = yield* untilTask(a.id, (t) => t.state === 'finished')
+        const done = yield* finished(a.id, a.run, b ? 2 : 1)
         assert.deepInclude(done.runs[a.run], {
           attempt: b ? 2 : 1,
           state: 'succeeded',
@@ -3399,30 +3546,24 @@ it.effect(
   () =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, run, waiting, answer } = yield* asking('3s')
-        const form = yield* inProcess
-        const removed = yield* Deferred.make<void>()
+        const { id, run, asked, answer } = yield* asking('3s')
+        const turn = yield* turns(run)
         let started = 0
         const { sessions } = yield* runWithFakes(
           () => (++started === 1 ? [ask] : [submit]),
-          {
-            places: 1,
-            overrides: {
-              // Why wait before the call: the heartbeat records the reader
-              // even if the runner has yet to receive the reply.
-              heartbeat: (beat) =>
-                Effect.andThen(Deferred.await(removed), form.heartbeat(beat)),
-            },
-          },
+          { places: 1, adapter: turn.adapter },
         )
-        yield* waiting
+        yield* asked
+        yield* turn.idle
         yield* answer
         const event = (yield* readThread(yield* Database, id)).find(
           (e) => e.type === 'question.answered',
         )
         yield* removePayload(id, event?.cursor ?? '', 'Removed answer.', alice)
-        yield* Deferred.succeed(removed, undefined)
-        const done = yield* untilTask(id, (t) => t.state === 'finished')
+        yield* TestClock.adjust(3000)
+        yield* requeued(id, run)
+        yield* TestClock.adjust(1000)
+        const done = yield* finished(id, run, 2)
         const events = yield* eventsOf(id)
         const removal = events.find((e) => e.type === 'payload.removed')
         assert.deepInclude(removal?.payload, {
@@ -3528,7 +3669,9 @@ it.effect(
 it.effect('queued restart output does not belong to the following answer', () =>
   withStore(() =>
     Effect.gen(function* () {
-      const { id, waiting, answer } = yield* asking()
+      const { id, run, asked, answer } = yield* asking()
+      const turn = yield* turns(run)
+      const queued = yield* Deferred.make<void>()
       const release = yield* Deferred.make<void>()
       const { sessions } = yield* runWithFakes(
         (turn) =>
@@ -3540,26 +3683,34 @@ it.effect('queued restart output does not belong to the following answer', () =>
               ]
             : [submit],
         {
-          adapter: (base) => ({
-            ...base,
-            start: (spec) =>
-              Effect.map(base.start(spec), (session) => ({
-                ...session,
-                events: Stream.tap(session.events, (event) =>
-                  event.type === 'message'
-                    ? Deferred.await(release)
-                    : Effect.void,
-                ),
-              })),
-          }),
+          adapter: (base) =>
+            turn.adapter({
+              ...base,
+              start: (spec) =>
+                Effect.map(base.start(spec), (session) => ({
+                  ...session,
+                  events: Stream.tap(session.events, (event) =>
+                    event.type === 'message'
+                      ? Effect.andThen(
+                          Deferred.succeed(queued, undefined),
+                          Deferred.await(release),
+                        )
+                      : Effect.void,
+                  ),
+                })),
+            }),
         },
       )
-      yield* waiting
+      yield* asked
+      yield* turn.idle
       yield* TestClock.adjust(500)
+      yield* Deferred.await(queued)
       yield* answer
-      yield* untilTask(id, () => sessions[0]?.messages.length === 2)
+      yield* TestClock.adjust(500)
+      yield* turn.second
+      assert.lengthOf(sessions[0]?.messages ?? [], 2)
       yield* Deferred.succeed(release, undefined)
-      yield* untilTask(id, (t) => t.state === 'finished')
+      yield* finished(id, run)
       const output = (yield* Metric.snapshot).filter(
         (m) => m.attributes?.operation === 'first_output',
       )
@@ -3575,15 +3726,28 @@ it.effect('warm expiry waits for the final batch of the asking turn', () =>
     Effect.gen(function* () {
       const { id, run } = yield* asking('1s')
       const form = yield* inProcess
-      yield* runWithFakes([ask, { type: 'say', text: 'Waiting.' }], {
-        overrides: {
-          append: (batch) =>
-            batch.events.some((e) => e.type === 'agent.message')
-              ? Effect.delay(form.append(batch), 2000)
-              : form.append(batch),
+      const writing = yield* Deferred.make<void>()
+      const flush = yield* Deferred.make<void>()
+      const { sessions } = yield* runWithFakes(
+        [ask, { type: 'say', text: 'Waiting.' }],
+        {
+          overrides: {
+            append: (batch) =>
+              batch.events.some((e) => e.type === 'agent.message')
+                ? Effect.gen(function* () {
+                    yield* Deferred.succeed(writing, undefined)
+                    yield* Deferred.await(flush)
+                    return yield* form.append(batch)
+                  })
+                : form.append(batch),
+          },
         },
-      })
-      yield* untilTask(id, (t) => t.runs[run]?.state === 'paused')
+      )
+      yield* Deferred.await(writing)
+      yield* TestClock.adjust(2000)
+      assert.isFalse(sessions[0]?.ended)
+      yield* Deferred.succeed(flush, undefined)
+      yield* paused(id, run)
       assert.include(
         (yield* eventsOf(id)).map((e) => e.type),
         'agent.message',
@@ -3597,7 +3761,7 @@ it.effect(
   () =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, waiting, answer } = yield* asking()
+        const { id, run, asked, answer } = yield* asking()
         let sends = 0
         yield* runWithFakes(
           (turn) => (turn === 1 ? [] : turn === 2 ? [ask] : [submit]),
@@ -3621,9 +3785,10 @@ it.effect(
             }),
           },
         )
-        yield* waiting
+        yield* asked
         yield* answer
-        yield* untilTask(id, (t) => t.state === 'finished')
+        yield* TestClock.adjust(1000)
+        yield* finished(id, run)
         const turns = (yield* Metric.snapshot).filter(
           (m) => m.attributes?.operation === 'turn',
         )
@@ -3638,7 +3803,11 @@ it.effect.each(['answer', 'reminder', 'injectable reminder'])(
   (kind) =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, run, waiting, answer } = yield* asking('3s')
+        const { id, run, asked, answer } = yield* asking('3s')
+        const turn = yield* turns(
+          run,
+          /* virtual timer: receipt crosses warm expiry */ Effect.sleep(4000),
+        )
         const { sessions } = yield* runWithFakes(
           (turn) =>
             kind !== 'answer'
@@ -3648,17 +3817,26 @@ it.effect.each(['answer', 'reminder', 'injectable reminder'])(
                 : turn === 2
                   ? []
                   : [submit],
-          { ackDelay: 4000, injectMidTurn: kind === 'injectable reminder' },
+          {
+            adapter: turn.adapter,
+            injectMidTurn: kind === 'injectable reminder',
+          },
         )
         if (kind === 'answer') {
-          yield* waiting
+          yield* asked
+          yield* turn.idle
           yield* answer
+          yield* TestClock.adjust(1000)
         }
-        yield* untilTask(id, (t) =>
-          kind === 'answer'
-            ? t.state === 'finished'
-            : t.runs[run]?.state === 'failed',
-        )
+        yield* turn.second
+        yield* TestClock.adjust(4000)
+        if (kind === 'answer') yield* finished(id, run)
+        else
+          yield* awaitTask(
+            id,
+            (t) =>
+              t.runs[run]?.attempt === 1 && t.runs[run]?.state === 'failed',
+          )
         const count = kind === 'answer' ? 3 : 2
         assert.lengthOf(sessions[0]?.messages ?? [], count)
         if (kind === 'injectable reminder') {
@@ -3687,7 +3865,11 @@ it.effect.each(['submit', 'fail'])(
   (outcome) =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, run, waiting, answer } = yield* asking()
+        const { id, run, asked, answer } = yield* asking()
+        const turn = yield* turns(
+          run,
+          /* virtual timer: acknowledge after restart */ Effect.sleep(2000),
+        )
         const { sessions } = yield* runWithFakes(
           (turn) =>
             turn === 1
@@ -3698,15 +3880,28 @@ it.effect.each(['submit', 'fail'])(
                     ? submit
                     : { type: 'fail', text: 'Stopped.' },
                 ],
-          { ackDelay: 2000 },
+          { adapter: turn.adapter },
         )
-        yield* waiting
+        yield* asked
+        yield* turn.idle
         yield* answer
-        yield* untilTask(id, (t) =>
-          outcome === 'submit'
-            ? t.state === 'finished'
-            : t.runs[run]?.state === 'failed',
-        )
+        yield* TestClock.adjust(1000)
+        yield* turn.second
+        yield* turn.idle
+        yield* TestClock.adjust(100)
+        if (outcome === 'submit')
+          yield* awaitTask(
+            id,
+            (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.result != null,
+          )
+        yield* TestClock.adjust(1900)
+        if (outcome === 'submit') yield* finished(id, run)
+        else
+          yield* awaitTask(
+            id,
+            (t) =>
+              t.runs[run]?.attempt === 1 && t.runs[run]?.state === 'failed',
+          )
         assert.lengthOf(sessions[0]?.messages ?? [], 2)
         assert.deepEqual(
           (yield* eventsOf(id))
@@ -3723,14 +3918,19 @@ it.effect(
   () =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, run, waiting, answer } = yield* asking('3s')
+        const { id, run, asked, answer } = yield* asking('3s')
         const form = yield* inProcess
         const order: string[] = []
-        let sends = 0
-        const lateReceipt = Effect.gen(function* () {
-          yield* Effect.sleep(4000)
-          order.push('receipt')
-        })
+        const replied = yield* Deferred.make<void>()
+        const turn = yield* turns(
+          run,
+          Effect.gen(function* () {
+            yield* /* virtual timer: receipt crosses the original warm deadline */ Effect.sleep(
+              4000,
+            )
+            order.push('receipt')
+          }),
+        )
         const { sessions } = yield* runWithFakes(
           (turn) =>
             turn === 1
@@ -3741,33 +3941,38 @@ it.effect(
                   { type: 'wait', duration: 6000 },
                 ],
           {
-            adapter: (base) => ({
-              ...base,
-              start: (spec) =>
-                Effect.map(base.start(spec), (session) => ({
-                  ...session,
-                  send: (text, key) =>
-                    Effect.tap(session.send(text, key), () =>
-                      ++sends === 2 ? lateReceipt : Effect.void,
-                    ),
-                })),
-            }),
+            adapter: turn.adapter,
             overrides: {
               callTool: (input) => {
                 if (input.tool === ask.name) order.push('ask')
-                return form.callTool(input)
+                return Effect.tap(form.callTool(input), () =>
+                  order.length === 2
+                    ? Deferred.succeed(replied, undefined)
+                    : Effect.void,
+                )
               },
             },
           },
         )
-        yield* waiting
+        yield* asked
+        yield* turn.idle
         yield* answer
-        yield* untilTask(id, () => sessions[0]?.messages.length === 2)
-        yield* untilTask(id, (t) => t.questions[2]?.state === 'open')
+        yield* TestClock.adjust(1000)
+        yield* turn.second
+        yield* turn.idle
+        yield* TestClock.adjust(100)
+        yield* Deferred.await(replied)
+        yield* awaitTask(
+          id,
+          (t) => t.runs[run]?.attempt === 1 && t.questions[2]?.state === 'open',
+        )
         yield* TestClock.adjust(4500)
         assert.deepEqual(order, ['ask', 'ask', 'receipt'])
         assert.isFalse(sessions[0]?.ended)
-        const end = yield* untilTask(id, (t) => t.runs[run]?.state === 'paused')
+        yield* TestClock.adjust(1500)
+        yield* turn.idle
+        yield* TestClock.adjust(3000)
+        const end = yield* paused(id, run)
         assert.isAtLeast(end.runs[run]?.activeMs ?? 0, 6000)
         assert.lengthOf(sessions[0]?.messages ?? [], 2)
       }),
@@ -3779,7 +3984,11 @@ it.effect.each(['silent', 'visible'])(
   (mode) =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, waiting, answer } = yield* asking()
+        const { id, run, asked, answer } = yield* asking()
+        const turn = yield* turns(run)
+        const askingAgain = yield* Deferred.make<void>()
+        const offers = yield* answerOffers(run)
+        const offered = yield* Deferred.make<void>()
         const askAgain = yield* Deferred.make<void>()
         let asks = 0
         const { sessions, beats } = yield* runWithFakes(
@@ -3797,35 +4006,53 @@ it.effect.each(['silent', 'visible'])(
                 ? []
                 : [submit],
           {
+            adapter: turn.adapter,
+            overrides: { heartbeat: offers.heartbeat },
+            harness: {
+              delivery: (key) => {
+                if (key === `${run}:1:message:2`)
+                  Deferred.doneUnsafe(offered, Effect.void)
+                return {}
+              },
+            },
             server: {
               open: (call) =>
                 ToolServer.inProcess.open((name, args) =>
                   name === 'ask' && ++asks === 2
-                    ? Effect.andThen(Deferred.await(askAgain), call(name, args))
+                    ? Effect.gen(function* () {
+                        yield* Deferred.succeed(askingAgain, undefined)
+                        yield* Deferred.await(askAgain)
+                        return yield* call(name, args)
+                      })
                     : call(name, args),
                 ),
             },
           },
         )
-        yield* waiting
-        yield* untilTask(id, () => asks === 2)
+        yield* asked
+        yield* turn.idle
+        yield* TestClock.adjust(100)
+        yield* Deferred.await(askingAgain)
         yield* answer
         // Why queue first: once the runner learns of question two it holds
         // unqueued answers until they cover both questions.
-        yield* untilTask(
-          id,
-          () =>
-            beats.some((b) => b.steering.some((m) => m.kind === 'answers')) &&
-            (mode === 'visible' || sessions[0]?.attempts.length === 2),
-        )
+        yield* TestClock.adjust(900)
+        yield* offers.next
+        if (mode === 'silent') yield* Deferred.await(offered)
         assert.lengthOf(sessions[0]?.messages ?? [], 1)
         yield* Deferred.succeed(askAgain, undefined)
-        yield* untilTask(id, (t) => t.questions[2]?.state === 'open')
-        yield* TestClock.adjust(2000)
+        yield* awaitTask(
+          id,
+          (t) => t.runs[run]?.attempt === 1 && t.questions[2]?.state === 'open',
+        )
+        yield* turn.idle
         if (mode === 'silent') {
-          yield* untilTask(id, () => sessions[0]?.messages.length === 2, 'hold')
+          yield* turn.second
           assert.include(sessions[0]?.messages[1], '8080.')
         }
+        yield* TestClock.adjust(1000)
+        assert.isDefined(beats[1])
+        yield* beats[1].settled
         assert.lengthOf(sessions[0]?.messages ?? [], mode === 'silent' ? 2 : 1)
         yield* answerQuestion({
           task: id,
@@ -3834,7 +4061,8 @@ it.effect.each(['silent', 'visible'])(
           question: 2,
           text: '9000.',
         })
-        yield* untilTask(id, (t) => t.state === 'finished')
+        yield* TestClock.adjust(1000)
+        yield* finished(id, run)
         assert.include(sessions[0]?.messages[1], '8080.')
         assert.include(sessions[0]?.messages.at(-1), '9000.')
         assert.deepEqual(
@@ -3856,18 +4084,34 @@ it.effect.each(['submit', 'ask'])(
   (outcome) =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, run, waiting, answer } = yield* asking('4s')
+        const { id, run, asked, answer } = yield* asking('4s')
+        const receipt = yield* Deferred.make<void>()
+        const turn = yield* turns(run, Deferred.await(receipt))
         yield* runWithFakes(
           (turn) => (turn === 1 || outcome === 'ask' ? [ask] : [submit]),
-          { ackDelay: 1000 },
+          { adapter: turn.adapter },
         )
-        yield* waiting
+        yield* asked
+        yield* turn.idle
         yield* answer
-        yield* untilTask(id, (t) =>
-          outcome === 'submit'
-            ? t.state === 'finished'
-            : t.runs[run]?.state === 'paused',
+        yield* TestClock.adjust(1000)
+        yield* turn.second
+        yield* awaitTask(
+          id,
+          (t) =>
+            t.runs[run]?.attempt === 1 &&
+            (outcome === 'submit'
+              ? t.runs[run]?.result != null
+              : t.questions[2]?.state === 'open'),
         )
+        if (outcome === 'ask') yield* turn.idle
+        yield* TestClock.adjust(1000)
+        yield* Deferred.succeed(receipt, undefined)
+        if (outcome === 'submit') yield* finished(id, run)
+        else {
+          yield* TestClock.adjust(3000)
+          yield* paused(id, run)
+        }
         assert.lengthOf(
           (yield* eventsOf(id)).filter((e) => e.type === 'steering.delivered'),
           1,
@@ -3914,9 +4158,9 @@ it.effect(
     withStore(() =>
       Effect.gen(function* () {
         const a = yield* asking()
-        const b = yield* asking()
+        const turn = yield* turns(a.run)
         const form = yield* inProcess
-        const { sessions } = yield* runWithFakes(
+        const { sessions, beats } = yield* runWithFakes(
           [
             ask,
             { type: 'idle', background: ['build'], after: 100 },
@@ -3925,6 +4169,7 @@ it.effect(
           ],
           {
             places: 2,
+            adapter: turn.adapter,
             overrides: {
               heartbeat: (beat) =>
                 Effect.map(form.heartbeat(beat), (replies) =>
@@ -3934,11 +4179,20 @@ it.effect(
             injectMidTurn: true,
           },
         )
-        yield* a.waiting
-        yield* b.waiting
+        yield* a.asked
+        yield* turn.idle
+        const b = yield* asking()
+        yield* TestClock.adjust(1000)
+        yield* b.asked
+        assert.isDefined(beats[0])
+        yield* beats[0].settled
         yield* TestClock.adjust(500)
         yield* a.answer
-        yield* untilTask(a.id, (t) => t.state === 'finished')
+        yield* TestClock.adjust(500)
+        yield* turn.second
+        assert.lengthOf(beats[1]?.attempts ?? [], 2)
+        yield* TestClock.adjust(5100)
+        yield* finished(a.id, a.run)
         const session = sessions.find(
           (s) => s.keys[0] === `${a.run}:1:message:1`,
         )
@@ -3961,21 +4215,32 @@ it.effect(
     withStore(() =>
       Effect.gen(function* () {
         const { id, run } = yield* asking('3s')
+        const turn = yield* turns(run)
+        const reply = yield* Deferred.make<void>()
         const form = yield* inProcess
         const { sessions } = yield* runWithFakes(
           [ask, { type: 'idle', background: ['build'], after: 2000 }, submit],
           {
+            adapter: turn.adapter,
             overrides: {
               callTool: (input) =>
                 Effect.tap(form.callTool(input), () =>
                   input.tool === 'submit_result'
-                    ? Effect.sleep(4000)
+                    ? Deferred.await(reply)
                     : Effect.void,
                 ),
             },
           },
         )
-        const done = yield* untilTask(id, (t) => t.state === 'finished')
+        yield* turn.idle
+        yield* TestClock.adjust(2000)
+        yield* awaitTask(
+          id,
+          (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.result != null,
+        )
+        yield* TestClock.adjust(4000)
+        yield* Deferred.succeed(reply, undefined)
+        const done = yield* finished(id, run)
         assert.deepInclude(done.runs[run], { state: 'succeeded', attempt: 1 })
         assert.lengthOf(sessions, 1)
         assert.notInclude(
@@ -3991,9 +4256,17 @@ it.effect(
   () =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, waiting, answer } = yield* asking('3s')
+        const { id, run, asked, answer } = yield* asking('3s')
         const clock = yield* Clock.Clock
         let delay = false
+        const turn = yield* turns(
+          run,
+          Effect.sync(() => {
+            delay = true
+          }),
+        )
+        const reading = yield* Deferred.make<void>()
+        const release = yield* Deferred.make<void>()
         let entered: number | null = null
         let returned: number | null = null
         const claims = { started: 0, empty: 0, pending: false }
@@ -4020,19 +4293,7 @@ it.effect(
                     ),
                   ),
               },
-              adapter: (fake) => ({
-                ...fake,
-                start: (spec) =>
-                  Effect.map(fake.start(spec), (session) => ({
-                    ...session,
-                    send: (text, key) =>
-                      Effect.tap(session.send(text, key), () =>
-                        Effect.sync(() => {
-                          delay = text.includes('8080.')
-                        }),
-                      ),
-                  })),
-              }),
+              adapter: turn.adapter,
             },
           ),
         ).pipe(
@@ -4042,8 +4303,12 @@ it.effect(
               if (!delay) return clock.currentTimeMillis
               delay = false
               entered = clock.currentTimeMillisUnsafe()
+              Deferred.doneUnsafe(reading, Effect.void)
               return Effect.map(
-                Effect.delay(clock.currentTimeMillis, 4000),
+                Effect.andThen(
+                  Deferred.await(release),
+                  clock.currentTimeMillis,
+                ),
                 (now) => {
                   returned = now
                   return now
@@ -4052,10 +4317,11 @@ it.effect(
             }),
           }),
         )
-        // Why: reading the thread during polling would change the race.
+        // Why: reading the thread before a failure would change the race.
         const stalled = (phase: 'initial' | 'completion') =>
-          Effect.tapCause(() =>
+          Effect.onExit((exit) =>
             Effect.gen(function* () {
+              if (exit._tag === 'Success') return
               const timing = currentTiming.getStore()
               if (!timing) return
               timing.wait = {
@@ -4076,13 +4342,28 @@ it.effect(
                 .filter((type) => eventTypeOf(type))
             }).pipe(Effect.ignoreCause),
           )
-        yield* waiting.pipe(stalled('initial'))
-        yield* answer
-        yield* untilTask(
-          id,
-          (t) => t.state === 'finished' || sessions.length > 1,
-        ).pipe(stalled('completion'))
-        assert.lengthOf(sessions, 1)
+        yield* Effect.gen(function* () {
+          yield* turn.prompt
+          yield* asked
+          yield* turn.idle
+          assert.strictEqual(yield* Clock.currentTimeMillis, 0)
+        }).pipe(stalled('initial'))
+        yield* Effect.gen(function* () {
+          yield* answer
+          yield* TestClock.adjust(1000)
+          yield* turn.second
+          yield* TestClock.adjust(500)
+          yield* Deferred.await(reading)
+          yield* TestClock.adjust(4000)
+          yield* Deferred.succeed(release, undefined)
+          yield* TestClock.adjust(500)
+          yield* finished(id, run)
+          assert.isNotNull(entered)
+          assert.isNotNull(returned)
+          assert.isBelow(entered, 3000)
+          assert.isAbove(returned, 3000)
+          assert.lengthOf(sessions, 1)
+        }).pipe(stalled('completion'))
         assert.lengthOf(
           (yield* eventsOf(id)).filter((e) => e.type === 'steering.delivered'),
           1,
@@ -4096,7 +4377,7 @@ it.effect.each(['blocked', 'refused'])(
   (failure) =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, run, waiting, answer } = yield* asking('4s')
+        const { id, run, asked, answer } = yield* asking('4s')
         const { sessions, beats, nextBeat } = yield* delayedAsk(
           (_, prompt) =>
             prompt.includes('8080.')
@@ -4108,10 +4389,13 @@ it.effect.each(['blocked', 'refused'])(
                 ],
           undefined,
           failure === 'refused'
-            ? Effect.delay(Effect.succeed('not_delivered' as const), 200)
+            ? /* virtual timer: refuse after dispatch */ Effect.delay(
+                Effect.succeed('not_delivered' as const),
+                200,
+              )
             : undefined,
         )
-        yield* waiting
+        yield* asked
         yield* nextBeat
         yield* TestClock.adjust(100)
         yield* comment(id, 'With the answer.')
@@ -4124,8 +4408,10 @@ it.effect.each(['blocked', 'refused'])(
         yield* TestClock.adjust(2499)
         assert.isFalse(sessions[0]?.ended)
         yield* TestClock.adjust(1)
+        yield* requeued(id, run)
         assert.isTrue(sessions[0]?.ended)
-        const done = yield* untilTask(id, (task) => task.state === 'finished')
+        yield* TestClock.adjust(1000)
+        const done = yield* finished(id, run, 2)
         assert.strictEqual(done.runs[run]?.attempt, 2)
         assert.lengthOf(sessions[0]?.messages ?? [], 1)
         assert.include(sessions[1]?.messages[0], '8080.')
@@ -4153,20 +4439,32 @@ it.effect(
   () =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, waiting, answer } = yield* asking()
-        const { sessions, beats } = yield* runWithFakes((turn) =>
-          turn === 1
-            ? [
-                ask,
-                { type: 'idle', background: ['build'], after: 100 },
-                { type: 'wait', duration: 4000 },
-              ]
-            : [{ type: 'say', text: 'Got the answer.' }, submit],
+        const { id, run, asked, answer } = yield* asking()
+        const turn = yield* turns(run)
+        const offers = yield* answerOffers(run)
+        const { sessions, beats } = yield* runWithFakes(
+          (turn) =>
+            turn === 1
+              ? [
+                  ask,
+                  { type: 'idle', background: ['build'], after: 100 },
+                  { type: 'wait', duration: 4000 },
+                ]
+              : [{ type: 'say', text: 'Got the answer.' }, submit],
+          { adapter: turn.adapter, overrides: { heartbeat: offers.heartbeat } },
         )
-        yield* waiting
+        yield* asked
+        yield* turn.idle
         yield* TestClock.adjust(500)
         yield* answer
-        yield* untilTask(id, (task) => task.state === 'finished')
+        yield* TestClock.adjust(500)
+        yield* offers.next
+        yield* TestClock.adjust(1000)
+        yield* offers.next
+        assert.lengthOf(sessions[0]?.messages ?? [], 1)
+        yield* TestClock.adjust(2100)
+        yield* turn.second
+        yield* finished(id, run)
         assert.lengthOf(sessions[0]?.messages ?? [], 2)
         assert.include(sessions[0]?.messages[1], '8080.')
         assert.isAtLeast(beats.filter((b) => b.steering.length).length, 2)
@@ -4188,13 +4486,18 @@ it.effect(
   () =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, run, waiting } = yield* asking()
+        const { id, run, asked } = yield* asking()
         const { sessions, sandboxes, beats } = yield* delayedAsk([ask])
-        yield* waiting
+        yield* asked
         yield* TestClock.adjust(5000)
+        yield* beats.at(-1)?.settled ?? Effect.void
         assert.isFalse(sessions[0]?.ended)
         yield* cancelTask({ task: id, writer: 'person', actor: alice })
-        const task = yield* untilTask(id, (t) => t.runs[run]?.over === true)
+        yield* TestClock.adjust(1000)
+        const task = yield* awaitTask(
+          id,
+          (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.over === true,
+        )
         assert.strictEqual(task.state, 'cancelled')
         assert.deepInclude(task.runs[run], {
           state: 'cancelled',
@@ -4598,13 +4901,14 @@ it.effect(
   () =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, waiting, answer } = yield* asking()
+        const { id, run, asked, answer } = yield* asking()
         const { sessions } = yield* runWithFakes((turn) =>
           turn === 2 ? [ask] : turn === 4 ? [submit] : [],
         )
-        yield* waiting
+        yield* asked
         yield* answer
-        yield* untilTask(id, (t) => t.state === 'finished')
+        yield* TestClock.adjust(1000)
+        yield* finished(id, run)
         const messages = sessions[0]?.messages
         assert.lengthOf(messages ?? [], 4)
         assert.include(
@@ -4635,7 +4939,8 @@ it.effect(
         for (const confirmed of [false, true]) {
           yield* Effect.scoped(
             Effect.gen(function* () {
-              const { id, run, waiting, answer } = yield* asking('2s')
+              const { id, run, asked, answer } = yield* asking('2s')
+              const turn = yield* turns(run)
               const transcripts = memoryTranscripts()
               const reports: string[] = []
               const form = yield* inProcess
@@ -4644,6 +4949,7 @@ it.effect(
                 (_, prompt) => (prompt.includes('8080.') ? [submit] : [ask]),
                 {
                   places: 1,
+                  adapter: turn.adapter,
                   transcripts,
                   overrides: {
                     // Why: retries can start during setup and reach the runner
@@ -4667,7 +4973,8 @@ it.effect(
                   },
                 },
               )
-              yield* waiting
+              yield* asked
+              yield* turn.idle
               yield* answer
               if (confirmed) {
                 const attempt = { run, attempt: 1, activeMs: 0 }
@@ -4678,7 +4985,14 @@ it.effect(
                   ],
                 })
               }
-              const done = yield* untilTask(id, (t) => t.state === 'finished')
+              yield* /* virtual timer: expire the warm session */ TestClock.adjust(
+                2000,
+              )
+              yield* requeued(id, run)
+              yield* /* virtual timer: next claim after release */ TestClock.adjust(
+                1000,
+              )
+              const done = yield* finished(id, run, 2)
               assert.strictEqual(done.runs[run]?.attempt, 2)
               assert.deepStrictEqual(
                 reports,
@@ -4707,10 +5021,17 @@ const delayedAsk = Effect.fnUntraced(function* (
   const form = yield* inProcess
   const committed = yield* Deferred.make<void>()
   const replies = yield* Queue.unbounded<void>()
+  const messages = yield* Queue.unbounded<void>()
   const runner = yield* runWithFakes(steps, {
     warmPeriod,
     ...(secondSend && { secondSend }),
     overrides: {
+      append: (batch) =>
+        Effect.tap(form.append(batch), () =>
+          batch.events.some((e) => e.type === 'agent.message')
+            ? Queue.offer(messages, undefined)
+            : Effect.void,
+        ),
       heartbeat: (beat) =>
         Effect.tap(form.heartbeat(beat), () => Queue.offer(replies, undefined)),
       callTool: (input) =>
@@ -4718,7 +5039,9 @@ const delayedAsk = Effect.fnUntraced(function* (
           input.tool === 'ask'
             ? Effect.andThen(
                 Deferred.succeed(committed, undefined),
-                Effect.sleep(1500),
+                /* virtual timer: keep the question active through a heartbeat */ Effect.sleep(
+                  1500,
+                ),
               )
             : Effect.void,
         ),
@@ -4727,7 +5050,11 @@ const delayedAsk = Effect.fnUntraced(function* (
   yield* Deferred.await(committed)
   yield* TestClock.adjust(1500)
   assert.strictEqual(runner.beats[0]?.attempts[0]?.activeMs, 1000)
-  return { ...runner, nextBeat: Queue.take(replies) }
+  return {
+    ...runner,
+    nextBeat: Queue.take(replies),
+    appended: Queue.take(messages),
+  }
 })
 
 it.effect(
@@ -4736,7 +5063,7 @@ it.effect(
     withStore(() =>
       Effect.gen(function* () {
         const { id, run } = yield* asking('3s')
-        const { beats, batches } = yield* delayedAsk([
+        const { beats, nextBeat, appended } = yield* delayedAsk([
           ask,
           { type: 'idle', background: ['build'], after: 2000 },
           { type: 'say', text: 'Built.' },
@@ -4746,25 +5073,24 @@ it.effect(
           { type: 'wait', duration: 1 },
           { type: 'idle', background: ['empty'], after: 2000 },
         ])
-        // Why: the runner sends one heartbeat at a time. A slow reply can
-        // hide an idle interval. The clock steps from 1.5 to 6.5 seconds,
-        // crossing the heartbeat samples at 2, 4 and 6 seconds.
-        for (let second = 2; second <= 6; second++) {
-          yield* beats.at(-1)?.settled ?? Effect.void
-          yield* TestClock.adjust(1000)
-          // Why: at 4.5 seconds the reader may still be flushing the first
-          // message. It can't observe the next turn until the append returns.
-          if (second === 4)
-            yield* untilTask(
-              id,
-              () =>
-                batches.some((b) =>
-                  b.events.some((e) => e.type === 'agent.message'),
-                ),
-              'hold',
-            )
+        yield* nextBeat
+        yield* TestClock.adjust(500)
+        yield* nextBeat
+        // Why: each turn ends with a flush. Hold time there so the append
+        // cannot add work to the next turn or delay its idle sample.
+        for (const charged of [1, 2]) {
+          yield* /* virtual timer: reach the next one-millisecond turn end */ TestClock.adjust(
+            1500 + charged,
+          )
+          yield* appended
+          yield* nextBeat
+          yield* /* virtual timer: sample the renewed idle interval */ TestClock.adjust(
+            500 - charged,
+          )
+          yield* nextBeat
         }
-        const end = yield* untilTask(id, (t) => t.runs[run]?.state === 'paused')
+        yield* TestClock.adjust(2502)
+        const end = yield* paused(id, run)
         assert.strictEqual(end.runs[run]?.activeMs, 1502)
         assert.strictEqual(end.activeMs, 1502)
         assert.deepEqual(
@@ -4781,7 +5107,7 @@ it.effect.each(['empty', 'instant message'])(
     withStore(() =>
       Effect.gen(function* () {
         const { id, run } = yield* asking('3s')
-        const { sessions, beats, batches, nextBeat } = yield* delayedAsk([
+        const { sessions, beats, appended, nextBeat } = yield* delayedAsk([
           ask,
           { type: 'idle', background: ['build'], after: 1000 },
           { type: 'idle', background: ['test'], after: 1000 },
@@ -4791,29 +5117,13 @@ it.effect.each(['empty', 'instant message'])(
           { type: 'idle', background: ['check'], after: 2000 },
           submit,
         ])
-        // Why: polling can spend the warm period while the first reply is
-        // pending. Let the next heartbeat sample idle time before polling.
         yield* nextBeat
         yield* TestClock.adjust(500)
         yield* nextBeat
-        yield* untilTask(id, (t) => t.runs[run]?.state === 'waiting', 'hold')
-        if (kind === 'instant message') {
-          // Why: the reader must finish the append before it can report idle.
-          // Advancing time during that write would charge the instant turn.
-          yield* TestClock.adjust(1500)
-          yield* untilTask(
-            id,
-            () =>
-              batches.some((b) =>
-                b.events.some((e) => e.type === 'agent.message'),
-              ),
-            'hold',
-          )
-        }
-        const end = yield* untilTask(
-          id,
-          (t) => t.runs[run]?.state === 'paused' || t.state === 'finished',
-        )
+        yield* TestClock.adjust(1500)
+        if (kind === 'instant message') yield* appended
+        yield* TestClock.adjust(1000)
+        const end = yield* paused(id, run)
         assert.isTrue(sessions[0]?.ended)
         assert.include(
           (yield* eventsOf(id)).map((e) => e.type),
@@ -4848,7 +5158,7 @@ it.effect(
         yield* nextBeat
         // Stop at submission so database latency adds no active time.
         yield* TestClock.adjust(5500)
-        const done = yield* untilTask(id, (t) => t.state === 'finished', 'hold')
+        const done = yield* finished(id, run)
         assert.strictEqual(done.runs[run]?.state, 'succeeded')
         assert.strictEqual(beats[1]?.attempts[0]?.activeMs, 1500)
         assert.isAtLeast(done.runs[run]?.activeMs ?? 0, 3500)
@@ -4867,9 +5177,9 @@ it.effect(
   () =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, run, answer } = yield* asking()
-        // Observe replies at the harness, after the runner has handled them.
-        const received = new Set<string>()
+        const { id, run, asked, answer } = yield* asking()
+        const turn = yield* turns(run)
+        const submitted = yield* Deferred.make<void>()
         const { sessions, beats } = yield* runWithFakes(
           (turn) =>
             turn === 1
@@ -4887,46 +5197,48 @@ it.effect(
             adapter: (fake) => ({
               ...fake,
               start: (spec) =>
-                fake.start({
+                turn.adapter(fake).start({
                   ...spec,
                   tools: {
                     ...spec.tools,
                     call: (name, args) =>
-                      Effect.map(spec.tools.call(name, args), (reply) => {
-                        received.add(name)
-                        return reply
-                      }),
+                      Effect.tap(spec.tools.call(name, args), () =>
+                        name === 'submit_result'
+                          ? Deferred.succeed(submitted, undefined)
+                          : Effect.void,
+                      ),
                   },
                 }),
             }),
           },
         )
-        yield* untilTask(id, () => !!sessions[0]?.messages.length, 'hold')
+        yield* turn.prompt
         yield* TestClock.adjust(1500)
-        yield* untilTask(
-          id,
-          (t) => received.has('ask') && t.runs[run]?.state === 'waiting',
-          'hold',
-        )
-        yield* beats.at(-1)?.settled ?? Effect.void
-        yield* TestClock.adjust(500)
-        for (let second = 0; second < 4; second++) {
-          yield* beats.at(-1)?.settled ?? Effect.void
-          yield* TestClock.adjust(1000)
+        yield* asked
+        yield* turn.idle
+        assert.isDefined(beats[0])
+        yield* beats[0].settled
+        for (const interval of [500, 1000, 1000, 1000, 1000]) {
+          const index = beats.length
+          yield* /* virtual timer: sample each idle heartbeat */ TestClock.adjust(
+            interval,
+          )
+          const beat = beats[index]
+          assert.isDefined(beat)
+          yield* beat.settled
         }
-        yield* beats.at(-1)?.settled ?? Effect.void
         yield* answer
         // The next heartbeat and one second of work use the full two seconds.
         yield* TestClock.adjust(1000)
-        yield* untilTask(id, () => sessions[0]?.messages.length === 2, 'hold')
+        yield* turn.second
         yield* TestClock.adjust(1000)
-        yield* untilTask(
+        yield* Deferred.await(submitted)
+        yield* awaitTask(
           id,
-          (t) => received.has('submit_result') && t.runs[run]?.result != null,
-          'hold',
+          (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.result != null,
         )
         yield* TestClock.adjust(1500)
-        const done = yield* untilTask(id, (t) => t.state === 'finished', 'hold')
+        const done = yield* finished(id, run)
         assert.strictEqual(done.runs[run]?.state, 'succeeded')
         assert.lengthOf(sessions, 1)
         const sent = beats.findIndex((b) => b.steering.length > 0)
@@ -4959,8 +5271,8 @@ it.effect.each([
   ({ warm, provider, ms }) =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, run, waiting, answer } = yield* asking(warm)
-        const { sessions, sandboxes, beats } = yield* delayedAsk(
+        const { id, run, asked, answer } = yield* asking(warm)
+        const { sessions, sandboxes, beats, nextBeat } = yield* delayedAsk(
           (_, prompt) =>
             prompt.includes('8080.')
               ? [submit]
@@ -4971,23 +5283,20 @@ it.effect.each([
                 ],
           provider,
         )
-        yield* waiting
+        yield* asked
+        yield* nextBeat
         yield* TestClock.adjust(1000)
-        const idle = yield* Clock.currentTimeMillis
-        yield* untilTask(id, () => (beats.at(-1)?.at ?? 0) > idle)
-        yield* TestClock.adjust(
-          idle + ms - 1 - (yield* Clock.currentTimeMillis),
-        )
+        yield* nextBeat
+        yield* TestClock.adjust(500)
+        yield* nextBeat
+        yield* TestClock.adjust(ms - 500 - 1)
         assert.isFalse(sessions[0]?.ended)
         assert.isFalse(sandboxes[0]?.ended)
         yield* TestClock.adjust(1)
         assert.isTrue(sessions[0]?.ended)
         assert.isTrue(sandboxes[0]?.ended)
-        const paused = yield* untilTask(
-          id,
-          (t) => t.runs[run]?.state === 'paused',
-        )
-        assert.strictEqual(paused.state, 'waiting')
+        const waiting = yield* paused(id, run)
+        assert.strictEqual(waiting.state, 'waiting')
         const active = beats.at(-1)?.attempts[0]?.activeMs
         assert.strictEqual(active, 2500)
         assert.deepInclude(
@@ -4995,7 +5304,8 @@ it.effect.each([
           { reason: 'warm_period', active_ms: active },
         )
         yield* answer
-        const done = yield* untilTask(id, (t) => t.state === 'finished')
+        yield* TestClock.adjust(1000)
+        const done = yield* finished(id, run, 2)
         assert.deepInclude(done.runs[run], { attempt: 2, state: 'succeeded' })
         assert.lengthOf(sessions, 2)
         assert.include(sessions[1]?.messages[0], 'Which port?')
