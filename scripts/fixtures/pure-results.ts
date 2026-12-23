@@ -33,6 +33,8 @@ function observe(cwd: string, task: PureFile, files: Record<string, string>) {
   )
     return
   try {
+    // Why: the child resolves its tools from the physical parent of the suite.
+    if (realpathSync(cwd) !== cwd) return
     const entries = readdirSync(cwd, { withFileTypes: true })
     if (
       entries.some((entry) => !entry.isFile()) ||
@@ -41,7 +43,7 @@ function observe(cwd: string, task: PureFile, files: Record<string, string>) {
       return
     const tools = realpathSync(resolve(cwd, '../node_modules'))
     if (tools !== realpathSync('packages/engine/node_modules')) return
-    // A new program could read outside the suite even with the same file names.
+    // Why: a new program could read outside the suite with the same file names.
     for (const { name } of entries) {
       if (
         !Object.hasOwn(files, name) ||

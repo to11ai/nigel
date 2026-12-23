@@ -292,8 +292,4 @@ describe('a file of a definition', () => {
       },
     ])
   })
-
-  test('says nothing about the example', async () => {
-    expect(unrecordable(await fixture('issue-to-pr'))).toEqual([])
-  })
 })

@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -37,6 +38,7 @@ function checkouts(t: TestContext) {
   const first = resolve(root, 'first')
   const second = resolve(root, 'second')
   const git = (...args: string[]) =>
+    /* external deadline: stop a stalled Git process during checkout setup */
     execFileSync('git', args, {
       cwd: first,
       env: {
@@ -80,25 +82,30 @@ const task = {
 } as const
 
 function execute(cwd: string, selected: PureFile) {
-  const child = spawnSync(
-    process.execPath,
-    [
-      '../node_modules/vitest/vitest.mjs',
-      'run',
-      selected.file,
-      '--project',
-      'pure',
-      '--no-cache',
-      '--configLoader',
-      'native',
-    ],
-    {
-      cwd,
-      encoding: 'utf8',
-      timeout: 15000,
-      env: { ...selected.env, SELECTION: JSON.stringify(selected.cases) },
-    },
-  )
+  const child =
+    /* external deadline: stop a stalled Vitest process before accepting its report */
+    spawnSync(
+      process.execPath,
+      [
+        '../node_modules/vitest/vitest.mjs',
+        'run',
+        selected.file,
+        '--project',
+        'pure',
+        '--no-cache',
+        '--configLoader',
+        'native',
+      ],
+      {
+        cwd,
+        encoding: 'utf8',
+        timeout: 15000,
+        env: { ...selected.env, SELECTION: JSON.stringify(selected.cases) },
+      },
+    )
+  assert.ifError(child.error)
+  assert.equal(child.signal, null)
+  assert.notEqual(child.status, null)
   assert(child.stdout, child.stderr)
   const report = JSON.parse(child.stdout)
   assert.equal(report.testResults.length, 1)
@@ -146,6 +153,16 @@ test('an isolated checkout reuses a complete pure file across an unrelated edit'
   assert.deepEqual(run(reader, second, task, unexpected), hit)
   writeFileSync(resolve(second, '../README.md'), 'unrelated')
   assert.deepEqual(run(reader, second, task, unexpected), hit)
+  const moved = resolve(second, '../../moved')
+  renameSync(second, moved)
+  symlinkSync(moved, second, 'junction')
+  assert.deepEqual(
+    run(reader, second, task, () => failed),
+    {
+      cache: 'disabled',
+      result: failed,
+    },
+  )
 })
 
 test('each changed execution input runs fresh and a transitive fault reaches Vitest', (t) => {
@@ -223,18 +240,16 @@ test('fresh purposes and uncertain inputs neither read nor populate the cache', 
   const lookup = t.mock.method(remote, 'lookup')
   const upload = t.mock.method(remote, 'upload')
   const fresh = { cache: 'disabled', result: pass }
-  for (const purpose of ['benchmark', 'control', 'audit', 'flake'] as const) {
-    assert.deepEqual(
-      run(writer, first, { ...task, purpose }, () => pass),
-      fresh,
-    )
-  }
   for (const change of [
+    { purpose: 'benchmark' },
+    { purpose: 'control' },
+    { purpose: 'audit' },
+    { purpose: 'flake' },
     { cases: [] },
     { cases: ['pair', 'pair'] },
     { runtime: '' },
     { platform: '' },
-  ]) {
+  ] as const) {
     assert.deepEqual(
       run(writer, first, { ...task, ...change }, () => pass),
       fresh,
@@ -255,12 +270,19 @@ test('fresh purposes and uncertain inputs neither read nor populate the cache', 
   assert.equal(upload.mock.callCount(), 0)
 })
 
-test('an edit during execution cannot certify the previous inputs', (t) => {
+test('an edit during execution or download invalidates the previous inputs', (t) => {
   const { first, second } = checkouts(t)
-  const { writer, reader, run } = cache()
+  const { writer, reader, run, remote } = cache()
   run(writer, first, task, () => {
     writeFileSync(resolve(first, 'examples.json'), '{}')
     return pass
+  })
+  assert.deepEqual(run(reader, second, task, () => failed).result, failed)
+  run(writer, second, task, () => pass)
+  const { download } = remote
+  t.mock.method(remote, 'download', (credential: unknown, id: number) => {
+    writeFileSync(resolve(second, 'examples.json'), '{}')
+    return download(credential, id)
   })
   assert.deepEqual(run(reader, second, task, () => failed).result, failed)
 })
