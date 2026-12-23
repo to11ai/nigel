@@ -8,12 +8,19 @@ import { awaitTask, runWithFakes } from './execution.ts'
 import { awaiting } from './receipts.ts'
 import { mark } from './timing.ts'
 
-type Options = NonNullable<Parameters<typeof runWithFakes>[1]>
+type Options = Omit<
+  NonNullable<Parameters<typeof runWithFakes>[1]>,
+  'secondSend' | 'ackDelay'
+>
 
 export const runRedirect = Effect.fnUntraced(function* (
   run: string,
   steps: Parameters<typeof runWithFakes>[0],
-  options: Options & { holdJoined?: Deferred.Deferred<void> } = {},
+  options: Options & {
+    holdJoined?: Deferred.Deferred<void>
+    delayReceipt?: number
+    pendingPrompt?: boolean
+  } = {},
 ) {
   const signals = new Map<string, Deferred.Deferred<void>>()
   function signal(name: string) {
@@ -31,7 +38,14 @@ export const runRedirect = Effect.fnUntraced(function* (
   const interrupts = yield* Queue.unbounded<void>()
   const idle = yield* Queue.unbounded<void>()
   const messages = yield* Queue.unbounded<void>()
-  const heartbeat = options.overrides?.heartbeat ?? (yield* inProcess).heartbeat
+  const form = { ...(yield* inProcess), ...options.overrides }
+  // Why: a queued task can be visible before the reporting worker frees its place.
+  const released = ({ run, attempt }: { run: string; attempt: number }) =>
+    Effect.map(Effect.fiber, (worker) => {
+      worker.addObserver(() => {
+        Deferred.doneUnsafe(signal(`released ${run}:${attempt}`), Effect.void)
+      })
+    })
   type Replies = Effect.Success<ReturnType<RunnerForm['heartbeat']>>
   const replies: Deferred.Deferred<Replies>[] = []
   const runner = yield* runWithFakes(
@@ -53,10 +67,12 @@ export const runRedirect = Effect.fnUntraced(function* (
       },
       overrides: {
         ...options.overrides,
+        giveBack: (input) => Effect.tap(form.giveBack(input), released(input)),
+        pause: (input) => Effect.tap(form.pause(input), released(input)),
         heartbeat: (input) => {
           const reply = Deferred.makeUnsafe<Replies>()
           replies.push(reply)
-          return Effect.tap(heartbeat(input), (value) =>
+          return Effect.tap(form.heartbeat(input), (value) =>
             Deferred.succeed(reply, value),
           )
         },
@@ -71,24 +87,26 @@ export const runRedirect = Effect.fnUntraced(function* (
           },
           start: (spec) =>
             Effect.map(base.start(spec), (session) => {
-              let sends = 0
+              let delay = options.delayReceipt
               return {
                 ...session,
                 send: Effect.fnUntraced(function* (text: string, key: string) {
-                  // Why count calls: retrieving a withdrawn send reuses its key.
-                  const second = ++sends === 2
-                  if (second && options.secondSend)
-                    return yield* options.secondSend
                   const way = yield* session.send(text, key)
+                  if (key.endsWith(':message:1') && !options.pendingPrompt)
+                    assert.strictEqual(way, 'next_turn')
                   if (key === `${run}:1:message:2` && options.holdJoined) {
                     assert.strictEqual(way, 'during_turn')
                     yield* Deferred.succeed(signal(`joined ${key}`), undefined)
                     yield* Deferred.await(options.holdJoined)
                   }
-                  if (second && options.ackDelay)
-                    yield* /* virtual timer: delay the second insertion receipt */ Effect.sleep(
-                      options.ackDelay,
+                  if (key === `${run}:1:message:2` && delay) {
+                    // Why: retrieving the original receipt must not restart its delay.
+                    const ms = delay
+                    delay = undefined
+                    yield* /* virtual timer: delay the insertion receipt */ Effect.sleep(
+                      ms,
                     )
+                  }
                   yield* Deferred.succeed(signal(`receipt ${key}`), undefined)
                   return way
                 }),
@@ -110,6 +128,7 @@ export const runRedirect = Effect.fnUntraced(function* (
       },
     },
   )
+  if (!options.pendingPrompt) yield* message('receipt', 1)
   const beat = Effect.gen(function* () {
     yield* runner.beats.at(-1)?.settled ?? Effect.void
     const next = replies.length
@@ -131,8 +150,11 @@ export const runRedirect = Effect.fnUntraced(function* (
           t.runs[run]?.attempt === attempt - 1 &&
           t.runs[run]?.state === 'queued',
       )
+      const name = `released ${run}:${attempt - 1}`
+      yield* awaiting(name, Deferred.await(signal(name)))
+      assert.isFalse(runner.full())
       yield* TestClock.adjust(1000)
-      yield* message('turn', 1, attempt)
+      yield* message('receipt', 1, attempt)
     }),
     interrupt: awaiting(`interrupt ${run}`, Queue.take(interrupts)),
     idle: awaiting(`idle ${run}`, Queue.take(idle)),
@@ -140,9 +162,16 @@ export const runRedirect = Effect.fnUntraced(function* (
     joined: message('joined', 2),
     sent: (number: number) => message('send', number),
     receipt: (number: number) => message('receipt', number),
-    turn: (number: number, attempt = 1) => message('turn', number, attempt),
+    turn: (number: number) => message('turn', number),
   }
 })
+
+export function finishedRedirect(id: string, run: string, attempt = 1) {
+  return awaitTask(
+    id,
+    (t) => t.runs[run]?.attempt === attempt && t.state === 'finished',
+  )
+}
 
 export const checkpoint = Effect.fnUntraced(function* (
   step: Parameters<typeof mark>[0],

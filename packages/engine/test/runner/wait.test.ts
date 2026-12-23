@@ -28,15 +28,15 @@ import {
   withProcess,
 } from '../helpers/engine.ts'
 import { awaitTask, runWithFakes, untilTask } from '../helpers/execution.ts'
-import { checkpoint, runRedirect } from '../helpers/redirect.ts'
+import {
+  checkpoint,
+  finishedRedirect,
+  runRedirect,
+} from '../helpers/redirect.ts'
 import { claimed, passing, report } from '../helpers/runner.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
 import { clearCheckpoint, currentTiming, mark } from '../helpers/timing.ts'
-
-function finished(id: string) {
-  return awaitTask(id, (task) => task.state === 'finished')
-}
 
 const asking = Effect.fnUntraced(function* (warm?: string) {
   const files = yield* fixtureFiles
@@ -470,7 +470,7 @@ it.effect.each(['redirect', 'stop'])(
         yield* receipt(3)
         yield* beat
         yield* TestClock.adjust(2000)
-        yield* finished(id)
+        yield* finishedRedirect(id, run)
         assert.deepStrictEqual(sessions[0]?.messages.slice(1), [
           'Comment from alice:\n\nPending.\n\nRedirect from alice:\n\nChange.',
         ])
@@ -781,6 +781,7 @@ it.effect.each(['same heartbeat', 'held', 'pending'])(
         const redirected = yield* Deferred.make<void>()
         const confirming = yield* Deferred.make<void>()
         const insert = yield* Deferred.make<'insert' | 'reject' | 'cancel'>()
+        yield* checkpoint('redirect.prompt', id)
         const race = yield* runRedirect(
           run,
           (turn) => {
@@ -836,8 +837,6 @@ it.effect.each(['same heartbeat', 'held', 'pending'])(
           },
         )
         const { sessions, beats } = race
-        yield* checkpoint('redirect.prompt', id)
-        yield* race.turn(1)
         assert.strictEqual(yield* Clock.currentTimeMillis, 0)
         if (timing === 'pending') {
           yield* comment(id, 'Keep it small.')
@@ -907,7 +906,7 @@ it.effect.each(['same heartbeat', 'held', 'pending'])(
         yield* TestClock.adjust(1000)
         yield* Deferred.await(confirming)
         yield* TestClock.adjust(4000)
-        const done = yield* finished(id)
+        const done = yield* finishedRedirect(id, run)
         mark('redirect.run', done)
         assert.strictEqual(done.runs[run]?.state, 'succeeded')
         assert.deepStrictEqual(done.runs[run]?.result, { plan: 'replacement' })
@@ -961,6 +960,7 @@ it.effect.each([true, false])(
         const background = backgroundList ? ['build auth-value', 'test'] : []
         const form = yield* inProcess
         const confirmed = yield* Deferred.make<void>()
+        yield* checkpoint('surviving.prompt', id)
         const { sessions, sandboxes, idle, beat, turn } = yield* runRedirect(
           run,
           (turn) =>
@@ -986,7 +986,6 @@ it.effect.each([true, false])(
             },
           },
         )
-        yield* checkpoint('surviving.prompt', id)
         yield* idle
         yield* redirectTask({
           run,
@@ -1003,7 +1002,7 @@ it.effect.each([true, false])(
         yield* beat
         yield* Deferred.await(confirmed)
         yield* TestClock.adjust(3700)
-        const done = yield* finished(id)
+        const done = yield* finishedRedirect(id, run)
         mark('surviving.active', done)
         assert.isAtLeast(done.runs[run]?.activeMs ?? 0, 5700)
         mark('surviving.sessions', done)
@@ -1225,7 +1224,7 @@ it.effect('a blocked batch cannot hide the end of a redirected turn', () =>
       assert.strictEqual(sessions[0]?.interrupts, 1)
       assert.lengthOf(sessions[0]?.messages ?? [], 2)
       yield* Deferred.succeed(release, undefined)
-      const done = yield* finished(id)
+      const done = yield* finishedRedirect(id, run)
       assert.strictEqual(done.runs[run]?.state, 'succeeded')
       assert.lengthOf(keys, 2)
       assert.strictEqual(keys[1], keys[0])
@@ -1243,18 +1242,23 @@ it.effect.each(['on', 'before'] as const)(
     withStore(() =>
       Effect.gen(function* () {
         const { id, run } = yield* asking()
-        const { sessions, beats, beat, turn, receipt } = yield* runRedirect(
+        const insert = yield* Deferred.make<'insert' | 'reject' | 'cancel'>()
+        yield* Deferred.succeed(insert, 'reject')
+        const { sessions, beats, beat, receipt } = yield* runRedirect(
           run,
           [{ type: 'hang' }],
           {
             injectMidTurn: true,
-            secondSend: Effect.succeed('not_delivered'),
+            harness: {
+              delivery: (key) =>
+                key === `${run}:1:message:2` ? { insert } : {},
+            },
           },
         )
-        yield* turn(1)
         yield* comment(id, 'Pending.')
         if (when === 'before') {
           assert.lengthOf((yield* beat).steering, 1)
+          yield* receipt(2)
           assert.lengthOf((yield* beat).steering, 1)
           assert.deepStrictEqual(
             (yield* readSteering({ task: id })).map((m) => m.state),
@@ -1308,27 +1312,29 @@ it.effect('a withdrawn redirect leaves a refusal for the next redirect', () =>
     Effect.gen(function* () {
       const { id, run } = yield* asking()
       const insert = yield* Deferred.make<'insert' | 'reject' | 'cancel'>()
-      const { sessions, beats, turn, beat, receipt, sent, idle } =
-        yield* runRedirect(
-          run,
-          (turn) =>
-            turn === 1
-              ? [
-                  { type: 'wait', duration: 5000 },
-                  { type: 'idle', background: ['build'], after: 5000 },
-                  { type: 'say', text: 'Back.' },
-                  ask,
-                ]
-              : [{ type: 'hang' }],
-          {
-            injectMidTurn: true,
-            secondSend: Effect.succeed('not_delivered'),
-            harness: {
-              delivery: (_, text) => (text.endsWith('Old.') ? { insert } : {}),
+      const refusal = yield* Deferred.make<'insert' | 'reject' | 'cancel'>()
+      yield* Deferred.succeed(refusal, 'reject')
+      const { sessions, beats, beat, receipt, sent, idle } = yield* runRedirect(
+        run,
+        (turn) =>
+          turn === 1
+            ? [
+                { type: 'wait', duration: 5000 },
+                { type: 'idle', background: ['build'], after: 5000 },
+                { type: 'say', text: 'Back.' },
+                ask,
+              ]
+            : [{ type: 'hang' }],
+        {
+          injectMidTurn: true,
+          harness: {
+            delivery: (key, text) => {
+              if (key === `${run}:1:message:2`) return { insert: refusal }
+              return text.endsWith('Old.') ? { insert } : {}
             },
           },
-        )
-      yield* turn(1)
+        },
+      )
       yield* comment(id, 'Pending.')
       yield* comment(id, 'Accepted.')
       // The comment joins the first turn. Only the redirect goes to idle.
@@ -1343,7 +1349,7 @@ it.effect('a withdrawn redirect leaves a refusal for the next redirect', () =>
       yield* sent(4)
       const pending = 'Comment from alice:\n\nPending.'
       assert.strictEqual(
-        sessions[0]?.attempts[2]?.message,
+        sessions[0]?.attempts[3]?.message,
         `${pending}\n\nRedirect from alice:\n\nOld.`,
       )
       // Removal lets the background turn ask while insertion is still pending.
@@ -1356,15 +1362,15 @@ it.effect('a withdrawn redirect leaves a refusal for the next redirect', () =>
       )
       yield* receipt(4)
       assert.strictEqual(
+        sessions[0]?.attempts[4]?.key,
         sessions[0]?.attempts[3]?.key,
-        sessions[0]?.attempts[2]?.key,
       )
       assert.deepStrictEqual(
         (yield* beat).steering.map((m) => m.id),
         [1],
       )
       yield* beat
-      assert.lengthOf(sessions[0]?.attempts ?? [], 4)
+      assert.lengthOf(sessions[0]?.attempts ?? [], 5)
       const confirmations = () =>
         beats.flatMap((b) => b.attempts[0]?.confirmed ?? [])
       assert.deepStrictEqual(confirmations(), [{ id: 2, way: 'during_turn' }])
@@ -1610,6 +1616,7 @@ it.effect.each(['insert', 'late', 'tool', 'silent', 'reject'])(
               ? [submit, { type: 'hang' }]
               : [{ type: 'say', text: 'Started.' }, { type: 'hang' }],
           {
+            pendingPrompt: true,
             adapter: (fake) => ({
               ...fake,
               start: (spec) =>
@@ -1701,7 +1708,6 @@ it.effect.each(['hang', 'end'])(
             },
           },
         )
-        yield* turn(1)
         yield* comment(id, 'Pending.')
         yield* beat
         yield* sent(2)
@@ -1734,7 +1740,7 @@ it.effect(
       Effect.gen(function* () {
         const { id, run } = yield* asking()
         const reply = yield* Deferred.make<void>()
-        const { sessions, turn, beat } = yield* runRedirect(
+        const { sessions, reclaim, beat } = yield* runRedirect(
           run,
           (turn) =>
             turn === 2
@@ -1747,7 +1753,6 @@ it.effect(
             },
           },
         )
-        yield* turn(1)
         yield* comment(id, 'Keep the tests.')
         yield* comment(id, 'Discard this note.')
         yield* redirectTask({
@@ -1771,8 +1776,7 @@ it.effect(
           'Removed note.',
           alice,
         )
-        yield* TestClock.adjust(1000)
-        yield* turn(1, 2)
+        yield* reclaim(id)
         const replacement = yield* beat
         assert.strictEqual(replacement.attempt, 2)
         yield* Deferred.succeed(reply, undefined)
@@ -1836,7 +1840,6 @@ it.effect.each([false, true])(
               }),
             },
           )
-        yield* turn(1)
         yield* redirectTask({
           run,
           task: id,
@@ -1864,7 +1867,7 @@ it.effect.each([false, true])(
         if (answers) {
           yield* beat
           yield* TestClock.adjust(999)
-          yield* finished(id)
+          yield* finishedRedirect(id, run)
         } else yield* reclaim(id)
         assert.lengthOf(sessions, answers ? 1 : 2)
         assert.strictEqual(cleanups, 1)
@@ -1923,7 +1926,6 @@ it.effect('a lost lease fences the old redirect receipt and report', () =>
           },
         },
       )
-      yield* turn(1)
       yield* redirectTask({
         run,
         task: id,
@@ -1983,7 +1985,7 @@ it.effect.each(['timeout', 'loss', 'early loss'])(
             cause: undefined,
           }),
         )
-        const { sessions, turn, joined, beat, interrupt, reclaim } =
+        const { sessions, joined, beat, interrupt, reclaim } =
           yield* runRedirect(run, [{ type: 'hang' }], {
             injectMidTurn: true,
             holdJoined: reply,
@@ -2004,7 +2006,6 @@ it.effect.each(['timeout', 'loss', 'early loss'])(
                 })),
             }),
           })
-        yield* turn(1)
         yield* comment(id, 'Pending.')
         if (failure !== 'early loss') {
           yield* beat
@@ -2094,7 +2095,6 @@ it.effect.each([
           },
         )
         const { sessions, beats, turn, beat } = race
-        yield* turn(1)
         yield* comment(id, 'First.')
         yield* beat
         yield* race.sent(2)
@@ -2142,7 +2142,7 @@ it.effect.each([
         yield* turn(4)
         yield* beat
         yield* TestClock.adjust(2000)
-        yield* finished(id)
+        yield* finishedRedirect(id, run)
         assert.isEmpty(yield* notices(id))
         assert.lengthOf(sessions, 1)
         assert.strictEqual(sessions[0]?.interrupts, 2)
@@ -2216,7 +2216,6 @@ it.effect(
             },
           },
         )
-        yield* turn(1)
         yield* redirectTask({
           run,
           task: id,
@@ -2233,7 +2232,7 @@ it.effect(
         yield* beat
         yield* beat
         yield* TestClock.adjust(2000)
-        const done = yield* finished(id)
+        const done = yield* finishedRedirect(id, run)
         assert.strictEqual(done.runs[run]?.state, 'succeeded')
         assert.strictEqual(sessions[0]?.interrupts, 1)
         assert.lengthOf(sessions[0]?.messages ?? [], 2)
@@ -2283,7 +2282,7 @@ it.effect(
         yield* turn(3)
         yield* beat
         yield* TestClock.adjust(2000)
-        const task = yield* finished(id)
+        const task = yield* finishedRedirect(id, run)
         assert.strictEqual(task.runs[run]?.state, 'succeeded')
         assert.lengthOf(sessions, 1)
         assert.strictEqual(sessions[0]?.interrupts, 1)
@@ -2380,7 +2379,6 @@ it.effect.each([
                 : [{ type: 'hang' }],
             { injectMidTurn: true, holdJoined: reply },
           )
-        yield* turn(1)
         yield* comment(id, 'Pending.')
         yield* beat
         yield* joined
@@ -2443,7 +2441,7 @@ it.effect('a redirect bounds retrieval of a withdrawn comment receipt', () =>
       const { id, run } = yield* asking()
       const insert = yield* Deferred.make<'insert' | 'reject' | 'cancel'>()
       const withdrawn = yield* Deferred.make<void>()
-      const { sessions, beat, turn, sent, reclaim } = yield* runRedirect(
+      const { sessions, beat, sent, reclaim } = yield* runRedirect(
         run,
         [{ type: 'wait', duration: 3000 }, ask],
         {
@@ -2470,7 +2468,6 @@ it.effect('a redirect bounds retrieval of a withdrawn comment receipt', () =>
           }),
         },
       )
-      yield* turn(1)
       yield* comment(id, 'Pending.')
       yield* beat
       yield* sent(2)
@@ -2657,7 +2654,7 @@ it.effect.each([0, 5000])(
         const { sessions, beats, turn, beat, receipt } = yield* runRedirect(
           run,
           (turn) => (turn === 1 ? [] : [{ type: 'hang' }]),
-          { injectMidTurn: true, ackDelay },
+          { injectMidTurn: true, delayReceipt: ackDelay },
         )
         yield* turn(2)
         yield* comment(id, 'Before.')
@@ -4294,10 +4291,9 @@ it.effect('shutdown takes over a stuck redirect interrupt', () =>
   withStore(() =>
     Effect.gen(function* () {
       const { id, run } = yield* asking()
-      const { turn, beat, interrupt, stop } = yield* runRedirect(run, [
+      const { sessions, beat, interrupt, stop } = yield* runRedirect(run, [
         { type: 'stuck' },
       ])
-      yield* turn(1)
       yield* redirectTask({
         run,
         task: id,
@@ -4309,7 +4305,11 @@ it.effect('shutdown takes over a stuck redirect interrupt', () =>
       yield* interrupt
       yield* beat
       yield* Effect.forkChild(stop, { startImmediately: true })
-      yield* TestClock.adjust(16_000)
+      yield* interrupt
+      yield* TestClock.adjust(14_999)
+      assert.isFalse(sessions[0]?.ended)
+      yield* TestClock.adjust(1)
+      assert.isTrue(sessions[0]?.ended)
       const task = yield* awaitTask(
         id,
         (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state !== 'running',
@@ -4324,14 +4324,13 @@ it.effect('the sixth failed redirect reaches the give-back limit', () =>
   withStore(() =>
     Effect.gen(function* () {
       const { id, run } = yield* asking()
-      const { sessions, turn, beat, reclaim } = yield* runRedirect(
+      const { sessions, beat, reclaim } = yield* runRedirect(
         run,
         [{ type: 'hang' }],
         {
           harness: { interrupt: false },
         },
       )
-      yield* turn(1)
       for (let attempt = 1; attempt <= 6; attempt++) {
         if (attempt > 1) yield* reclaim(id, attempt)
         yield* redirectTask({
@@ -4343,7 +4342,10 @@ it.effect('the sixth failed redirect reaches the give-back limit', () =>
         })
         assert.strictEqual((yield* beat).attempt, attempt)
       }
-      const task = yield* awaitTask(id, (t) => t.state === 'needs_decision')
+      const task = yield* awaitTask(
+        id,
+        (t) => t.runs[run]?.attempt === 6 && t.state === 'needs_decision',
+      )
       assert.strictEqual(task.reason, 'run_failed:release_limit')
       assert.deepInclude(task.runs[run], {
         state: 'failed',
@@ -4457,7 +4459,9 @@ it.effect.each([true, false])(
         yield* TestClock.adjust(1000)
         const done = yield* awaitTask(
           id,
-          (t) => t.state === 'finished' || t.state === 'needs_decision',
+          (t) =>
+            t.runs[run]?.attempt === 2 &&
+            (t.state === 'finished' || t.state === 'needs_decision'),
         )
         assert.strictEqual(done.state, 'finished')
         assert.deepInclude(done.runs[run], {
@@ -4514,24 +4518,22 @@ it.effect(
       Effect.gen(function* () {
         const { id, run } = yield* asking()
         let starts = 0
-        const { sessions, idle, turn, beat, activity, reclaim } =
-          yield* runRedirect(
-            run,
-            () => {
-              if (++starts === 1) return [{ type: 'hang' }]
-              if (starts === 2)
-                return [
-                  ask,
-                  { type: 'idle', background: ['build'], after: 1000 },
-                  { type: 'say', text: 'Restarted.' },
-                  { type: 'hang' },
-                ]
-              return [submit]
-            },
-            { harness: { interrupt: false } },
-          )
+        const { sessions, idle, beat, activity, reclaim } = yield* runRedirect(
+          run,
+          () => {
+            if (++starts === 1) return [{ type: 'hang' }]
+            if (starts === 2)
+              return [
+                ask,
+                { type: 'idle', background: ['build'], after: 1000 },
+                { type: 'say', text: 'Restarted.' },
+                { type: 'hang' },
+              ]
+            return [submit]
+          },
+          { harness: { interrupt: false } },
+        )
         const by = { task: id, actor: alice, writer: 'person' } as const
-        yield* turn(1)
         yield* redirectTask({ run, ...by, text: 'Ask about the port.' })
         yield* beat
         yield* reclaim(id)
@@ -4546,7 +4548,7 @@ it.effect(
         yield* redirectTask({ run, ...by, text: 'Use port 8080.' })
         yield* beat
         yield* reclaim(id, 3)
-        const done = yield* finished(id)
+        const done = yield* finishedRedirect(id, run, 3)
         assert.deepInclude(done.runs[run], {
           attempt: 3,
           giveBacks: 0,
@@ -4573,6 +4575,7 @@ it.effect.each([false, true])(
     withStore(() =>
       Effect.gen(function* () {
         const { id, run } = yield* asking()
+        yield* checkpoint('heldWait.waiting', id)
         const { sessions, beats, idle, beat, turn, receipt } =
           yield* runRedirect(
             run,
@@ -4587,11 +4590,10 @@ it.effect.each([false, true])(
                 : [{ type: 'wait', duration: 5000 }, submit],
             {
               injectMidTurn: true,
-              ackDelay: 2500,
+              delayReceipt: 2500,
               harness: { interrupt: restart },
             },
           )
-        yield* checkpoint('heldWait.waiting', id)
         yield* idle
         const waiting = yield* checkpoint('heldWait.fourthHeartbeat', id)
         assert.strictEqual(waiting.runs[run]?.state, 'waiting')
@@ -4618,7 +4620,7 @@ it.effect.each([false, true])(
         yield* receipt(2)
         yield* beat
         yield* TestClock.adjust(1500)
-        const done = yield* finished(id)
+        const done = yield* finishedRedirect(id, run)
         clearCheckpoint()
         assert.strictEqual(done.runs[run]?.state, 'succeeded')
         assert.isAtLeast(done.runs[run]?.activeMs ?? 0, 5000)
@@ -4679,13 +4681,16 @@ it.effect(
         yield* commentTask({ ...by, text: 'Keep it small.' })
         yield* answer
         for (let i = 0; i < 4; i++) yield* beat
-        yield* awaitTask(id, (t) => t.questions[2]?.state === 'open')
+        yield* awaitTask(
+          id,
+          (t) => t.runs[run]?.attempt === 1 && t.questions[2]?.state === 'open',
+        )
         yield* redirectTask({ run, ...by, text: 'Change direction.' })
         yield* beat
         yield* turn(3)
         yield* beat
         yield* TestClock.adjust(1000)
-        const done = yield* finished(id)
+        const done = yield* finishedRedirect(id, run)
         assert.strictEqual(done.runs[run]?.state, 'succeeded')
         assert.lengthOf(sessions[0]?.messages ?? [], 3)
         const answers = beats
@@ -4835,7 +4840,7 @@ const delayedAsk = Effect.fnUntraced(function* (
           input.tool === 'ask'
             ? Effect.andThen(
                 Deferred.succeed(committed, undefined),
-                /* virtual timer: delay the question reply across a heartbeat */ Effect.sleep(
+                /* virtual timer: keep the question active through a heartbeat */ Effect.sleep(
                   1500,
                 ),
               )
