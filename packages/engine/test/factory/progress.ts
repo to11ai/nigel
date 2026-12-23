@@ -5,6 +5,8 @@ import { Admission } from '../../src/runs/admission.ts'
 import { runWithFakes } from '../helpers/execution.ts'
 import { currentTiming, observed } from '../helpers/timing.ts'
 
+export const attemptKey = (run: string, attempt: number) => `${run}:${attempt}`
+
 interface Claims {
   starts: number
   empty: number
@@ -46,7 +48,7 @@ export const factoryRunner = Effect.fnUntraced(function* (
   const claims: Claims = { starts: 0, empty: 0, pending: false }
   let expected: string | undefined
   function record(run: string, attempt: number, phase: RunnerPhase) {
-    const key = `${run}:${attempt}`
+    const key = attemptKey(run, attempt)
     phases.set(key, phase)
     const sample = currentTiming.getStore()?.checkpoint
     if (key !== expected || !sample) return
@@ -119,7 +121,7 @@ export const factoryRunner = Effect.fnUntraced(function* (
         record(run, attempt, 'submitting')
         const reply = yield* form.end(input)
         record(run, attempt, 'returned')
-        if (reports) Queue.offerUnsafe(reports, `${run}:${attempt}`)
+        if (reports) Queue.offerUnsafe(reports, attemptKey(run, attempt))
         return reply
       }),
   }

@@ -30,8 +30,9 @@ import {
   observed,
   type Timing,
 } from '../helpers/timing.ts'
-import { factoryRunner, reviewWait } from './progress.ts'
+import { attemptKey, factoryRunner, reviewWait } from './progress.ts'
 
+const everyStage = Symbol('every stage')
 const isPaused = (t: FoldedTask) =>
   t.state === 'waiting' || t.state === 'needs_decision'
 
@@ -156,7 +157,7 @@ const start = Effect.fnUntraced(function* (
   let first = true
   const drive = Effect.fnUntraced(function* (
     reached: (task: FoldedTask) => boolean,
-    visit?: string,
+    visit?: string | typeof everyStage,
     step?: Step,
   ) {
     let [next] = first ? initial : yield* queued
@@ -170,14 +171,14 @@ const start = Effect.fnUntraced(function* (
           run: 'queued',
           attempt: attempt === null ? null : Number(attempt),
         }
-      if (stage === visit || visit === '*') {
+      if (stage === visit || visit === everyStage) {
         const state = yield* foldTask(db, id)
         if (reached(state)) {
-          clearCheckpoint()
+          if (step) clearCheckpoint()
           return state
         }
       }
-      const key = `${run}:${Number(attempt) + 1}`
+      const key = attemptKey(String(run), Number(attempt) + 1)
       watch(key)
       if (!first)
         yield* /* virtual timer: claim the queued run */ TestClock.adjust(
@@ -193,7 +194,7 @@ const start = Effect.fnUntraced(function* (
     if (step) mark(step, task)
     if (next) assert.equal(task.state, 'needs_decision')
     assert.isTrue(reached(task), `${task.stage}: ${task.state} ${task.reason}`)
-    clearCheckpoint()
+    if (step) clearCheckpoint()
     return task
   })
   if (name === 'small')
@@ -461,10 +462,10 @@ const planned = Effect.gen(function* () {
   assert.equal(approval.stage, 'plan_approval')
   clearCheckpoint()
   yield* approve(run.id, 'plan_approval')
-  yield* run.drive(reviewWait(run.claims), '*')
+  yield* run.drive(reviewWait(run.claims), everyStage)
   const deviations = yield* run.drive(
     observed('factory.deviations', isPaused, run.phases),
-    '*',
+    everyStage,
   )
   mark('factory.deviationsStage', deviations, run.phases)
   assert.equal(deviations.stage, 'deviations')
@@ -834,7 +835,7 @@ it.effect.each(['prepare_standards', 'review_verdict', 'approved_follow_ups'])(
             phases,
           )
           return isPaused(task)
-        }, '*')
+        }, everyStage)
         assert.equal(first.stage, 'confirm_follow_ups')
         clearCheckpoint()
         replay(
