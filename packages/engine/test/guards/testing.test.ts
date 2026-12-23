@@ -43,7 +43,9 @@ const boundedPoll =
 const timer = /(?:^|\.)(?:setTimeout|setInterval|setImmediate|sleep|delay)$/
 const deadline =
   /^(?:AbortSignal\.timeout|Effect\.timeout(?:Option|OrElse|Fail)?)$/
-const childProcess = /(?:^|\.)(?:exec(?:File)?|spawn)(?:Sync)?$/
+const childProcess =
+  /^node:child_process\.fork$|(?:^|\.)(?:exec(?:File)?|spawn)(?:Sync)?$/
+const microtask = /^(?:queueMicrotask|process\.nextTick)$/
 const clock = /^(?:(?:Date|performance)\.now|process\.hrtime(?:\.bigint)?)$/
 const nodeTest = /^(test|it)(\.(only|skip|todo))?$/
 const nodeHook = /^(before|after)(Each)?$/
@@ -175,7 +177,8 @@ function shortcut(target: string, loop: boolean) {
     target === 'Effect.yieldNowWith' ||
     /(?:^|\.)flakyTest$/.test(target) ||
     (loop &&
-      (target === 'Promise.resolve' ||
+      (microtask.test(target) ||
+        target === 'Promise.resolve' ||
         target === 'TestClock.adjust' ||
         target.endsWith('.pollUnsafe')))
   )
@@ -212,8 +215,7 @@ function documented(
     case 'external deadline':
       return (
         deadline.test(target) ||
-        ((target === 'setTimeout' || target === 'globalThis.setTimeout') &&
-          node.arguments.length >= 2) ||
+        (target === 'setTimeout' && node.arguments.length >= 2) ||
         childProcess.test(target)
       )
     case 'external poll': {
@@ -249,9 +251,9 @@ const namespaces = new Map([
   ['effect/testing/TestClock', 'TestClock'],
   ['vitest', ''],
   ['@effect/vitest', '@effect/vitest'],
-  ['node:timers', ''],
+  ['child_process', 'node:child_process'],
+  ['process', 'process'],
   ['timers', ''],
-  ['node:timers/promises', 'timers.promises'],
   ['timers/promises', 'timers.promises'],
 ])
 
@@ -266,17 +268,16 @@ function findings({ path, text }: SourceFile): string[] {
   for (const item of program.body) {
     if (item.type !== 'ImportDeclaration' || item.importKind === 'type')
       continue
-    const prefix = item.source.value.startsWith('.')
-      ? ''
-      : namespaces.get(item.source.value)
+    const source = item.source.value.replace(/^node:/, '')
+    const prefix = source.startsWith('.') ? '' : namespaces.get(source)
     for (const binding of item.specifiers) {
-      if (binding.type === 'ImportNamespaceSpecifier' && prefix !== undefined)
-        aliases.set(binding.local.name, prefix)
       if (
-        binding.type === 'ImportDefaultSpecifier' &&
-        /^(node:)?timers$/.test(item.source.value)
+        prefix !== undefined &&
+        (binding.type === 'ImportNamespaceSpecifier' ||
+          (binding.type === 'ImportDefaultSpecifier' &&
+            /^(timers|child_process|process)$/.test(source)))
       )
-        aliases.set(binding.local.name, '')
+        aliases.set(binding.local.name, prefix)
       if (binding.type === 'ImportSpecifier' && binding.importKind !== 'type') {
         const imported = name(binding.imported)
         aliases.set(
@@ -288,12 +289,17 @@ function findings({ path, text }: SourceFile): string[] {
   }
   function resolve(called: string, bindings: Map<string, Node>) {
     const root = /^[\w$]+/.exec(called)?.[0]
-    if (root && aliases.has(root) && bindings.has(root))
+    if (
+      root &&
+      bindings.has(root) &&
+      (aliases.has(root) ||
+        /^(globalThis|global|queueMicrotask|process|Promise)$/.test(root))
+    )
       return registration(called) ? called : ''
     return called
       .replace(/^[\w$]+/, (id) => aliases.get(id) ?? id)
       .replace(/^@effect\/vitest\.(live|effect|layer|prop)\b/, 'it.$1')
-      .replace(/^(?:@effect\/vitest)?\./, '')
+      .replace(/^(?:@effect\/vitest|globalThis|global)?\./, '')
       .replace(/^vitest\./, 'vi.')
   }
 
@@ -307,6 +313,7 @@ function findings({ path, text }: SourceFile): string[] {
   const contextCalls = new Map<Node, Array<() => void>>()
   const targets = new Map<Call, string>()
   const yieldReferences = new Set<Node>()
+  const microtaskExecutors = new Set<Node>()
 
   function collectReferences(
     node: Node,
@@ -363,6 +370,14 @@ function findings({ path, text }: SourceFile): string[] {
       resolve(name(node), bindings) === 'Effect.yieldNow'
     )
       yieldReferences.add(node)
+    if (
+      node.type === 'NewExpression' &&
+      resolve(name(node.callee), bindings) === 'Promise'
+    ) {
+      const executor = node.arguments[0]
+      if (executor && microtask.test(resolve(name(executor), bindings)))
+        microtaskExecutors.add(executor)
+    }
     if (node.type === 'CallExpression') {
       const callee = unwrapped(node.callee)
       const target = resolve(name(callee), bindings)
@@ -521,7 +536,8 @@ function findings({ path, text }: SourceFile): string[] {
       )
         report(node, 'await', scope)
     }
-    if (yieldReferences.has(node)) report(node, name(node), scope)
+    if (yieldReferences.has(node) || (loop && microtaskExecutors.has(node)))
+      report(node, name(node), scope)
     if (configuration && node.type === 'Property' && name(node.key) === 'retry')
       report(node, 'retry', scope)
     let repeated: Node | undefined
@@ -722,11 +738,16 @@ test('the guide catches waits and retries in executable code, including helper c
       await times.wait(5)
       await timers.scheduler.yield()
       await Atomics.waitAsync(buffer, 0, 0, 5).value
+      globalThis.Atomics.wait(buffer, 0, 0)
+      globalThis.performance.now()
+      globalThis.AbortSignal.timeout(500)
       await helpers.untilTask(id, done)
       await expect
         .poll(read).toBe(true)
       await untilTask(id, done, 'hold')
       while (!ready) await Promise.resolve()
+      while (!ready) await new Promise(resolve => queueMicrotask(resolve))
+      queueMicrotask(emit)
       while (!ready) await 0
       do { await (null as null) } while (!ready)
       while (!ready) await undefined
@@ -855,10 +876,14 @@ test('the guide catches waits and retries in executable code, including helper c
     'times.wait',
     'timers.scheduler.yield',
     'Atomics.waitAsync',
+    'globalThis.Atomics.wait',
+    'globalThis.performance.now',
+    'globalThis.AbortSignal.timeout',
     'helpers.untilTask',
     'expect.poll',
     'untilTask',
     'Promise.resolve',
+    'queueMicrotask',
     'await',
     'await',
     'await',
@@ -1013,6 +1038,10 @@ test('a reason covers just the matching timer, probe or external operation', () 
     spawn(bin, args, childOptions)
     /* external deadline: stop a hung child */ spawn(bin, args, childOptions)
     spawn(bin, args, slow ? {timeout: 5000} : {})
+    import { fork } from 'node:child_process'
+    fork(modulePath, childOptions)
+    /* external deadline: stop a hung child */ fork(modulePath, args, childOptions)
+    scope.fork(childOptions)
     it('stuck', () => {}, limit)
     while (!fiber.pollUnsafe()) await next()
     vi.setConfig({retry: 3})
@@ -1071,6 +1100,7 @@ test('a reason covers just the matching timer, probe or external operation', () 
     'execFileSync',
     'spawn',
     'spawn',
+    'fork',
     'timeout',
     'fiber.pollUnsafe',
     'retry',
