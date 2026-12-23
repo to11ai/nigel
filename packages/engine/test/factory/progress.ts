@@ -1,4 +1,4 @@
-import { Effect, type Latch } from 'effect'
+import { Effect, Queue } from 'effect'
 import type { RunnerPhase } from '../../../../scripts/checkpoint.ts'
 import { inProcess, type RunnerForm } from '../../src/runner/api.ts'
 import { Admission } from '../../src/runs/admission.ts'
@@ -40,10 +40,23 @@ export function reviewWait(claims: Claims) {
 export const factoryRunner = Effect.fnUntraced(function* (
   steps: Parameters<typeof runWithFakes>[0],
   options: NonNullable<Parameters<typeof runWithFakes>[1]>,
-  settled?: Latch.Latch,
+  reports?: Queue.Queue<string | null>,
 ) {
   const phases = new Map<string, RunnerPhase>()
   const claims: Claims = { starts: 0, empty: 0, pending: false }
+  let expected: string | undefined
+  function record(run: string, attempt: number, phase: RunnerPhase) {
+    const key = `${run}:${attempt}`
+    phases.set(key, phase)
+    const sample = currentTiming.getStore()?.checkpoint
+    if (key !== expected || !sample) return
+    if (sample.progress) sample.progress.phase = phase
+    // Why: admission precedes commit. Only the reply proves the attempt started.
+    if (phase === 'claimPending') return
+    sample.run = 'running'
+    sample.attempt = attempt
+    delete sample.runnerClaims
+  }
   const admission = yield* Admission
   const tracked = Admission.of({
     ...admission,
@@ -54,7 +67,7 @@ export const factoryRunner = Effect.fnUntraced(function* (
         admit &&
         ((run, attempt, recovery) => {
           if (!admit(run, attempt, recovery)) return false
-          phases.set(`${run}:${attempt}`, 'claimPending')
+          record(run, attempt, 'claimPending')
           return true
         }),
     ),
@@ -62,7 +75,7 @@ export const factoryRunner = Effect.fnUntraced(function* (
       const dispatch = admission.forAttempt(run, attempt, refused)
       return (kind, start) =>
         dispatch(kind, () => {
-          if (kind !== 'sandbox') phases.set(`${run}:${attempt}`, 'executing')
+          if (kind !== 'sandbox') record(run, attempt, 'executing')
           return start()
         })
     },
@@ -72,33 +85,41 @@ export const factoryRunner = Effect.fnUntraced(function* (
     ...options.overrides,
     claim(input) {
       // The runner serializes claim calls. Only a nonempty reply names an attempt.
-      const reply = Effect.suspend(() => {
+      return Effect.suspend(() => {
         claims.starts++
         claims.pending = true
+        const sample = currentTiming.getStore()?.checkpoint?.runnerClaims
+        if (sample) {
+          sample.started = true
+          sample.pending = true
+        }
         return Effect.map(form.claim(input), (claim) => {
-          if (claim) phases.set(`${claim.run}:${claim.attempt}`, 'received')
-          else claims.empty++
+          if (claim) record(claim.run, claim.attempt, 'received')
+          else {
+            claims.empty++
+            if (sample) sample.empty = true
+            // Why: missing approved files can stop a task during the claim itself.
+            if (reports) Queue.offerUnsafe(reports, null)
+          }
           return claim
         })
       }).pipe(
         Effect.ensuring(
           Effect.sync(() => {
             claims.pending = false
+            const sample = currentTiming.getStore()?.checkpoint?.runnerClaims
+            if (sample) sample.pending = false
           }),
         ),
       )
-      return settled
-        ? Effect.andThen(settled.close, reply).pipe(
-            Effect.ensuring(settled.open),
-          )
-        : reply
     },
     end: (input) =>
       Effect.gen(function* () {
-        const key = `${input.run}:${input.attempt}`
-        phases.set(key, 'submitting')
+        const { run, attempt } = input
+        record(run, attempt, 'submitting')
         const reply = yield* form.end(input)
-        phases.set(key, 'returned')
+        record(run, attempt, 'returned')
+        if (reports) Queue.offerUnsafe(reports, `${run}:${attempt}`)
         return reply
       }),
   }
@@ -107,5 +128,12 @@ export const factoryRunner = Effect.fnUntraced(function* (
     Admission,
     tracked,
   )
-  return { ...runner, phases, claims }
+  return {
+    ...runner,
+    phases,
+    claims,
+    watch(key: string) {
+      expected = key
+    },
+  }
 })

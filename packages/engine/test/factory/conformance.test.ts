@@ -1,7 +1,8 @@
 import { resolve } from 'node:path'
 import { assert, it } from '@effect/vitest'
-import { Effect, Latch, Option } from 'effect'
+import { Effect, Queue } from 'effect'
 import { TestClock } from 'effect/testing'
+import type { Step } from '../../../../scripts/checkpoint.ts'
 import { fakeDestination } from '../../../../scripts/fixtures/fake-destination.ts'
 import { stageScript, startCase } from '../../src/cases/agent.ts'
 import { checkSuite, type DefinitionCase } from '../../src/definition/cases.ts'
@@ -9,6 +10,8 @@ import { runAction } from '../../src/engine/background.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { type FoldedTask, foldEvents, foldTask } from '../../src/engine/fold.ts'
 import { moveTask } from '../../src/engine/move.ts'
+import { Database } from '../../src/store/database.ts'
+import { defaults } from '../../src/store/defaults.ts'
 import {
   approve,
   eventsOf,
@@ -17,7 +20,7 @@ import {
   reject,
   signal,
 } from '../helpers/engine.ts'
-import { untilTask } from '../helpers/execution.ts'
+import { awaiting } from '../helpers/receipts.ts'
 import { applyFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
 import {
@@ -42,33 +45,57 @@ function confirmedResult(gate: { subject: unknown }) {
   return result
 }
 
+// Why file scope: every case uses the same checkout. A new file run must
+// read the definition, linked skills and examples again.
+const root = resolve(import.meta.dirname, '../../../..')
+const inputs = Effect.runSync(
+  Effect.cached(
+    Effect.map(
+      checkSuite(resolve(root, '.nigel'), { root }),
+      ({ suite, problems }) => {
+        assert.isDefined(suite, JSON.stringify(problems))
+        return {
+          files: Object.freeze(suite.files),
+          cases: Object.freeze(
+            Object.fromEntries(
+              suite.cases.map((c) => [c.name, JSON.stringify(c)]),
+            ),
+          ),
+        }
+      },
+    ),
+  ),
+)
+
 const start = Effect.fnUntraced(function* (
   name: string,
-  settled?: Latch.Latch,
   revision?: ReturnType<typeof fakeDestination>['revision'],
 ) {
-  const root = resolve(import.meta.dirname, '../../../..')
-  const { suite, problems } = yield* checkSuite(resolve(root, '.nigel'), {
-    root,
-  })
-  assert.isDefined(suite, JSON.stringify(problems))
-  const fixture = suite.cases.find((c) => c.name === name)
+  const suite = yield* inputs
+  const fixture = suite.cases[name]
   assert.isDefined(fixture)
   // Why: the small case repeats the checked IDs in stage results and embedded review files.
-  const example: DefinitionCase = revision
-    ? JSON.parse(
-        JSON.stringify(fixture)
+  const example: DefinitionCase = JSON.parse(
+    revision
+      ? fixture
           .replaceAll(base, revision.base)
           .replaceAll('bcdef0123456789abcdef0123456789abcdef012', revision.head)
           .replaceAll('cdef0123456789abcdef0123456789abcdef0123', revision.tree)
-          .replaceAll('d'.repeat(40), revision.merge),
-      )
-    : fixture
+          .replaceAll('d'.repeat(40), revision.merge)
+      : fixture,
+  )
   const { project } = yield* applyFiles(suite.files)
   const run = yield* startCase(project, example)
   const id = run.id
+  const db = yield* Database
+  const reports = yield* Queue.unbounded<string | null>()
+  const queued = db.query(
+    `select id, stage, attempt from runs where task = $1 and state = 'queued'`,
+    [id],
+  )
+  const initial = yield* queued
   let script = { script: run.script, answer: run.answer }
-  const { sessions, sandboxes, phases, claims } = yield* factoryRunner(
+  const { sessions, sandboxes, phases, claims, watch } = yield* factoryRunner(
     (turn, message, session) => {
       const steps = script.script(turn, message, session)
       if (session.env.NIGEL_STAGE !== 'outcome') return steps
@@ -122,13 +149,59 @@ const start = Effect.fnUntraced(function* (
       ],
       answer: (_, command) => script.answer(command),
     },
-    settled,
+    reports,
   )
-  // Observe the first review separately from the rest of the build. Each
-  // wait covers a bounded stretch of work on the real database.
+  // Why: the runner claims immediately at startup, then once per interval.
+  // Only a committed queued run needs a tick. Hold time through its report.
+  let first = true
+  const drive = Effect.fnUntraced(function* (
+    reached: (task: FoldedTask) => boolean,
+    visit?: string,
+    step?: Step,
+  ) {
+    let [next] = first ? initial : yield* queued
+    const timing = currentTiming.getStore()
+    while (next) {
+      const { id: run, stage, attempt } = next
+      if (step && timing)
+        timing.checkpoint = {
+          step,
+          stage: String(stage),
+          run: 'queued',
+          attempt: attempt === null ? null : Number(attempt),
+        }
+      if (stage === visit || visit === '*') {
+        const state = yield* foldTask(db, id)
+        if (reached(state)) {
+          clearCheckpoint()
+          return state
+        }
+      }
+      const key = `${run}:${Number(attempt) + 1}`
+      watch(key)
+      if (!first)
+        yield* /* virtual timer: claim the queued run */ TestClock.adjust(
+          defaults.runner.claimMs,
+        )
+      first = false
+      const report = yield* awaiting(`${stage} ${key}`, Queue.take(reports))
+      if (report === null) break
+      assert.equal(report, key)
+      ;[next] = yield* queued
+    }
+    const task = yield* foldTask(db, id)
+    if (step) mark(step, task)
+    if (next) assert.equal(task.state, 'needs_decision')
+    assert.isTrue(reached(task), `${task.stage}: ${task.state} ${task.reason}`)
+    clearCheckpoint()
+    return task
+  })
   if (name === 'small')
-    yield* untilTask(id, (t) => t.visits.standards_review === 1)
-  const paused = untilTask(id, isPaused)
+    yield* drive((t) => t.visits.standards_review === 1, 'standards_review')
+  const paused = drive(isPaused)
+  const outcome = drive(
+    (t) => t.state === 'finished' || t.state === 'needs_decision',
+  )
   if (name === 'small') {
     const confirmation = yield* paused
     assert.equal(confirmation.stage, 'confirm_without_plan')
@@ -145,6 +218,9 @@ const start = Effect.fnUntraced(function* (
     sandboxes,
     phases,
     claims,
+    drive,
+    pauseAt: (step: Step) => drive(isPaused, undefined, step),
+    outcome,
     paused,
     replay(
       stages: DefinitionCase['stages'],
@@ -201,7 +277,6 @@ it.effect(
         })
       }),
     ),
-  20_000,
 )
 
 it.effect.each([
@@ -218,8 +293,8 @@ it.effect.each([
       Effect.gen(function* () {
         const host = fakeDestination()
         yield* Effect.addFinalizer(() => Effect.sync(host.close))
-        const { id, project, paused, replay, sessions, sandboxes } =
-          yield* start('small', undefined, host.revision)
+        const { id, project, paused, outcome, replay, sessions, sandboxes } =
+          yield* start('small', host.revision)
         const waiting = yield* paused
         assert.equal(waiting.stage, 'merged')
         assert.deepInclude(waiting.results.eligibility, {
@@ -254,10 +329,7 @@ it.effect.each([
           ],
         })
         yield* signal(id, 'merged', report)
-        const end = yield* untilTask(
-          id,
-          (t) => t.state === 'finished' || t.state === 'needs_decision',
-        )
+        const end = yield* outcome
         const met = verdict === 'met'
         assert.equal(end.state, met ? 'finished' : 'needs_decision')
         if (!met) assert.equal(end.stage, judged ? 'outcome' : 'verify_merge')
@@ -312,10 +384,7 @@ it.effect.each([
             actor: alice,
             writer: 'person',
           })
-          const retry = yield* untilTask(
-            id,
-            (t) => t.state === 'finished' || t.state === 'needs_decision',
-          )
+          const retry = yield* outcome
           assert.equal(retry.state, 'needs_decision')
         }
         assert.equal(yield* unblock, met)
@@ -332,7 +401,6 @@ it.effect.each([
         )
       }),
     ),
-  20_000,
 )
 
 it.effect(
@@ -384,23 +452,19 @@ it.effect(
         }
       }),
     ),
-  20_000,
 )
 
 const planned = Effect.gen(function* () {
   const run = yield* start('planned')
-  const approval = yield* untilTask(
-    run.id,
-    observed('factory.approval', isPaused),
-  )
+  const approval = yield* run.pauseAt('factory.approval')
   mark('factory.approvalStage', approval)
   assert.equal(approval.stage, 'plan_approval')
   clearCheckpoint()
   yield* approve(run.id, 'plan_approval')
-  yield* untilTask(run.id, reviewWait(run.claims))
-  const deviations = yield* untilTask(
-    run.id,
+  yield* run.drive(reviewWait(run.claims), '*')
+  const deviations = yield* run.drive(
     observed('factory.deviations', isPaused, run.phases),
+    '*',
   )
   mark('factory.deviationsStage', deviations, run.phases)
   assert.equal(deviations.stage, 'deviations')
@@ -432,7 +496,6 @@ it.effect(
         assert.isUndefined(end.visits.deviations)
       }),
     ),
-  20_000,
 )
 
 const base = 'abcdef0123456789abcdef0123456789abcdef01'
@@ -505,7 +568,7 @@ it.effect(
   () =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, paused, replay, sessions, sandboxes } =
+        const { id, paused, outcome, drive, replay, sessions, sandboxes } =
           yield* start('small')
         const first = yield* paused
         assert.equal(first.stage, 'merged')
@@ -564,10 +627,10 @@ it.effect(
           ...move,
           comment: 'Main advanced without conflicts.',
         })
-        yield* untilTask(
-          id,
+        yield* drive(
           (t) =>
             t.visits.standards_review === 2 || t.state === 'needs_decision',
+          'standards_review',
         )
         assert.equal((yield* paused).stage, 'confirm_without_plan')
         yield* approve(id, 'confirm_without_plan')
@@ -600,10 +663,7 @@ it.effect(
           )
         }
         yield* signal(id, 'merged', report)
-        const end = yield* untilTask(
-          id,
-          (t) => t.state === 'finished' || t.state === 'needs_decision',
-        )
+        const end = yield* outcome
         assert.equal(end.state, 'finished')
         assert.deepInclude(end.visits, { verify_merge: 1, outcome: 1 })
         const verify = sandboxes
@@ -619,7 +679,6 @@ it.effect(
         })
       }),
     ),
-  30_000,
 )
 
 it.effect(
@@ -627,15 +686,12 @@ it.effect(
   () =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, replay, sessions } = yield* planned
+        const { id, pauseAt, replay, sessions } = yield* planned
         const next = 'f'.repeat(40)
         const previous = yield* readOpenGate(id, 'deviations')
         replay({ pull_request: [{ exit_code: 1 }] })
         yield* approve(id, 'deviations')
-        const stopped = yield* untilTask(
-          id,
-          observed('conflict.pullRequest', isPaused),
-        )
+        const stopped = yield* pauseAt('conflict.pullRequest')
         assert.equal(stopped.stage, 'pull_request')
         for (const round of [1, 2, 3, 4] as const) {
           const head = String(round).repeat(40)
@@ -649,10 +705,7 @@ it.effect(
               comment: 'Resolve the conflict without changing the approach.',
             })
           else yield* reject(id, 'deviations', 'Correct the example.')
-          const waiting = yield* untilTask(
-            id,
-            observed(`conflict.round${round}Deviations`, isPaused),
-          )
+          const waiting = yield* pauseAt(`conflict.round${round}Deviations`)
           assert.equal(waiting.stage, 'deviations')
           assert.equal(waiting.rounds.build, round)
           assert.deepInclude(waiting.visits, {
@@ -682,10 +735,7 @@ it.effect(
           [base, 'origin/main', next, next, next],
         )
         yield* reject(id, 'deviations')
-        const exhausted = yield* untilTask(
-          id,
-          observed('conflict.exhaustion', isPaused),
-        )
+        const exhausted = yield* pauseAt('conflict.exhaustion')
         assert.deepInclude(exhausted, {
           state: 'needs_decision',
           reason: 'not_passed',
@@ -693,7 +743,6 @@ it.effect(
         assert.equal(exhausted.visits.implement, 5)
       }),
     ),
-  40_000,
 )
 
 it.effect(
@@ -767,7 +816,6 @@ it.effect(
         )
       }),
     ),
-  30_000,
 )
 
 it.effect.each(['prepare_standards', 'review_verdict', 'approved_follow_ups'])(
@@ -775,35 +823,18 @@ it.effect.each(['prepare_standards', 'review_verdict', 'approved_follow_ups'])(
   (stage) =>
     withStore(() =>
       Effect.gen(function* () {
-        const settled = yield* Latch.make(true)
-        const { id, replay, sandboxes, phases } = yield* start(
-          'feedback',
-          settled,
-        )
-        const first = yield* untilTask(
-          id,
-          (task) => {
-            mark(
-              task.visits.standards_review
-                ? 'followUps.firstGate'
-                : 'followUps.firstReview',
-              task,
-              phases,
-            )
-            return isPaused(task)
-          },
-          Effect.gen(function* () {
-            // Why wait at most one tick: a pending claim can itself need
-            // virtual time. A real reply lets the next poll run immediately.
-            if (!settled.isOpen()) {
-              const reply = yield* TestClock.withLive(
-                Effect.timeoutOption(settled.await, 100),
-              )
-              if (Option.isSome(reply)) return
-            }
-            yield* TestClock.adjust(100)
-          }),
-        )
+        const { id, drive, pauseAt, replay, sandboxes, phases } =
+          yield* start('feedback')
+        const first = yield* drive((task) => {
+          mark(
+            task.visits.standards_review
+              ? 'followUps.firstGate'
+              : 'followUps.firstReview',
+            task,
+            phases,
+          )
+          return isPaused(task)
+        }, '*')
         assert.equal(first.stage, 'confirm_follow_ups')
         clearCheckpoint()
         replay(
@@ -832,14 +863,12 @@ it.effect.each(['prepare_standards', 'review_verdict', 'approved_follow_ups'])(
           },
         )
         yield* approve(id, 'confirm_follow_ups')
-        yield* untilTask(
-          id,
-          observed('followUps.correction', (t) => t.visits.correct === 1),
+        yield* drive(
+          (t) => t.visits.correct === 1,
+          'correct',
+          'followUps.correction',
         )
-        const second = yield* untilTask(
-          id,
-          observed('followUps.secondGate', isPaused),
-        )
+        const second = yield* pauseAt('followUps.secondGate')
         mark('followUps.secondGate', second)
         assert.equal(second.stage, 'confirm_follow_ups')
         assert.deepInclude(second.visits, {
@@ -884,7 +913,7 @@ it.effect.each(['prepare_standards', 'review_verdict', 'approved_follow_ups'])(
           actor: alice,
           comment: 'Skip the unanswered gate.',
         })
-        const end = yield* untilTask(id, observed('followUps.stop', isPaused))
+        const end = yield* pauseAt('followUps.stop')
         mark('followUps.stop', end)
         if (stage === 'approved_follow_ups') {
           assert.equal(end.reason, 'file_fault')
@@ -902,7 +931,6 @@ it.effect.each(['prepare_standards', 'review_verdict', 'approved_follow_ups'])(
         clearCheckpoint()
       }),
     ),
-  30_000,
 )
 
 it.effect.each(['implement', 'approved_plan'])(
@@ -910,7 +938,7 @@ it.effect.each(['implement', 'approved_plan'])(
   (target) =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, replay } = yield* planned
+        const { id, pauseAt, replay } = yield* planned
         replay(
           {
             ...revision('a'.repeat(40), 1, 2),
@@ -939,15 +967,12 @@ it.effect.each(['implement', 'approved_plan'])(
             comment: 'Revisit the change.',
           })
         yield* move('plan')
-        const replacement = yield* untilTask(
-          id,
-          observed('factory.replacement', isPaused),
-        )
+        const replacement = yield* pauseAt('factory.replacement')
         mark('factory.replacementStage', replacement)
         assert.equal(replacement.stage, 'plan_approval')
         clearCheckpoint()
         yield* move(target)
-        const stopped = yield* untilTask(id, observed('factory.stop', isPaused))
+        const stopped = yield* pauseAt('factory.stop')
         mark('factory.state', stopped)
         assert.equal(stopped.state, 'needs_decision')
         mark('factory.visits', stopped)
@@ -967,7 +992,6 @@ it.effect.each(['implement', 'approved_plan'])(
         clearCheckpoint()
       }),
     ),
-  20_000,
 )
 
 it.effect(
@@ -1054,7 +1078,6 @@ it.effect(
         })
       }),
     ),
-  20_000,
 )
 
 it.effect(
@@ -1062,7 +1085,7 @@ it.effect(
   () =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, paused, replay, sessions } = yield* start('planned')
+        const { id, drive, paused, replay, sessions } = yield* start('planned')
         assert.equal((yield* paused).stage, 'plan_approval')
         const head = 'a'.repeat(40)
         const second = revision('b'.repeat(40), 2)
@@ -1139,9 +1162,9 @@ it.effect(
           },
         )
         yield* approve(id, 'plan_approval')
-        yield* untilTask(id, (t) => t.visits.implement === 2)
-        yield* untilTask(id, (t) => t.visits.correct === 1)
-        yield* untilTask(id, (t) => t.visits.answer === 1)
+        yield* drive((t) => t.visits.implement === 2, 'implement')
+        yield* drive((t) => t.visits.correct === 1, 'correct')
+        yield* drive((t) => t.visits.answer === 1, 'answer')
         assert.equal((yield* paused).stage, 'deviations')
         assert.deepInclude(
           confirmedResult(yield* readOpenGate(id, 'deviations')),
@@ -1196,7 +1219,6 @@ it.effect(
         )
       }),
     ),
-  30_000,
 )
 
 it.effect(
@@ -1204,7 +1226,7 @@ it.effect(
   () =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, replay } = yield* planned
+        const { id, drive, pauseAt, replay } = yield* planned
         const feedback = (head: string, round: number, visit: number) => {
           const clean = { status: 'complete', summary: 'Expiry documented' }
           replay(
@@ -1255,36 +1277,29 @@ it.effect(
         }
         feedback('b'.repeat(40), 2, 3)
         yield* reject(id, 'deviations')
-        yield* untilTask(
-          id,
-          observed('sameHead.firstAnswer', (t) => t.visits.answer === 1),
+        yield* drive(
+          (t) => t.visits.answer === 1,
+          'answer',
+          'sameHead.firstAnswer',
         )
-        const second = yield* untilTask(
-          id,
-          observed('sameHead.secondGate', isPaused),
-        )
+        const second = yield* pauseAt('sameHead.secondGate')
         mark('sameHead.secondStage', second)
         assert.equal(second.stage, 'deviations')
         clearCheckpoint()
         replay(revision('c'.repeat(40), 3))
         yield* reject(id, 'deviations')
-        const third = yield* untilTask(
-          id,
-          observed('sameHead.thirdGate', isPaused),
-        )
+        const third = yield* pauseAt('sameHead.thirdGate')
         mark('sameHead.thirdStage', third)
         assert.equal(third.stage, 'deviations')
         clearCheckpoint()
         feedback('d'.repeat(40), 4, 6)
         yield* reject(id, 'deviations')
-        yield* untilTask(
-          id,
-          observed(
-            'sameHead.fifthVerdict',
-            (t) => t.visits.review_verdict === 5,
-          ),
+        yield* drive(
+          (t) => t.visits.review_verdict === 5,
+          'review_verdict',
+          'sameHead.fifthVerdict',
         )
-        const end = yield* untilTask(id, observed('sameHead.stop', isPaused))
+        const end = yield* pauseAt('sameHead.stop')
         mark('sameHead.state', end)
         assert.deepInclude(end, {
           reason: 'stopped',
@@ -1302,7 +1317,6 @@ it.effect(
         clearCheckpoint()
       }),
     ),
-  30_000,
 )
 
 it.effect(
@@ -1350,7 +1364,6 @@ it.effect(
         })
       }),
     ),
-  20_000,
 )
 
 it.effect.each([
@@ -1372,7 +1385,7 @@ it.effect.each([
   (change) =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, deviations, replay } = yield* planned
+        const { id, pauseAt, deviations, replay } = yield* planned
         const second = revision('b'.repeat(40), 2)
         replay({
           ...second,
@@ -1381,10 +1394,7 @@ it.effect.each([
         mark('comparison.reject', deviations)
         yield* reject(id, 'deviations')
         clearCheckpoint()
-        const stopped = yield* untilTask(
-          id,
-          observed('comparison.pause', isPaused),
-        )
+        const stopped = yield* pauseAt('comparison.pause')
         mark('comparison.state', stopped)
         assert.equal(stopped.state, 'needs_decision')
         mark('comparison.stage', stopped)
@@ -1394,7 +1404,6 @@ it.effect.each([
         clearCheckpoint()
       }),
     ),
-  20_000,
 )
 
 it('the review wait samples runner calls only across consecutive queued polls', () => {
