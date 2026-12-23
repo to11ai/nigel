@@ -148,14 +148,23 @@ function cache(now = () => 0) {
 
 test('an isolated checkout reuses a complete pure file across an unrelated edit', (t) => {
   const { first, second } = checkouts(t)
-  const { run, writer, reader } = cache()
-  const fresh = run(writer, first, task, execute)
+  let time = 10
+  const { run, writer, reader } = cache(() => time)
+  const fresh = run(writer, first, task, (cwd, selected) => {
+    time += 37
+    return execute(cwd, selected)
+  })
   assert.equal(fresh.cache, 'miss')
   assert.equal(fresh.result.passed, true)
   const unexpected = () => assert.fail('executed on a hit')
-  const hit = run(reader, second, task, unexpected)
-  assert.equal(hit.cache, 'hit')
-  assert.deepEqual(hit.result, fresh.result)
+  time += 100
+  const hit = {
+    cache: 'hit',
+    source: 'remote',
+    avoidedMs: 37,
+    result: fresh.result,
+  }
+  assert.deepEqual(run(reader, second, task, unexpected), hit)
   writeFileSync(resolve(second, '../README.md'), 'unrelated')
   assert.deepEqual(run(reader, second, task, unexpected), hit)
   const moved = resolve(second, '../../moved')
