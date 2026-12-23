@@ -3,19 +3,12 @@ import { readFileSync } from 'node:fs'
 import { isDeepStrictEqual, parseArgs } from 'node:util'
 import type { CheckReport } from './check-report.ts'
 
-const { values, positionals } = parseArgs({
-  options: {
-    json: { type: 'boolean' },
-    rerun: { type: 'string', multiple: true },
-    other: { type: 'string', multiple: true },
-  },
-  allowPositionals: true,
-})
-const [first, against] = positionals
-if (!first || !against || positionals.length !== 2)
-  throw Error(
-    'Usage: node scripts/classify.ts initial.json base.json [--other parent.json] [--rerun retry.json] [--json]',
-  )
+type Reports = {
+  initial: CheckReport | null
+  base: CheckReport | null
+  other?: CheckReport | null
+  rerun?: CheckReport | null
+}
 
 function read(path: string): CheckReport | null {
   try {
@@ -25,16 +18,10 @@ function read(path: string): CheckReport | null {
   }
 }
 
-const initial = read(first)
-const base = read(against)
 function optional(paths: string[] | undefined) {
   if (!paths) return undefined
   return paths.length === 1 && paths[0] ? read(paths[0]) : null
 }
-const rerun = optional(values.rerun)
-const other = optional(values.other)
-const reports = { initial, base, other, rerun }
-const runs = Object.values(reports).filter((row) => row != null)
 
 function text(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
@@ -122,7 +109,11 @@ function sameFailure(initial: CheckReport, row: CheckReport) {
   )
 }
 
-function related(initial: CheckReport, base: CheckReport) {
+function related(
+  initial: CheckReport,
+  base: CheckReport,
+  other?: CheckReport | null,
+) {
   const git = (...args: string[]) =>
     execFileSync('git', ['--no-replace-objects', ...args], {
       encoding: 'utf8',
@@ -130,7 +121,8 @@ function related(initial: CheckReport, base: CheckReport) {
       env: { ...process.env, GIT_NO_LAZY_FETCH: '1' },
     }).trim()
   try {
-    for (const row of runs) {
+    // A comparable rerun already names the initial commit.
+    for (const row of other ? [initial, base, other] : [initial, base]) {
       if (
         git('rev-parse', '--verify', `${row.revision}^{commit}`) !==
         row.revision
@@ -158,7 +150,8 @@ function related(initial: CheckReport, base: CheckReport) {
   }
 }
 
-function classify() {
+function classify({ initial, base, other, rerun }: Reports) {
+  const runs = [initial, base, other, rerun].filter((row) => row != null)
   if (
     !initial ||
     !base ||
@@ -177,8 +170,7 @@ function classify() {
   )
     return 'inconclusive'
   if (rerun && rerun.revision !== initial.revision) return 'inconclusive'
-  if (initial.revision === base.revision || !related(initial, base))
-    return 'inconclusive'
+  if (initial.revision === base.revision) return 'inconclusive'
   if (
     runs.some((row) => !isDeepStrictEqual(initial.conditions, row.conditions))
   )
@@ -192,34 +184,64 @@ function classify() {
   return sameFailure(initial, base) ? 'pre_existing' : 'inconclusive'
 }
 
-const classification = classify()
-const inconsistentRerun =
-  classification === 'inconsistent_rerun' ||
-  (classification === 'environment_difference' &&
-    initial &&
-    rerun &&
-    isDeepStrictEqual(initial.conditions, rerun.conditions) &&
-    !sameFailure(initial, rerun))
-if (values.json)
-  console.log(
-    JSON.stringify({
-      classification,
-      ...reports,
-      ...(inconsistentRerun && { inconsistentRerun: true }),
-    }),
-  )
-else {
-  console.log(classification)
-  if (classification === 'environment_difference' && inconsistentRerun)
-    console.log('inconsistent_rerun')
-  for (const [role, row] of Object.entries(reports)) {
-    if (row === null) console.log(`${role}: report unavailable`)
-    if (!row) continue
-    console.log(
-      `${role} ${row.status}: ${row.rule} ${row.location ?? ''} ${row.observed}\nReproduce at ${row.revision}: ${row.reproducer}\nEvidence: ${row.evidence ?? 'unavailable'}`,
-    )
-    if (classification === 'environment_difference')
-      console.log(JSON.stringify(row.conditions))
+// Compares the reported facts only. The command must verify ancestry in Git.
+export function compareReports(reports: Reports) {
+  const { initial, rerun } = reports
+  const classification = classify(reports)
+  const inconsistentRerun =
+    classification === 'inconsistent_rerun' ||
+    (classification === 'environment_difference' &&
+      initial &&
+      rerun &&
+      isDeepStrictEqual(initial.conditions, rerun.conditions) &&
+      !sameFailure(initial, rerun))
+  return {
+    classification,
+    ...(inconsistentRerun && { inconsistentRerun: true }),
   }
 }
-process.exitCode = 1
+
+if (import.meta.main) {
+  const { values, positionals } = parseArgs({
+    options: {
+      json: { type: 'boolean' },
+      rerun: { type: 'string', multiple: true },
+      other: { type: 'string', multiple: true },
+    },
+    allowPositionals: true,
+  })
+  const [first, against] = positionals
+  if (!first || !against || positionals.length !== 2)
+    throw Error(
+      'Usage: node scripts/classify.ts initial.json base.json [--other parent.json] [--rerun retry.json] [--json]',
+    )
+  const initial = read(first)
+  const base = read(against)
+  const other = optional(values.other)
+  const reports = { initial, base, other, rerun: optional(values.rerun) }
+  let finding = compareReports(reports)
+  if (
+    initial &&
+    base &&
+    finding.classification !== 'inconclusive' &&
+    !related(initial, base, other)
+  )
+    finding = { classification: 'inconclusive' }
+  if (values.json) console.log(JSON.stringify({ ...finding, ...reports }))
+  else {
+    const { classification, inconsistentRerun } = finding
+    console.log(classification)
+    if (classification === 'environment_difference' && inconsistentRerun)
+      console.log('inconsistent_rerun')
+    for (const [role, row] of Object.entries(reports)) {
+      if (row === null) console.log(`${role}: report unavailable`)
+      if (!row) continue
+      console.log(
+        `${role} ${row.status}: ${row.rule} ${row.location ?? ''} ${row.observed}\nReproduce at ${row.revision}: ${row.reproducer}\nEvidence: ${row.evidence ?? 'unavailable'}`,
+      )
+      if (classification === 'environment_difference')
+        console.log(JSON.stringify(row.conditions))
+    }
+  }
+  process.exitCode = 1
+}

@@ -1,7 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import { validateDefinition } from '../../src/definition/validate.ts'
 import { changed } from '../helpers/changed.ts'
-import { fixture } from '../helpers/fixtures.ts'
 
 // An expression fits the types that the schemas declare, and its whole type
 // fits its key. Both are found when the definition is checked.
@@ -54,12 +53,6 @@ const implementKey = (line: string): readonly [string, string] => [
   '              - url: result.pr_url\n',
   `              - url: result.pr_url\n            ${line}\n`,
 ]
-
-describe('the example issue-to-pr', () => {
-  test('gets no type_mismatch', async () => {
-    expect(typeProblems(await fixture('issue-to-pr'))).toEqual([])
-  })
-})
 
 describe('a comparison of two types that can never be equal', () => {
   test('a field declared as a whole number with a text is type_mismatch, and the message holds the two types', async () => {

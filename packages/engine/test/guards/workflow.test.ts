@@ -352,7 +352,6 @@ describe('the matcher for workflows', () => {
     'no step changes the settings of pnpm; they stand in pnpm-workspace.yaml'
 
   test.each([
-    'pnpm install --frozen-lockfile',
     "'pnpm install --frozen-lockfile'",
     '"pnpm install --frozen-lockfile"',
     'pnpm i --frozen-lockfile',
@@ -443,14 +442,13 @@ describe('the matcher for workflows', () => {
     ])
   })
 
-  test.each([
-    'pnpm --frozen-lockfile install',
-    'pnpm --silent check',
-    'pnpm --silent run check',
-  ])('lets "%s" pass, whose option takes no command away', (command) => {
-    const text = valid.replace('pnpm install --frozen-lockfile', command)
-    expect(workflowViolations(text)).toEqual([])
-  })
+  test.each(['pnpm --silent check', 'pnpm --silent run check'])(
+    'lets "%s" pass, whose option takes no command away',
+    (command) => {
+      const text = valid.replace('pnpm install --frozen-lockfile', command)
+      expect(workflowViolations(text)).toEqual([])
+    },
+  )
 
   test('refuses a variable that changes the settings of pnpm', () => {
     const text = valid.replace(

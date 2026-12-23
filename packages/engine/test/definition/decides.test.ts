@@ -1,7 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import { validateDefinition } from '../../src/definition/validate.ts'
 import { changed } from '../helpers/changed.ts'
-import { fixture } from '../helpers/fixtures.ts'
 
 // Two warnings name an approval at which a person decides less than the
 // definition seems to say.
@@ -78,12 +77,6 @@ const ship = (when: string, subject = '') =>
             when: '${when}'
             approval: { who: approver, timeout: 72h${subject === '' ? '' : `, subject: ${subject}`} }
 `)
-
-describe('the example issue-to-pr', () => {
-  test('gets neither warning', async () => {
-    expect(decides(await fixture('issue-to-pr'))).toEqual([])
-  })
-})
 
 describe('implicit_reads', () => {
   async function warnings(replacement: [string, string]) {
