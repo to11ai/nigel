@@ -51,16 +51,20 @@ function* prose(text: string) {
 
 const linkTarget = /\]\([^)]*\)/g
 
+// Why: GitHub treats ASCII symbols and Unicode punctuation as boundaries
+// for underscore emphasis, but not other symbols such as ×.
+const boundary = /[\s\p{P}$+<=>^`|~]/u
+
 function headingText(title: string) {
   // Why: only an equal-width backtick run closes code. An unmatched run
   // leaves the rest of the heading open to emphasis.
-  const parts = title.match(/`+|_+|[^`_]+/g) ?? []
+  const parts = title.match(/\\[\\_]|`+|_+|[^`_\\]+|\\/g) ?? []
   const lastTick = new Map<string, number>()
   for (const [i, part] of parts.entries()) {
     if (part.startsWith('`')) lastTick.set(part, i)
   }
 
-  const open: { index: number; remaining: number }[] = []
+  const open: { index: number; width: number; canClose: boolean }[] = []
   let code = ''
   for (const [i, part] of parts.entries()) {
     if (code) {
@@ -68,24 +72,31 @@ function headingText(title: string) {
     } else if (part.startsWith('`')) {
       if (lastTick.get(part) !== i) code = part
     } else if (part.startsWith('_')) {
-      const before = parts[i - 1] ?? ' '
-      const after = parts[i + 1] ?? ' '
+      const before = parts[i - 1]?.match(/.$/u)?.[0] ?? ' '
+      const after = parts[i + 1]?.match(/^./u)?.[0] ?? ' '
+      const canOpen = boundary.test(before) && !/\s/.test(after)
+      const canClose = boundary.test(after) && !/\s/.test(before)
       let remaining = part.length
-      if (!/[\s\\]$/.test(before) && !/^[\p{L}\p{N}]/u.test(after)) {
-        // Why: a single run can close both inner and outer emphasis.
-        while (remaining) {
-          const opener = open.at(-1)
-          if (!opener) break
-          const used = Math.min(remaining, opener.remaining)
-          remaining -= used
-          opener.remaining -= used
-          parts[opener.index] = '_'.repeat(opener.remaining)
-          if (!opener.remaining) open.pop()
-        }
-        parts[i] = '_'.repeat(remaining)
+      while (canClose && remaining) {
+        // Why: CommonMark's rule of three uses the original run lengths
+        // even when part of a run has already closed inner emphasis.
+        const index = open.findLastIndex(
+          (opener) =>
+            !(canOpen || opener.canClose) ||
+            part.length % 3 === 0 ||
+            (opener.width + part.length) % 3 !== 0,
+        )
+        const opener = open[index]
+        if (!opener) break
+        const markers = parts[opener.index] ?? ''
+        const used = Math.min(remaining, markers.length)
+        remaining -= used
+        parts[opener.index] = markers.slice(used)
+        open.length = markers.length === used ? index : index + 1
       }
-      if (remaining && !/[\p{L}\p{N}\\]$/u.test(before) && !/^\s/.test(after)) {
-        open.push({ index: i, remaining })
+      parts[i] = part.slice(0, remaining)
+      if (remaining && canOpen) {
+        open.push({ index: i, width: part.length, canClose })
       }
     }
   }

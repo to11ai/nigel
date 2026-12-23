@@ -6,7 +6,17 @@ test('the inventory keeps the preamble and fenced bytes but not sample headings 
   const files = new Map([
     [
       'docs/a.md',
-      'Intro\n## A\n[Other](b.md#two)\n~~~~\n~~~\n## A\n[Missing](x)\n~~~~\n## A\n[First](#a)\n### What does _not_ qualify\n### run_id and `_id_`\n### _foo_bar_ __strong__ ___both___\n### __outer _inner_ text__ and ``_id_ ` x``\n### __outer _inner___ and ___inner_ outer__',
+      [
+        'Intro\n## A\n[Other](b.md#two)\n~~~~\n~~~\n## A\n[Missing](x)\n~~~~\n## A\n[First](#a)',
+        '### What does _not_ qualify',
+        '### run_id and `_id_`',
+        '### _foo_bar_ __strong__ ___both___',
+        '### __outer _inner_ text__ and ``_id_ ` x``',
+        '### __outer _inner___ and ___inner_ outer__',
+        String.raw`### \\_foo_ and \_lit_`,
+        '### __a!_?',
+        '### ×_foo_',
+      ].join('\n'),
     ],
   ])
   const { sections, links } = inventory(files)
@@ -21,6 +31,9 @@ test('the inventory keeps the preamble and fenced bytes but not sample headings 
       ['docs/a.md#foo_bar-strong-both', 13],
       ['docs/a.md#outer-inner-text-and-_id_--x', 14],
       ['docs/a.md#outer-inner-and-inner-outer', 15],
+      ['docs/a.md#foo-and-_lit_', 16],
+      ['docs/a.md#__a_', 17],
+      ['docs/a.md#_foo_', 18],
     ],
   )
   assert.deepEqual(links, [
@@ -64,7 +77,9 @@ test('the corpus includes non-pages and nested guidance, and points back to tool
 test('a plain path in review instructions is a reader, not a Markdown link', () => {
   const { readers, links } = inventory(
     new Map([
-      ['CLAUDE.md', '@AGENTS.md'],
+      ['AGENTS.md', 'Root'],
+      ['packages/engine/AGENTS.md', 'Engine'],
+      ['CLAUDE.md', '@AGENTS.md and packages/engine/AGENTS.md'],
       [
         '.nigel/agents/reviewer.md',
         'Follow base/docs/design/review-verdict.md.',
@@ -74,6 +89,7 @@ test('a plain path in review instructions is a reader, not a Markdown link', () 
   assert.deepEqual(links, [])
   assert.deepEqual(readers, [
     { from: 'CLAUDE.md', line: 1, target: 'AGENTS.md' },
+    { from: 'CLAUDE.md', line: 1, target: 'packages/engine/AGENTS.md' },
     {
       from: '.nigel/agents/reviewer.md',
       line: 1,

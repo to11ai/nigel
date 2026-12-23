@@ -9,7 +9,7 @@ const page = /\.mdx?$/i
 const material =
   /^(?:docs|examples|\.agents|\.claude|\.nigel|scripts\/review-prompts|packages\/engine\/test\/fixtures)\//
 const reference =
-  /(?:\b(?:docs|examples|evaluations|review-prompts)|\.(?:agents|claude|nigel))\/[\w.*$#/{}-]*|\b[\w.-]+\.mdx?\b(?:#[\w-]+)?|(?<=['"])(?:docs|examples|review-prompts)(?=['"])/g
+  /(?:\b(?:docs|examples|evaluations|review-prompts)|\.(?:agents|claude|nigel))\/[\w.*$#/{}-]*|\b[\w./-]+\.mdx?\b(?:#[\w-]+)?|(?<=['"])(?:docs|examples|review-prompts)(?=['"])/g
 
 export function inventory(files: ReadonlyMap<string, string | Buffer>) {
   const sources = []
@@ -28,12 +28,19 @@ export function inventory(files: ReadonlyMap<string, string | Buffer>) {
       )
     ) {
       for (const [i, line] of text.split('\n').entries()) {
-        for (const [target] of line.matchAll(reference))
-          readers.push({
-            from: path,
-            line: i + 1,
-            target: target.replace(/\.$/, ''),
-          })
+        for (const [match] of line.matchAll(reference)) {
+          const literal = match.replace(/\.$/, '')
+          // Why: review prompts can name a checkout before the docs root.
+          // Keep the full path for tracked files and known material roots.
+          const target =
+            material.test(literal) || files.has(literal.replace(/#.*/, ''))
+              ? literal
+              : literal.replace(
+                  /^.*?\/(?=docs\/|examples\/|review-prompts\/)/,
+                  '',
+                )
+          readers.push({ from: path, line: i + 1, target })
+        }
       }
     }
     if (
