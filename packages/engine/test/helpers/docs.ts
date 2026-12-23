@@ -1,3 +1,4 @@
+import { lstatSync } from 'node:fs'
 import { readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 
@@ -15,6 +16,10 @@ export async function readDocs(root: string): Promise<Doc[]> {
         ['README.md', 'AGENTS.md', 'SECURITY.md'].includes(entry.name),
     )
     .map((entry) => entry.name)
+  const rules = 'packages/engine/AGENTS.md'
+  if (lstatSync(join(root, rules), { throwIfNoEntry: false })?.isFile()) {
+    paths.push(rules)
+  }
   if (entries.some((entry) => entry.isDirectory() && entry.name === 'docs')) {
     for (const entry of await readdir(join(root, 'docs'), {
       recursive: true,

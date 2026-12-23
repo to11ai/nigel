@@ -8,6 +8,26 @@ On [main at 9d073978, attempt 1](https://github.com/to11ai/nigel/actions/runs/50
 
 The same clean revision passed locally in 457.29 seconds with four Turbo misses (Linux x64, Node 26.15.1, pnpm 11.29.0, `node scripts/check-report.ts --json`). It ran 445 script tests, 24 definition cases and 4,309 engine cases in 219 files. The [workflow](../.github/workflows/check.yml), engine schedule and engine test files match the trial bases. The affected reporter changed and root gained tests. Matching engine counts alone cannot transfer results between revisions.
 
+## Ordinary PRs used 1,961.28 runner seconds per verified integration
+
+The [December 21, 2026 UTC window](https://api.github.com/repos/to11ai/nigel/actions/runs?created=2026-12-21&per_page=100) includes every run created that day. Ordinary PRs used **49,032 seconds for 25 distinct merges** with first-attempt verdicts (24 passes, one failure). The 12 timeouts used 17,151 of those seconds, including 7,342 in cancelled jobs. All 37 runs gave advisory feedback within 46 seconds (33 static, four smoke), but only **67.6%** delivered a verdict. There were no check retries, supersessions or unexplained cancellations.
+
+| Workload | Delivered / eligible | Queue | First feedback | Verdict | Runner seconds | Verified integrations | Seconds each |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ordinary PR | 25/37 | 8 / 9 | 27 / 45 | 473 / 598 | 49,032 | 25 | 1,961.28 |
+| Extended PR | 38/43 | 8 / 13 | 29 / 42 | 488.5 / 608 | 62,794 | unknown | unknown |
+| Main push | 23/29 | 7 / 9 | 29 / 38 | 501 / 612 | 37,889 | 23 | 1,647.35 |
+
+Times are median / nearest-rank p95 in seconds. Queue and feedback cover all eligible runs. Verdict times cover only delivered answers. None reaches the [100-verdict minimum](design/implementation.md#testing) for a tail claim. The ordinary layout changed: `check` ran the suite on 28 runs (19 verdicts, 36,145 runner seconds), then aggregated `ordinary` on nine (six verdicts, 12,887 seconds). Neither layout alone reaches 20 verified integrations. Half the pooled ordinary rate is 980.64 seconds. This is a historical target, not a matched control or evidence of savings.
+
+Across 556 runs, 1,535 non-skipped jobs used **153,168 runner seconds**. The three rows total 149,715, including 79,471 in `Compare` jobs and 9,604 in `crash`. The 222 signals and 222 observations added 3,148, including 1,102 in cancelled observations. Three scheduled deterministic runs added **305**. No stress run appeared. Compare overall consumption with all three components, without assigning unrelated jobs to ordinary PRs.
+
+### Reproduce the day while Actions retains the evidence
+
+Use [daily history](design/implementation.md#testing) with a private directory. Run `node scripts/ci-history.ts refresh DIR 2026-12-21` with the 89 retained `check-RUN-1/check.json` paths appended, then `node scripts/ci-history.ts snapshot DIR 2026-12-21`. The [check-only run list](https://api.github.com/repos/to11ai/nigel/actions/workflows/check.yml/runs?created=2026-12-21) gave the same 109 checks. With neither reports nor saved fingerprints, ordinary work stayed 49,032 seconds but the denominator became unknown. The [extended setup failure](https://github.com/to11ai/nigel/actions/runs/50769871641/job/156669636091) supplied a verdict without a report. Identifying the other 37 merges cannot price that group.
+
+All jobs requested `ubuntu-latest`. The 109 full-check job logs showed Ubuntu 26.04 image `20261214.36.1`; all 108 that reached runtime setup showed Node 24.24.0 and pnpm 11.29.0. Match the checkout commit to each report and check ordered Git parents against base and head. All 25 ordinary merges matched. On [two](https://github.com/to11ai/nigel/actions/runs/50735321999) [extended failures](https://github.com/to11ai/nigel/actions/runs/50832908077) the event base differed from the actual first parent. Keep the merge commit as the identity. Do not substitute a head, assume a cache state or treat this replay as qualification.
+
 ## Historical replay: early feedback on 20 PR runs, verdicts on eight
 
 Use the [baseline](../scripts/ci-baseline.ts) for December 18–20 UTC, 2026. Within `ordinary.attempts` take the 20 consecutive PR runs from [50343084833](https://github.com/to11ai/nigel/actions/runs/50343084833) through [50594804251](https://github.com/to11ai/nigel/actions/runs/50594804251) inclusive. Pass the eight retained `check-RUN-1/check.json` reports on their creation dates. I checked each integration's ordered Git parents against its base and head. Pool those 20 rows with `summary`. Never save the subset as whole days. These runs predate the separate ordinary job. The required `check` ran the suite itself.
