@@ -1,7 +1,46 @@
+import { once } from 'node:events'
+import { Effect, Stream } from 'effect'
 import EmbeddedPostgres from 'embedded-postgres'
-import { vi } from 'vitest'
+import { assert, vi } from 'vitest'
 import type { PostgresReason } from '../../../../scripts/checkpoint.ts'
+import type { apiClient } from '../../src/api/client.ts'
 import { currentTiming } from '../helpers/timing.ts'
+
+export async function stopChild(
+  instance: unknown,
+  pid: number,
+  signal: 'SIGINT' | 'SIGKILL',
+) {
+  assert.instanceOf(instance, EmbeddedPostgres)
+  const child = instance['process']
+  assert.isDefined(child)
+  assert.equal(child.pid, pid)
+  const exited = once(child, 'exit')
+  child.kill(signal)
+  await exited
+}
+
+export async function observeEvent(
+  api: ReturnType<typeof apiClient>,
+  task: string,
+  type: string,
+  signal: AbortSignal,
+) {
+  const deadline =
+    /* external deadline: close a stalled HTTP event stream */ AbortSignal.timeout(
+      3000,
+    )
+  const events = await Effect.runPromise(
+    api.follow(task).pipe(
+      Stream.takeUntil((event) => event.type === type),
+      Stream.runCollect,
+    ),
+    { signal: AbortSignal.any([signal, deadline]) },
+  )
+  const event = events.at(-1)
+  assert.equal(event?.type, type)
+  return event
+}
 
 function category(message: string): PostgresReason | undefined {
   if (

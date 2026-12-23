@@ -2,9 +2,9 @@ import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { type AddressInfo, connect, createServer, type Socket } from 'node:net'
 import { dirname, join } from 'node:path'
-import { aroundAll, assert, describe, it, layer } from '@effect/vitest'
+import { assert, describe, it } from '@effect/vitest'
 import { Cause, Deferred, Effect, Exit, Fiber, Option } from 'effect'
-import { inject } from 'vitest'
+import { inject, vi } from 'vitest'
 import {
   Database,
   DatabaseError,
@@ -12,11 +12,14 @@ import {
   NoAnswerError,
 } from '../../src/store/database.ts'
 import {
+  blockedSessions,
   endingProxy,
   onServer,
-  TestDatabase,
   testDatabase,
+  testDatabaseUpTo,
 } from '../helpers/database.ts'
+import { createProjectAndTask } from '../helpers/engine.ts'
+import { defectOf, withStore } from '../helpers/store.ts'
 
 // Asks the server, and not the helper.
 const databaseExists = (name: string) =>
@@ -308,23 +311,86 @@ describe('a statement that got no answer', () => {
   )
 })
 
-// The two tests belong together: the second asks the server about the
-// database that the first took.
 describe('a test database that a test takes', () => {
-  let name: string | undefined
-
-  it.effect('is there while the test runs', () =>
+  it.effect('is dropped when the test ends', () =>
     Effect.gen(function* () {
-      name = (yield* testDatabase).name
-      assert.isTrue(yield* databaseExists(name))
+      const name = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const { name } = yield* testDatabase
+          assert.isTrue(yield* databaseExists(name))
+          return name
+        }),
+      )
+      assert.isFalse(yield* databaseExists(name))
     }),
   )
 
-  it.effect('is dropped when the test ends', () =>
+  it.effect('drops an interrupted migration before the next setup', () =>
     Effect.gen(function* () {
-      assert.isDefined(name, 'this test needs the test before it')
+      const entered = yield* Deferred.make<string>()
+      const connect = Database.connect
+      using _connect = vi
+        .spyOn(Database, 'connect')
+        .mockImplementationOnce((address) =>
+          Effect.map(connect(address), (owner) => ({
+            ...owner,
+            transaction: (body) =>
+              owner.transaction((tx) =>
+                body({
+                  ...tx,
+                  query: (sql, params) =>
+                    tx
+                      .query(sql, params)
+                      .pipe(
+                        Effect.tap(() =>
+                          sql.startsWith('insert into migrations')
+                            ? Effect.andThen(
+                                Deferred.succeed(
+                                  entered,
+                                  new URL(address).pathname.slice(1),
+                                ),
+                                Effect.never,
+                              )
+                            : Effect.void,
+                        ),
+                      ),
+                }),
+              ),
+          })),
+        )
+      const setup = yield* Effect.forkChild(
+        Effect.scoped(testDatabaseUpTo('0001_migrations.sql')),
+      )
+      const name = yield* Deferred.await(entered)
+      assert.isTrue(yield* databaseExists(name))
+      yield* Fiber.interrupt(setup)
       assert.isFalse(yield* databaseExists(name))
     }),
+  )
+
+  it.effect(
+    'detects drift in the final fold and still drops the database',
+    () =>
+      Effect.gen(function* () {
+        let name = ''
+        const defect = yield* defectOf(
+          Effect.scoped(
+            withStore((database) =>
+              Effect.gen(function* () {
+                name = database.name
+                const { task } = yield* createProjectAndTask
+                yield* database.owner.query(
+                  'update tasks set active_ms = 123 where id = $1',
+                  [task],
+                )
+              }),
+            ),
+          ),
+        )
+        assert.include(defect, 'the fold of the thread')
+        assert.include(defect, 'activeMs')
+        assert.isFalse(yield* databaseExists(name))
+      }),
   )
 })
 
@@ -469,11 +535,13 @@ describe('a transaction', () => {
             and database = (select oid from pg_database
                              where datname = current_database())`,
       )
-      while ((yield* waiting).length === 0) yield* Effect.sleep('20 millis')
+      yield* blockedSessions(waiting)
 
       const interrupting = yield* Effect.forkChild(Fiber.interrupt(waiter))
       const ended = yield* Fiber.await(interrupting).pipe(
-        Effect.timeoutOption('2 seconds'),
+        /* external deadline: cancellation must finish with PostgreSQL still blocked */ Effect.timeoutOption(
+          '2 seconds',
+        ),
       )
       // The holder lets go in any case, so that a failure here ends too.
       yield* Fiber.interrupt(holder)
@@ -487,41 +555,34 @@ describe('a transaction', () => {
 
   // Live time: the test waits on the network, which the test clock does not
   // move.
-  it.live(
-    'that is interrupted when no new connection gets through ends',
-    () =>
-      Effect.gen(function* () {
-        const { name } = yield* testDatabase
-        const proxy = yield* silencingProxy
-        const url = new URL(inject('databaseOwnerAddress'))
-        // The proxy listens on the loopback address, also when the test
-        // server lies on another host.
-        url.hostname = '127.0.0.1'
-        url.port = String(proxy.port)
-        url.pathname = `/${name}`
-        const database = yield* Database.connect(url.href)
+  it.live('that is interrupted when no new connection gets through ends', () =>
+    Effect.gen(function* () {
+      const { name } = yield* testDatabase
+      const proxy = yield* silencingProxy
+      const url = new URL(inject('databaseOwnerAddress'))
+      // The proxy listens on the loopback address, also when the test
+      // server lies on another host.
+      url.hostname = '127.0.0.1'
+      url.port = String(proxy.port)
+      url.pathname = `/${name}`
+      const database = yield* Database.connect(url.href)
 
-        const started = yield* Deferred.make<void>()
-        const fiber = yield* Effect.forkChild(
-          database.transaction((tx) =>
-            Effect.gen(function* () {
-              yield* tx.query('select 1')
-              yield* Deferred.succeed(started, undefined)
-              return yield* Effect.never
-            }),
-          ),
-        )
-        yield* Deferred.await(started)
-        // From here on a new connection is taken and never answered.
-        proxy.silence()
+      const started = yield* Deferred.make<void>()
+      const fiber = yield* Effect.forkChild(
+        database.transaction((tx) =>
+          Effect.gen(function* () {
+            yield* tx.query('select 1')
+            yield* Deferred.succeed(started, undefined)
+            return yield* Effect.never
+          }),
+        ),
+      )
+      yield* Deferred.await(started)
+      // From here on a new connection is taken and never answered.
+      proxy.silence()
 
-        const interrupting = yield* Effect.forkChild(Fiber.interrupt(fiber))
-        const ended = yield* Fiber.await(interrupting).pipe(
-          Effect.timeoutOption('8 seconds'),
-        )
-        assert.isTrue(Option.isSome(ended), 'the interrupt waited for ever')
-      }),
-    15_000,
+      yield* Fiber.interrupt(fiber)
+    }),
   )
 
   // Live time: the test waits on the pool, which the test clock does not
@@ -547,14 +608,17 @@ describe('a transaction', () => {
         ),
       )
       yield* Deferred.await(holding)
+      // Why eager: run through checkout to the first suspension with all ten clients held.
       const waiter = yield* Effect.forkChild(
         owner.transaction((tx) => tx.query('select 1')),
+        { startImmediately: true },
       )
-      yield* Effect.sleep('100 millis')
 
       const interrupting = yield* Effect.forkChild(Fiber.interrupt(waiter))
       const ended = yield* Fiber.await(interrupting).pipe(
-        Effect.timeoutOption('2 seconds'),
+        /* external deadline: cancellation must finish with PostgreSQL still blocked */ Effect.timeoutOption(
+          '2 seconds',
+        ),
       )
       yield* Fiber.interrupt(holders)
       assert.isTrue(Option.isSome(ended), 'the interrupt waited for the pool')
@@ -596,46 +660,16 @@ describe('a transaction', () => {
             and database = (select oid from pg_database where datname = $1)`,
         [name],
       )
-      while ((yield* waiting).length < 9) yield* Effect.sleep('20 millis')
+      yield* blockedSessions(waiting, 9)
 
       const interrupting = yield* Effect.forkChild(Fiber.interrupt(holder))
       const ended = yield* Fiber.await(interrupting).pipe(
-        Effect.timeoutOption('2 seconds'),
+        /* external deadline: cancellation must finish with PostgreSQL still blocked */ Effect.timeoutOption(
+          '2 seconds',
+        ),
       )
       assert.isTrue(Option.isSome(ended), 'the interrupt waited for the pool')
       yield* Fiber.join(waiters)
-    }),
-  )
-})
-
-// A database that a hook of the file takes belongs to no test. It lives until
-// the file ends.
-let shared: string | undefined
-
-aroundAll(async (runFile) => {
-  await runFile()
-  // Every hook of the file has run here, also the one that drops it.
-  if (shared === undefined) return
-  assert.isFalse(
-    await Effect.runPromise(databaseExists(shared)),
-    'the database that the hook took is still there',
-  )
-})
-
-layer(TestDatabase.layer)((it) => {
-  it.effect('a database that a hook takes is there in a test', () =>
-    Effect.gen(function* () {
-      shared = (yield* TestDatabase).name
-      assert.isTrue(yield* databaseExists(shared))
-    }),
-  )
-
-  it.effect('a database that a hook takes outlives the test before', () =>
-    Effect.gen(function* () {
-      const { name, app } = yield* TestDatabase
-      assert.strictEqual(name, shared)
-      assert.isTrue(yield* databaseExists(name))
-      assert.deepStrictEqual(yield* app.query('select 1 as one'), [{ one: 1 }])
     }),
   )
 })

@@ -11,6 +11,7 @@ import { Database } from '../../src/store/database.ts'
 import { defaults } from '../../src/store/defaults.ts'
 import { NotFoundError } from '../../src/store/not-found.ts'
 import { type TaskContext, withTask } from '../../src/store/with-task.ts'
+import { blockedOnLock } from '../helpers/database.ts'
 import { createProjectAndTask, newTask } from '../helpers/engine.ts'
 import { alice, defectOf, withStore } from '../helpers/store.ts'
 
@@ -41,20 +42,6 @@ const references = (owner: Database['Service']) =>
   owner.query(
     'select task, digest from event_contents order by task, position, digest',
   )
-
-// Returns once a session of this database waits for a lock.
-const untilWaitingForLock = (owner: Database['Service']) =>
-  Effect.gen(function* () {
-    for (;;) {
-      const [row] = yield* owner.query(
-        `select count(*)::int as n from pg_locks l
-           join pg_stat_activity a using (pid)
-          where not l.granted and a.datname = current_database()`,
-      )
-      if (Number(row?.n) > 0) return
-      yield* Effect.yieldNow
-    }
-  })
 
 // Takes every reference of the task to a content away by hand, as the owner,
 // so that nothing refers to it any more.
@@ -476,7 +463,7 @@ describe('a new reference and the delete step', () => {
           )
           yield* Deferred.await(stepped)
           const writer = yield* Effect.forkChild(document(task, text))
-          yield* untilWaitingForLock(owner)
+          yield* blockedOnLock(owner)
           yield* Deferred.succeed(release, undefined)
           assert.strictEqual(yield* Fiber.join(stepping), 1)
           yield* Fiber.join(writer)
@@ -511,7 +498,7 @@ describe('a new reference and the delete step', () => {
           )
           yield* Deferred.await(appended)
           const stepping = yield* Effect.forkChild(step(task, [digest]))
-          yield* untilWaitingForLock(owner)
+          yield* blockedOnLock(owner)
           yield* Deferred.succeed(release, undefined)
           yield* Fiber.join(writer)
           assert.strictEqual(yield* Fiber.join(stepping), 0)

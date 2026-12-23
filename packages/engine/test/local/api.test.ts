@@ -15,18 +15,21 @@ import { get } from 'node:http'
 import { Server } from 'node:net'
 import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
-import { setTimeout as wait } from 'node:timers/promises'
 import { assert, expect, it } from '@effect/vitest'
 import { Context, Effect } from 'effect'
-import { vi } from 'vitest'
+import { beforeEach, vi } from 'vitest'
 import { apiClient } from '../../src/api/client.ts'
 import * as server from '../../src/api/server.ts'
 import { parse } from '../../src/cli/commands.ts'
 import { AskablePeople } from '../../src/engine/people.ts'
 import { withLocalApi } from '../../src/local/api.ts'
+import * as control from '../../src/local/control.ts'
 import { freePort } from '../../src/local/postgres.ts'
+import * as blobs from '../../src/runner/blobs.ts'
+import * as transcripts from '../../src/runner/transcripts.ts'
 import { giveBack } from '../../src/runs/give-back.ts'
 import { Database } from '../../src/store/database.ts'
+import { defaults } from '../../src/store/defaults.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { deletedTranscripts } from '../../src/store/transcripts.ts'
@@ -34,9 +37,18 @@ import { queuedRun, succeed } from '../helpers/engine.ts'
 import { call, claimed } from '../helpers/runner.ts'
 import { fixtureFiles, named } from '../helpers/snapshots.ts'
 import { alice } from '../helpers/store.ts'
-import { observeStartup } from './startup.ts'
+import { observeEvent, observeStartup } from './startup.ts'
 
 const quiet = { stdout: () => {}, stderr: () => {} }
+
+// Why: a second inspection would otherwise take the entire suite ceiling.
+beforeEach(() => {
+  const { killDelayMs } = defaults.local
+  Object.assign(defaults.local, { killDelayMs: 50 })
+  return () => {
+    Object.assign(defaults.local, { killDelayMs })
+  }
+})
 
 it('serves authenticated inspection on the default port with one private token across starts', async () => {
   using _startup = observeStartup()
@@ -65,53 +77,64 @@ it('serves authenticated inspection on the default port with one private token a
   await expect(retry()).rejects.toThrow(/Malformed.*token/)
   await unlink(file)
   await expect(retry()).rejects.toThrow(/Missing token/)
-}, 20000)
+})
 
 const start = (data: string, port: number) =>
   parse(['up', '--data', data, '--port', String(port), '--trusted-local'])
 
-it('settles a cancelled dependency without a separate worker only while ready', async () => {
+it('settles a cancelled dependency without a separate worker only while ready', async ({
+  onTestFinished,
+  signal,
+}) => {
+  const { checkMs } = defaults.lease
+  Object.assign(defaults.lease, { checkMs: 100 })
+  onTestFinished(() => {
+    Object.assign(defaults.lease, { checkMs })
+  })
+  using started = vi.spyOn(control, 'startControl')
   await using data = await mkdtempDisposable(join(tmpdir(), 'nigel-api-'))
   const port = await freePort()
   const up = start(data.path, port)
-  const { api, held, blocked } = await withLocalApi(up, quiet, async (boot) => {
-    if (boot.status !== 'ready') throw new Error('Unexpected hold')
-    const api = apiClient(
-      port,
-      await readFile(join(data.path, 'token'), 'utf8'),
-    )
-    const files = await Effect.runPromise(fixtureFiles)
-    await Effect.runPromise(api.apply({ files }))
-    const project = 'issue-to-pr'
-    const need = await Effect.runPromise(
-      api.createTask({ project, title: 'Plan' }),
-    )
-    const task = await Effect.runPromise(
-      api.createTask({ project, title: 'Build', needs: [need.id] }),
-    )
-    await Effect.runPromise(api.cancel(need.id))
-    await vi.waitFor(
-      async () => {
-        expect(
-          (await Effect.runPromise(api.events(task.id))).events,
-        ).toContainEqual(
-          expect.objectContaining({
-            type: 'task.needs_decision',
-            payload: { reason: 'needed_task_cancelled' },
-          }),
-        )
-      },
-      { timeout: 8000, interval: 100 },
-    )
-    const held = await Effect.runPromise(
-      api.createTask({ project, title: 'Review' }),
-    )
-    const blocked = await Effect.runPromise(
-      api.createTask({ project, title: 'Publish', needs: [held.id] }),
-    )
-    await Effect.runPromise(Effect.provide(claimed, boot.services))
-    return { api, held, blocked }
-  })
+  const { api, held, blocked } = await withLocalApi(
+    up,
+    { ...quiet, signal },
+    async (boot) => {
+      if (boot.status !== 'ready') throw new Error('Unexpected hold')
+      const api = apiClient(
+        port,
+        await readFile(join(data.path, 'token'), 'utf8'),
+      )
+      const files = await Effect.runPromise(fixtureFiles)
+      await Effect.runPromise(api.apply({ files }))
+      const project = 'issue-to-pr'
+      const need = await Effect.runPromise(
+        api.createTask({ project, title: 'Plan' }),
+      )
+      const task = await Effect.runPromise(
+        api.createTask({ project, title: 'Build', needs: [need.id] }),
+      )
+      await Effect.runPromise(api.cancel(need.id))
+      const event = await observeEvent(
+        api,
+        task.id,
+        'task.needs_decision',
+        signal,
+      )
+      expect(event).toMatchObject({
+        type: 'task.needs_decision',
+        payload: { reason: 'needed_task_cancelled' },
+      })
+      expect(started).toHaveBeenCalledOnce()
+      const held = await Effect.runPromise(
+        api.createTask({ project, title: 'Review' }),
+      )
+      const blocked = await Effect.runPromise(
+        api.createTask({ project, title: 'Publish', needs: [held.id] }),
+      )
+      await Effect.runPromise(Effect.provide(claimed, boot.services))
+      return { api, held, blocked }
+    },
+  )
   await withLocalApi(up, quiet, async (boot) => {
     expect(boot.status).toBe('recovery_required')
     const sent = vi.fn()
@@ -131,16 +154,18 @@ it('settles a cancelled dependency without a separate worker only while ready', 
     ).toMatchObject({ status: 503 })
     expect(sent).not.toHaveBeenCalled()
     await Effect.runPromise(api.cancel(held.id))
-    await wait(5100)
+    expect(started).toHaveBeenCalledOnce()
     expect(
       (await Effect.runPromise(api.events(blocked.id))).events.map(
         (event) => event.type,
       ),
     ).toEqual(['task.created', 'task.blocked'])
   })
-}, 30000)
+})
 
-it('authenticates reads, streams and downloads and queues work as the OS user without dispatch', async () => {
+it('authenticates reads, streams and downloads and queues work as the OS user without dispatch', async ({
+  signal,
+}) => {
   await using data = await mkdtempDisposable(join(tmpdir(), 'nigel-api-'))
   const port = await freePort()
   const up = start(data.path, port)
@@ -221,13 +246,28 @@ it('authenticates reads, streams and downloads and queues work as the OS user wi
     join(dir, 'f'.repeat(64)),
     join(dir, 'c1234567-1234-4321-8123-123456789abc'),
   )
-  await withLocalApi(up, quiet, async (start) => {
+  const recovered = Promise.withResolvers<void>()
+  const local = blobs.localBlobs
+  using _blobs = vi
+    .spyOn(blobs, 'localBlobs')
+    .mockImplementationOnce((...args) => {
+      const store = local(...args)
+      return {
+        ...store,
+        recover: (actions) =>
+          Effect.tap(store.recover(actions), () =>
+            Effect.sync(recovered.resolve),
+          ),
+      }
+    })
+  await withLocalApi(up, { ...quiet, signal }, async (start) => {
     const api = apiClient(
       port,
       await readFile(join(data.path, 'token'), 'utf8'),
     )
     expect((await Effect.runPromise(api.task(id))).queuedRun).not.toBeNull()
-    await vi.waitFor(async () => expect(await readdir(dir)).toEqual([retained]))
+    await recovered.promise
+    expect(await readdir(dir)).toEqual([retained])
     expect((await stat(join(dir, retained))).nlink).toBe(1)
     expect(await readFile(join(dir, retained))).toEqual(Buffer.of(0, 255, 13))
     if (start.status !== 'ready') throw new Error('Unexpected hold')
@@ -235,9 +275,11 @@ it('authenticates reads, streams and downloads and queues work as the OS user wi
       (await Effect.runPromise(Effect.provide(claimed, start.services))).task,
     ).toBe(id)
   })
-}, 20000)
+})
 
-it('finishes a missing object on restart and removes its late copy only', async () => {
+it('finishes a missing object on restart and removes its late copy only', async ({
+  signal,
+}) => {
   await using data = await mkdtempDisposable(join(tmpdir(), 'nigel-api-'))
   const port = await freePort()
   const up = start(data.path, port)
@@ -268,29 +310,52 @@ it('finishes a missing object on restart and removes its late copy only', async 
   })
   await mkdir(root, { recursive: true })
   await writeFile(wanted, 'keep')
-  await withLocalApi(up, quiet, async (boot) => {
+  const listed = Promise.withResolvers<void>()
+  const removed = Promise.withResolvers<void>()
+  const local = transcripts.localTranscripts
+  using objects = vi.spyOn(transcripts, 'localTranscripts')
+  objects.mockImplementationOnce((root) => {
+    const store = local(root)
+    // Why list: the control loop commits missing objects before scanning for late copies.
+    return {
+      ...store,
+      list: () => Effect.tap(store.list(), () => Effect.sync(listed.resolve)),
+    }
+  })
+  await withLocalApi(up, { ...quiet, signal }, async (boot) => {
     if (boot.status !== 'ready') throw new Error('Unexpected hold')
-    await vi.waitFor(async () => {
-      const deleted = await Effect.runPromise(
-        Effect.provide(deletedTranscripts([address]), boot.services),
-      )
-      expect(deleted).toEqual([address])
-    })
+    await listed.promise
+    const deleted = await Effect.runPromise(
+      Effect.provide(deletedTranscripts([address]), boot.services),
+    )
+    expect(deleted).toEqual([address])
   })
   const late = join(root, `${address.run}.1.gz`)
   const unknown = join(root, `${address.run}.2147483648.gz`)
   await writeFile(late, 'late')
   await writeFile(unknown, 'outside the database attempt range')
-  await withLocalApi(up, quiet, async () => {
-    await vi.waitFor(async () => {
-      await expect(stat(late)).rejects.toMatchObject({ code: 'ENOENT' })
-    })
+  objects.mockImplementationOnce((root) => {
+    const store = local(root)
+    return {
+      ...store,
+      delete: (row) =>
+        Effect.tap(store.delete(row), () =>
+          Effect.sync(() => {
+            if (row.run === address.run && row.attempt === address.attempt)
+              removed.resolve()
+          }),
+        ),
+    }
+  })
+  await withLocalApi(up, { ...quiet, signal }, async () => {
+    await removed.promise
+    await expect(stat(late)).rejects.toMatchObject({ code: 'ENOENT' })
     expect(await readFile(unknown, 'utf8')).toBe(
       'outside the database attempt range',
     )
     expect(await readFile(wanted, 'utf8')).toBe('keep')
   })
-}, 20000)
+})
 
 it.each(['held', 'cancelled', 'termination', 'cleanup'] as const)(
   'preserves a %s attempt across two local restarts',
@@ -441,7 +506,6 @@ it.each(['held', 'cancelled', 'termination', 'cleanup'] as const)(
       })
     }
   },
-  20000,
 )
 
 it('keeps PostgreSQL off the requested API port on first start and restart', async () => {
@@ -478,7 +542,7 @@ it('keeps PostgreSQL off the requested API port on first start and restart', asy
     expect(await freePort(port)).toBe(port)
     expect(await freePort(database)).toBe(database)
   }
-}, 30000)
+})
 
 it('refuses an occupied port and immediately starts a separate deployment on another port', async () => {
   await using home = await mkdtempDisposable(join(tmpdir(), 'nigel-api-'))
@@ -502,7 +566,7 @@ it('refuses an occupied port and immediately starts a separate deployment on ano
       ).toMatchObject({ status: 401 })
     })
   })
-}, 30000)
+})
 
 it('refuses writes during partial startup, preserves both faults and releases the port and folder', async () => {
   await using data = await mkdtempDisposable(join(tmpdir(), 'nigel-api-'))
@@ -579,4 +643,4 @@ it('refuses writes during partial startup, preserves both faults and releases th
     const files = await Effect.runPromise(fixtureFiles)
     expect((await Effect.runPromise(api.apply({ files }))).created).toBe(true)
   })
-}, 20000)
+})

@@ -19,7 +19,7 @@ import { findTask } from '../../src/store/task.ts'
 import { readThread, verifyThread } from '../../src/store/thread.ts'
 import { withTask } from '../../src/store/with-task.ts'
 import { testTransactionClock } from '../helpers/clock.ts'
-import { testDatabase } from '../helpers/database.ts'
+import { blockedOnLock, testDatabase } from '../helpers/database.ts'
 import { chain, newTask, withProcess } from '../helpers/engine.ts'
 import { byHand } from '../helpers/fold.ts'
 import {
@@ -29,20 +29,6 @@ import {
   named,
 } from '../helpers/snapshots.ts'
 import { alice, comment, insertProject, withStore } from '../helpers/store.ts'
-
-// Returns once a session of this database waits for a lock.
-const untilWaitingForLock = (owner: Database['Service']) =>
-  Effect.gen(function* () {
-    for (;;) {
-      const [row] = yield* owner.query(
-        `select count(*)::int as n from pg_locks l
-           join pg_stat_activity a using (pid)
-          where not l.granted and a.datname = current_database()`,
-      )
-      if (Number(row?.n) > 0) return
-      yield* Effect.yieldNow
-    }
-  })
 
 describe('applying a definition', () => {
   it.effect('still reads snapshots accepted before the path limit', () =>
@@ -647,7 +633,7 @@ describe('an apply with a target', () => {
           const renaming = yield* Effect.forkChild(
             applyDefinition(files, alice, { project: web.project }),
           )
-          yield* untilWaitingForLock(owner)
+          yield* blockedOnLock(owner)
           yield* Deferred.succeed(release, undefined)
           yield* Fiber.join(other)
           const reply = yield* Fiber.join(renaming)

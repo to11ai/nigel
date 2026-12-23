@@ -1,6 +1,7 @@
+import { channel } from 'node:diagnostics_channel'
 import { once } from 'node:events'
 import { mkdtempDisposable, readdir } from 'node:fs/promises'
-import { createServer } from 'node:http'
+import { createServer, IncomingMessage } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, it } from '@effect/vitest'
@@ -646,6 +647,22 @@ it('distinguishes a failed local source from a lost creation reply', async () =>
 it('keeps an early upload refusal even when the source fails before the reply ends', async () => {
   const server = createServer()
   const closed = Promise.withResolvers<void>()
+  const refused = Promise.withResolvers<void>()
+  const replies = channel('http.client.response.finish')
+  const observe = (message: unknown) => {
+    const address = server.address()
+    if (
+      address &&
+      typeof address !== 'string' &&
+      message &&
+      typeof message === 'object' &&
+      'response' in message &&
+      message.response instanceof IncomingMessage &&
+      message.response.socket.remotePort === address.port &&
+      message.response.statusCode === 422
+    )
+      refused.resolve()
+  }
   server.on('checkContinue', (req, res) => {
     res.writeContinue()
     req.once('data', () => {
@@ -657,15 +674,14 @@ it('keeps an early upload refusal even when the source fails before the reply en
     })
   })
   await once(server.listen(0, '127.0.0.1'), 'listening')
+  replies.subscribe(observe)
   try {
     const address = server.address()
     if (!address || typeof address === 'string') throw new Error('Missing port')
     async function* source() {
       try {
-        for (let i = 0; i < 100; i++) {
-          yield Buffer.of(3)
-          await new Promise<void>((resolve) => setImmediate(resolve))
-        }
+        yield Buffer.of(3)
+        await refused.promise
         throw new Error('source closed')
       } finally {
         closed.resolve()
@@ -683,6 +699,7 @@ it('keeps an early upload refusal even when the source fails before the reply en
     )
     assert.deepInclude(error, { _tag: 'ApiError', status: 422 })
   } finally {
+    replies.unsubscribe(observe)
     server.closeAllConnections()
     server.close()
   }

@@ -12,7 +12,11 @@ import { readThread, verifyThread } from '../../src/store/thread.ts'
 import { TransactionClock } from '../../src/store/transaction-clock.ts'
 import { withTask } from '../../src/store/with-task.ts'
 import { testTransactionClock } from '../helpers/clock.ts'
-import { type TestDatabaseService, testDatabase } from '../helpers/database.ts'
+import {
+  blockedOnLock,
+  type TestDatabaseService,
+  testDatabase,
+} from '../helpers/database.ts'
 import { newTask, queuedRun } from '../helpers/engine.ts'
 import { byHand } from '../helpers/fold.ts'
 import { applyFiles, fixtureFiles, named } from '../helpers/snapshots.ts'
@@ -155,20 +159,6 @@ const appendApplied = (task: string, stream_events: number) =>
       actor: engine,
     }),
   )
-
-// Waits until `sessions` sessions of this database wait for a lock.
-const untilWaiting = (owner: Database['Service'], sessions: number) =>
-  Effect.gen(function* () {
-    for (;;) {
-      const [row] = yield* owner.query(
-        `select count(distinct l.pid)::int as n
-           from pg_locks l join pg_stat_activity a using (pid)
-          where not l.granted and a.datname = current_database()`,
-      )
-      if (Number(row?.n) >= sessions) return
-      yield* Effect.yieldNow
-    }
-  })
 
 const deleteStreamEvents = (on: Database['Service'], task: string) =>
   on.query('select delete_stream_events($1) as deleted', [task])
@@ -538,7 +528,7 @@ describe('retention', () => {
           yield* Deferred.await(locked)
           const first = yield* Effect.forkChild(applyRetention())
           const second = yield* Effect.forkChild(applyRetention())
-          yield* untilWaiting(database.owner, 2)
+          yield* blockedOnLock(database.owner, 2)
           yield* Deferred.succeed(release, undefined)
           yield* Fiber.join(holder)
           assert.strictEqual(
@@ -582,7 +572,7 @@ describe('retention', () => {
           )
           yield* Deferred.await(locked)
           const round = yield* Effect.forkChild(applyRetention())
-          yield* untilWaiting(database.owner, 1)
+          yield* blockedOnLock(database.owner, 1)
           yield* Deferred.succeed(release, undefined)
           yield* Fiber.join(reopen)
           assert.strictEqual(yield* Fiber.join(round), 0)
@@ -614,7 +604,7 @@ describe('retention', () => {
           )
           yield* Deferred.await(locked)
           const round = yield* Effect.forkChild(applyRetention())
-          yield* untilWaiting(database.owner, 1)
+          yield* blockedOnLock(database.owner, 1)
           yield* applyProject({ stream: null })
           yield* Deferred.succeed(release, undefined)
           yield* Fiber.join(holding)

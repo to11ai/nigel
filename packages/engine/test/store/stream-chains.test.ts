@@ -7,6 +7,7 @@ import { type EventTypeEntry, eventTypes } from '../../src/store/event-types.ts'
 import { newId } from '../../src/store/ids.ts'
 import { readThread, threadHead, verifyThread } from '../../src/store/thread.ts'
 import { withTask } from '../../src/store/with-task.ts'
+import { blockedOnLock } from '../helpers/database.ts'
 import { createProjectAndTask, queuedRun } from '../helpers/engine.ts'
 import { comment, startAttempt, withStore } from '../helpers/store.ts'
 
@@ -101,20 +102,6 @@ const defectOf = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       return 'the effect did not die'
     }
     return String((Cause.squash(exit.cause) as Error).message)
-  })
-
-// Waits until `sessions` sessions of this database wait for a lock.
-const untilWaiting = (owner: Database['Service'], sessions: number) =>
-  Effect.gen(function* () {
-    for (;;) {
-      const [row] = yield* owner.query(
-        `select count(distinct l.pid)::int as n
-           from pg_locks l join pg_stat_activity a using (pid)
-          where not l.granted and a.datname = current_database()`,
-      )
-      if (Number(row?.n) >= sessions) return
-      yield* Effect.yieldNow
-    }
   })
 
 describe('the chains of a thread', () => {
@@ -413,10 +400,10 @@ describe('the chains of a thread', () => {
         )
         yield* Deferred.await(locked)
         const writer = yield* Effect.forkChild(message(of, 'one'))
-        yield* untilWaiting(owner, 1)
+        yield* blockedOnLock(owner, 1)
         // The writer holds the lock of the task while it waits for the run.
         const other = yield* Effect.forkChild(comment(of.task, 'later'))
-        yield* untilWaiting(owner, 2)
+        yield* blockedOnLock(owner, 2)
         yield* Deferred.succeed(release, undefined)
         yield* Fiber.join(holder)
         const one = yield* Fiber.join(writer)

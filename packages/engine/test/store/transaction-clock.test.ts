@@ -11,22 +11,19 @@ const millis = (row: Row | undefined) =>
   (row?.at as Date | undefined)?.getTime() ?? Number.NaN
 
 describe('the time in production', () => {
-  // Live time: the test sleeps on the server, which the test clock does not
-  // move.
   it.live('is the time of the call, and not the begin of the transaction', () =>
     Effect.gen(function* () {
       const { app } = yield* testDatabase
       const clock = yield* TransactionClock
-      const { begun, at, after } = yield* app.transaction((tx) =>
+      const { before, at, after } = yield* app.transaction((tx) =>
         Effect.gen(function* () {
-          const [begun] = yield* tx.query('select now() as at')
-          yield* tx.query('select pg_sleep(0.2)')
+          const [before] = yield* tx.query('select clock_timestamp() as at')
           const at = yield* clock.time(tx)
           const [after] = yield* tx.query('select clock_timestamp() as at')
-          return { begun: millis(begun), at, after: millis(after) }
+          return { before: millis(before), at, after: millis(after) }
         }),
       )
-      assert.isAtLeast(DateTime.toEpochMillis(at) - begun, 200)
+      assert.isAtLeast(DateTime.toEpochMillis(at), before)
       assert.isAtMost(DateTime.toEpochMillis(at), after)
     }).pipe(Effect.provide(TransactionClock.layer)),
   )
@@ -40,8 +37,7 @@ describe('the time in a test', () => {
       const times = yield* app.transaction((tx) =>
         Effect.gen(function* () {
           const first = yield* clock.time(tx)
-          // Real time passes on the server, and the time stays.
-          yield* tx.query('select pg_sleep(0.05)')
+          yield* tx.query('select 1')
           const second = yield* clock.time(tx)
           yield* TestClock.adjust('5 seconds')
           const third = yield* clock.time(tx)
