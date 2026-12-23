@@ -294,6 +294,7 @@ it.effect.each(['plain', 'with comments'])(
         const { id, run } = yield* plan
         const receipt = yield* Deferred.make<never, HarnessError>()
         const preparing = yield* Deferred.make<void>()
+        const comments = yield* Deferred.make<void>()
         const written = yield* Deferred.make<void>()
         const api = yield* inProcess
         const { sessions, turn, stop } = yield* runWithFakes(
@@ -305,6 +306,18 @@ it.effect.each(['plain', 'with comments'])(
               return { takes: 3000 }
             },
             overrides: {
+              heartbeat: (beat) =>
+                Effect.tap(api.heartbeat(beat), (replies) =>
+                  replies.some(
+                    (r) =>
+                      r.run === run &&
+                      r.attempt === 1 &&
+                      r.alive &&
+                      r.steering.length === 2,
+                  )
+                    ? Deferred.succeed(comments, undefined)
+                    : Effect.void,
+                ),
               append: (batch) =>
                 Effect.tap(api.append(batch), () =>
                   batch.events.some((e) => e.type === 'agent.message')
@@ -335,8 +348,10 @@ it.effect.each(['plain', 'with comments'])(
               writer: 'person',
               text,
             })
-        }
-        yield* TestClock.adjust(3000)
+          yield* TestClock.adjust(1000)
+          yield* Deferred.await(comments)
+          yield* TestClock.adjust(2000)
+        } else yield* TestClock.adjust(3000)
         yield* turn(1)
         yield* TestClock.adjust(500)
         yield* Deferred.await(written)

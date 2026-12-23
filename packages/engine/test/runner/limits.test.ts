@@ -77,6 +77,14 @@ const checkDeadline = Effect.fnUntraced(function* (
   )
 })
 
+const expireInterrupt = Effect.fnUntraced(function* (
+  session: SessionRecord | undefined,
+) {
+  yield* TestClock.adjust(14_999)
+  assert.isFalse(session?.ended, 'before the interrupt deadline')
+  yield* TestClock.adjust(1)
+})
+
 const plan = Effect.fnUntraced(function* (budget = '5s') {
   const { project } = yield* applyTimedProcess(
     budget,
@@ -221,9 +229,7 @@ it.effect('a limit during a stuck redirect prevents a give-back', () =>
       })
       yield* TestClock.adjust(1000)
       yield* control.interrupted
-      yield* TestClock.adjust(14_999)
-      assert.isFalse(sessions[0]?.ended)
-      yield* TestClock.adjust(1)
+      yield* expireInterrupt(sessions[0])
       const task = yield* end
       assert.strictEqual(task.reason, 'run_failed:budget_time')
       assert.strictEqual(task.runs[run]?.giveBacks, 0)
@@ -503,15 +509,9 @@ for (const delay of ['notice', 'cleanup'])
           const prompted = yield* Deferred.make<void>()
           const sending = yield* Deferred.make<void>()
           const closing = yield* Deferred.make<void>()
-          const delayed = yield* Deferred.make<void>()
+          const hold = yield* holdCleanup
           const reported = yield* Deferred.make<number>()
           let refused = false
-          const hold = Effect.andThen(
-            Deferred.succeed(delayed, undefined),
-            /* virtual timer: distinguish charged cleanup from notice receipt */ Effect.sleep(
-              1000,
-            ),
-          )
           const { sessions } = yield* runWithFakes(
             () => {
               Deferred.doneUnsafe(prompted, Effect.void)
@@ -535,13 +535,13 @@ for (const delay of ['notice', 'cleanup'])
                 return 'not_delivered' as const
               }),
               cleanup: Effect.asVoid(Deferred.succeed(closing, undefined)),
-              sandboxCleanup: delay === 'cleanup' ? hold : Effect.void,
+              sandboxCleanup: delay === 'cleanup' ? hold.cleanup : Effect.void,
               overrides: {
                 append: (batch) =>
                   Effect.tap(api.append(batch), () =>
                     delay === 'notice' &&
                     batch.events.some((e) => e.type === 'harness.notice')
-                      ? hold
+                      ? hold.cleanup
                       : Effect.void,
                   ),
                 end: (report) =>
@@ -551,6 +551,7 @@ for (const delay of ['notice', 'cleanup'])
               },
             },
           )
+          yield* Effect.addFinalizer(() => hold.release)
           yield* Deferred.await(prompted)
           if (kind === 'comment') {
             yield* commentTask({
@@ -574,9 +575,10 @@ for (const delay of ['notice', 'cleanup'])
           yield* TestClock.adjust(1)
           // Let the session close without advancing time for outstanding writes.
           yield* Deferred.await(closing)
-          yield* Deferred.await(delayed)
+          yield* Deferred.await(hold.closing)
           assert.isTrue(sessions[0]?.ended)
           yield* TestClock.adjust(1000)
+          yield* hold.release
           const active = yield* Deferred.await(reported)
           const task = yield* end
           assert.strictEqual(task.reason, 'run_failed:budget_time')
@@ -690,9 +692,7 @@ it.effect(
           { type: 'stuck' },
         ])
         yield* checkDeadline(sessions[0], 500)
-        yield* TestClock.adjust(14_999)
-        assert.isFalse(sessions[0]?.ended)
-        yield* TestClock.adjust(1)
+        yield* expireInterrupt(sessions[0])
         assert.isTrue(sessions[0]?.ended)
         yield* release
         assert.strictEqual((yield* end).reason, 'run_failed:budget_time')
@@ -872,12 +872,15 @@ it.effect('a result received before expiry survives a blocked batch', () =>
   withStore(() =>
     Effect.gen(function* () {
       const { id, run, end } = yield* plan()
-      const { release } = yield* blockedBatch([
+      const { sessions, release } = yield* blockedBatch([
         { type: 'say', text: 'Done.' },
         { type: 'wait', duration: 1000 },
         submit('ready'),
       ])
-      yield* TestClock.adjust(4500)
+      yield* TestClock.adjust(4499)
+      assert.isFalse(sessions[0]?.ended)
+      yield* TestClock.adjust(1)
+      assert.isTrue(sessions[0]?.ended)
       yield* release
       const task = yield* end
       assert.deepInclude(task.runs[run], {
@@ -1001,9 +1004,7 @@ it.effect(
         assert.strictEqual(sessions[0]?.interrupts, 0)
         yield* TestClock.adjust(1)
         assert.strictEqual(sessions[0]?.interrupts, 1)
-        yield* TestClock.adjust(14_999)
-        assert.isFalse(sessions[0]?.ended)
-        yield* TestClock.adjust(1)
+        yield* expireInterrupt(sessions[0])
         yield* Deferred.await(reported)
         assert.isTrue(sessions[0]?.ended)
         assert.isDefined(raw)
@@ -1059,9 +1060,7 @@ it.effect.each([false, true])(
           (task) => task.runs[run]?.attempt === 1 && !!task.runs[run]?.result,
         )
         yield* checkDeadline(sessions[0], 0)
-        yield* TestClock.adjust(14_999)
-        assert.isFalse(sessions[0]?.ended)
-        yield* TestClock.adjust(1)
+        yield* expireInterrupt(sessions[0])
         yield* end
         assert.strictEqual(sessions[0]?.interrupts, 1)
         assert.lengthOf(sessions[0]?.messages ?? [], 2)
@@ -1104,9 +1103,7 @@ it.effect.each([false, true])(
         yield* TestClock.adjust(1000)
         yield* turn(2)
         yield* checkDeadline(sessions[0], 1000)
-        yield* TestClock.adjust(14_999)
-        assert.isFalse(sessions[0]?.ended)
-        yield* TestClock.adjust(1)
+        yield* expireInterrupt(sessions[0])
         yield* end
         assert.strictEqual(sessions[0]?.interrupts, 1)
         const turns = (yield* Metric.snapshot).filter(
@@ -1158,6 +1155,8 @@ it.effect('idle during interrupt cancellation cannot replace the timeout', () =>
   withStore(() =>
     Effect.gen(function* () {
       const { end } = yield* plan()
+      const started = yield* Deferred.make<void>()
+      const cancellation = yield* holdCleanup
       const { turn: prompt } = yield* runWithFakes(
         [{ type: 'wait', duration: 21_000 }],
         {
@@ -1167,17 +1166,29 @@ it.effect('idle during interrupt cancellation cannot replace the timeout', () =>
               Effect.map(base.start(spec), (session) => ({
                 ...session,
                 interrupt: () =>
-                  Effect.onInterrupt(Effect.never, () =>
-                    /* virtual timer: cancellation spans idle */ Effect.sleep(
-                      2000,
+                  Effect.onInterrupt(
+                    Effect.andThen(
+                      Deferred.succeed(started, undefined),
+                      Effect.never,
                     ),
+                    () => cancellation.cleanup,
                   ),
               })),
           }),
         },
       )
+      yield* Effect.addFinalizer(() => cancellation.release)
       yield* prompt(1)
-      yield* TestClock.adjust(22_000)
+      yield* TestClock.adjust(4999)
+      assert.isFalse(yield* Deferred.isDone(started))
+      yield* TestClock.adjust(1)
+      yield* Deferred.await(started)
+      yield* TestClock.adjust(14_999)
+      assert.isFalse(yield* Deferred.isDone(cancellation.closing))
+      yield* TestClock.adjust(1)
+      yield* Deferred.await(cancellation.closing)
+      yield* TestClock.adjust(2000)
+      yield* cancellation.release
       yield* end
       const metrics = yield* Metric.snapshot
       const interrupt = metrics.find(
@@ -1202,9 +1213,7 @@ it.effect('the first event timeout cannot cut short the interrupt wait', () =>
       assert.strictEqual(sessions[0]?.interrupts, 0)
       yield* TestClock.adjust(1)
       assert.strictEqual(sessions[0]?.interrupts, 1)
-      yield* TestClock.adjust(14_999)
-      assert.isFalse(sessions[0]?.ended)
-      yield* TestClock.adjust(1)
+      yield* expireInterrupt(sessions[0])
       const task = yield* end
       assert.strictEqual(task.reason, 'run_failed:budget_time')
       assert.strictEqual(task.activeMs, 310_000)
@@ -1248,9 +1257,7 @@ it.effect(
         )
         yield* turn(1)
         yield* checkDeadline(sessions[0], 0)
-        yield* TestClock.adjust(14_999)
-        assert.isFalse(sessions[0]?.ended)
-        yield* TestClock.adjust(1)
+        yield* expireInterrupt(sessions[0])
         assert.deepInclude(sessions[0], { ended: true, interrupts: 1 })
         yield* Deferred.await(committed)
         // Let the previous renewal finish before advancing the receipt clock.
@@ -1276,13 +1283,11 @@ it.effect(
       const run = withStore(() =>
         Effect.gen(function* () {
           const { end } = yield* plan()
+          const sessionClose = yield* holdCleanup
+          const sandboxClose = yield* holdCleanup
           const { sessions, turn } = yield* runWithFakes([{ type: 'hang' }], {
-            harness: {
-              cleanup:
-                /* virtual timer: charge session cleanup */ Effect.sleep(800),
-            },
-            sandboxCleanup:
-              /* virtual timer: charge sandbox cleanup */ Effect.sleep(300),
+            harness: { cleanup: sessionClose.cleanup },
+            sandboxCleanup: sandboxClose.cleanup,
             adapter: (fake) => ({
               ...fake,
               start: (spec) =>
@@ -1296,9 +1301,17 @@ it.effect(
                 })),
             }),
           })
+          yield* Effect.addFinalizer(() => sandboxClose.release)
+          yield* Effect.addFinalizer(() => sessionClose.release)
           yield* turn(1)
           yield* checkDeadline(sessions[0], 0)
-          yield* TestClock.adjust(1500)
+          yield* TestClock.adjust(400)
+          yield* Deferred.await(sessionClose.closing)
+          yield* TestClock.adjust(800)
+          yield* sessionClose.release
+          yield* Deferred.await(sandboxClose.closing)
+          yield* TestClock.adjust(300)
+          yield* sandboxClose.release
           const task = yield* end
           assert.strictEqual(task.reason, 'run_failed:budget_time')
           return task.activeMs
@@ -1363,11 +1376,7 @@ for (const mode of ['hang', 'stuck', 'unsupported'] as const)
         yield* Deferred.succeed(receipt, undefined)
         yield* prompt(1)
         yield* checkDeadline(sessions[0], 1100, mode === 'unsupported' ? 0 : 1)
-        if (mode === 'stuck') {
-          yield* TestClock.adjust(14_999)
-          assert.isFalse(sessions[0]?.ended)
-          yield* TestClock.adjust(1)
-        }
+        if (mode === 'stuck') yield* expireInterrupt(sessions[0])
         const task = yield* end
         assert.deepInclude(task, {
           state: 'needs_decision',

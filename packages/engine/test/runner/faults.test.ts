@@ -1679,7 +1679,9 @@ it.effect(
         yield* received('harness.notice')
         yield* TestClock.adjust(1_499_999)
         assert.isFalse(sessions[0]?.ended)
-        yield* TestClock.adjust(2)
+        yield* TestClock.adjust(1)
+        assert.isTrue(sessions[0]?.ended)
+        yield* TestClock.adjust(1)
         yield* ended('harness_silent')
       }),
     ),
