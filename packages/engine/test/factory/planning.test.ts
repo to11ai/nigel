@@ -168,73 +168,63 @@ it.effect('only the current reviewed plan can be approved', () =>
   ),
 )
 
-it.effect(
-  'a regression reaches the builder and each new head gets its own measurement',
-  () =>
-    withStore(() =>
-      Effect.gen(function* () {
-        const repo = mkdtempSync(join(tmpdir(), 'factory-'))
-        yield* Effect.addFinalizer(() =>
-          Effect.sync(() => rmSync(repo, { recursive: true, force: true })),
-        )
-        const env = {
-          PATH: process.env.PATH,
-          HOME: repo,
-          GIT_CONFIG_GLOBAL: '/dev/null',
-          GIT_ALLOW_PROTOCOL: 'file',
-          GIT_CONFIG_COUNT: '1',
-          GIT_CONFIG_KEY_0: `url.${repo}.insteadOf`,
-          GIT_CONFIG_VALUE_0: 'https://github.com/to11ai/nigel.git',
-        }
-        const git = (...args: string[]) =>
-          execFileSync('git', args, { cwd: repo, env, encoding: 'utf8' }).trim()
-        git('init', '-q', '-b', 'main')
-        git('config', 'user.name', 'Alice')
-        git('config', 'user.email', 'alice@example.org')
-        const commit = (path: string, text: string) => {
-          writeFileSync(join(repo, path), text)
-          git('add', path)
-          git('commit', '-qm', 'change')
-          return git('rev-parse', 'HEAD')
-        }
-        mkdirSync(join(repo, 'scripts'))
-        commit('package.json', '{}')
-        commit(
-          'pnpm-lock.yaml',
-          "lockfileVersion: '9.0'\nimporters:\n  .: {}\n",
-        )
-        commit('unchanged.ts', 'const link = verifyExpiry(value)')
-        const unusual = 'a\tb\nc.ts'
-        commit(unusual, 'verifyExpiry(input)')
-        if (process.platform === 'linux') {
-          const name = Buffer.concat([
-            Buffer.from(`${repo}/`),
-            Buffer.from([255]),
-          ])
-          writeFileSync(name, 'verifyBytes(input)')
-          git('add', '-A')
-        }
-        commit('identity.json', 'existing identity')
-        commit('change.patch', 'existing patch')
-        for (const file of [
-          'scripts/factory-review.ts',
-          'scripts/review-source.ts',
-          'scripts/review.ts',
-          'scripts/review-prompts',
-          'scripts/verification-inputs.ts',
-          'scripts/affected-graph.ts',
-          'packages/engine/test/guards/source.ts',
-          'scripts/measure.ts',
-          'scripts/measure.json',
-          'scripts/evaluations.ts',
-        ]) {
-          cpSync(join(root, file), join(repo, file), { recursive: true })
-          git('add', file)
-        }
-        // Stand in for the nested check suite, with a tail beyond the prompt's result preview.
-        const revision = commit(
-          'scripts/check-integration.ts',
-          `
+const taskBranch = Effect.gen(function* () {
+  const repo = mkdtempSync(join(tmpdir(), 'factory-'))
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => rmSync(repo, { recursive: true, force: true })),
+  )
+  const env = {
+    PATH: process.env.PATH,
+    HOME: repo,
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_ALLOW_PROTOCOL: 'file',
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: `url.${repo}.insteadOf`,
+    GIT_CONFIG_VALUE_0: 'https://github.com/to11ai/nigel.git',
+  }
+  const git = (...args: string[]) =>
+    execFileSync('git', args, { cwd: repo, env, encoding: 'utf8' }).trim()
+  git('init', '-q', '-b', 'main')
+  git('config', 'user.name', 'Alice')
+  git('config', 'user.email', 'alice@example.org')
+  const commit = (path: string, text: string) => {
+    writeFileSync(join(repo, path), text)
+    git('add', path)
+    git('commit', '-qm', 'change')
+    return git('rev-parse', 'HEAD')
+  }
+  mkdirSync(join(repo, 'scripts'))
+  commit('package.json', '{}')
+  commit('pnpm-lock.yaml', "lockfileVersion: '9.0'\nimporters:\n  .: {}\n")
+  commit('unchanged.ts', 'const link = verifyExpiry(value)')
+  const unusual = 'a\tb\nc.ts'
+  commit(unusual, 'verifyExpiry(input)')
+  if (process.platform === 'linux') {
+    const name = Buffer.concat([Buffer.from(`${repo}/`), Buffer.from([255])])
+    writeFileSync(name, 'verifyBytes(input)')
+    git('add', '-A')
+  }
+  commit('identity.json', 'existing identity')
+  commit('change.patch', 'existing patch')
+  for (const file of [
+    'scripts/factory-review.ts',
+    'scripts/review-source.ts',
+    'scripts/review.ts',
+    'scripts/review-prompts',
+    'scripts/verification-inputs.ts',
+    'scripts/affected-graph.ts',
+    'packages/engine/test/guards/source.ts',
+    'scripts/measure.ts',
+    'scripts/measure.json',
+    'scripts/evaluations.ts',
+  ]) {
+    cpSync(join(root, file), join(repo, file), { recursive: true })
+    git('add', file)
+  }
+  // Stand in for the nested check suite, with a tail beyond the prompt's result preview.
+  const revision = commit(
+    'scripts/check-integration.ts',
+    `
       const [base, head, flag] = process.argv.slice(2)
       if (flag !== '--json') throw Error('expected JSON')
       const git = require('node:child_process').execFileSync
@@ -244,89 +234,104 @@ it.effect(
       console.log(JSON.stringify({base, head, tree, reports, classification: failed ? 'regression' : 'passed'}))
       process.exitCode = failed ? 1 : 0
     `,
-        )
-        const { project } = yield* factory
-        const { id: task } = yield* createTask(newTask(project))
-        yield* handIn('triage', {
-          kind: 'change',
-          small: true,
-          security: false,
-          base: revision,
-        })
-        git('checkout', '-qb', `task/${task}`)
-        const workspace = Effect.fnUntraced(function* (stage: string) {
-          const attempt = yield* next(stage)
-          const { spec } = attempt
-          if (stage !== 'implement') assert.isEmpty(spec.secrets)
-          const cwd = mkdtempSync(join(repo, 'workspace-'))
-          const result = join(cwd, 'result.json')
-          const files = join(cwd, 'inputs')
-          if (stage === 'standards_review') {
-            mkdirSync(files)
-            writeFileSync(
-              join(files, 'standards-handoff.json'),
-              'Earlier answer',
-            )
-          }
-          const options = {
-            cwd,
-            encoding: 'utf8' as const,
-            env: {
-              ...env,
-              ...Object.fromEntries(
-                spec.variables.map(({ name, value }) => [name, value]),
-              ),
-              NIGEL_FILES: files,
-              NIGEL_RESULT_FILE: result,
+  )
+  const { project } = yield* factory
+  const { id: task } = yield* createTask(newTask(project))
+  yield* handIn('triage', {
+    kind: 'change',
+    small: true,
+    security: false,
+    base: revision,
+  })
+  git('checkout', '-qb', `task/${task}`)
+  const workspace = Effect.fnUntraced(function* (stage: string) {
+    const attempt = yield* next(stage)
+    const { spec } = attempt
+    if (stage !== 'implement') assert.isEmpty(spec.secrets)
+    const cwd = mkdtempSync(join(repo, 'workspace-'))
+    const result = join(cwd, 'result.json')
+    const files = join(cwd, 'inputs')
+    if (stage === 'standards_review') {
+      mkdirSync(files)
+      writeFileSync(join(files, 'standards-handoff.json'), 'Earlier answer')
+    }
+    const options = {
+      cwd,
+      encoding: 'utf8' as const,
+      env: {
+        ...env,
+        ...Object.fromEntries(
+          spec.variables.map(({ name, value }) => [name, value]),
+        ),
+        NIGEL_FILES: files,
+        NIGEL_RESULT_FILE: result,
+      },
+    }
+    const start = spawnSync(
+      'sh',
+      [
+        '-ec',
+        [...spec.environment.setup, ...spec.environment.start].join('\n'),
+      ],
+      options,
+    )
+    return { attempt, options, result, start }
+  })
+  const action = Effect.fnUntraced(function* (
+    stage: string,
+    head: string,
+    expectedBase = revision,
+  ) {
+    const { attempt, options, result, start } = yield* workspace(stage)
+    const { spec } = attempt
+    ok(spec.kind === 'action')
+    assert.strictEqual(start.status, 0, start.stderr)
+    const run = spawnSync('sh', ['-c', spec.command], options)
+    ok(run.status !== null)
+    const file = JSON.parse(readFileSync(result, 'utf8'))
+    assert.deepInclude(file, { base: expectedBase, head })
+    if (file.classification === 'regression')
+      assert.include(run.stdout, 'FAIL spelling')
+    if (run.stdout)
+      yield* appendEvents({
+        run: attempt.run,
+        attempt: attempt.attempt,
+        key: 'output',
+        events: [
+          {
+            type: 'action.output',
+            payload: {
+              command: spec.command,
+              stream: 'out',
+              text: run.stdout,
             },
-          }
-          const start = spawnSync(
-            'sh',
-            [
-              '-ec',
-              [...spec.environment.setup, ...spec.environment.start].join('\n'),
-            ],
-            options,
-          )
-          return { attempt, options, result, start }
-        })
-        const action = Effect.fnUntraced(function* (
-          stage: string,
-          head: string,
-          expectedBase = revision,
-        ) {
-          const { attempt, options, result, start } = yield* workspace(stage)
-          const { spec } = attempt
-          ok(spec.kind === 'action')
-          assert.strictEqual(start.status, 0, start.stderr)
-          const run = spawnSync('sh', ['-c', spec.command], options)
-          ok(run.status !== null)
-          const file = JSON.parse(readFileSync(result, 'utf8'))
-          assert.deepInclude(file, { base: expectedBase, head })
-          if (file.classification === 'regression')
-            assert.include(run.stdout, 'FAIL spelling')
-          if (run.stdout)
-            yield* appendEvents({
-              run: attempt.run,
-              attempt: attempt.attempt,
-              key: 'output',
-              events: [
-                {
-                  type: 'action.output',
-                  payload: {
-                    command: spec.command,
-                    stream: 'out',
-                    text: run.stdout,
-                  },
-                },
-              ],
-            })
-          yield* report(attempt, {
-            state: 'succeeded',
-            result: { ok: run.status === 0, exit_code: run.status, file },
-          })
-          return file
-        })
+          },
+        ],
+      })
+    yield* report(attempt, {
+      state: 'succeeded',
+      result: { ok: run.status === 0, exit_code: run.status, file },
+    })
+    return file
+  })
+  return { repo, env, git, commit, revision, task, workspace, action, unusual }
+})
+
+it.effect(
+  'a regression reaches the builder and each new head gets its own measurement',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const {
+          repo,
+          env,
+          commit,
+          revision,
+          task,
+          workspace,
+          action,
+          unusual,
+        } = yield* taskBranch
         const first = yield* next('implement')
         ok(first.spec.kind === 'agent')
         assert.deepStrictEqual(
@@ -531,6 +536,22 @@ it.effect(
           payload: { stage: 'no_plan', reason: 'stopped' },
         })
         assert.isUndefined(yield* claim({ providers: ['local'] }))
+      }).pipe(Effect.scoped),
+    ),
+)
+
+it.effect(
+  'a correction uses the checked base and refuses an unexpected task head',
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { repo, git, commit, revision, task, workspace, action } =
+          yield* taskBranch
+        const large = commit('README.md', 'line\n'.repeat(41))
+        yield* handIn('implement', { head: large })
+        yield* action('check', large)
+        yield* action('measure', large)
+        yield* reject(task, 'no_plan')
         yield* moveTask({ task, stage: 'plan', writer: 'person', actor: alice })
         yield* handIn(
           'plan',
@@ -558,7 +579,8 @@ it.effect(
           state: 'succeeded',
           result: { ok: true, exit_code: 0, file },
         })
-        git('checkout', small, '--', 'README.md')
+        writeFileSync(join(repo, 'README.md'), 'Correct spelling')
+        git('add', 'README.md')
         const sensitive = commit('AGENTS.md', 'Check links')
         yield* handIn('implement', { head: sensitive })
         yield* action('check', sensitive)
@@ -686,5 +708,4 @@ importers:
         )
       }).pipe(Effect.scoped),
     ),
-  20_000,
 )

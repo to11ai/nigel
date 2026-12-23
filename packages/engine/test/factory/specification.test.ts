@@ -5,12 +5,14 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { assert, it } from '@effect/vitest'
 import { Effect } from 'effect'
+import { TestClock } from 'effect/testing'
 import { readDefinitionDir } from '../../src/definition/read.ts'
 import { decideGate } from '../../src/engine/answer.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { answerQuestion } from '../../src/engine/questions.ts'
 import { readContent } from '../../src/store/content.ts'
 import { Database } from '../../src/store/database.ts'
+import { defaults } from '../../src/store/defaults.ts'
 import type { PayloadOf } from '../../src/store/event-types.ts'
 import { sha256 } from '../../src/store/hash.ts'
 import { withTask } from '../../src/store/with-task.ts'
@@ -22,7 +24,7 @@ import {
   readOpenGate,
   reject,
 } from '../helpers/engine.ts'
-import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import { awaitTask, runWithFakes } from '../helpers/execution.ts'
 import { call, claim, report, submit } from '../helpers/runner.ts'
 import { applyFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
@@ -51,7 +53,6 @@ it.effect(
         const run = yield* queuedRun(task)
         const { sessions } = yield* runWithFakes(
           (_, prompt) => {
-            if (prompt.includes('# Stage: spec')) return [{ type: 'hang' }]
             if (prompt.includes('Use 200.'))
               return [
                 {
@@ -80,11 +81,11 @@ it.effect(
           },
           {
             provider: (fake) => ({ ...fake, name: 'local' }),
-            warmPeriod: 1000,
+            warmPeriod: 0,
           },
         )
         for (const [index, text] of ['Use /health.', 'Use 200.'].entries()) {
-          yield* untilTask(
+          yield* awaitTask(
             task,
             (t) =>
               t.runs[run]?.state === 'paused' &&
@@ -97,8 +98,15 @@ it.effect(
             question: index + 1,
             text,
           })
+          yield* /* virtual timer: claim the interview just requeued by the answer */ TestClock.adjust(
+            defaults.runner.claimMs,
+          )
         }
-        yield* untilTask(task, (t) => t.runs[run]?.state === 'succeeded')
+        yield* awaitTask(
+          task,
+          (t) =>
+            t.runs[run]?.attempt === 3 && t.runs[run]?.state === 'succeeded',
+        )
         for (const text of [
           'Found the router.',
           'Which path?',
@@ -367,7 +375,10 @@ it.effect('the ticketer can edit only the exact workspace breakdown', () =>
         },
         { provider: (fake) => ({ ...fake, name: 'local' }) },
       )
-      yield* untilTask(task, (t) => t.runs[run]?.state === 'succeeded')
+      yield* awaitTask(
+        task,
+        (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state === 'succeeded',
+      )
       assert.deepStrictEqual(
         (yield* eventsOf(task))
           .filter((e) => e.type === 'permission.decided')

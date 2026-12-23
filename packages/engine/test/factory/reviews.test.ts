@@ -1,20 +1,20 @@
 import { ok } from 'node:assert/strict'
 import { dirname, resolve } from 'node:path'
-import { assert, it } from '@effect/vitest'
-import { Effect } from 'effect'
+import { assert, beforeAll, it } from '@effect/vitest'
+import { Effect, Queue } from 'effect'
+import { TestClock } from 'effect/testing'
 import { stageScript, startCase } from '../../src/cases/agent.ts'
 import { checkSuite } from '../../src/definition/cases.ts'
-import {
-  type FoldedRun,
-  type FoldedTask,
-  foldEvents,
-} from '../../src/engine/fold.ts'
+import { type FoldedRun, foldEvents } from '../../src/engine/fold.ts'
 import { moveTask } from '../../src/engine/move.ts'
+import type { RunnerForm } from '../../src/runner/api.ts'
 import { Database } from '../../src/store/database.ts'
+import { defaults } from '../../src/store/defaults.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { approve } from '../helpers/engine.ts'
-import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import { runWithFakes } from '../helpers/execution.ts'
+import { awaiting } from '../helpers/receipts.ts'
 import { applyFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
 import {
@@ -25,10 +25,22 @@ import {
 } from '../helpers/timing.ts'
 import { factoryRunner } from './progress.ts'
 
-const reviewHistory = Effect.fnUntraced(function* (task: string) {
+const root = resolve(import.meta.dirname, '../../../..')
+const checked = checkSuite(resolve(root, '.nigel'), { root })
+let suite: NonNullable<Effect.Success<typeof checked>['suite']>
+beforeAll(async () => {
+  const result = await Effect.runPromise(checked)
+  assert.isDefined(result.suite, JSON.stringify(result.problems))
+  suite = result.suite
+})
+
+const reviewHistory = Effect.fnUntraced(function* (
+  task: string,
+  after?: string,
+) {
   const db = yield* Database
-  const events = yield* readThread(db, task)
-  while (events.length) {
+  const events = yield* readThread(db, task, { after })
+  while (events.length && events.length % defaults.thread.page === 0) {
     const page = yield* readThread(db, task, { after: events.at(-1)?.cursor })
     if (!page.length) break
     events.push(...page)
@@ -36,209 +48,253 @@ const reviewHistory = Effect.fnUntraced(function* (task: string) {
   return events
 })
 
+const reviewSteps = Effect.fnUntraced(function* ({
+  id,
+  form,
+}: Effect.Success<ReturnType<typeof startCase>>) {
+  const completed = yield* Queue.unbounded<string>()
+  const receipts: Partial<RunnerForm> = {
+    end: (input) =>
+      Effect.tap(form.end(input), () =>
+        Queue.offer(completed, `${input.run}:${input.attempt}`),
+      ),
+    confirm: (input) =>
+      Effect.tap(form.confirm(input), () =>
+        Queue.offer(completed, `${input.run}:${input.attempt}`),
+      ),
+  }
+  const events = yield* reviewHistory(id)
+  let initial = true
+  const next = Effect.fnUntraced(function* (
+    step: Parameters<typeof observed>[0],
+    stage:
+      | 'no_plan'
+      | 'correct'
+      | 'confirm_without_plan'
+      | 'review_verdict'
+      | 'eligibility',
+    phases?: Parameters<typeof observed>[2],
+  ) {
+    const stopped = observed(
+      step,
+      (task) => {
+        if (stage === 'correct' && task.stage === stage) {
+          assert.equal(task.state, 'open')
+          return true
+        }
+        if (task.state === 'open') return false
+        if (stage === 'no_plan' || stage === 'confirm_without_plan')
+          assert.deepInclude(task, { state: 'waiting', stage }, step)
+        else
+          assert.deepInclude(
+            task,
+            { state: 'needs_decision', stage, reason: 'stopped' },
+            step,
+          )
+        return true
+      },
+      phases,
+    )
+    while (true) {
+      if (!initial)
+        events.push(...(yield* reviewHistory(id, events.at(-1)?.cursor)))
+      const state = foldEvents(events)
+      if (stopped(state)) return state
+      const latest = Object.entries(state.runs).at(-1)
+      assert.isDefined(latest)
+      const [run, queued] = latest
+      assert.equal(queued.state, 'queued', step)
+      const key = `${run}:${(queued.attempt ?? 0) + 1}`
+      // Why: the runner claims immediately at startup, then on a fixed schedule.
+      if (!initial)
+        yield* /* virtual timer: claim this committed queue entry */ TestClock.adjust(
+          defaults.runner.claimMs,
+        )
+      initial = false
+      assert.equal(
+        yield* awaiting(
+          `${step} ${queued.stage} ${key}`,
+          Queue.take(completed),
+        ),
+        key,
+      )
+    }
+  })
+  return { receipts, events, next }
+})
+
+const specialists = ['adversarial', 'ux', 'comment', 'ci_security', 'integrity']
+const reports = ['standards', 'requirements', ...specialists, 'security']
+
+const correction = Effect.fnUntraced(function* (
+  round: 'first' | 'replacement',
+) {
+  const example = suite.cases.find((c) => c.name === 'correction')
+  assert.isDefined(example)
+  const { project } = yield* applyFiles(suite.files)
+  const run = yield* startCase(project, example)
+  const { receipts, events, next } = yield* reviewSteps(run)
+  const replies = new Map<string, string>()
+  const returning = new Set<string>()
+  const { sessions, sandboxes } = yield* runWithFakes(
+    (turn, message, session) => {
+      const steps = run.script(turn, message, session)
+      if (session.env.HANDOFF === 'true') {
+        returning.add(String(session.env.NIGEL_RUN_ID))
+        return [{ type: 'call', name: 'get_task', args: {} }, ...steps]
+      }
+      if (round === 'first' && session.env.HANDOFF === 'false') {
+        const subjects = reports.map((name) => `${name}.json`)
+        const role = session.env.NIGEL_STAGE?.replace(/_review$/, '')
+        if (role && specialists.includes(role)) {
+          const workspace = dirname(String(session.env.NIGEL_FILES))
+          subjects.push(
+            ...reports.map((name) => `${workspace}/${name}.json`),
+            `${workspace}/identity.json`,
+            `${workspace}/nested/${role}.json`,
+            `${workspace}/nested/../${role}.json`,
+            `/other/workspace/${role}.json`,
+          )
+        }
+        return [
+          { type: 'call', name: 'get_task', args: {} },
+          ...subjects.map((subject) => ({
+            type: 'permission' as const,
+            id: subject,
+            kind: 'edit' as const,
+            subject,
+            title: 'Write',
+            allow: [],
+            deny: [],
+          })),
+          ...steps,
+        ]
+      }
+      if (session.env.NIGEL_STAGE === 'implement')
+        return [
+          {
+            type: 'call',
+            name: 'add_follow_up',
+            args: {
+              key: 'example',
+              title: 'Other example',
+              reason: 'Outside this change',
+            },
+          },
+          ...steps,
+        ]
+      return steps
+    },
+    {
+      provider: (fake) => ({ ...fake, name: 'local' }),
+      secrets: [
+        ['ANTHROPIC_API_KEY', 'auth-value'],
+        ['FACTORY_PUSH_TOKEN', 'push-value'],
+      ],
+      answer: (_, command) => run.answer(command),
+      overrides: {
+        ...receipts,
+        callTool: (input) =>
+          Effect.tap(run.form.callTool(input), (reply) =>
+            Effect.gen(function* () {
+              if (input.tool !== 'get_task') return
+              replies.set(
+                `${input.run}:${input.attempt}`,
+                JSON.stringify(reply),
+              )
+              if (returning.has(input.run) && input.attempt === 1)
+                yield* run.form.giveBack({
+                  run: input.run,
+                  attempt: input.attempt,
+                  activeMs: 0,
+                })
+            }),
+          ),
+      },
+    },
+  )
+  yield* next('correction.initialGate', 'no_plan')
+  yield* run.observe()
+  return { example, run, events, next, replies, sessions, sandboxes }
+})
+
+it.effect('each first reviewer can write only its own report', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { events, next, replies, sessions, sandboxes } =
+        yield* correction('first')
+      yield* next('correction.correct', 'correct')
+      assert.lengthOf(
+        events.filter((e) => e.type === 'follow_up.added'),
+        1,
+      )
+      const first = sessions.filter((s) => s.env.HANDOFF === 'false')
+      assert.lengthOf(first, reports.length)
+      for (const [index, { env, messages }] of first.entries()) {
+        const name = reports[index]
+        const stage = name === 'security' ? name : `${name}_review`
+        assert.equal(env.NIGEL_STAGE, stage)
+        const reply = replies.get(`${env.NIGEL_RUN_ID}:1`)
+        assert.isDefined(reply)
+        assert.include(messages.join(''), 'brief.json')
+        assert.include(messages.join(''), 'paths.txt')
+        assert.notMatch(messages.join('') + reply, /Private |Other example/)
+        const box = sandboxes.find((b) =>
+          b.commands.some((c) => c.env.NIGEL_RUN_ID === env.NIGEL_RUN_ID),
+        )
+        assert.isDefined(box)
+        assert.equal(
+          new TextDecoder().decode(
+            box.files.get(String(env.NIGEL_FILE_CATALOGUE)),
+          ),
+          '[]',
+        )
+        const expected = reports.map((role) =>
+          role === name ? 'allow' : 'deny',
+        )
+        if (name && specialists.includes(name)) {
+          assert.include(
+            messages.join(''),
+            `base/scripts/review-prompts/${stage}.md`,
+          )
+          expected.push(...expected, 'deny', 'deny', 'deny', 'deny')
+        }
+        assert.deepStrictEqual(
+          events
+            .filter(
+              (e) =>
+                e.run === env.NIGEL_RUN_ID && e.type === 'permission.decided',
+            )
+            .map((e) => (e.payload as { decision: string }).decision),
+          expected,
+          stage,
+        )
+      }
+    }),
+  ),
+)
+
 it.effect(
   'a replacement attempt gets only its own correction and removal clears both copies',
   () =>
     withStore(() =>
       Effect.gen(function* () {
-        const root = resolve(import.meta.dirname, '../../../..')
-        const { suite, problems } = yield* checkSuite(resolve(root, '.nigel'), {
-          root,
+        const { example, run, events, next, replies, sessions, sandboxes } =
+          yield* correction('replacement')
+        const final = yield* next('correction.finalDecision', 'review_verdict')
+        assert.deepInclude(final.visits, {
+          standards_review: 2,
+          ux_review: 2,
+          integrity_review: 2,
+          correct: 1,
+          answer: 1,
+          review_verdict: 2,
         })
-        assert.isDefined(suite, JSON.stringify(problems))
-        const example = suite.cases.find((c) => c.name === 'correction')
-        assert.isDefined(example)
-        const { project } = yield* applyFiles(suite.files)
-        const run = yield* startCase(project, example)
-        const replies = new Map<string, string>()
-        const returning = new Set<string>()
-        const specialists = [
-          'adversarial',
-          'ux',
-          'comment',
-          'ci_security',
-          'integrity',
-        ]
-        const reports = [
-          'standards',
-          'requirements',
-          ...specialists,
-          'security',
-        ]
-        const { sessions, sandboxes } = yield* runWithFakes(
-          (turn, message, session) => {
-            const steps = run.script(turn, message, session)
-            if (session.env.HANDOFF === 'true') {
-              returning.add(String(session.env.NIGEL_RUN_ID))
-              return [{ type: 'call', name: 'get_task', args: {} }, ...steps]
-            }
-            if (session.env.HANDOFF === 'false') {
-              const subjects = reports.map((name) => `${name}.json`)
-              const role = session.env.NIGEL_STAGE?.replace(/_review$/, '')
-              if (role && specialists.includes(role)) {
-                const workspace = dirname(String(session.env.NIGEL_FILES))
-                subjects.push(
-                  ...reports.map((name) => `${workspace}/${name}.json`),
-                  `${workspace}/identity.json`,
-                  `${workspace}/nested/${role}.json`,
-                  `${workspace}/nested/../${role}.json`,
-                  `/other/workspace/${role}.json`,
-                )
-              }
-              return [
-                { type: 'call', name: 'get_task', args: {} },
-                ...subjects.map((subject) => ({
-                  type: 'permission' as const,
-                  id: subject,
-                  kind: 'edit' as const,
-                  subject,
-                  title: 'Write',
-                  allow: [],
-                  deny: [],
-                })),
-                ...steps,
-              ]
-            }
-            if (session.env.NIGEL_STAGE === 'implement')
-              return [
-                {
-                  type: 'call',
-                  name: 'add_follow_up',
-                  args: {
-                    key: 'example',
-                    title: 'Other example',
-                    reason: 'Outside this change',
-                  },
-                },
-                ...steps,
-              ]
-            return steps
-          },
-          {
-            provider: (fake) => ({ ...fake, name: 'local' }),
-            secrets: [
-              ['ANTHROPIC_API_KEY', 'auth-value'],
-              ['FACTORY_PUSH_TOKEN', 'push-value'],
-            ],
-            answer: (_, command) => run.answer(command),
-            overrides: {
-              callTool: (input) =>
-                Effect.tap(run.form.callTool(input), (reply) =>
-                  Effect.gen(function* () {
-                    if (input.tool !== 'get_task') return
-                    replies.set(
-                      `${input.run}:${input.attempt}`,
-                      JSON.stringify(reply),
-                    )
-                    if (returning.has(input.run) && input.attempt === 1)
-                      yield* run.form.giveBack({
-                        run: input.run,
-                        attempt: input.attempt,
-                        activeMs: 0,
-                      })
-                  }),
-                ),
-            },
-          },
-        )
-        yield* untilTask(
-          run.id,
-          observed('correction.initialGate', (t) => t.state === 'waiting'),
-        )
-        yield* run.observe()
-        yield* untilTask(
-          run.id,
-          observed(
-            'correction.firstStandards',
-            (t) => t.visits.standards_review === 1,
-          ),
-        )
-        yield* untilTask(
-          run.id,
-          observed('correction.firstUx', (t) => t.visits.ux_review === 1),
-        )
-        yield* untilTask(
-          run.id,
-          observed(
-            'correction.integrity',
-            (t) => t.visits.integrity_review === 1,
-          ),
-        )
-        yield* untilTask(
-          run.id,
-          observed('correction.correct', (t) => t.visits.correct === 1),
-        )
-        yield* untilTask(
-          run.id,
-          observed('correction.answer', (t) => t.visits.answer === 1),
-        )
-        yield* untilTask(
-          run.id,
-          observed(
-            'correction.secondStandards',
-            (t) => t.visits.standards_review === 2,
-          ),
-        )
-        yield* untilTask(
-          run.id,
-          observed('correction.secondUx', (t) => t.visits.ux_review === 2),
-        )
-        yield* untilTask(
-          run.id,
-          observed(
-            'correction.finalDecision',
-            (t) => t.state === 'needs_decision',
-          ),
-        )
         assert.deepStrictEqual((yield* run.observe())?.problems, [])
-        const history = reviewHistory(run.id)
-        const events = yield* history
         assert.lengthOf(
           events.filter((e) => e.type === 'follow_up.added'),
           1,
         )
-        const first = sessions.filter((s) => s.env.HANDOFF === 'false')
-        assert.lengthOf(first, reports.length)
-        for (const [index, { env, messages }] of first.entries()) {
-          const name = reports[index]
-          const stage = name === 'security' ? name : `${name}_review`
-          assert.equal(env.NIGEL_STAGE, stage)
-          const reply = replies.get(`${env.NIGEL_RUN_ID}:1`)
-          assert.isDefined(reply)
-          assert.include(messages.join(''), 'brief.json')
-          assert.include(messages.join(''), 'paths.txt')
-          assert.notMatch(messages.join('') + reply, /Private |Other example/)
-          const box = sandboxes.find((b) =>
-            b.commands.some((c) => c.env.NIGEL_RUN_ID === env.NIGEL_RUN_ID),
-          )
-          assert.isDefined(box)
-          assert.equal(
-            new TextDecoder().decode(
-              box.files.get(String(env.NIGEL_FILE_CATALOGUE)),
-            ),
-            '[]',
-          )
-          const expected = reports.map((role) =>
-            role === name ? 'allow' : 'deny',
-          )
-          if (name && specialists.includes(name)) {
-            assert.include(
-              messages.join(''),
-              `base/scripts/review-prompts/${stage}.md`,
-            )
-            expected.push(...expected, 'deny', 'deny', 'deny', 'deny')
-          }
-          assert.deepStrictEqual(
-            events
-              .filter(
-                (e) =>
-                  e.run === env.NIGEL_RUN_ID && e.type === 'permission.decided',
-              )
-              .map((e) => (e.payload as { decision: string }).decision),
-            expected,
-            stage,
-          )
-        }
         const reviewers = sessions.filter((s) => s.env.HANDOFF === 'true')
         const roles = [
           'standards',
@@ -331,7 +387,7 @@ it.effect(
               'Private handoff',
               alice,
             )
-            const after = yield* history
+            const after = yield* reviewHistory(run.id)
             const removal = after.findLast((e) => e.type === 'payload.removed')
             assert.isDefined(removal)
             const { prompts } = removal.payload as {
@@ -349,7 +405,6 @@ it.effect(
         }
       }),
     ),
-  30000,
 )
 
 it.effect(
@@ -357,17 +412,13 @@ it.effect(
   () =>
     withStore(() =>
       Effect.gen(function* () {
-        const root = resolve(import.meta.dirname, '../../../..')
-        const { suite, problems } = yield* checkSuite(resolve(root, '.nigel'), {
-          root,
-        })
-        assert.isDefined(suite, JSON.stringify(problems))
         const small = suite.cases.find((c) => c.name === 'small')
         assert.isDefined(small)
         const sensitive = suite.cases.find((c) => c.name === 'sensitive')
         assert.isDefined(sensitive)
         const { project } = yield* applyFiles(suite.files)
         const run = yield* startCase(project, sensitive)
+        const { receipts, events, next } = yield* reviewSteps(run)
         const replies = new Map<string, string>()
         let script = { script: run.script, answer: run.answer }
         const { sessions, sandboxes, phases } = yield* factoryRunner(
@@ -438,23 +489,24 @@ it.effect(
             ],
             answer: (_, command) => script.answer(command),
             overrides: {
+              ...receipts,
               callTool: (input) =>
                 Effect.tap(run.form.callTool(input), (reply) =>
                   Effect.sync(() => {
                     if (input.tool === 'get_task')
-                      replies.set(input.run, JSON.stringify(reply))
+                      replies.set(
+                        `${input.run}:${input.attempt}`,
+                        JSON.stringify(reply),
+                      )
                   }),
                 ),
             },
           },
         )
-        const stopped = (t: FoldedTask) => t.state === 'needs_decision'
-        yield* untilTask(
-          run.id,
-          observed('reviews.initialGate', (t) => t.state === 'waiting'),
-        )
+        yield* next('reviews.initialGate', 'no_plan')
         yield* run.observe()
-        yield* untilTask(run.id, observed('reviews.initialStop', stopped))
+        const firstStop = yield* next('reviews.initialStop', 'review_verdict')
+        assert.deepInclude(firstStop.visits, { review_verdict: 1, security: 1 })
         assert.deepStrictEqual((yield* run.observe())?.problems, [])
         const original = sensitive.outputs?.security?.[0]?.[0]?.[1]
         assert.isDefined(original)
@@ -501,25 +553,25 @@ it.effect(
             actor: alice,
           })
           if (entry !== 2) {
-            yield* untilTask(
-              run.id,
-              observed(
-                `reviews.entry${entry}Gate`,
-                (t) => t.stage === 'confirm_without_plan',
-              ),
+            const gate = yield* next(
+              `reviews.entry${entry}Gate`,
+              'confirm_without_plan',
             )
+            assert.equal(gate.visits.confirm_without_plan, entry - 2)
             yield* approve(run.id, 'confirm_without_plan')
           }
-          yield* untilTask(
-            run.id,
-            observed(
-              `reviews.entry${entry}Stop`,
-              stopped,
-              entry === 2 ? phases : undefined,
-            ),
+          const stop = yield* next(
+            `reviews.entry${entry}Stop`,
+            entry === 2 ? 'review_verdict' : 'eligibility',
+            entry === 2 ? phases : undefined,
           )
+          assert.deepInclude(stop.visits, {
+            build: entry,
+            review_verdict: entry,
+            security: Math.min(entry, 3),
+            ...(entry > 2 && { eligibility: entry - 2 }),
+          })
         }
-        const events = yield* reviewHistory(run.id)
         for (const marker of [
           'Builder rationale',
           'draft.txt',
@@ -581,7 +633,7 @@ it.effect(
               (stage) => (stage === env.NIGEL_STAGE ? 'allow' : 'deny'),
             ),
           ])
-          const reply = replies.get(id)
+          const reply = replies.get(`${id}:${env.NIGEL_ATTEMPT}`)
           assert.isDefined(reply)
           for (const text of [messages.join(''), reply]) {
             assert.include(text, 'Use approval in the example.')
@@ -673,7 +725,6 @@ it.effect(
         }
       }),
     ),
-  20_000,
 )
 
 it('the security checkpoint samples only its own entry and attempt', () => {

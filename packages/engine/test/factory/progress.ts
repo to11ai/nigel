@@ -97,7 +97,7 @@ export const factoryRunner = Effect.fnUntraced(function* (
       Effect.gen(function* () {
         const key = `${input.run}:${input.attempt}`
         phases.set(key, 'submitting')
-        const reply = yield* form.end(input)
+        const reply = yield* (options.overrides?.end ?? form.end)(input)
         phases.set(key, 'returned')
         return reply
       }),
