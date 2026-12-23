@@ -51,11 +51,12 @@ assert.equal(tree, env.TREE)
 assert.equal(env.GITHUB_RUN_ATTEMPT, '1')
 assert.equal(git('rev-parse', '--show-toplevel'), `${process.cwd()}\n`)
 assert.equal(git('status', '--porcelain', '--untracked-files=all'), '')
+assert.equal(git('cat-file', '-t', base).trim(), 'commit')
 if (event === 'pull_request') {
   assert.equal(first, base)
   assert.equal(second, head)
   assert(!extra)
-  git('cat-file', '-e', `${head}^{tree}`)
+  assert.equal(git('cat-file', '-t', head).trim(), 'commit')
   assert(env.FORCED === 'true' || env.FORCED === 'false')
 } else {
   assert.equal(event, 'push')
@@ -93,7 +94,7 @@ const externalLoaders = new Set([
   'test/store/database.test.ts',
 ])
 const uncertain: string[] = []
-const { tests, paths, broaden } = graph(edits, files, (file) => {
+const { tests, paths, broaden, callers } = graph(edits, files, (file) => {
   const path = `${engine}/${file}`
   if (!lstatSync(path).isFile()) {
     uncertain.push(`Not a regular file: ${file}`)
@@ -130,6 +131,12 @@ try {
 } catch {
   broaden.push('Missing, stale or incomplete base inventory')
 }
+// Why: Vitest runs these for the database project without an import from
+// each test file, so a path into setup affects every database test.
+const databaseSetup = callers.some(
+  (file) =>
+    file === 'test/setup/database.ts' || file === 'test/setup/timing.ts',
+)
 const selected: string[] = []
 const excluded: string[] = []
 const reasons: Record<string, string> = {}
@@ -140,6 +147,8 @@ for (const file of tests) {
   else if (tier === 'mandatory' || tier === 'scheduled')
     reasons[file] = tier === 'scheduled' ? 'media' : tier
   else if (paths[file]) reasons[file] = 'affected'
+  else if (databaseSetup && tier === 'affected')
+    reasons[file] = 'database setup'
   else {
     reasons[file] = 'no import path'
     excluded.push(file)

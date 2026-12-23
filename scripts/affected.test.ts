@@ -118,13 +118,26 @@ test('pre-install selection keeps transitive, mandatory and media checks on a mi
   put('test/guards/source.test.ts', '')
   git('add', '.')
   const base = git('commit-tree', git('write-tree'), '-m', 'base')
+  function integrate() {
+    git('add', '.')
+    const tree = git('write-tree')
+    const head = git('commit-tree', tree, '-p', base, '-m', 'edit')
+    const merge = git(
+      'commit-tree',
+      tree,
+      '-p',
+      base,
+      '-p',
+      head,
+      '-m',
+      'merge',
+    )
+    git('update-ref', 'HEAD', merge)
+    return { TREE: tree, HEAD_SHA: head, GITHUB_SHA: merge }
+  }
   put('src/value.ts', 'export const value = 2')
   put('../../README.md', 'new value')
-  git('add', '.')
-  const tree = git('write-tree')
-  const head = git('commit-tree', tree, '-p', base, '-m', 'edit')
-  const merge = git('commit-tree', tree, '-p', base, '-p', head, '-m', 'merge')
-  git('update-ref', 'HEAD', merge)
+  const pins = integrate()
   const inventory = {
     revision: base,
     database: { complete: true },
@@ -152,9 +165,7 @@ test('pre-install selection keeps transitive, mandatory and media checks on a mi
           GITHUB_EVENT_NAME: 'pull_request',
           GITHUB_RUN_ATTEMPT: '1',
           BASE: base,
-          HEAD_SHA: head,
-          GITHUB_SHA: merge,
-          TREE: tree,
+          ...pins,
           FORCED: 'false',
           ...changes,
         },
@@ -198,12 +209,14 @@ test('pre-install selection keeps transitive, mandatory and media checks on a mi
   assert.equal(deferred.advisory, true)
   assert.ok(!('outcome' in deferred))
   assert.deepEqual(deferred.extended.names, forced.extended.names)
-  const main = preview({ GITHUB_EVENT_NAME: 'push', HEAD_SHA: merge })
+  const push = { GITHUB_EVENT_NAME: 'push', HEAD_SHA: pins.GITHUB_SHA }
+  const main = preview(push)
   assert.deepEqual(main.selected, deferred.selected)
   assert.deepEqual(main.extended.names, forced.extended.names)
 
   for (const stale of [
-    { BASE: head },
+    { ...push, BASE: pins.TREE },
+    { BASE: pins.HEAD_SHA },
     { HEAD_SHA: base },
     { TREE: git('rev-parse', `${base}^{tree}`) },
     { GITHUB_RUN_ATTEMPT: '2' },
@@ -218,25 +231,7 @@ test('pre-install selection keeps transitive, mandatory and media checks on a mi
     `import { createRequire } from 'node:module'
 export const value = createRequire(import.meta.url)(process.argv[2])`,
   )
-  git('add', '.')
-  const dynamic = git('write-tree')
-  const edit = git('commit-tree', dynamic, '-p', base, '-m', 'dynamic load')
-  const integration = git(
-    'commit-tree',
-    dynamic,
-    '-p',
-    base,
-    '-p',
-    edit,
-    '-m',
-    'merge',
-  )
-  git('update-ref', 'HEAD', integration)
-  const unknown = preview({
-    TREE: dynamic,
-    HEAD_SHA: edit,
-    GITHUB_SHA: integration,
-  })
+  const unknown = preview(integrate())
   assert.deepEqual(unknown.selected, deferred.selected)
   assert.deepEqual(unknown.extended.names, forced.extended.names)
 })
