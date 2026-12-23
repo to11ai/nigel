@@ -69,21 +69,33 @@ export function fakeTaskCache(
   }
 }
 
+export function restore(
+  remote: ReturnType<typeof fakeTaskCache>['remote'],
+  credential: symbol | undefined,
+  key: string,
+) {
+  if (!credential) return { cache: 'disabled' } as const
+  try {
+    const id = remote.lookup(credential, key)
+    if (id !== undefined) {
+      const value = remote.download(credential, id)
+      if (value !== undefined) return { cache: 'hit', id, value } as const
+    }
+  } catch {
+    return { cache: 'unavailable' } as const
+  }
+  return { cache: 'miss' } as const
+}
+
 export function restoreOrRun(
   remote: ReturnType<typeof fakeTaskCache>['remote'],
   credential: symbol | undefined,
   key: string,
   execute: () => string,
 ) {
-  if (!credential) return { cache: 'disabled', value: execute() }
-  try {
-    const id = remote.lookup(credential, key)
-    if (id !== undefined) {
-      const value = remote.download(credential, id)
-      if (value !== undefined) return { cache: 'hit', value }
-    }
-  } catch {
-    return { cache: 'unavailable', value: execute() }
+  const entry = restore(remote, credential, key)
+  return {
+    cache: entry.cache,
+    value: entry.cache === 'hit' ? entry.value : execute(),
   }
-  return { cache: 'miss', value: execute() }
 }
