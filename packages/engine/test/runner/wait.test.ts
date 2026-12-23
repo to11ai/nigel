@@ -12,7 +12,7 @@ import {
   type HarnessAdapter,
   HarnessError,
 } from '../../src/harness/types.ts'
-import { inProcess } from '../../src/runner/api.ts'
+import { inProcess, type RunnerForm } from '../../src/runner/api.ts'
 import { ToolServer } from '../../src/runner/tools.ts'
 import { memoryTranscripts } from '../../src/runner/transcripts.ts'
 import { heartbeat } from '../../src/runs/heartbeat.ts'
@@ -134,11 +134,25 @@ const paused = (id: string, run: string) =>
     (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state === 'paused',
   )
 
-const requeued = (id: string, run: string) =>
-  awaitTask(
-    id,
-    (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state === 'queued',
+// Why: the pause can commit before the runner frees its place. Hold the
+// spare place's claim until the test has observed the requeue.
+const claimOnRequeue = Effect.fnUntraced(function* (id: string, run: string) {
+  const form = yield* inProcess
+  const resume = yield* Deferred.make<void>()
+  let claims = 0
+  const claim: RunnerForm['claim'] = (input) =>
+    ++claims === 1
+      ? form.claim(input)
+      : Effect.andThen(Deferred.await(resume), form.claim(input))
+  const release = Effect.andThen(
+    awaitTask(
+      id,
+      (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state === 'queued',
+    ),
+    Deferred.succeed(resume, undefined),
   )
+  return { claim, release }
+})
 
 const answerOffers = Effect.fnUntraced(function* (run: string) {
   const form = yield* inProcess
@@ -2847,6 +2861,7 @@ it.effect(
             ask,
             { type: 'idle', background: ['build'], after: 100 },
             { type: 'wait', duration: 2500 },
+            { type: 'idle', background: ['build'], after: 100 },
             submit,
           ],
           {
@@ -2862,11 +2877,9 @@ it.effect(
         yield* TestClock.adjust(500)
         yield* turn.second
         yield* TestClock.adjust(1600)
-        yield* awaitTask(
-          id,
-          (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.result != null,
-        )
+        yield* turn.idle
         yield* Deferred.succeed(receipt, undefined)
+        yield* TestClock.adjust(100)
         yield* finished(id, run)
         assert.lengthOf(sessions[0]?.joined ?? [], 1)
         const samples = (yield* Metric.snapshot).filter(
@@ -3174,16 +3187,32 @@ it.effect('an unanswered question releases the only place at warm expiry', () =>
   ),
 )
 
+const blockedMessage = Effect.fnUntraced(function* () {
+  const form = yield* inProcess
+  const writing = yield* Deferred.make<void>()
+  const flush = yield* Deferred.make<void>()
+  const append: typeof form.append = (batch) => {
+    if (!batch.events.some((e) => e.type === 'agent.message'))
+      return form.append(batch)
+    Deferred.doneUnsafe(writing, Effect.void)
+    return Effect.andThen(Deferred.await(flush), form.append(batch))
+  }
+  return {
+    form,
+    writing: Deferred.await(writing),
+    flush: Deferred.succeed(flush, undefined),
+    append,
+  }
+})
+
 it.effect(
   'a result queued behind an append before the claim returns still wins',
   () =>
     withStore(() =>
       Effect.gen(function* () {
         const a = yield* asking()
-        const form = yield* inProcess
-        const flush = yield* Deferred.make<void>()
+        const { form, writing, flush, append } = yield* blockedMessage()
         const turn = yield* turns(a.run)
-        const writing = yield* Deferred.make<void>()
         const queued = yield* Deferred.make<void>()
         const claiming = yield* Deferred.make<void>()
         let claims = 0
@@ -3216,12 +3245,7 @@ it.effect(
                       return yield* form.claim(input)
                     })
                   : form.claim(input),
-              append: (batch) => {
-                if (!batch.events.some((e) => e.type === 'agent.message'))
-                  return form.append(batch)
-                Deferred.doneUnsafe(writing, Effect.void)
-                return Effect.andThen(Deferred.await(flush), form.append(batch))
-              },
+              append,
             },
           },
         )
@@ -3231,14 +3255,14 @@ it.effect(
         yield* TestClock.adjust(1000)
         yield* Deferred.await(claiming)
         yield* TestClock.adjust(1500)
-        yield* Deferred.await(writing)
+        yield* writing
         yield* TestClock.adjust(500)
         yield* awaitTask(
           b.id,
           (t) =>
             t.runs[b.run]?.attempt === 1 && t.runs[b.run]?.state === 'running',
         )
-        yield* Deferred.succeed(flush, undefined)
+        yield* flush
         yield* b.asked
         const done = yield* awaitTask(
           a.id,
@@ -3257,13 +3281,11 @@ it.effect.each(['pause', 'result'])(
     withStore(() =>
       Effect.gen(function* () {
         const a = yield* asking()
-        const form = yield* inProcess
+        const { form, writing, flush, append } = yield* blockedMessage()
         const claiming = yield* Deferred.make<void>()
         const tools = yield* Deferred.make<EngineTools>()
         const release = yield* Deferred.make<void>()
-        const flush = yield* Deferred.make<void>()
         const handoff = yield* Deferred.make<void>()
-        const writing = yield* Deferred.make<void>()
         const attempted = yield* Deferred.make<void>()
         const replacement = yield* Deferred.make<void>()
         const turn = yield* turns(a.run)
@@ -3322,12 +3344,7 @@ it.effect.each(['pause', 'result'])(
                       )
                     })
                   : form.claim(input),
-              append: (batch) => {
-                if (!batch.events.some((e) => e.type === 'agent.message'))
-                  return form.append(batch)
-                Deferred.doneUnsafe(writing, Effect.void)
-                return Effect.andThen(Deferred.await(flush), form.append(batch))
-              },
+              append,
               callTool: (input) => {
                 if (input.tool === submit.name) calls++
                 return form.callTool(input)
@@ -3342,7 +3359,7 @@ it.effect.each(['pause', 'result'])(
         yield* TestClock.adjust(1000)
         yield* Deferred.await(claiming)
         yield* TestClock.adjust(500)
-        yield* Deferred.await(writing)
+        yield* writing
         if (outcome === 'result') {
           const first = yield* Deferred.await(tools)
           yield* Effect.forkChild(first.call(submit.name, submit.args), {
@@ -3364,7 +3381,7 @@ it.effect.each(['pause', 'result'])(
         )
         yield* Deferred.succeed(handoff, undefined)
         yield* Deferred.await(attempted)
-        yield* Deferred.succeed(flush, undefined)
+        yield* flush
         yield* b.asked
         const state = yield* awaitTask(
           a.id,
@@ -3393,10 +3410,11 @@ it.effect.each(['early', 'late'])(
         const cleaned = yield* Deferred.make<void>()
         const cleaning = yield* Deferred.make<void>()
         const claimedAgain = yield* Deferred.make<void>()
+        const handoff = yield* Deferred.make<void>()
         const submitted = yield* Deferred.make<void>()
         const turn = yield* turns(a.run)
         const report = yield* Deferred.make<void>()
-        const { sessions, sandboxes } = yield* runWithFakes(
+        const { sessions, sandboxes, beats } = yield* runWithFakes(
           (_, __, session) =>
             session.keys[0] === `${a.run}:1:message:1`
               ? [
@@ -3433,7 +3451,7 @@ it.effect.each(['early', 'late'])(
                   Effect.gen(function* () {
                     if (input.tool !== submit.name) return
                     yield* Deferred.succeed(submitted, undefined)
-                    if (reply === 'late') yield* Deferred.await(claimedAgain)
+                    if (reply === 'late') yield* Deferred.await(handoff)
                   }),
                 ),
               end: (input) =>
@@ -3458,6 +3476,17 @@ it.effect.each(['early', 'late'])(
           (t) => t.runs[a.run]?.attempt === 1 && t.runs[a.run]?.result != null,
         )
         yield* Deferred.succeed(release, undefined)
+        if (reply === 'late') {
+          yield* Deferred.await(claimedAgain)
+          yield* beats.at(-1)?.settled ?? Effect.void
+          yield* TestClock.adjust(900)
+          assert.isTrue(
+            beats
+              .at(-1)
+              ?.attempts.some((x) => x.run === b.run && x.attempt === 1),
+          )
+          yield* Deferred.succeed(handoff, undefined)
+        }
         yield* Deferred.await(cleaning)
         assert.isTrue(sessions[0]?.ended)
         assert.lengthOf(sandboxes, 1)
@@ -3548,10 +3577,15 @@ it.effect(
       Effect.gen(function* () {
         const { id, run, asked, answer } = yield* asking('3s')
         const turn = yield* turns(run)
+        const next = yield* claimOnRequeue(id, run)
         let started = 0
         const { sessions } = yield* runWithFakes(
           () => (++started === 1 ? [ask] : [submit]),
-          { places: 1, adapter: turn.adapter },
+          {
+            places: 2,
+            adapter: turn.adapter,
+            overrides: { claim: next.claim },
+          },
         )
         yield* asked
         yield* turn.idle
@@ -3561,8 +3595,7 @@ it.effect(
         )
         yield* removePayload(id, event?.cursor ?? '', 'Removed answer.', alice)
         yield* TestClock.adjust(3000)
-        yield* requeued(id, run)
-        yield* TestClock.adjust(1000)
+        yield* next.release
         const done = yield* finished(id, run, 2)
         const events = yield* eventsOf(id)
         const removal = events.find((e) => e.type === 'payload.removed')
@@ -4378,6 +4411,7 @@ it.effect.each(['blocked', 'refused'])(
     withStore(() =>
       Effect.gen(function* () {
         const { id, run, asked, answer } = yield* asking('4s')
+        const next = yield* claimOnRequeue(id, run)
         const { sessions, beats, nextBeat } = yield* delayedAsk(
           (_, prompt) =>
             prompt.includes('8080.')
@@ -4394,6 +4428,7 @@ it.effect.each(['blocked', 'refused'])(
                 200,
               )
             : undefined,
+          next.claim,
         )
         yield* asked
         yield* nextBeat
@@ -4408,9 +4443,8 @@ it.effect.each(['blocked', 'refused'])(
         yield* TestClock.adjust(2499)
         assert.isFalse(sessions[0]?.ended)
         yield* TestClock.adjust(1)
-        yield* requeued(id, run)
+        yield* next.release
         assert.isTrue(sessions[0]?.ended)
-        yield* TestClock.adjust(1000)
         const done = yield* finished(id, run, 2)
         assert.strictEqual(done.runs[run]?.attempt, 2)
         assert.lengthOf(sessions[0]?.messages ?? [], 1)
@@ -4941,6 +4975,7 @@ it.effect(
             Effect.gen(function* () {
               const { id, run, asked, answer } = yield* asking('2s')
               const turn = yield* turns(run)
+              const next = yield* claimOnRequeue(id, run)
               const transcripts = memoryTranscripts()
               const reports: string[] = []
               const form = yield* inProcess
@@ -4948,10 +4983,11 @@ it.effect(
               const { sessions } = yield* runWithFakes(
                 (_, prompt) => (prompt.includes('8080.') ? [submit] : [ask]),
                 {
-                  places: 1,
+                  places: 2,
                   adapter: turn.adapter,
                   transcripts,
                   overrides: {
+                    claim: next.claim,
                     // Why: retries can start during setup and reach the runner
                     // with the answer before the warm period ends.
                     heartbeat: (beat) =>
@@ -4988,10 +5024,7 @@ it.effect(
               yield* /* virtual timer: expire the warm session */ TestClock.adjust(
                 2000,
               )
-              yield* requeued(id, run)
-              yield* /* virtual timer: next claim after release */ TestClock.adjust(
-                1000,
-              )
+              yield* next.release
               const done = yield* finished(id, run, 2)
               assert.strictEqual(done.runs[run]?.attempt, 2)
               assert.deepStrictEqual(
@@ -5017,6 +5050,7 @@ const delayedAsk = Effect.fnUntraced(function* (
   steps: Parameters<typeof runWithFakes>[0],
   warmPeriod?: number,
   secondSend?: Effect.Effect<'not_delivered'>,
+  claim?: RunnerForm['claim'],
 ) {
   const form = yield* inProcess
   const committed = yield* Deferred.make<void>()
@@ -5026,6 +5060,7 @@ const delayedAsk = Effect.fnUntraced(function* (
     warmPeriod,
     ...(secondSend && { secondSend }),
     overrides: {
+      ...(claim && { claim }),
       append: (batch) =>
         Effect.tap(form.append(batch), () =>
           batch.events.some((e) => e.type === 'agent.message')
