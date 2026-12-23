@@ -42,7 +42,7 @@ import {
   queuedRun,
   withProcess,
 } from '../helpers/engine.ts'
-import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import { awaitTask, runWithFakes, untilTask } from '../helpers/execution.ts'
 import { passing } from '../helpers/runner.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
@@ -340,10 +340,11 @@ it.effect.each([false, true])(
               ? { stdout: `${'a'.repeat(768 * 1024)}Installed.` }
               : {},
         })
-        const task = yield* untilTask(
+        const task = yield* awaitTask(
           id,
           (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state !== 'running',
         )
+        assert.strictEqual(yield* Clock.currentTimeMillis, 0)
         assert.strictEqual(task.runs[run]?.state, 'queued')
         assert.isEmpty(sessions)
         assert.deepStrictEqual(Array.from(sandboxes[0]?.files.keys() ?? []), [
