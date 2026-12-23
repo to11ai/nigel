@@ -127,7 +127,7 @@ function execute(cwd: string, selected: PureFile) {
   }
 }
 
-function cache() {
+function cache(now = () => 0) {
   const repository = 'acme/api'
   const { workflow, remote } = fakeTaskCache(repository, [])
   const writer = workflow({ event: 'push', repository, ref: 'refs/heads/main' })
@@ -142,7 +142,7 @@ function cache() {
     remote,
     writer,
     reader,
-    run: pureResults(remote, files),
+    run: pureResults(remote, files, now),
   }
 }
 
@@ -157,23 +157,7 @@ test('an isolated checkout reuses a complete pure file across an unrelated edit'
   assert.equal(hit.cache, 'hit')
   assert.deepEqual(hit.result, fresh.result)
   writeFileSync(resolve(second, '../README.md'), 'unrelated')
-  const rerun = t.mock.fn(execute)
-  const report = auditShard(
-    { runId: '41', attempt: 1, tasks: [task] },
-    (invocation) => ({
-      invocation,
-      exit: 0,
-      tasks: [run(reader, second, task, unexpected)],
-    }),
-    (selected) => rerun(second, selected),
-  )
-  assert.equal(report.passed, true)
-  assert.deepEqual(report.hits, { local: 0, remote: 1 })
-  assert.equal(report.avoidedMs, hit.avoidedMs)
-  assert.deepEqual(
-    rerun.mock.calls.map((call) => call.arguments),
-    [[second, { ...task, purpose: 'audit' }]],
-  )
+  assert.deepEqual(run(reader, second, task, unexpected), hit)
   const moved = resolve(second, '../../moved')
   renameSync(second, moved)
   symlinkSync(moved, second, 'junction')
@@ -183,6 +167,32 @@ test('an isolated checkout reuses a complete pure file across an unrelated edit'
       cache: 'disabled',
       result: failed,
     },
+  )
+})
+
+test('shard performance probe separates avoided task time from an isolated checkout and its fresh audit', (t) => {
+  const { first, second } = checkouts(t)
+  const now = () =>
+    /* performance probe: measure cold execution, warm shard and fresh audit separately */ performance.now()
+  const { run, writer, reader } = cache(now)
+  assert.equal(run(writer, first, task, execute).cache, 'miss')
+  const rerun = t.mock.fn(execute)
+  const report = auditShard(
+    { runId: '41', attempt: 1, tasks: [task], now },
+    (invocation) => ({
+      invocation,
+      exit: 0,
+      tasks: [run(reader, second, task, execute)],
+    }),
+    (selected) => rerun(second, selected),
+  )
+  t.diagnostic(JSON.stringify(report))
+  assert.equal(report.passed, true)
+  assert.deepEqual(report.hits, { local: 0, remote: 1 })
+  assert.equal(report.verification?.outcome, 'passed')
+  assert.deepEqual(
+    rerun.mock.calls.map((call) => call.arguments),
+    [[second, { ...task, purpose: 'audit' }]],
   )
 })
 
@@ -244,10 +254,15 @@ test('one fresh audit follows the run and attempt rank regardless of hit order',
     ['42', 1, [hit, local], task],
   ] as const) {
     const audits: PureFile[] = []
+    let time = 0
     const report = auditShard(
-      { runId, attempt, tasks: [task, other] },
-      (invocation) => ({ invocation, exit: 0, tasks: rows }),
+      { runId, attempt, tasks: [task, other], now: () => time },
+      (invocation) => {
+        time += 5
+        return { invocation, exit: 0, tasks: rows }
+      },
       (audit) => {
+        time += 12
         audits.push(audit)
         return selected === task ? pass : local.result
       },
@@ -257,12 +272,12 @@ test('one fresh audit follows the run and attempt rank regardless of hit order',
     assert.equal(report.verification?.task, selected.file)
     assert.deepEqual(report.hits, { local: 1, remote: 1 })
     assert.equal(report.avoidedMs, 107)
-    assert.equal(typeof report.elapsedMs, 'number')
-    assert.equal(typeof report.verification?.durationMs, 'number')
+    assert.equal(report.elapsedMs, 5)
+    assert.equal(report.verification?.durationMs, 12)
   }
 })
 
-const shard = { runId: '41', attempt: 1, tasks: [task] }
+const shard = { runId: '41', attempt: 1, tasks: [task], now: () => 0 }
 
 test('only a complete current shard with hits and a successful exit gets an audit', () => {
   const unexpected = () => assert.fail('unexpected audit')

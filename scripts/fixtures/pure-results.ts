@@ -34,15 +34,18 @@ function expectedResult(task: PureFile) {
   }
 }
 
-const now = () =>
-  /* performance probe: separate task time avoided from shard and audit time */ performance.now()
-
 export function auditShard(
   {
     runId,
     attempt,
     tasks,
-  }: { runId: string; attempt: number; tasks: readonly PureFile[] },
+    now,
+  }: {
+    runId: string
+    attempt: number
+    tasks: readonly PureFile[]
+    now: () => number
+  },
   run: (invocation: symbol) =>
     | {
         invocation: symbol
@@ -151,6 +154,7 @@ function observe(cwd: string, task: PureFile, files: Record<string, string>) {
 export function pureResults(
   remote: ReturnType<typeof fakeTaskCache>['remote'],
   reviewed: Record<string, string>,
+  now: () => number,
 ) {
   const files = Object.fromEntries(
     Object.entries(reviewed).map(([name, text]) => [
