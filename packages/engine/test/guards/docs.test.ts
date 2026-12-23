@@ -101,6 +101,7 @@ test('the guard reads nested documents and the three root documents when present
       'AGENTS.md',
       'SECURITY.md',
       'docs/design/overview.md',
+      'packages/engine/AGENTS.md',
     ]),
   )
 })
