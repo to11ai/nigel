@@ -285,7 +285,7 @@ function location(directory: string, file: string) {
 }
 
 // Walk from the checkout without following links, including dangling ones.
-function fileState(directory: string, file: string) {
+function fileState(cwd: string, directory: string, file: string) {
   if (
     process.platform !== 'win32' &&
     (directory.includes('\\') || file.includes('\\'))
@@ -302,7 +302,7 @@ function fileState(directory: string, file: string) {
     )
   )
     return 'unknown'
-  let path = '.'
+  let path = cwd
   for (const [index, part] of parts.entries()) {
     path += `/${part}`
     try {
@@ -318,7 +318,7 @@ function fileState(directory: string, file: string) {
   return 'unknown'
 }
 
-function diagnosis(task: Task, log: string) {
+function diagnosis(task: Task, log: string, cwd: string) {
   const prefix = `${task.taskId.replace('#', ':')}: `
   const lines = log
     .split('\n')
@@ -446,8 +446,8 @@ function diagnosis(task: Task, log: string) {
       )?.[1]
       if (!frame?.[2] || !suffix || !samePath(suffix)) return false
       return (
-        fileState(task.directory, suffix) === 'file' &&
-        fileState(task.directory, path) === 'absent'
+        fileState(cwd, task.directory, suffix) === 'file' &&
+        fileState(cwd, task.directory, path) === 'absent'
       )
     })
   // Keep every possible display location alongside the complete frame coordinates.
@@ -472,6 +472,17 @@ function diagnosis(task: Task, log: string) {
     location: file ? location(task.directory, file) : task.directory || null,
     rule: task.taskId,
     observed: failure ?? `${task.taskId} exited ${task.execution?.exitCode}`,
+  }
+}
+
+export function taskFailure(task: Task, log: string, cwd: string) {
+  const result = diagnosis(task, log, cwd)
+  const observed = compact(result.observed ?? 'No diagnostic')
+  return {
+    status: 'failed',
+    ...result,
+    observed,
+    comparable: result.specific === true && observed === result.observed,
   }
 }
 
@@ -629,7 +640,7 @@ async function check() {
     if (failed && logs.has(failed.taskId)) phase = failed.taskId
   }
   selected = tasks.map((task) => task.taskId).sort()
-  let failed: ReturnType<typeof diagnosis> | undefined
+  let failed: ReturnType<typeof taskFailure> | undefined
   for (const task of tasks) {
     const exit = task.execution?.exitCode
     if (typeof exit !== 'number' || interruptedExit(exit))
@@ -639,11 +650,11 @@ async function check() {
       }
     if (exit !== 0) {
       failedTasks.push(task.taskId)
-      const problem = diagnosis(task, log)
+      const problem = taskFailure(task, log, '.')
       if (!failed || problem.status === 'infrastructure_error') failed = problem
     }
   }
-  if (failed) return { status: 'failed', ...failed }
+  if (failed) return failed
   if (code !== 0)
     return { status: 'incomplete', observed: 'Check did not complete' }
   if (!tasks.length)
@@ -654,62 +665,68 @@ async function check() {
   return { status: 'passed', observed: `${tasks.length} tasks passed` }
 }
 
-const result = await check().catch((error: Error) => ({
-  status: 'infrastructure_error',
-  observed: error.message,
-}))
-const observed = compact(result.observed ?? 'No diagnostic')
-const row = {
-  check: 'check',
-  rule: 'pnpm check',
-  revision,
-  location: null,
-  durationMs: Math.round(performance.now() - start),
-  reproducer,
-  evidence,
-  conditions,
-  tasks: selected,
-  failedTasks,
-  ...result,
-  observed,
-  comparable:
-    'specific' in result &&
-    result.specific === true &&
-    observed === result.observed,
+async function report() {
+  const result = await check().catch((error: Error) => ({
+    status: 'infrastructure_error',
+    observed: error.message,
+  }))
+  return {
+    check: 'check',
+    rule: 'pnpm check',
+    revision,
+    location: null,
+    durationMs: Math.round(performance.now() - start),
+    reproducer,
+    evidence,
+    conditions,
+    tasks: selected,
+    failedTasks,
+    ...result,
+    observed:
+      'comparable' in result ? result.observed : compact(result.observed),
+    comparable: 'comparable' in result && result.comparable,
+  }
 }
-export type CheckReport = typeof row
-if (actions) {
-  const sha = (value?: string) =>
-    value && /^[a-f0-9]{40}$/.test(value) ? value : null
-  const { CHECK_HEAD, CHECK_BASE, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT } =
-    process.env
-  console.log(
-    JSON.stringify({
-      run:
-        GITHUB_RUN_ID && /^\d{1,20}$/.test(GITHUB_RUN_ID)
-          ? GITHUB_RUN_ID
-          : null,
-      attempt:
-        GITHUB_RUN_ATTEMPT && /^[1-9]\d{0,8}$/.test(GITHUB_RUN_ATTEMPT)
-          ? Number(GITHUB_RUN_ATTEMPT)
-          : null,
-      head: sha(CHECK_HEAD),
-      base: sha(CHECK_BASE),
-      integration: sha(revision),
-      exit: checkExit,
-      phase,
-      durationMs: row.durationMs,
-      status: row.status,
-      workers,
-      seed,
-      omittedCases,
-      timings,
-    }),
-  )
-  progress('report-complete')
-} else if (args.includes('--json')) console.log(JSON.stringify(row))
-else
-  console.log(
-    `${row.check} ${row.status}: ${row.rule} at ${row.revision} (${row.durationMs} ms)\n${row.location ? `${row.location}: ` : ''}${row.observed}\nReproduce: ${row.reproducer}\nEvidence: ${row.evidence ?? 'unavailable'}`,
-  )
-process.exitCode = actions ? (checkExit ?? 1) : row.status === 'passed' ? 0 : 1
+export type CheckReport = Awaited<ReturnType<typeof report>>
+if (import.meta.main) {
+  const row = await report()
+  if (actions) {
+    const sha = (value?: string) =>
+      value && /^[a-f0-9]{40}$/.test(value) ? value : null
+    const { CHECK_HEAD, CHECK_BASE, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT } =
+      process.env
+    console.log(
+      JSON.stringify({
+        run:
+          GITHUB_RUN_ID && /^\d{1,20}$/.test(GITHUB_RUN_ID)
+            ? GITHUB_RUN_ID
+            : null,
+        attempt:
+          GITHUB_RUN_ATTEMPT && /^[1-9]\d{0,8}$/.test(GITHUB_RUN_ATTEMPT)
+            ? Number(GITHUB_RUN_ATTEMPT)
+            : null,
+        head: sha(CHECK_HEAD),
+        base: sha(CHECK_BASE),
+        integration: sha(revision),
+        exit: checkExit,
+        phase,
+        durationMs: row.durationMs,
+        status: row.status,
+        workers,
+        seed,
+        omittedCases,
+        timings,
+      }),
+    )
+    progress('report-complete')
+  } else if (args.includes('--json')) console.log(JSON.stringify(row))
+  else
+    console.log(
+      `${row.check} ${row.status}: ${row.rule} at ${row.revision} (${row.durationMs} ms)\n${row.location ? `${row.location}: ` : ''}${row.observed}\nReproduce: ${row.reproducer}\nEvidence: ${row.evidence ?? 'unavailable'}`,
+    )
+  process.exitCode = actions
+    ? (checkExit ?? 1)
+    : row.status === 'passed'
+      ? 0
+      : 1
+}

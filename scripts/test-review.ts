@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { existsSync, readFileSync } from 'node:fs'
 
 const git = (...args: string[]) =>
   execFileSync('git', args, { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 })
@@ -24,6 +25,21 @@ for (const path of git(...diff, '--name-only', '-z', base, '--').split('\0')) {
   }
   if (!/(?:^|\/)(?:tests?\/|vitest\.config\.)|\.(?:test|spec)\./.test(path))
     continue
+  if (path === 'packages/engine/test/guards/testing-baseline.json') {
+    if (!existsSync(path)) continue
+    const previous = new Set<string>(
+      git('ls-tree', base, '--', path)
+        ? JSON.parse(git('show', `${base}:${path}`))
+        : [],
+    )
+    const current: string[] = JSON.parse(readFileSync(path, 'utf8'))
+    const added = current.filter((site) => !previous.delete(site))
+    if (added.length)
+      console.log(
+        `${path}: ${added.length} new or changed allowances require explicit approval`,
+      )
+    continue
+  }
   const patch = git(...diff, '-U0', base, '--', `:(literal)${path}`)
   let before = 0
   let after = 0

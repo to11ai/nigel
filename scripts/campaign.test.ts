@@ -12,6 +12,7 @@ function fixture(t: TestContext) {
   mkdirSync('.amp/in/orb-backup', { recursive: true })
   const dir = mkdtempSync(resolve('.amp/in/orb-backup/campaign-'))
   t.after(() => rmSync(dir, { recursive: true }))
+  writeFileSync(`${dir}/clock.cjs`, 'Date.now = () => 1800002')
   writeFileSync(
     `${dir}/pnpm`,
     `#!/usr/bin/env node
@@ -35,22 +36,26 @@ process.exitCode = fail ? 1 : 0`,
     { mode: 0o755 },
   )
   return (fail: string, attempt = 1, env: NodeJS.ProcessEnv = {}) => {
-    const result = spawnSync(process.execPath, ['scripts/campaign.ts'], {
-      encoding: 'utf8',
-      env: {
-        PATH: `${dir}:${process.env.PATH}`,
-        RUNNER_TEMP: dir,
-        GITHUB_EVENT_NAME: 'workflow_dispatch',
-        GITHUB_RUN_ID: '42',
-        GITHUB_SHA: revision,
-        GITHUB_RUN_ATTEMPT: String(attempt),
-        START_MS: String(Date.now() - 1800001),
-        INSTALL_OUTCOME: 'success',
-        SEED: '731',
-        FAIL: fail,
-        ...env,
+    const result = spawnSync(
+      process.execPath,
+      ['--require', `${dir}/clock.cjs`, 'scripts/campaign.ts'],
+      {
+        encoding: 'utf8',
+        env: {
+          PATH: `${dir}:${process.env.PATH}`,
+          RUNNER_TEMP: dir,
+          GITHUB_EVENT_NAME: 'workflow_dispatch',
+          GITHUB_RUN_ID: '42',
+          GITHUB_SHA: revision,
+          GITHUB_RUN_ATTEMPT: String(attempt),
+          START_MS: '1',
+          INSTALL_OUTCOME: 'success',
+          SEED: '731',
+          FAIL: fail,
+          ...env,
+        },
       },
-    })
+    )
     assert.doesNotMatch(result.stdout + result.stderr, /private-/)
     assert.ok(result.stdout, result.stderr)
     const records = result.stdout
@@ -79,9 +84,10 @@ test('a new shuffled failure stands despite passing concurrency and a green repl
   assert.equal(first.summary.firstFailure, 'stress')
   assert.equal(first.summary.revision, revision)
   assert.equal(first.summary.attempt, 1)
-  assert.ok(first.summary.runnerMs > 1800000)
+  assert.equal(first.summary.runnerMs, 1800001)
   assert.equal(first.summary.withinTarget, false)
-  const replay = run('', 2)
+  const replay = run('', 2, { START_MS: '2' })
+  assert.equal(replay.summary.withinTarget, true)
   assert.equal(replay.summary.attempt, 2)
   assert.equal(replay.summary.firstFailure, null)
   assert.equal(replay.exit, 1)
