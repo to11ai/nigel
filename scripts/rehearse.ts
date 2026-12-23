@@ -21,6 +21,27 @@ const { git } = checkout()
 const revision = git('rev-parse', 'HEAD').trim()
 const dirty = git('status', '--porcelain').length > 0
 const args = ['test:e2e', '--no-cache']
+const isolation = [
+  '--map-current-user',
+  '--pid',
+  '--mount-proc',
+  '--kill-child',
+  '/bin/bash',
+  '-c',
+]
+const probe = spawnSync('unshare', [...isolation, '[[ $$ == 1 ]]'], {
+  env: { PATH: process.env.PATH },
+  stdio: ['ignore', 'ignore', 'inherit'],
+  timeout: 5000,
+  killSignal: 'SIGKILL',
+})
+if (probe.status !== 0) {
+  console.error(
+    'Rehearsal requires Linux unshare, unprivileged namespaces and Bash.',
+    probe.error?.message ?? '',
+  )
+  process.exit(1)
+}
 // Why: a Corepack shim needs the preinstalled pnpm even with a fresh HOME.
 const corepackHome =
   process.env.COREPACK_HOME ??
@@ -82,35 +103,7 @@ async function investigate(id: number, outcomes: Record<string, string>) {
     throw Error('Incomplete fake delivery')
 }
 
-// Why: pnpm exec and the installed controllers can create further groups.
-// Collect their leaders while the ancestry still points to this repeat.
-function stopSuite(root: number) {
-  const listing = spawnSync('/bin/ps', ['-e', '-o', 'pid=,ppid=,pgid='], {
-    encoding: 'utf8',
-    timeout: 5000,
-  })
-  const children = new Map<number, number[]>()
-  const leaders = new Set([root])
-  for (const line of (listing.stdout ?? '').trim().split('\n')) {
-    const [pid, parent, group] = line.trim().split(/\s+/).map(Number)
-    if (!pid || !parent) continue
-    if (pid === group) leaders.add(pid)
-    const siblings = children.get(parent) ?? []
-    siblings.push(pid)
-    children.set(parent, siblings)
-  }
-  const tree = new Set([root])
-  for (const pid of tree) {
-    for (const child of children.get(pid) ?? []) tree.add(child)
-    if (!leaders.has(pid)) continue
-    try {
-      process.kill(-pid, 'SIGKILL')
-    } catch (cause) {
-      if ((cause as NodeJS.ErrnoException).code !== 'ESRCH') throw cause
-    }
-  }
-}
-
+let interrupted: NodeJS.Signals | undefined
 async function execute(repeat: number) {
   using temp = mkdtempDisposableSync(join(tmpdir(), 'repeat-'))
   const path = resolve(temp.path, 'states')
@@ -118,35 +111,45 @@ async function execute(repeat: number) {
   const fd = openSync(log, 'wx', 0o600)
   const start = performance.now()
   try {
-    const child = spawn('pnpm', args, {
-      detached: true,
-      env: {
-        PATH: process.env.PATH,
-        HOME: temp.path,
-        TMPDIR: temp.path,
-        CI: 'true',
-        COREPACK_HOME: corepackHome,
-        COREPACK_ENABLE_NETWORK: '0',
-        PNPM_CONFIG_PM_ON_FAIL: 'error',
-        PNPM_CONFIG_OFFLINE: 'true',
-        NIGEL_CASE_STATES: path,
+    // Why: Bash must stay PID 1 to reap orphans during the crash cases.
+    // Keep descriptor 3 in Bash so close waits for it even if unshare dies.
+    const child = spawn(
+      'unshare',
+      [...isolation, '"$@" 3>&- & wait "$!"', 'bash', 'pnpm', ...args],
+      {
+        detached: true,
+        env: {
+          PATH: process.env.PATH,
+          HOME: temp.path,
+          TMPDIR: temp.path,
+          CI: 'true',
+          COREPACK_HOME: corepackHome,
+          COREPACK_ENABLE_NETWORK: '0',
+          PNPM_CONFIG_PM_ON_FAIL: 'error',
+          PNPM_CONFIG_OFFLINE: 'true',
+          NIGEL_CASE_STATES: path,
+        },
+        stdio: ['ignore', fd, fd, 'pipe'],
       },
-      stdio: ['ignore', fd, fd],
-    })
+    )
     let error: string | undefined
     child.on('error', (cause: NodeJS.ErrnoException) => {
       error = cause.code ?? 'spawn'
     })
+    function stop() {
+      if (child.exitCode === null && child.signalCode === null)
+        child.kill('SIGKILL')
+    }
     const deadline = setTimeout(() => {
       error = 'ETIMEDOUT'
-      if (child.pid) stopSuite(child.pid)
+      stop()
     }, 600_000)
     const signals = ['SIGHUP', 'SIGINT', 'SIGTERM'] as const
     function interrupt(signal: NodeJS.Signals) {
-      if (child.pid) stopSuite(child.pid)
-      process.kill(process.pid, signal)
+      interrupted ??= signal
+      stop()
     }
-    for (const signal of signals) process.once(signal, interrupt)
+    for (const signal of signals) process.on(signal, interrupt)
     await new Promise<void>((resolve) => child.once('close', () => resolve()))
     clearTimeout(deadline)
     for (const signal of signals) process.off(signal, interrupt)
@@ -175,6 +178,10 @@ async function execute(repeat: number) {
 const results = []
 for (const repeat of [1, 2, 3]) {
   const result = await execute(repeat)
+  if (interrupted) {
+    process.kill(process.pid, interrupted)
+    break
+  }
   console.log(JSON.stringify(result))
   results.push(result)
 }

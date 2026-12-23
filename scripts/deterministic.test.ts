@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { resolve } from 'node:path'
 import { test } from 'node:test'
 
@@ -78,10 +84,39 @@ test('scheduled and failed manual attempts retain only the tested revision, timi
   assert.equal(run('push', 'P'.repeat(15), 0, '0'.repeat(40)).status, 1)
 })
 
+function rehearse(dir: string) {
+  return /* external deadline: stop a hung rehearsal */ spawnSync(
+    process.execPath,
+    [resolve('scripts/rehearse.ts')],
+    {
+      cwd: dir,
+      timeout: 30_000,
+      env: {
+        PATH: `${dir}:${process.env.PATH}`,
+        COREPACK_HOME: `${dir}/tools`,
+        NIGEL_TEST_DATABASE_URL: 'external',
+      },
+      encoding: 'utf8',
+    },
+  )
+}
+
 test('a passing third repeat cannot clear two fresh failures or open another investigation', (t) => {
   mkdirSync('.amp/in/orb-backup', { recursive: true })
   const dir = mkdtempSync(resolve('.amp/in/orb-backup/rehearse-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
+  // The reporting fixture needs no host namespace privileges.
+  writeFileSync(
+    `${dir}/unshare`,
+    `#!/bin/sh
+    set -eu
+    [ "$1 $2 $3 $4" = '--map-current-user --pid --mount-proc --kill-child' ]
+    shift 4
+    [ "$1" = /bin/bash ]
+    if [ "$#" = 3 ]; then exit 0; fi
+    exec "$@"`,
+    { mode: 0o755 },
+  )
   writeFileSync(
     `${dir}/pnpm`,
     `#!/bin/sh
@@ -100,20 +135,7 @@ test('a passing third repeat cannot clear two fresh failures or open another inv
     printf 'PPPPPPPPPPPPPPP' > "$NIGEL_CASE_STATES"`,
     { mode: 0o755 },
   )
-  const child = /* external deadline: stop a hung rehearsal */ spawnSync(
-    process.execPath,
-    [resolve('scripts/rehearse.ts')],
-    {
-      cwd: dir,
-      timeout: 30_000,
-      env: {
-        PATH: `${dir}:${process.env.PATH}`,
-        COREPACK_HOME: `${dir}/tools`,
-        NIGEL_TEST_DATABASE_URL: 'external',
-      },
-      encoding: 'utf8',
-    },
-  )
+  const child = rehearse(dir)
   assert.equal(child.status, 1)
   assert.doesNotMatch(child.stdout + child.stderr, /private-trace/)
   assert.equal(child.stdout.trim().split('\n').length, 4, child.stderr)
@@ -135,4 +157,19 @@ test('a passing third repeat cannot clear two fresh failures or open another inv
     },
   ])
   assert.deepEqual(summary.notifications, ['to11ai/nigel:investigate:1'])
+})
+
+test('a denied namespace stops the rehearsal before pnpm runs', (t) => {
+  mkdirSync('.amp/in/orb-backup', { recursive: true })
+  const dir = mkdtempSync(resolve('.amp/in/orb-backup/denied-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  writeFileSync(`${dir}/unshare`, '#!/bin/sh\necho denied >&2\nexit 1', {
+    mode: 0o755,
+  })
+  writeFileSync(`${dir}/pnpm`, '#!/bin/sh\n: > started', { mode: 0o755 })
+  const child = rehearse(dir)
+  assert.equal(existsSync(`${dir}/started`), false)
+  assert.equal(child.status, 1)
+  assert.match(child.stderr, /denied/)
+  assert.equal(child.stdout, '')
 })
