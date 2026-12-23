@@ -16,7 +16,12 @@ import type { PayloadOf } from '../../src/store/event-types.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { applyProcess, newTask, queuedRun } from '../helpers/engine.ts'
-import { awaitTask, claimAfter, runWithFakes } from '../helpers/execution.ts'
+import {
+  advanceToSuccessor,
+  awaitAttemptState,
+  awaitTask,
+  runWithFakes,
+} from '../helpers/execution.ts'
 import { call, claimed, report, runner, submit } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
@@ -92,8 +97,7 @@ it.effect(
           text: '8080.',
         })
         yield* TestClock.adjust(defaults.runner.claimMs)
-        const end = yield* awaitTask(task, (t) => t.state === 'finished')
-        assert.strictEqual(end.runs[run]?.attempt, 2)
+        yield* awaitAttemptState(task, run, 2, 'finished')
         assert.lengthOf(sessions, 2)
         for (const text of [
           'Which port?',
@@ -213,15 +217,12 @@ it.effect(
         }
         const review = yield* queuedRun(task)
         const { sessions } = yield* runWithFakes([finish], { overrides })
-        const second = yield* claimAfter(task, review, 2)
-        const paused = yield* awaitTask(
-          task,
-          (t) => t.state === 'needs_decision',
-        )
-        assert.strictEqual(paused.runs[second]?.attempt, 1)
+        const second = yield* advanceToSuccessor(task, review, 2)
+        yield* awaitAttemptState(task, second, 1, 'needs_decision')
         yield* moveTask({ ...person, stage: 'review' })
+        const moved = yield* queuedRun(task)
         yield* TestClock.adjust(defaults.runner.claimMs)
-        yield* awaitTask(task, (t) => t.state === 'finished')
+        yield* awaitAttemptState(task, moved, 1, 'finished')
         assert.lengthOf(sessions, 3)
         const events = yield* readThread(yield* Database, task)
         const specs = events.filter((e) => e.type === 'run.spec').slice(3)

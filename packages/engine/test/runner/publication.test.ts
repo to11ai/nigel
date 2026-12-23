@@ -22,7 +22,11 @@ import {
   newTask,
   queuedRun,
 } from '../helpers/engine.ts'
-import { awaitTask, runWithFakes } from '../helpers/execution.ts'
+import {
+  awaitAttemptState,
+  awaitTask,
+  runWithFakes,
+} from '../helpers/execution.ts'
 import { awaiting } from '../helpers/receipts.ts'
 import { passing } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
@@ -94,7 +98,7 @@ it.effect(
         yield* TestClock.adjust(defaults.noAnswer.firstPauseMs - 1)
         assert.deepStrictEqual(calls, [`${run}:1:call:1`])
         yield* TestClock.adjust(1)
-        yield* awaitTask(id, (t) => t.state === 'finished')
+        yield* awaitAttemptState(id, run, 1, 'finished')
         assert.deepStrictEqual(
           calls,
           [1, 1, 2, 3].map((n) => `${run}:1:call:${n}`),
@@ -129,6 +133,7 @@ it.effect(
       Effect.gen(function* () {
         const { project } = yield* applyProcess(plan)
         const { id } = yield* createTask(newTask(project))
+        const run = yield* queuedRun(id)
         const blobs = memoryBlobs()
         const reads: string[] = []
         const voice = attach('voice.wav')
@@ -165,7 +170,7 @@ it.effect(
             }),
           },
         )
-        yield* awaitTask(id, (t) => t.state === 'finished')
+        yield* awaitAttemptState(id, run, 1, 'finished')
         assert.deepStrictEqual(reads, ['voice.wav', 'voice.wav', 'voice.wav'])
         assert.lengthOf(
           (yield* eventsOf(id)).filter((e) => e.type === 'artifact.added'),
@@ -224,7 +229,9 @@ it.effect(
         yield* TestClock.adjust(defaults.runner.claimMs)
         const done = yield* awaitTask(
           id,
-          (t) => t.state === 'finished' || t.state === 'needs_decision',
+          (t) =>
+            t.runs[run]?.attempt === 2 &&
+            (t.state === 'finished' || t.state === 'needs_decision'),
         )
         assert.deepStrictEqual(reads, [`${run}-2`])
         assert.strictEqual(done.state, 'finished')
@@ -390,6 +397,7 @@ it.effect(
           `${plan}      artifacts: [{file: voice.wav}, {file: bad}, {file: gone}]\n`,
         )
         const { id } = yield* createTask(newTask(project))
+        const run = yield* queuedRun(id)
         const blobs = memoryBlobs()
         const bad = Buffer.concat([
           Buffer.alloc(defaults.fileChunkBytes - 4, 255),
@@ -405,7 +413,7 @@ it.effect(
               ),
           }),
         })
-        yield* awaitTask(id, (t) => t.state === 'needs_decision')
+        yield* awaitAttemptState(id, run, 1, 'needs_decision')
         yield* stop
         const events = yield* eventsOf(id)
         assert.notInclude(JSON.stringify(events), 'auth-value')
@@ -573,8 +581,9 @@ for (const end of ['cancel', 'deadline'] as const)
           })
           yield* awaiting(`upload ${run}:1`, Deferred.await(started))
           const { id: other } = yield* createTask(newTask(project))
+          const otherRun = yield* queuedRun(other)
           yield* TestClock.adjust(defaults.runner.claimMs)
-          yield* awaitTask(other, (t) => t.state === 'finished')
+          yield* awaitAttemptState(other, otherRun, 1, 'finished')
           yield* beats.at(-1)?.settled ?? Effect.void
           assert.isTrue(
             beats.some((b) =>
@@ -665,6 +674,7 @@ it.effect(
       Effect.gen(function* () {
         const { project } = yield* applyProcess(action)
         const { id } = yield* createTask(newTask(project))
+        const run = yield* queuedRun(id)
         const blobs = memoryBlobs()
         const api = yield* inProcess
         const cancel = cancelTask({ task: id, writer: 'person', actor: alice })
@@ -684,7 +694,7 @@ it.effect(
               }).pipe(Effect.provideContext(context)),
           },
         })
-        yield* awaitTask(id, (t) => t.state === 'cancelled')
+        yield* awaitAttemptState(id, run, 1, 'cancelled')
         yield* stop
         assert.isTrue(staged)
         assert.isFalse(
@@ -702,6 +712,7 @@ it.effect(
       Effect.gen(function* () {
         const { project } = yield* applyProcess(action)
         const { id } = yield* createTask(newTask(project))
+        const run = yield* queuedRun(id)
         yield* runWithFakes([], {
           provider: (fake) => ({
             ...fake,
@@ -719,7 +730,7 @@ it.effect(
               })),
           }),
         })
-        yield* awaitTask(id, (t) => t.state === 'needs_decision')
+        yield* awaitAttemptState(id, run, 1, 'needs_decision')
         const events = yield* eventsOf(id)
         assert.deepInclude(events.at(-1)?.payload, {
           files: [{ fault: 'unreported', paths: ['voice.wav'] }],
@@ -740,6 +751,7 @@ it.effect(
       Effect.gen(function* () {
         const { project } = yield* applyProcess(action)
         const { id } = yield* createTask(newTask(project))
+        const run = yield* queuedRun(id)
         const sizes: number[] = []
         const blobs = memoryBlobs()
         yield* runWithFakes([], {
@@ -758,7 +770,7 @@ it.effect(
             },
           },
         })
-        yield* awaitTask(id, (t) => t.state === 'needs_decision')
+        yield* awaitAttemptState(id, run, 1, 'needs_decision')
         assert.deepStrictEqual(sizes, [15])
         const events = yield* eventsOf(id)
         assert.notInclude(JSON.stringify(events), 'private directory')

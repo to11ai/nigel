@@ -255,9 +255,17 @@ export const awaitTask = Effect.fnUntraced(function* (
   )
 })
 
+export const awaitAttemptState = (
+  task: string,
+  run: string,
+  attempt: number | null,
+  state: FoldedTask['state'],
+) =>
+  awaitTask(task, (t) => t.runs[run]?.attempt === attempt && t.state === state)
+
 // Why: the runner checks for another run on its next claim tick. Only
 // advance once the preceding attempt has committed its successor.
-export const claimAfter = Effect.fnUntraced(function* (
+export const advanceToSuccessor = Effect.fnUntraced(function* (
   task: string,
   run: string,
   attempt = 1,

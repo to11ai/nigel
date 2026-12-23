@@ -15,7 +15,7 @@ import {
   newTask,
   queuedRun,
 } from '../helpers/engine.ts'
-import { claimAfter, runWithFakes } from '../helpers/execution.ts'
+import { advanceToSuccessor, runWithFakes } from '../helpers/execution.ts'
 import { marks, toolCaller } from '../helpers/mcp.ts'
 import { firstPrompt } from '../helpers/receipts.ts'
 import { withStore } from '../helpers/store.ts'
@@ -111,7 +111,7 @@ for (const transport of ['call', 'http'] as const) {
             const result = yield* call('submit_result', { result: {} })
             assert.isTrue(result.ok)
             yield* TestClock.adjust(500)
-            yield* claimAfter(id, String(spec.env.NIGEL_RUN_ID))
+            yield* advanceToSuccessor(id, String(spec.env.NIGEL_RUN_ID))
             const review = yield* turn
             assert.lengthOf(sessions, 2)
             assert.isTrue(sandboxes[0]?.ended)

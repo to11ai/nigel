@@ -11,7 +11,12 @@ import { SandboxFileError } from '../../src/sandbox/types.ts'
 import { Database } from '../../src/store/database.ts'
 import { defaults } from '../../src/store/defaults.ts'
 import { eventsOf, newTask, queuedRun, withProcess } from '../helpers/engine.ts'
-import { awaitTask, claimAfter, runWithFakes } from '../helpers/execution.ts'
+import {
+  advanceToSuccessor,
+  awaitAttemptState,
+  awaitTask,
+  runWithFakes,
+} from '../helpers/execution.ts'
 import { awaiting } from '../helpers/receipts.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
@@ -135,15 +140,23 @@ const headReceipt = Effect.fnUntraced(function* (
   type: 'setup.output' | 'action.output',
 ) {
   const api = yield* inProcess
+  const started = yield* Deferred.make<void>()
   const stored = yield* Deferred.make<void>()
-  const append: RunnerForm['append'] = (batch) =>
-    Effect.tap(api.append(batch), () =>
-      batch.run === run && batch.attempt === 1 && batch.events[0]?.type === type
-        ? Deferred.succeed(stored, undefined)
-        : Effect.void,
+  const append: RunnerForm['append'] = (batch) => {
+    if (
+      batch.run !== run ||
+      batch.attempt !== 1 ||
+      batch.events[0]?.type !== type
     )
+      return api.append(batch)
+    return Effect.andThen(
+      Deferred.succeed(started, undefined),
+      Effect.tap(api.append(batch), () => Deferred.succeed(stored, undefined)),
+    )
+  }
   return {
     append,
+    started: Deferred.isDone(started),
     stored: awaiting(`${type} ${run}:1`, Deferred.await(stored)),
   }
 })
@@ -463,7 +476,7 @@ for (const end of [
           if (!short) {
             yield* Deferred.await(preparing)
             yield* TestClock.adjust(defaults.runner.batchMs - 1)
-            assert.isEmpty(batches)
+            assert.isFalse(yield* receipt.started)
             yield* TestClock.adjust(1)
           }
           yield* receipt.stored
@@ -583,11 +596,10 @@ it.effect(
                     end: { kind: 'exited', code: ++checks === 1 ? 1 : 0 },
                   },
         })
-        const check = yield* claimAfter(id, run)
-        const retry = yield* claimAfter(id, check)
-        const recheck = yield* claimAfter(id, retry)
-        const task = yield* awaitTask(id, (t) => t.state === 'finished')
-        assert.strictEqual(task.runs[recheck]?.attempt, 1)
+        const check = yield* advanceToSuccessor(id, run)
+        const retry = yield* advanceToSuccessor(id, check)
+        const recheck = yield* advanceToSuccessor(id, retry)
+        const task = yield* awaitAttemptState(id, recheck, 1, 'finished')
         assert.deepInclude(task.runs[check]?.result, { ok: false })
         const output = (yield* eventsOf(id)).filter(
           (e) => e.type === 'action.output',
