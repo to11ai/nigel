@@ -15,9 +15,10 @@ import {
   newTask,
   queuedRun,
 } from '../helpers/engine.ts'
-import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import { awaitTask } from '../helpers/execution.ts'
 import { awaiting, firstPrompt } from '../helpers/receipts.ts'
 import { alice, withStore } from '../helpers/store.ts'
+import { runWithFakes } from './scenario.ts'
 
 const plan = Effect.gen(function* () {
   const { project } = yield* applyProcess(`process:
@@ -50,6 +51,8 @@ it.effect(
       Effect.gen(function* () {
         const first = yield* checkAction
         const closed = yield* Deferred.make<void>()
+        const running = yield* Deferred.make<void>()
+        const spawning = yield* Deferred.make<void>()
         let started = 0
         const { stop, sandboxes } = yield* runWithFakes([], {
           answer: (command) =>
@@ -66,10 +69,13 @@ it.effect(
                 ...sandbox,
                 spawn: Effect.fnUntraced(function* (args, options) {
                   const process = yield* sandbox.spawn(args, options)
+                  if (args[2] !== 'check') return process
+                  if (started === 1) yield* Deferred.succeed(running, undefined)
                   if (started === 2) {
                     yield* Effect.addFinalizer(() =>
                       Deferred.succeed(closed, undefined),
                     )
+                    yield* Deferred.succeed(spawning, undefined)
                     yield* Deferred.await(closed)
                   }
                   return process
@@ -77,10 +83,12 @@ it.effect(
               })),
           }),
         })
-        yield* untilTask(first.id, () => started === 1)
+        yield* Effect.addFinalizer(() => Deferred.succeed(closed, undefined))
+        yield* Deferred.await(running)
         const second = yield* createTask(newTask(first.project))
         const other = yield* queuedRun(second.id)
-        yield* untilTask(second.id, () => started === 2)
+        yield* TestClock.adjust(1000)
+        yield* Deferred.await(spawning)
         const stopping = yield* Effect.forkChild(stop, {
           startImmediately: true,
         })
@@ -117,6 +125,7 @@ it.effect(
         const { id, project, run } = yield* plan
         const form = yield* inProcess
         const report = yield* Deferred.make<void>()
+        const pausing = yield* Deferred.make<void>()
         const { sessions, sandboxes, stop } = yield* runWithFakes(
           [
             {
@@ -129,19 +138,36 @@ it.effect(
             places: 1,
             overrides: {
               pause: (input) =>
-                Effect.andThen(Deferred.await(report), form.pause(input)),
+                Effect.gen(function* () {
+                  yield* Deferred.succeed(pausing, undefined)
+                  yield* Deferred.await(report)
+                  return yield* form.pause(input)
+                }),
             },
           },
         )
-        yield* untilTask(id, (t) => t.runs[run]?.state === 'waiting')
+        yield* Effect.addFinalizer(() => Deferred.succeed(report, undefined))
+        yield* awaitTask(
+          id,
+          (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state === 'waiting',
+        )
         const next = yield* createTask(newTask(project))
         const second = yield* queuedRun(next.id)
-        yield* untilTask(
+        yield* TestClock.adjust(1000)
+        yield* Deferred.await(pausing)
+        assert.isTrue(sessions[0]?.ended)
+        yield* awaitTask(
           next.id,
-          (t) => t.runs[second]?.state === 'running' && !!sessions[0]?.ended,
+          (t) =>
+            t.runs[second]?.attempt === 1 &&
+            t.runs[second]?.state === 'running',
         )
         const stopping = yield* Effect.forkChild(stop)
-        yield* untilTask(next.id, (t) => t.runs[second]?.state === 'queued')
+        yield* awaitTask(
+          next.id,
+          (t) =>
+            t.runs[second]?.attempt === 1 && t.runs[second]?.state === 'queued',
+        )
         assert.isUndefined(stopping.pollUnsafe())
         yield* Deferred.succeed(report, undefined)
         yield* Fiber.join(stopping)
@@ -182,13 +208,23 @@ it.effect(
             },
           },
         )
-        yield* untilTask(id, (task) => !!task.runs[run]?.result)
+        yield* Effect.addFinalizer(() => Deferred.succeed(reply, undefined))
+        yield* awaitTask(
+          id,
+          (task) => task.runs[run]?.attempt === 1 && !!task.runs[run]?.result,
+        )
         const next = yield* createTask(newTask(project))
         const second = yield* queuedRun(next.id)
-        yield* untilTask(next.id, (t) => t.runs[second]?.state === 'running')
+        yield* TestClock.adjust(1000)
+        yield* awaitTask(
+          next.id,
+          (t) =>
+            t.runs[second]?.attempt === 1 &&
+            t.runs[second]?.state === 'running',
+        )
         const stopping = yield* Effect.forkChild(stop)
         const concurrent = yield* Effect.forkChild(stop)
-        yield* untilTask(id, (t) => t.state === 'finished')
+        yield* awaitTask(id, (t) => t.state === 'finished')
         assert.isUndefined(stopping.pollUnsafe())
         assert.isUndefined(concurrent.pollUnsafe())
         yield* Deferred.succeed(reply, undefined)
@@ -241,9 +277,11 @@ it.effect('stop gives back a run still waiting for its sandbox', () =>
         }),
       })
       yield* Deferred.await(creating)
-      const stopping = yield* Effect.forkChild(stop)
-      yield* untilTask(id, (t) => t.runs[run]?.state === 'queued')
-      yield* Fiber.join(stopping)
+      yield* stop
+      assert.deepInclude((yield* foldTask(yield* Database, id)).runs[run], {
+        state: 'queued',
+        attempt: 1,
+      })
     }),
   ),
 )
@@ -255,10 +293,25 @@ it.effect.each(['plain', 'with comments'])(
       Effect.gen(function* () {
         const { id, run } = yield* plan
         const receipt = yield* Deferred.make<never, HarnessError>()
-        const { sessions, batches, sandboxes, stop } = yield* runWithFakes(
+        const preparing = yield* Deferred.make<void>()
+        const written = yield* Deferred.make<void>()
+        const api = yield* inProcess
+        const { sessions, turn, stop } = yield* runWithFakes(
           [{ type: 'say', text: 'Working.' }, { type: 'stuck' }],
           {
-            answer: () => ({ takes: 3000 }),
+            answer: (command) => {
+              if (command !== 'npm ci') return {}
+              Deferred.doneUnsafe(preparing, Effect.void)
+              return { takes: 3000 }
+            },
+            overrides: {
+              append: (batch) =>
+                Effect.tap(api.append(batch), () =>
+                  batch.events.some((e) => e.type === 'agent.message')
+                    ? Deferred.succeed(written, undefined)
+                    : Effect.void,
+                ),
+            },
             adapter: (fake) => ({
               ...fake,
               start: (spec) =>
@@ -273,8 +326,8 @@ it.effect.each(['plain', 'with comments'])(
             }),
           },
         )
+        yield* Deferred.await(preparing)
         if (kind === 'with comments') {
-          yield* untilTask(id, () => sandboxes.length > 0)
           for (const text of ['First.', 'Second.'])
             yield* commentTask({
               task: id,
@@ -283,11 +336,10 @@ it.effect.each(['plain', 'with comments'])(
               text,
             })
         }
-        yield* untilTask(id, () =>
-          batches.some((batch) =>
-            batch.events.some((e) => e.type === 'agent.message'),
-          ),
-        )
+        yield* TestClock.adjust(3000)
+        yield* turn(1)
+        yield* TestClock.adjust(500)
+        yield* Deferred.await(written)
         if (kind === 'with comments')
           assert.match(
             sessions[0]?.messages[0] ?? '',
@@ -330,13 +382,17 @@ for (const kept of [false, true])
             name: 'submit_result',
             args: { result: {} },
           } as const
-          const { sessions, stop } = yield* runWithFakes([
+          const { sessions, stop, turn } = yield* runWithFakes([
             ...(kept ? [submit] : []),
             { type: 'stuck' },
           ])
-          yield* untilTask(id, (task) =>
-            kept ? !!task.runs[run]?.result : !!sessions[0]?.messages.length,
-          )
+          yield* turn(1)
+          if (kept)
+            yield* awaitTask(
+              id,
+              (task) =>
+                task.runs[run]?.attempt === 1 && !!task.runs[run]?.result,
+            )
           const stopping = yield* Effect.forkChild(stop, {
             startImmediately: true,
           })
@@ -376,7 +432,10 @@ it.effect(
             args: { questions: [{ text: 'Which port?' }] },
           },
         ])
-        yield* untilTask(id, (t) => t.runs[run]?.state === 'waiting')
+        yield* awaitTask(
+          id,
+          (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state === 'waiting',
+        )
         yield* TestClock.adjust(1000)
         yield* stop
         assert.deepInclude(sessions[0], { ended: true, interrupts: 0 })
@@ -413,6 +472,7 @@ it.effect('stop during result file creation never launches the action', () =>
       const { id } = yield* createTask(newTask(project))
       const run = yield* queuedRun(id)
       const writing = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
       const { sandboxes, stop } = yield* runWithFakes([], {
         provider: (fake) => ({
           ...fake,
@@ -424,14 +484,18 @@ it.effect('stop during result file creation never launches the action', () =>
                   ? sandbox.writeFile(path, bytes)
                   : Effect.andThen(
                       Deferred.succeed(writing, undefined),
-                      Effect.delay(sandbox.writeFile(path, bytes), 1000),
+                      Effect.andThen(
+                        Deferred.await(release),
+                        sandbox.writeFile(path, bytes),
+                      ),
                     ),
             })),
         }),
       })
+      yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined))
       yield* Deferred.await(writing)
-      const stopping = yield* Effect.forkChild(stop)
-      yield* TestClock.adjust(1500)
+      const stopping = yield* Effect.forkChild(stop, { startImmediately: true })
+      yield* Deferred.succeed(release, undefined)
       yield* Fiber.join(stopping)
       assert.isFalse(
         sandboxes[0]?.commands.some((c) => c.command[2] === 'npm test'),
@@ -451,6 +515,7 @@ for (const command of ['npm ci', 'git fetch origin'])
       withStore(() =>
         Effect.gen(function* () {
           const { id, run } = yield* kind === 'agent' ? plan : checkAction
+          const reading = yield* Deferred.make<void>()
           const { sessions, sandboxes, stop } = yield* runWithFakes([], {
             answer: (name) =>
               name === command
@@ -464,7 +529,13 @@ for (const command of ['npm ci', 'git fetch origin'])
                   spawn: (args, options) =>
                     Effect.map(sandbox.spawn(args, options), (process) => {
                       const eof = Stream.drain(
-                        Stream.fromEffect(Effect.result(process.end)),
+                        Stream.fromEffect(
+                          Effect.gen(function* () {
+                            if (args[2] === command)
+                              yield* Deferred.succeed(reading, undefined)
+                            yield* Effect.result(process.end)
+                          }),
+                        ),
                       )
                       return {
                         ...process,
@@ -489,10 +560,7 @@ for (const command of ['npm ci', 'git fetch origin'])
                 })),
             }),
           })
-          yield* untilTask(
-            id,
-            () => sandboxes[0]?.commands.at(-1)?.command[2] === command,
-          )
+          yield* Deferred.await(reading)
           yield* stop
           assert.isTrue(sandboxes[0]?.ended)
           assert.lengthOf(sessions, 0)

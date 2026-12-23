@@ -1,9 +1,17 @@
 import { assert, it } from '@effect/vitest'
-import { Deferred, Effect, Metric, Scheduler, Sink, Stream } from 'effect'
+import {
+  Deferred,
+  Effect,
+  Metric,
+  Queue,
+  Scheduler,
+  Sink,
+  Stream,
+} from 'effect'
 import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
 import { HarnessError, HarnessStartError } from '../../src/harness/types.ts'
-import { inProcess, losing } from '../../src/runner/api.ts'
+import { inProcess, losing, type RunnerForm } from '../../src/runner/api.ts'
 import { ToolServer } from '../../src/runner/tools.ts'
 import { outstandingExecutions } from '../../src/runs/executions.ts'
 import { SandboxError } from '../../src/sandbox/types.ts'
@@ -11,12 +19,29 @@ import { canonicalLimits } from '../../src/store/canonical.ts'
 import { Database, NoAnswerError } from '../../src/store/database.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { applyProcess, chain, newTask, queuedRun } from '../helpers/engine.ts'
-import {
-  applyTimedProcess,
-  runWithFakes,
-  untilTask,
-} from '../helpers/execution.ts'
+import { applyTimedProcess, awaitTask } from '../helpers/execution.ts'
+import { firstPrompt } from '../helpers/receipts.ts'
 import { testRunner, withStore } from '../helpers/store.ts'
+import { runWithFakes } from './scenario.ts'
+
+const receipts = Effect.gen(function* () {
+  const api = yield* inProcess
+  const events = yield* Queue.unbounded<string>()
+  const append: RunnerForm['append'] = (batch) =>
+    Effect.tap(api.append(batch), () =>
+      Effect.sync(() => {
+        for (const event of batch.events)
+          if (event.type !== 'run.tools') Queue.offerUnsafe(events, event.type)
+      }),
+    )
+  return {
+    append,
+    received: (type: string) =>
+      Effect.map(Queue.take(events), (event) =>
+        assert.strictEqual(event, type),
+      ),
+  }
+})
 
 const queued = Effect.gen(function* () {
   // A tool can take 32 minutes before the 30 minutes of silence start.
@@ -34,7 +59,7 @@ const queued = Effect.gen(function* () {
   const run = yield* queuedRun(id)
   const ended = Effect.fnUntraced(function* (reason: string) {
     const retry = reason === 'could_not_run'
-    const task = yield* untilTask(
+    const task = yield* awaitTask(
       id,
       (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state !== 'running',
     )
@@ -93,15 +118,15 @@ it.effect(
               create: (spec) =>
                 Effect.map(fake.create(spec), (sandbox) => ({
                   ...sandbox,
-                  ended: Effect.as(
-                    Effect.andThen(Deferred.await(lost), Effect.sleep(100)),
-                    { reason: 'killed' as const },
-                  ),
+                  ended: Effect.as(Deferred.await(lost), {
+                    reason: 'killed' as const,
+                  }),
                 })),
             }),
           },
         )
-        const task = yield* untilTask(
+        yield* Deferred.await(lost)
+        const task = yield* awaitTask(
           id,
           (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state !== 'running',
         )
@@ -164,7 +189,7 @@ it.effect('a kept result wins even when the harness then disappears', () =>
         { type: 'call', name: 'submit_result', args: { result: {} } },
         { type: 'break', reason: 'harness_gone' },
       ])
-      const task = yield* untilTask(
+      const task = yield* awaitTask(
         id,
         (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state !== 'running',
       )
@@ -308,7 +333,8 @@ for (const reason of ['harness_gone', 'protocol'] as const)
     it.effect(`${source} fails with ${reason}`, () =>
       withStore(() =>
         Effect.gen(function* () {
-          const { id, ended } = yield* queued
+          const { run, ended } = yield* queued
+          const retry = firstPrompt(run, 2)
           const { sessions } = yield* runWithFakes(
             [
               {
@@ -321,7 +347,7 @@ for (const reason of ['harness_gone', 'protocol'] as const)
               { type: 'break', reason },
             ],
             source === 'stream'
-              ? { places: 1 }
+              ? { places: 1, adapter: retry.adapter }
               : {
                   places: 1,
                   adapter: (fake) => ({
@@ -346,8 +372,10 @@ for (const reason of ['harness_gone', 'protocol'] as const)
           )
           assert.match(notices.join(), new RegExp(reason))
           if (reason === 'harness_gone' && source === 'stream') {
-            yield* TestClock.adjust('11 seconds')
-            yield* untilTask(id, () => !!sessions[1]?.messages.length)
+            yield* TestClock.adjust(9999)
+            assert.lengthOf(sessions, 1)
+            yield* TestClock.adjust(1)
+            yield* retry.accepted
             assert.include(sessions[1]?.messages[0] ?? '', 'unfinished read')
           }
         }),
@@ -404,10 +432,9 @@ it.effect(
             create: (spec) =>
               Effect.map(fake.create(spec), (sandbox) => ({
                 ...sandbox,
-                ended: Effect.as(
-                  Effect.andThen(Deferred.await(lost), Effect.yieldNow),
-                  { reason: 'out_of_memory' as const },
-                ),
+                ended: Effect.as(Deferred.await(lost), {
+                  reason: 'out_of_memory' as const,
+                }),
               })),
           }),
         })
@@ -423,15 +450,20 @@ for (const command of ['npm ci', 'git fetch origin'])
       withStore(() =>
         Effect.gen(function* () {
           const { ended } = yield* queued
+          const running = yield* Deferred.make<void>()
           const { sessions, sandboxes } = yield* runWithFakes([], {
             places: 1,
-            answer: (name) => (name === command ? { takes: '31 minutes' } : {}),
+            answer: (name) => {
+              if (name !== command) return {}
+              Deferred.doneUnsafe(running, Effect.void)
+              return { takes: '31 minutes' }
+            },
             provider: (fake) => ({
               ...fake,
               create: (spec) =>
                 Effect.map(fake.create(spec), (sandbox) => ({
                   ...sandbox,
-                  ended: Effect.as(Effect.sleep('1 second'), {
+                  ended: Effect.as(Deferred.await(running), {
                     reason: 'killed' as const,
                     detail: 'setup-value auth-value',
                   }),
@@ -461,8 +493,13 @@ for (const loss of ['sandbox loss', 'command pipe failure'])
 `)
         const { id } = yield* createTask(newTask(project))
         const run = yield* queuedRun(id)
+        const publishing = yield* Deferred.make<void>()
         const { sandboxes } = yield* runWithFakes([], {
-          answer: (name) => (name === 'publish' ? { takes: '1 minute' } : {}),
+          answer: (name) => {
+            if (name !== 'publish') return {}
+            Deferred.doneUnsafe(publishing, Effect.void)
+            return { takes: '1 minute' }
+          },
           provider: (fake) => ({
             ...fake,
             create: (spec) =>
@@ -470,7 +507,7 @@ for (const loss of ['sandbox loss', 'command pipe failure'])
                 ...sandbox,
                 ended:
                   loss === 'sandbox loss'
-                    ? Effect.as(Effect.sleep('1 second'), {
+                    ? Effect.as(Deferred.await(publishing), {
                         reason: 'killed' as const,
                       })
                     : sandbox.ended,
@@ -492,7 +529,7 @@ for (const loss of ['sandbox loss', 'command pipe failure'])
               })),
           }),
         })
-        const task = yield* untilTask(
+        const task = yield* awaitTask(
           id,
           (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state !== 'running',
         )
@@ -515,11 +552,16 @@ it.effect('a closed input does not hide a command that never started', () =>
 `)
       const { id } = yield* createTask(newTask(project))
       const run = yield* queuedRun(id)
+      const spawning = yield* Deferred.make<void>()
       yield* runWithFakes([], {
-        answer: (name) =>
-          name === 'publish'
-            ? { takes: 100, end: { kind: 'not_started', detail: 'no pipes' } }
-            : {},
+        answer: (name) => {
+          if (name !== 'publish') return {}
+          Deferred.doneUnsafe(spawning, Effect.void)
+          return {
+            takes: 100,
+            end: { kind: 'not_started', detail: 'no pipes' },
+          }
+        },
         provider: (fake) => ({
           ...fake,
           create: (spec) =>
@@ -543,7 +585,9 @@ it.effect('a closed input does not hide a command that never started', () =>
             })),
         }),
       })
-      const task = yield* untilTask(
+      yield* Deferred.await(spawning)
+      yield* TestClock.adjust(100)
+      const task = yield* awaitTask(
         id,
         (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state !== 'running',
       )
@@ -590,7 +634,7 @@ for (const operation of ['writeFile', 'readFile'] as const)
               })),
           }),
         })
-        const task = yield* untilTask(
+        const task = yield* awaitTask(
           id,
           (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state !== 'running',
         )
@@ -626,6 +670,7 @@ it.effect(
         const { id } = yield* createTask(newTask(project))
         const run = yield* queuedRun(id)
         const lost = yield* Deferred.make<void>()
+        const observed = yield* Deferred.make<void>()
         const form = yield* inProcess
         yield* runWithFakes([], {
           answer: (name) =>
@@ -637,21 +682,30 @@ it.effect(
             create: (spec) =>
               Effect.map(fake.create(spec), (sandbox) => ({
                 ...sandbox,
-                ended: Effect.as(Deferred.await(lost), {
-                  reason: 'killed' as const,
-                }),
+                ended: Effect.as(
+                  Effect.andThen(
+                    Deferred.await(lost),
+                    Deferred.succeed(observed, undefined),
+                  ),
+                  {
+                    reason: 'killed' as const,
+                  },
+                ),
               })),
           }),
           overrides: {
             append: (batch) =>
               Effect.gen(function* () {
                 yield* Deferred.succeed(lost, undefined)
-                yield* Effect.sleep(100)
+                yield* Deferred.await(observed)
                 return yield* form.append(batch)
               }),
           },
         })
-        const task = yield* untilTask(id, (t) => t.runs[run]?.over === true)
+        const task = yield* awaitTask(
+          id,
+          (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.over === true,
+        )
         assert.deepStrictEqual(task.runs[run]?.result, {
           ok: true,
           exit_code: 0,
@@ -670,9 +724,11 @@ it.effect(
 it.effect('a sandbox lost mid-turn leaves open calls in the next prompt', () =>
   withStore(() =>
     Effect.gen(function* () {
-      const { id, ended } = yield* queued
+      const { run, ended } = yield* queued
       const lost = yield* Deferred.make<void>()
-      const { sessions, batches } = yield* runWithFakes(
+      const retry = firstPrompt(run, 2)
+      const { append, received } = yield* receipts
+      const { sessions, turn } = yield* runWithFakes(
         [
           {
             type: 'tool_call',
@@ -685,6 +741,8 @@ it.effect('a sandbox lost mid-turn leaves open calls in the next prompt', () =>
         ],
         {
           places: 1,
+          adapter: retry.adapter,
+          overrides: { append },
           provider: (fake) => ({
             ...fake,
             create: Effect.fnUntraced(function* (spec) {
@@ -700,13 +758,15 @@ it.effect('a sandbox lost mid-turn leaves open calls in the next prompt', () =>
           }),
         },
       )
-      yield* untilTask(id, () =>
-        batches.some((b) => b.events.some((e) => e.type === 'tool.call')),
-      )
+      yield* turn(1)
+      yield* TestClock.adjust(500)
+      yield* received('tool.call')
       yield* Deferred.succeed(lost, undefined)
       assert.match((yield* ended('could_not_run')).join(), /killed/)
-      yield* TestClock.adjust('11 seconds')
-      yield* untilTask(id, () => !!sessions[1]?.messages.length)
+      yield* TestClock.adjust(10_499)
+      assert.lengthOf(sessions, 1)
+      yield* TestClock.adjust(1)
+      yield* retry.accepted
       assert.include(sessions[1]?.messages[0] ?? '', 'unfinished read')
     }),
   ),
@@ -745,13 +805,23 @@ it.effect(
   () =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, ended } = yield* queued
+        const { ended } = yield* queued
+        const started = yield* Deferred.make<void>()
         const { sessions } = yield* runWithFakes([], {
           server: yield* ToolServer.http,
-          adapter: (fake) => ({ ...fake, engineTools: 'http' }),
+          adapter: (fake) => ({
+            ...fake,
+            engineTools: 'http',
+            start: (spec) =>
+              Effect.tap(fake.start(spec), () =>
+                Deferred.succeed(started, undefined),
+              ),
+          }),
         })
-        yield* untilTask(id, () => sessions.length === 1)
-        yield* TestClock.adjust('5 minutes')
+        yield* Deferred.await(started)
+        yield* TestClock.adjust(299_999)
+        assert.isFalse(sessions[0]?.ended)
+        yield* TestClock.adjust(1)
         assert.match((yield* ended('could_not_run')).join(), /5 min/)
         assert.deepInclude(sessions[0], { ended: true, messages: [] })
       }),
@@ -769,9 +839,17 @@ it.effect(
           (i) => createTask(newTask(project, { title: `planted-${i}` })),
         )
         yield* runWithFakes([{ type: 'stop', reason: 'quota' }], { places: 4 })
-        // Claims pick the lowest task id first. Give each claim its own wait.
-        for (const id of tasks.map((task) => task.id).sort())
-          yield* untilTask(id, (task) => task.reason === 'run_failed:quota')
+        // Why sort: each claim picks the lowest remaining task id.
+        for (const [index, id] of tasks
+          .map((task) => task.id)
+          .sort()
+          .entries()) {
+          if (index)
+            yield* /* virtual timer: next scheduled claim */ TestClock.adjust(
+              1000,
+            )
+          yield* awaitTask(id, (task) => task.reason === 'run_failed:quota')
+        }
         const metrics = yield* Metric.snapshot
         const operations = [
           'startup',
@@ -839,8 +917,8 @@ for (const [first, total] of [
   it.effect(`first message at ${first} ms, idle at ${total} ms`, () =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, ended } = yield* queued
-        const { sessions } = yield* runWithFakes([
+        const { ended } = yield* queued
+        const { turn } = yield* runWithFakes([
           { type: 'wait', duration: first },
           say,
           say,
@@ -848,7 +926,7 @@ for (const [first, total] of [
           { type: 'stop', reason: 'quota' },
         ])
         // Why: timing starts at dispatch, but the fake starts waiting at receipt.
-        yield* untilTask(id, () => !!sessions[0]?.messages.length, 'hold')
+        yield* turn(1)
         yield* TestClock.adjust(first)
         yield* TestClock.adjust(total - first)
         yield* ended('quota')
@@ -888,7 +966,9 @@ for (const first of ['startup', 'readiness'])
         const wait = (operation: string) =>
           Effect.andThen(
             Deferred.await(resume),
-            Effect.sleep(operation === first ? 300 : 800),
+            /* virtual timer: stagger the two startup endpoints */ Effect.sleep(
+              operation === first ? 300 : 800,
+            ),
           )
         yield* runWithFakes([{ type: 'stop', reason: 'quota' }], {
           adapter: (fake) => ({
@@ -907,6 +987,7 @@ for (const first of ['startup', 'readiness'])
         // A wall clock correction changes neither elapsed interval.
         yield* TestClock.adjust(-100)
         yield* Deferred.succeed(resume, undefined)
+        yield* TestClock.adjust(800)
         yield* ended('quota')
         const metrics = yield* startupMetrics
         assert.lengthOf(metrics, 2)
@@ -931,7 +1012,8 @@ for (const first of ['startup', 'readiness'])
 it.effect('a metric write cannot change the other endpoint', () =>
   withStore(() =>
     Effect.gen(function* () {
-      const { id, ended } = yield* queued
+      const { ended } = yield* queued
+      const starting = yield* Deferred.make<void>()
       const ready = yield* Deferred.make<void>()
       const registry = yield* Metric.MetricRegistry
       const set = registry.set.bind(registry)
@@ -945,12 +1027,15 @@ it.effect('a metric write cannot change the other endpoint', () =>
         adapter: (fake) => ({
           ...fake,
           engineTools: 'http',
-          start: () => Effect.never,
+          start: () =>
+            Effect.andThen(Deferred.succeed(starting, undefined), Effect.never),
         }),
         connected: Deferred.await(ready),
       }).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 5))
-      yield* untilTask(id, () => sandboxes.length === 1)
-      yield* TestClock.adjust('5 minutes')
+      yield* Deferred.await(starting)
+      yield* TestClock.adjust(299_999)
+      assert.isFalse(sandboxes[0]?.ended)
+      yield* TestClock.adjust(1)
       yield* ended('could_not_run')
       const metrics = yield* startupMetrics
       assert.deepStrictEqual(
@@ -966,19 +1051,41 @@ it.effect(
   () =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, ended } = yield* queued
-        const { sandboxes } = yield* runWithFakes([], {
+        const { ended } = yield* queued
+        const starting = yield* Deferred.make<void>()
+        const cleaning = yield* Deferred.make<void>()
+        const discovery = yield* Deferred.make<void>()
+        const release = yield* Deferred.make<void>()
+        yield* runWithFakes([], {
           places: 1,
           adapter: (fake) => ({
             ...fake,
             engineTools: 'http',
             start: () =>
-              Effect.onInterrupt(Effect.never, () => Effect.sleep(2000)),
+              Effect.onInterrupt(
+                Effect.andThen(
+                  Deferred.succeed(starting, undefined),
+                  Effect.never,
+                ),
+                () =>
+                  Effect.andThen(
+                    Deferred.succeed(cleaning, undefined),
+                    Deferred.await(release),
+                  ),
+              ),
           }),
-          connected: Effect.sleep(301000),
+          connected: Deferred.await(discovery),
         })
-        yield* untilTask(id, () => sandboxes.length === 1)
-        yield* TestClock.adjust(302000)
+        yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined))
+        yield* Deferred.await(starting)
+        yield* TestClock.adjust(299_999)
+        assert.isFalse(yield* Deferred.isDone(cleaning))
+        yield* TestClock.adjust(1)
+        yield* Deferred.await(cleaning)
+        yield* TestClock.adjust(1000)
+        yield* Deferred.succeed(discovery, undefined)
+        yield* TestClock.adjust(1000)
+        yield* Deferred.succeed(release, undefined)
         yield* ended('could_not_run')
         const metrics = yield* startupMetrics
         assert.lengthOf(metrics, 2)
@@ -998,7 +1105,8 @@ for (const stalled of [true, false])
     () =>
       withStore(() =>
         Effect.gen(function* () {
-          const { id, ended } = yield* queued
+          const { ended } = yield* queued
+          const starting = yield* Deferred.make<void>()
           const { sessions, sandboxes } = yield* runWithFakes([], {
             places: 1,
             adapter: (fake) => ({
@@ -1006,14 +1114,26 @@ for (const stalled of [true, false])
               engineTools: 'http',
               start: (spec) =>
                 Effect.andThen(
-                  stalled ? Effect.never : Effect.sleep('4 minutes'),
+                  Effect.andThen(
+                    Deferred.succeed(starting, undefined),
+                    stalled
+                      ? Effect.never
+                      : /* virtual timer: slow adapter startup */ Effect.sleep(
+                          '4 minutes',
+                        ),
+                  ),
                   fake.start(spec),
                 ),
             }),
-            connected: Effect.sleep(stalled ? '2 minutes' : '6 minutes'),
+            connected:
+              /* virtual timer: discovery on either side of startup expiry */ Effect.sleep(
+                stalled ? '2 minutes' : '6 minutes',
+              ),
           })
-          yield* untilTask(id, () => sandboxes.length === 1)
-          yield* TestClock.adjust('5 minutes')
+          yield* Deferred.await(starting)
+          yield* TestClock.adjust(299_999)
+          assert.isFalse(sandboxes[0]?.ended)
+          yield* TestClock.adjust(1)
           assert.match((yield* ended('could_not_run')).join(), /5 min/)
           assert.isTrue(sandboxes[0]?.ended)
           if (!stalled)
@@ -1045,6 +1165,8 @@ it.effect(
     withStore(() =>
       Effect.gen(function* () {
         const { ended } = yield* queued
+        const sending = yield* Deferred.make<void>()
+        const refuse = yield* Deferred.make<void>()
         yield* runWithFakes([], {
           adapter: (fake) => ({
             ...fake,
@@ -1055,7 +1177,10 @@ it.effect(
                   key.endsWith(':1')
                     ? session.send(message, key)
                     : Effect.andThen(
-                        Effect.sleep(1000),
+                        Effect.andThen(
+                          Deferred.succeed(sending, undefined),
+                          Deferred.await(refuse),
+                        ),
                         Effect.fail(
                           new HarnessError({
                             reason: 'protocol',
@@ -1067,6 +1192,8 @@ it.effect(
               })),
           }),
         })
+        yield* Deferred.await(sending)
+        yield* Deferred.succeed(refuse, undefined)
         assert.deepStrictEqual(yield* ended('harness_protocol'), [
           'Harness: bad receipt',
         ])
@@ -1079,8 +1206,8 @@ it.effect(
   () =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, ended } = yield* queued
-        const { sessions } = yield* runWithFakes((turn) =>
+        const { ended } = yield* queued
+        const { turn, sessions } = yield* runWithFakes((turn) =>
           turn === 1
             ? [
                 { type: 'idle', background: ['build'], after: '5 minutes' },
@@ -1095,10 +1222,12 @@ it.effect(
               ]
             : [{ type: 'hang' }],
         )
-        yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+        yield* turn(1)
         yield* TestClock.adjust('11 minutes')
-        yield* untilTask(id, () => sessions[0]?.messages.length === 2)
-        yield* TestClock.adjust('5 minutes')
+        yield* turn(2)
+        yield* TestClock.adjust(299_999)
+        assert.isFalse(sessions[0]?.ended)
+        yield* TestClock.adjust(1)
         yield* ended('harness_silent')
       }),
     ),
@@ -1111,7 +1240,9 @@ it.effect.each(['failure', 'refusal'])(
       Effect.gen(function* () {
         const { ended } = yield* queued
         const form = yield* inProcess
-        yield* runWithFakes(
+        const writing = yield* Deferred.make<void>()
+        const release = yield* Deferred.make<void>()
+        const { turn } = yield* runWithFakes(
           (turn) =>
             turn === 1
               ? []
@@ -1126,7 +1257,13 @@ it.effect.each(['failure', 'refusal'])(
             overrides: {
               append: (batch) =>
                 batch.events.some((e) => e.type === 'harness.notice')
-                  ? Effect.delay(form.append(batch), 1500)
+                  ? Effect.andThen(
+                      Effect.andThen(
+                        Deferred.succeed(writing, undefined),
+                        Deferred.await(release),
+                      ),
+                      form.append(batch),
+                    )
                   : form.append(batch),
             },
             adapter: (fake) => ({
@@ -1139,7 +1276,7 @@ it.effect.each(['failure', 'refusal'])(
                       ? session.send(message, key)
                       : Effect.andThen(
                           session.send(message, key),
-                          Effect.delay(
+                          /* virtual timer: fail after the confirming idle */ Effect.delay(
                             kind === 'refusal'
                               ? Effect.succeed('not_delivered' as const)
                               : Effect.fail(
@@ -1156,6 +1293,13 @@ it.effect.each(['failure', 'refusal'])(
             }),
           },
         )
+        yield* turn(1)
+        yield* turn(2)
+        yield* TestClock.adjust(800)
+        yield* Deferred.await(writing)
+        yield* TestClock.adjust(200)
+        yield* Deferred.succeed(release, undefined)
+        yield* TestClock.adjust(1800)
         assert.match((yield* ended('quota')).join(), /Sent a reminder/)
       }),
     ),
@@ -1188,8 +1332,8 @@ it.effect('a reminder can end before either send receipt arrives', () =>
 it.effect('a turn can answer before the send receipt arrives', () =>
   withStore(() =>
     Effect.gen(function* () {
-      const { id, ended } = yield* queued
-      const { sessions } = yield* runWithFakes(
+      const { ended } = yield* queued
+      const { turn } = yield* runWithFakes(
         [say, { type: 'stop', reason: 'quota' }],
         {
           adapter: (fake) => ({
@@ -1203,7 +1347,7 @@ it.effect('a turn can answer before the send receipt arrives', () =>
           }),
         },
       )
-      yield* untilTask(id, () => !!sessions[0]?.messages.length)
+      yield* turn(1)
       yield* TestClock.adjust('5 minutes')
       yield* ended('quota')
     }),
@@ -1215,20 +1359,24 @@ it.effect(
   () =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, ended } = yield* queued
-        const { sessions } = yield* runWithFakes([{ type: 'hang' }], {
+        const { ended } = yield* queued
+        const connecting = yield* Deferred.make<void>()
+        const { sessions, turn } = yield* runWithFakes([{ type: 'hang' }], {
           places: 1,
           adapter: (fake) => ({ ...fake, engineTools: 'http' }),
-          connected: Effect.sleep('4 minutes'),
+          connected: Effect.andThen(
+            Deferred.succeed(connecting, undefined),
+            /* virtual timer: slow HTTP discovery */ Effect.sleep('4 minutes'),
+          ),
         })
-        yield* untilTask(id, () => sessions.length === 1)
-        yield* TestClock.adjust('3 minutes')
+        yield* Deferred.await(connecting)
+        yield* TestClock.adjust(239_999)
         assert.isEmpty(sessions[0]?.messages)
-        yield* TestClock.adjust('1 minute')
-        yield* untilTask(id, () => !!sessions[0]?.messages.length)
-        yield* TestClock.adjust('4 minutes')
+        yield* TestClock.adjust(1)
+        yield* turn(1)
+        yield* TestClock.adjust(299_999)
         assert.isFalse(sessions[0]?.ended)
-        yield* TestClock.adjust('1 minute')
+        yield* TestClock.adjust(1)
         yield* ended('harness_silent')
         const metrics = yield* Metric.snapshot
         for (const operation of ['first_output', 'turn']) {
@@ -1242,22 +1390,61 @@ it.effect(
     ),
 )
 
+// Why: the runner detaches an overdue close. Join the fake's last finalizer
+// before leaving the test, including on an interrupted assertion.
+const stalledClose = Effect.gen(function* () {
+  const started = yield* Deferred.make<void>()
+  const release = yield* Deferred.make<void>()
+  const closed = yield* Deferred.make<void>()
+  return {
+    track: Effect.addFinalizer(() => Deferred.succeed(closed, undefined)),
+    cleanup: Effect.andThen(
+      Deferred.succeed(started, undefined),
+      Deferred.await(release),
+    ),
+    started,
+    finish: Effect.gen(function* () {
+      yield* Deferred.succeed(release, undefined)
+      if (yield* Deferred.isDone(started)) yield* Deferred.await(closed)
+    }),
+  }
+})
+
 it.effect(
   'abandoned cleanups each leave one notice without changing the outcome',
   () =>
     withStore(() =>
       Effect.gen(function* () {
         const { id, ended } = yield* queued
-        const { sessions } = yield* runWithFakes(
-          [{ type: 'stop', reason: 'quota' }],
-          {
-            places: 1,
-            harness: { cleanup: Effect.never },
-            sandboxCleanup: Effect.never,
-          },
+        const session = yield* stalledClose
+        const sandbox = yield* stalledClose
+        yield* runWithFakes([{ type: 'stop', reason: 'quota' }], {
+          places: 1,
+          adapter: (fake) => ({
+            ...fake,
+            start: (spec) => Effect.andThen(session.track, fake.start(spec)),
+          }),
+          provider: (fake) => ({
+            ...fake,
+            create: (spec) => Effect.andThen(sandbox.track, fake.create(spec)),
+          }),
+          harness: { cleanup: session.cleanup },
+          sandboxCleanup: sandbox.cleanup,
+        })
+        yield* Effect.addFinalizer(() => sandbox.finish)
+        yield* Effect.addFinalizer(() => session.finish)
+        yield* Deferred.await(session.started)
+        yield* TestClock.adjust(14_999)
+        assert.isFalse(yield* Deferred.isDone(sandbox.started))
+        yield* TestClock.adjust(1)
+        yield* Deferred.await(sandbox.started)
+        yield* TestClock.adjust(14_999)
+        assert.isFalse(
+          (yield* Metric.snapshot).some(
+            (m) => m.attributes?.operation === 'sandbox_cleanup',
+          ),
         )
-        yield* untilTask(id, () => !!sessions[0]?.messages.length)
-        yield* TestClock.adjust('31 seconds')
+        yield* TestClock.adjust(1)
         const notices = yield* ended('quota')
         assert.lengthOf(notices, 2)
         assert.match(notices[0] ?? '', /session/)
@@ -1284,11 +1471,12 @@ const say = { type: 'say', text: 'working' } as const
 it.effect('a tool waiting behind a full batch prevents silence', () =>
   withStore(() =>
     Effect.gen(function* () {
-      const { id, ended } = yield* queued
+      const { ended } = yield* queued
       const form = yield* inProcess
       const flushing = yield* Deferred.make<void>()
       const release = yield* Deferred.make<void>()
-      let answered = false
+      const answered = yield* Deferred.make<void>()
+      const calling = yield* Deferred.make<void>()
       const { sessions } = yield* runWithFakes(
         [
           ...Array.from({ length: 50 }, () => say),
@@ -1313,20 +1501,21 @@ it.effect('a tool waiting behind a full batch prevents silence', () =>
                 Effect.forkScoped(
                   Effect.gen(function* () {
                     yield* Deferred.await(flushing)
-                    yield* Effect.sleep('1 second')
+                    yield* Deferred.succeed(calling, undefined)
                     yield* spec.tools.call('post_update', { text: 'waiting' })
-                    answered = true
+                    yield* Deferred.succeed(answered, undefined)
                   }),
                 ),
               ),
           }),
         },
       )
-      yield* Deferred.await(flushing)
+      yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined))
+      yield* Deferred.await(calling)
       yield* TestClock.adjust('31 minutes')
+      assert.isFalse(sessions[0]?.ended)
       yield* Deferred.succeed(release, undefined)
-      yield* untilTask(id, () => answered || !!sessions[0]?.ended)
-      assert.isTrue(answered)
+      yield* Deferred.await(answered)
       yield* TestClock.adjust('1 minute')
       assert.isEmpty(yield* ended('quota'))
     }),
@@ -1390,6 +1579,8 @@ it.effect(
             }),
           },
         )
+        yield* Deferred.await(committed)
+        yield* TestClock.adjust(1000)
         yield* ended('quota')
         const events = yield* readThread(yield* Database, id)
         assert.deepStrictEqual(
@@ -1407,10 +1598,10 @@ it.effect(
 it.effect('a tool reply refused by the one step restarts silence', () =>
   withStore(() =>
     Effect.gen(function* () {
-      const { id, ended } = yield* queued
+      const { ended } = yield* queued
       let args: unknown = null
       for (let i = 0; i <= canonicalLimits.nesting; i++) args = [args]
-      const { sessions } = yield* runWithFakes(
+      const { turn } = yield* runWithFakes(
         [
           { type: 'wait', duration: '4 minutes' },
           { type: 'call', name: 'post_update', args },
@@ -1419,7 +1610,7 @@ it.effect('a tool reply refused by the one step restarts silence', () =>
         ],
         { places: 1 },
       )
-      yield* untilTask(id, () => !!sessions[0]?.messages.length)
+      yield* turn(1)
       yield* TestClock.adjust('6 minutes')
       assert.isEmpty(yield* ended('quota'))
     }),
@@ -1431,10 +1622,10 @@ it.effect(
   () =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, ended } = yield* queued
-        const form = yield* inProcess
-        let delayed = false
-        const { sessions, batches } = yield* runWithFakes(
+        const { ended } = yield* queued
+        const { append, received } = yield* receipts
+        const release = yield* Deferred.make<void>()
+        const { turn } = yield* runWithFakes(
           [
             say,
             { type: 'wait', duration: '31 minutes' },
@@ -1444,24 +1635,22 @@ it.effect(
             places: 1,
             overrides: {
               append: (batch) =>
-                Effect.tap(form.append(batch), () => {
-                  if (
-                    delayed ||
-                    !batch.events.some((e) => e.type === 'harness.notice')
-                  )
-                    return Effect.void
-                  delayed = true
-                  return Effect.sleep('27 minutes')
-                }),
+                Effect.tap(append(batch), () =>
+                  batch.events.some((e) => e.type === 'harness.notice')
+                    ? Deferred.await(release)
+                    : Effect.void,
+                ),
             },
           },
         )
-        yield* untilTask(id, () => !!sessions[0]?.messages.length)
-        yield* TestClock.adjust('1 second')
-        yield* untilTask(id, () => batches.length === 2)
-        yield* TestClock.adjust('5 minutes')
-        yield* untilTask(id, () => delayed)
-        yield* TestClock.adjust('26 minutes')
+        yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined))
+        yield* turn(1)
+        yield* TestClock.adjust(500)
+        yield* received('agent.message')
+        yield* TestClock.adjust(299_500)
+        yield* received('harness.notice')
+        yield* TestClock.adjust('27 minutes')
+        yield* Deferred.succeed(release, undefined)
         assert.lengthOf(yield* ended('harness_silent'), 1)
       }),
     ),
@@ -1472,22 +1661,25 @@ it.effect(
   () =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, ended } = yield* queued
-        const { sessions, batches } = yield* runWithFakes(
+        const { ended } = yield* queued
+        const { append, received } = yield* receipts
+        const { turn, sessions } = yield* runWithFakes(
           [
             { type: 'wait', duration: 125 },
             say,
             { type: 'wait', duration: 1_800_001 },
             { type: 'stop', reason: 'quota' },
           ],
-          { places: 1 },
+          { places: 1, overrides: { append } },
         )
-        yield* untilTask(id, () => !!sessions[0]?.messages.length)
-        yield* TestClock.adjust('1 second')
-        yield* untilTask(id, () => batches.length === 2)
-        yield* TestClock.adjust('5 minutes')
-        yield* untilTask(id, () => batches.length === 3)
-        yield* TestClock.adjust('25 minutes')
+        yield* turn(1)
+        yield* TestClock.adjust(500)
+        yield* received('agent.message')
+        yield* TestClock.adjust(299_625)
+        yield* received('harness.notice')
+        yield* TestClock.adjust(1_499_999)
+        assert.isFalse(sessions[0]?.ended)
+        yield* TestClock.adjust(2)
         yield* ended('harness_silent')
       }),
     ),
@@ -1530,25 +1722,32 @@ it.effect(
   () =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, ended } = yield* queued
-        const cleaning = yield* Deferred.make<void>()
-        const { sessions } = yield* runWithFakes([], {
+        const { ended } = yield* queued
+        const session = yield* stalledClose
+        const started = yield* Deferred.make<void>()
+        const { sandboxes } = yield* runWithFakes([], {
           places: 1,
-          harness: {
-            cleanup: Effect.andThen(
-              Deferred.succeed(cleaning, undefined),
-              Effect.never,
-            ),
-          },
+          harness: { cleanup: session.cleanup },
           adapter: (fake) => ({
             ...fake,
-            start: (spec) => Effect.andThen(fake.start(spec), Effect.never),
+            start: (spec) =>
+              Effect.gen(function* () {
+                yield* session.track
+                yield* fake.start(spec)
+                yield* Deferred.succeed(started, undefined)
+                return yield* Effect.never
+              }),
           }),
         })
-        yield* untilTask(id, () => !!sessions.length)
-        yield* TestClock.adjust('5 minutes')
-        yield* Deferred.await(cleaning)
-        yield* TestClock.adjust('15 seconds')
+        yield* Effect.addFinalizer(() => session.finish)
+        yield* Deferred.await(started)
+        yield* TestClock.adjust(299_999)
+        assert.isFalse(yield* Deferred.isDone(session.started))
+        yield* TestClock.adjust(1)
+        yield* Deferred.await(session.started)
+        yield* TestClock.adjust(14_999)
+        assert.isFalse(sandboxes[0]?.ended)
+        yield* TestClock.adjust(1)
         const notices = yield* ended('could_not_run')
         assert.match(notices[1] ?? '', /session/)
       }),
@@ -1558,27 +1757,37 @@ it.effect(
 it.effect('a new event restarts both silence deadlines', () =>
   withStore(() =>
     Effect.gen(function* () {
-      const { id, ended } = yield* queued
-      const { sessions, batches } = yield* runWithFakes(
+      const { ended } = yield* queued
+      const { append, received } = yield* receipts
+      const { turn, sessions, batches } = yield* runWithFakes(
         [say, { type: 'wait', duration: '12 minutes' }, say, { type: 'hang' }],
-        { places: 1 },
+        { places: 1, overrides: { append } },
       )
-      yield* untilTask(id, () => !!sessions[0]?.messages.length)
-      const received = (type: string) =>
-        batches.flatMap((b) => b.events.filter((e) => e.type === type)).length
-      // Let the database acknowledge each message before advancing past its warning.
-      yield* TestClock.adjust('4 minutes')
-      yield* untilTask(id, () => received('agent.message') === 1)
-      assert.strictEqual(received('harness.notice'), 0)
-      yield* TestClock.adjust('1 minute')
-      yield* untilTask(id, () => received('harness.notice') === 1)
-      yield* TestClock.adjust('8 minutes')
-      yield* untilTask(id, () => received('agent.message') === 2)
-      yield* TestClock.adjust('4 minutes')
-      yield* untilTask(id, () => received('harness.notice') === 2)
-      yield* TestClock.adjust('24 minutes')
+      yield* turn(1)
+      for (const prior of [0, 1]) {
+        if (prior)
+          yield* /* virtual timer: second message at minute twelve */ TestClock.adjust(
+            '7 minutes',
+          )
+        yield* /* virtual timer: flush the message batch */ TestClock.adjust(
+          500,
+        )
+        yield* received('agent.message')
+        yield* /* virtual timer: one millisecond before the silence notice */ TestClock.adjust(
+          299_499,
+        )
+        assert.lengthOf(
+          batches.flatMap((b) =>
+            b.events.filter((e) => e.type === 'harness.notice'),
+          ),
+          prior,
+        )
+        yield* /* virtual timer: five minutes of silence */ TestClock.adjust(1)
+        yield* received('harness.notice')
+      }
+      yield* TestClock.adjust(1_499_999)
       assert.isFalse(sessions[0]?.ended)
-      yield* TestClock.adjust('1 minute')
+      yield* TestClock.adjust(1)
       const notices = yield* ended('harness_silent')
       assert.lengthOf(notices, 2)
       assert.match(notices[0] ?? '', /5 min/)
@@ -1592,9 +1801,12 @@ for (const engine of [true, false])
     () =>
       withStore(() =>
         Effect.gen(function* () {
-          const { id, ended } = yield* queued
+          const { ended } = yield* queued
+          const { append, received } = yield* receipts
           const waiting = yield* Deferred.make<void>()
-          const { sessions, batches } = yield* runWithFakes(
+          const api = yield* inProcess
+          const replied = yield* Deferred.make<void>()
+          const { sessions, turn } = yield* runWithFakes(
             engine
               ? [
                   say,
@@ -1618,27 +1830,37 @@ for (const engine of [true, false])
                 ],
             {
               places: 1,
+              overrides: {
+                append,
+                callTool: (input) =>
+                  Effect.tap(api.callTool(input), () =>
+                    Deferred.succeed(replied, undefined),
+                  ),
+              },
               replyAfter: Effect.andThen(
                 Deferred.succeed(waiting, undefined),
-                Effect.sleep('32 minutes'),
+                /* virtual timer: tool outlasts the silence limit */ Effect.sleep(
+                  '32 minutes',
+                ),
               ),
             },
           )
-          yield* untilTask(id, () => !!sessions[0]?.messages.length)
+          yield* turn(1)
           if (engine) yield* Deferred.await(waiting)
-          yield* TestClock.adjust('31 minutes')
+          else yield* TestClock.adjust(500)
+          const event = engine ? 'agent.message' : 'tool.call'
+          yield* received(event)
+          yield* TestClock.adjust(engine ? 1_860_000 : 1_859_500)
           assert.isFalse(sessions[0]?.ended)
           yield* TestClock.adjust('1 minute')
-          yield* untilTask(
-            id,
-            () =>
-              batches
-                .flatMap((b) => b.events)
-                .filter(
-                  (e) => e.type === (engine ? 'agent.message' : 'tool.call'),
-                ).length === 2,
-          )
-          yield* TestClock.adjust('30 minutes')
+          if (engine) yield* Deferred.await(replied)
+          yield* TestClock.adjust(500)
+          yield* received(event)
+          yield* TestClock.adjust(299_500)
+          yield* received('harness.notice')
+          yield* TestClock.adjust(1_499_999)
+          assert.isFalse(sessions[0]?.ended)
+          yield* TestClock.adjust(1)
           assert.lengthOf(yield* ended('harness_silent'), 1)
         }),
       ),
