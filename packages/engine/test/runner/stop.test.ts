@@ -1,5 +1,5 @@
 import { assert, it } from '@effect/vitest'
-import { Deferred, Effect, Fiber, Stream } from 'effect'
+import { Clock, Deferred, Effect, Fiber, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import { commentTask } from '../../src/engine/comment.ts'
 import { createTask } from '../../src/engine/create.ts'
@@ -16,6 +16,7 @@ import {
   queuedRun,
 } from '../helpers/engine.ts'
 import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import { awaiting, firstPrompt } from '../helpers/receipts.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
 const plan = Effect.gen(function* () {
@@ -208,14 +209,16 @@ it.effect('stop withdraws a prompt that has not reached a turn', () =>
     Effect.gen(function* () {
       const { id, run } = yield* plan
       const insert = yield* Deferred.make<'insert' | 'reject' | 'cancel'>()
+      const prompt = firstPrompt(run, 1, { insert })
       const { sessions, stop } = yield* runWithFakes([{ type: 'hang' }], {
-        harness: { delivery: () => ({ insert }) },
+        harness: { delivery: prompt.delivery },
       })
-      yield* untilTask(id, () => !!sessions[0]?.attempts.length)
-      const stopping = yield* Effect.forkChild(stop)
-      yield* TestClock.adjust(100)
+      yield* prompt.offered
+      assert.strictEqual(yield* Clock.currentTimeMillis, 0, 'prompt offered')
+      assert.lengthOf(sessions[0]?.attempts ?? [], 1)
+      yield* awaiting(`withdrawal ${run}:1`, stop)
       assert.strictEqual(sessions[0]?.interrupts, 0)
-      yield* Fiber.join(stopping)
+      assert.isTrue(sessions[0]?.ended)
       assert.lengthOf(sessions[0]?.messages ?? [], 0)
       assert.strictEqual(
         (yield* foldTask(yield* Database, id)).runs[run]?.state,
@@ -521,8 +524,12 @@ it.effect(
         const overrides = yield* losing(yield* inProcess, [
           { call: 'giveBack', when: 'before' },
         ])
+        const prompt = firstPrompt(run, 1)
         const reporting = yield* Deferred.make<void>()
         const release = yield* Deferred.make<void>()
+        const renewed = yield* Deferred.make<void>()
+        const lost = yield* Deferred.make<void>()
+        let reports = 0
         let closedAtAppend: boolean | undefined
         const { sessions, sandboxes, stop, beats } = yield* runWithFakes(
           [
@@ -536,13 +543,36 @@ it.effect(
             { type: 'hang' },
           ],
           {
+            adapter: prompt.adapter,
             overrides: {
               ...overrides,
+              heartbeat: (beat) =>
+                Effect.gen(function* () {
+                  const sent = yield* Clock.currentTimeMillis
+                  const replies = yield* overrides.heartbeat(beat)
+                  if (
+                    sent >= 65_000 &&
+                    replies.some(
+                      (r) => r.run === run && r.attempt === 1 && r.alive,
+                    )
+                  )
+                    yield* Deferred.succeed(renewed, undefined)
+                  return replies
+                }),
               giveBack: (report) =>
                 Effect.gen(function* () {
+                  if (report.run !== run || report.attempt !== 1)
+                    return yield* overrides.giveBack(report)
+                  reports++
                   yield* Deferred.succeed(reporting, undefined)
                   yield* Deferred.await(release)
-                  return yield* overrides.giveBack(report)
+                  return yield* overrides
+                    .giveBack(report)
+                    .pipe(
+                      Effect.tapErrorTag('NoAnswerError', () =>
+                        Deferred.succeed(lost, undefined),
+                      ),
+                    )
                 }),
               append: (batch) =>
                 Effect.suspend(() => {
@@ -553,21 +583,33 @@ it.effect(
             },
           },
         )
-        yield* untilTask(id, () => !!sessions[0]?.messages.length)
+        yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined))
+        yield* prompt.accepted
+        assert.strictEqual(yield* Clock.currentTimeMillis, 0, 'prompt accepted')
         const stopping = yield* Effect.forkChild(stop)
-        yield* untilTask(id, () => !!sandboxes[0]?.ended)
-        yield* Deferred.await(reporting)
+        yield* awaiting(`give-back ${run}:1`, Deferred.await(reporting))
+        assert.isTrue(sandboxes[0]?.ended)
+        assert.strictEqual(
+          yield* Clock.currentTimeMillis,
+          0,
+          'give-back blocked',
+        )
+        // Finish the in-flight heartbeat before starting one past the lease.
         yield* TestClock.adjust(65_000)
-        const count = beats.length
-        yield* untilTask(id, () => beats.length > count)
-        const renewal = beats.at(-1)
-        assert.isDefined(renewal)
-        yield* renewal.settled
-        assert.deepInclude(renewal.attempts[0], { run, attempt: 1 })
+        const prior = beats.at(-1)
+        assert.isDefined(prior)
+        assert.deepInclude(prior.attempts[0], { run, attempt: 1 })
+        yield* awaiting(`heartbeat ${run}:1`, prior.settled)
+        yield* TestClock.adjust(1000)
+        yield* awaiting(`lease renewal ${run}:1`, Deferred.await(renewed))
         assert.isUndefined(stopping.pollUnsafe())
         yield* Deferred.succeed(release, undefined)
-        yield* untilTask(id, (t) => t.runs[run]?.state === 'queued')
-        yield* Fiber.join(stopping)
+        yield* awaiting(`lost give-back ${run}:1`, Deferred.await(lost))
+        yield* TestClock.adjust(999)
+        assert.strictEqual(reports, 1)
+        yield* TestClock.adjust(1)
+        yield* awaiting(`stop ${run}:1`, Fiber.join(stopping))
+        assert.strictEqual(reports, 2)
         assert.isFalse(closedAtAppend)
         yield* stop
         yield* TestClock.adjust(3000)
