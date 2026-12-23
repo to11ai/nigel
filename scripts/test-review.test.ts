@@ -20,6 +20,10 @@ test('warns without vetoing a smaller suite and names missing quarantine details
     `${cwd}/loop.test.ts`,
     'for (const n of [25, 100, 200]) check(n)',
   )
+  const guards = `${cwd}/packages/engine/test/guards`
+  mkdirSync(guards, { recursive: true })
+  const baseline = `${guards}/testing-baseline.json`
+  writeFileSync(baseline, '[\n  "first",\n  "last"\n]\n')
   git('add', '.')
   const base = git('write-tree').toString().trim()
   const review = () =>
@@ -28,6 +32,10 @@ test('warns without vetoing a smaller suite and names missing quarantine details
       encoding: 'utf8',
     })
   assert.equal(review().stdout, '')
+  writeFileSync(baseline, '[\n  "first"\n]\n')
+  assert.equal(review().stdout, '')
+  writeFileSync(baseline, '["other", "last"]\n')
+  assert.match(review().stdout, /testing-baseline.json.*approval/)
   writeFileSync(`${cwd}/loop.test.ts`, 'for (const n of [25]) check(n)')
   assert.match(review().stdout, /loop.test.ts:1 .*generator/)
   writeFileSync(
