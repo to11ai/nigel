@@ -1,4 +1,4 @@
-import { Clock, Deferred, Effect } from 'effect'
+import { Clock, Deferred, Effect, Latch } from 'effect'
 import { TestClock } from 'effect/testing'
 import { fileActions } from '../../src/engine/background.ts'
 import { type FoldedTask, foldTask } from '../../src/engine/fold.ts'
@@ -224,5 +224,33 @@ export const untilTask = Effect.fnUntraced(function* (
   }
   return yield* Effect.die(
     new Error(`Task ${task} did not reach the expected state`),
+  )
+})
+
+/** Waits for committed state. Include the run and attempt in run predicates. */
+export const awaitTask = Effect.fnUntraced(function* (
+  task: string,
+  reached: (state: FoldedTask) => boolean,
+) {
+  const db = yield* Database
+  if (!db.listen) return yield* Effect.die(new Error('No task listener'))
+  const changed = yield* Latch.make()
+  const listen = db.listen(
+    (id) => {
+      if (id === task) changed.openUnsafe()
+    },
+    () => changed.openUnsafe(),
+  )
+  return yield* Effect.raceFirst(
+    Effect.andThen(listen, Effect.die(new Error(`Lost listener for ${task}`))),
+    Effect.gen(function* () {
+      while (true) {
+        // Why close before reading: a commit during the fold needs another read.
+        yield* changed.await
+        yield* changed.close
+        const state = yield* foldTask(db, task)
+        if (reached(state)) return state
+      }
+    }),
   )
 })
