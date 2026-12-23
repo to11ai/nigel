@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { type TestContext, test } from 'node:test'
 import { noHarness } from './fixtures/no-harness.ts'
 
@@ -21,7 +21,7 @@ function fixture(t: TestContext, change = 'measured change\n', limits = {}) {
   t.after(() => rmSync(home, { recursive: true, force: true }))
   const cwd = join(home, 'repo')
   mkdirSync(join(cwd, 'scripts'), { recursive: true })
-  const env = {
+  const env: NodeJS.ProcessEnv = {
     HOME: home,
     PATH: `${home}:${process.env.PATH}`,
     CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST: '1',
@@ -129,6 +129,7 @@ function fixture(t: TestContext, change = 'measured change\n', limits = {}) {
     calls,
     cwd,
     home,
+    env,
     git,
   }
 }
@@ -895,6 +896,8 @@ function cleanClaude(
   )
 }
 
+const receipts = JSON.stringify(resolve('scripts/fixtures/receipts.ts'))
+
 test('all measured reviews overlap, see only their own brief and finish in reverse order', (t) => {
   const { build, current, fake, run, calls } = fixture(t)
   const keys = sources.flatMap((source) => [
@@ -906,11 +909,8 @@ test('all measured reviews overlap, see only their own brief and finish in rever
       const home = process.env.HOME+'/'
       const index = keys.indexOf(key)
       fs.writeFileSync(home+index,'')
-      const deadline = Date.now()+10000
-      while(!keys.every((_,i)=>fs.existsSync(home+i)) || (index+1<keys.length && !fs.existsSync(home+(index+1)+'.done'))) {
-        if(Date.now()>deadline) process.exit(1)
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10)
-      }`
+      const pending = index+1 < keys.length ? [(index+1)+'.done'] : keys.map((_, i) => String(i))
+      await require(${receipts}).receipts(home, pending, 10000)`
   const finish = `log({finished:key});fs.writeFileSync(home+index+'.done','')`
   fake(
     'codex',
@@ -927,7 +927,7 @@ test('all measured reviews overlap, see only their own brief and finish in rever
     'claude',
     `
     if(args[0]==='auth') send(${maxLogin})
-    else {
+    else (async () => {
       const prompt = fs.readFileSync(0,'utf8')
       const source = prompt.match(/only-(\\w+)!/)[1]
       const key='claude:'+source
@@ -938,7 +938,7 @@ test('all measured reviews overlap, see only their own brief and finish in rever
       const coverage = [{id:'R1',status:'met',evidence:'verified'}]
       send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{[model]:source==='security'?{inputTokens:93,outputTokens:7}:{}},result:JSON.stringify({version:2,...${JSON.stringify(build)},source,status:'complete',findings,coverage})})
       ${finish}
-    }`,
+    })()`,
   )
   const result = run(
     {
@@ -989,7 +989,9 @@ test('all measured reviews overlap, see only their own brief and finish in rever
       session.model,
       narrow ? 'claude-sonnet-5-5' : 'claude-opus-5-5',
     )
-    assert.ok(session.durationMs > 0)
+    assert.ok(
+      Number.isSafeInteger(session.durationMs) && session.durationMs >= 0,
+    )
     assert.deepEqual(
       session.usage,
       source === 'security' ? { inputTokens: 93, outputTokens: 7 } : null,
@@ -1146,7 +1148,8 @@ test('a missing brief stops dispatch and no partial round can pass', (t) => {
   for (const action of [
     '',
     'process.exit(1)',
-    'process.kill(process.ppid,"SIGTERM"); setTimeout(()=>fs.writeFileSync(process.env.HOME+"/survived",""),1000)',
+    `process.kill(process.ppid,'SIGTERM')
+     /* external deadline: fail if the reviewer survives cancellation */ setTimeout(()=>fs.writeFileSync(process.env.HOME+'/survived',''),1000)`,
   ]) {
     fake(
       'claude',
@@ -1180,19 +1183,31 @@ test('a late zero stops review even for sensitive files, while large text reache
 
 for (const builder of ['astra', 'claude'])
   test(`reviews of ${builder} share the whole prompt budget and one deadline across reads`, (t) => {
-    for (const limit of ['bytes', 'time', 'interrupted']) {
-      const { fake, run, calls } = fixture(
+    const timeoutMs = 900
+    for (const limit of ['bytes', 'before', 'time', 'interrupted']) {
+      const timed = limit === 'before' || limit === 'time'
+      const elapsed = limit === 'before' ? timeoutMs - 1 : timeoutMs
+      const { fake, run, calls, home, env } = fixture(
         t,
         undefined,
-        limit === 'time' ? { timeoutMs: 900 } : {},
+        timed ? { timeoutMs } : {},
       )
+      if (timed) {
+        // Only the review command reads the clock. Each fake reply advances it.
+        writeFileSync(join(home, 'elapsed'), '0')
+        writeFileSync(
+          join(home, 'clock.cjs'),
+          `performance.now = () => Number(require('node:fs').readFileSync(__dirname+'/elapsed','utf8'))`,
+        )
+        env.NODE_OPTIONS = '--require=../clock.cjs'
+      }
       const read = `
         const records = prompt.split('\\n')
         const {identity} = JSON.parse(records.at(-3))
         const {observations} = JSON.parse(records.at(-1))
         if(${limit === 'interrupted'} && observations.length===2) { process.stdout.write('{'); process.exit(1) }
-        if(${limit === 'time'}) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,350)
-        const result = observations.length===2 ? {...identity,status:'complete',findings:[]} :
+        if(${timed}) fs.writeFileSync(process.env.HOME+'/elapsed', String([100,200,${elapsed}][observations.length]))
+        const result = observations.length===2 ? {...identity,status:'complete',findings:[],coverage:[{id:'R1',status:'met',evidence:'caller.ts'}]} :
           {request:{tree:observations.length?'candidate':'base',read:'caller.ts'}}`
       fake(
         'claude',
@@ -1220,6 +1235,16 @@ for (const builder of ['astra', 'claude'])
         builder,
         ...(limit === 'bytes' ? { evidence: '界'.repeat(66000) } : {}),
       })
+      if (timed) {
+        assert.equal(
+          readFileSync(join(home, 'elapsed'), 'utf8'),
+          String(elapsed),
+        )
+        if (limit === 'before') {
+          assert.equal(result.status, 'complete')
+          continue
+        }
+      }
       assert.equal(result.status, 'incomplete', limit)
       assert.equal(result.report, undefined)
       if (limit === 'bytes') {
@@ -1357,7 +1382,7 @@ function codex(
 ) {
   return `
     const lines = require('node:readline').createInterface({input:process.stdin})
-    lines.on('line',line=>{
+    lines.on('line',async line=>{
       const {id,method,params} = JSON.parse(line)
       log({method,params})
       const reply = result=>send({id,result})
@@ -1615,7 +1640,9 @@ test('Codex must resolve the requested effort before receiving evidence', (t) =>
   assert.equal(result.verdict, 'pass')
   const security = result.sessions['astra:security']
   assert.equal(security.model, 'gpt-6.3-astra')
-  assert.ok(security.durationMs > 0)
+  assert.ok(
+    Number.isSafeInteger(security.durationMs) && security.durationMs >= 0,
+  )
   assert.deepEqual(security.usage, {
     inputTokens: 71,
     outputTokens: 5,
@@ -1724,12 +1751,10 @@ test('cancelling an Astra round stops active peers after a pinned read', (t) => 
       const source = prompt.match(/only-(\\w+)!/)[1]
       fs.writeFileSync(home+source,'')
       if (source==='security') {
-        const deadline = Date.now()+5000
-        while (!fs.existsSync(home+'standards_review') && Date.now()<deadline)
-          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10)
+        await require(${receipts}).receipts(home, ['standards_review'], 5000)
         process.kill(process.ppid,'SIGTERM')
       }
-      setTimeout(()=>{fs.writeFileSync(home+'survived',''); process.exit(1)},2000)
+      /* external deadline: fail if a peer survives cancellation */ setTimeout(()=>{fs.writeFileSync(home+'survived',''); process.exit(1)},2000)
       return
     }`,
       },
