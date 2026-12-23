@@ -1,5 +1,14 @@
 import { assert, it } from '@effect/vitest'
-import { Cause, Deferred, Effect, Exit, Fiber, Scope, Stream } from 'effect'
+import {
+  Cause,
+  Clock,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  Scope,
+  Stream,
+} from 'effect'
 import { TestClock } from 'effect/testing'
 import { fakeHarnessAdapter } from '../../src/harness/fake.ts'
 import type {
@@ -8,6 +17,7 @@ import type {
   HarnessEvent,
 } from '../../src/harness/types.ts'
 import { fakeSandboxProvider } from '../../src/sandbox/fake.ts'
+import { awaiting, firstPrompt } from '../helpers/receipts.ts'
 
 const tools: EngineTools = {
   address: 'http://localhost',
@@ -223,17 +233,37 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const reply = yield* Deferred.make<void>()
+      const inserted = yield* Deferred.make<void>()
+      const key = 'run:2:message:1'
+      const prompt = firstPrompt('run', 2, { reply })
       const fake = yield* fakeHarnessAdapter({
-        delivery: () => ({ reply }),
-        script: () => [{ type: 'hang' }],
+        delivery: prompt.delivery,
+        script: (_, __, record) => {
+          if (record.keys[0] === key) Deferred.doneUnsafe(inserted, Effect.void)
+          return [{ type: 'hang' }]
+        },
       })
-      const session = yield* fake.start(yield* spec)
-      const first = yield* Effect.forkScoped(session.send('go', 'a'))
-      yield* TestClock.adjust('1 second')
-      assert.deepStrictEqual(fake.record[0]?.keys, ['a'])
+      const adapter = prompt.adapter(fake)
+      const previous = yield* adapter.start(yield* spec)
+      const session = yield* adapter.start(yield* spec)
+      const accepted = yield* Effect.forkScoped(prompt.accepted, {
+        startImmediately: true,
+      })
+      assert.strictEqual(
+        yield* previous.send('go', 'run:1:message:1'),
+        'next_turn',
+      )
+      assert.isUndefined(accepted.pollUnsafe(), 'another attempt')
+      const first = yield* Effect.forkScoped(session.send('go', key))
+      yield* awaiting(`insertion ${key}`, Deferred.await(inserted))
+      yield* prompt.offered
+      assert.strictEqual(yield* Clock.currentTimeMillis, 0, 'prompt inserted')
+      assert.isUndefined(accepted.pollUnsafe(), 'inserted without a reply')
       yield* Fiber.interrupt(first)
       yield* Deferred.succeed(reply, undefined)
-      assert.strictEqual(yield* session.send('go', 'a'), 'next_turn')
+      assert.strictEqual(yield* session.send('go', key), 'next_turn')
+      yield* Fiber.join(accepted)
+      assert.deepStrictEqual(fake.record[1]?.keys, [key])
     }),
 )
 

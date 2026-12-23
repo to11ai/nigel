@@ -131,6 +131,17 @@ const scalarOf = (
 const exactVersionOfOnePackage =
   /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*@(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?$/
 
+const blumeOverrides = new Map([
+  ['@mapbox/node-pre-gyp@2.0.3>tar', '8.1.9'],
+  ['@tailwindcss/typography@0.5.20>postcss-selector-parser', '6.1.6'],
+  ['@vercel/routing-utils@6.6.2>path-to-regexp', '6.3.0'],
+  ['epub-gen-memory@1.1.2>css-select', '7.0.0'],
+  ['epub-gen-memory@1.1.2>domutils', '4.1.2'],
+  ['htmlparser2@7.2.0>domutils', '4.1.2'],
+  ['svgo@4.1.0>css-select', '7.0.0'],
+  ['svgo@4.1.0>css-what', '8.1.0'],
+])
+
 const settingsViolations = (text: string): ReadonlyArray<string> => {
   const { settings, unreadable } = readSettings(text)
   const violations = [...unreadable]
@@ -167,6 +178,17 @@ const settingsViolations = (text: string): ReadonlyArray<string> => {
   }
   if (scalarOf(settings, 'blockExoticSubdeps') !== 'true') {
     violations.push('blockExoticSubdeps must be true')
+  }
+  const overrides = settings.get('overrides')
+  if (overrides !== undefined && overrides.kind !== 'map') {
+    violations.push('overrides must be a map of approved Blume dependencies')
+  }
+  if (overrides?.kind === 'map') {
+    for (const [selector, { value }] of overrides.entries) {
+      if (blumeOverrides.get(selector) !== value) {
+        violations.push(`unapproved override: ${selector}: ${value}`)
+      }
+    }
   }
   for (const key of ['minimumReleaseAgeExclude', 'trustPolicyExclude']) {
     const setting = settings.get(key)
@@ -214,7 +236,7 @@ const settingsViolations = (text: string): ReadonlyArray<string> => {
       )
     }
   }
-  // Why a list of known settings: a setting such as `overrides` changes what
+  // Why a list of known settings: a setting such as `packageExtensions` changes what
   // an install takes without touching the rules above.
   for (const key of settings.keys()) {
     if (!knownKeys.includes(key) && !removedKeys.includes(key)) {
@@ -244,6 +266,7 @@ const knownKeys: ReadonlyArray<string> = [
   'trustPolicyIgnoreAfter',
   'trustLockfile',
   'blockExoticSubdeps',
+  'overrides',
   'strictDepBuilds',
   'allowBuilds',
   'dangerouslyAllowAllBuilds',
@@ -531,11 +554,17 @@ describe('the matcher for the settings of the workspace', () => {
   })
 
   test.each([
-    [
-      'an override',
-      'overrides:\n  pg: https://example.com/pg.tgz\n',
-      'overrides',
-    ],
+    ['pg', 'https://example.com/pg.tgz'],
+    ['css-what', '8.1.0'],
+    ['svgo@4.1.0>css-what', '7.0.0'],
+  ])('refuses an unapproved override of %s', (selector, version) => {
+    const text = `${valid}overrides:\n  '${selector}': '${version}'\n`
+    expect(settingsViolations(text)).toEqual([
+      `unapproved override: ${selector}: ${version}`,
+    ])
+  })
+
+  test.each([
     [
       'an extension of a package',
       'packageExtensions: {}\n',
