@@ -1,5 +1,6 @@
 import { assert, it } from '@effect/vitest'
-import { Effect } from 'effect'
+import { Deferred, Effect } from 'effect'
+import { TestClock } from 'effect/testing'
 import { validateDefinition } from '../../src/definition/validate.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { answerQuestion } from '../../src/engine/questions.ts'
@@ -15,8 +16,9 @@ import {
   newTask,
   withProcess,
 } from '../helpers/engine.ts'
-import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import { awaitTask, claimStage, runWithFakes } from '../helpers/execution.ts'
 import { marks, toolCaller } from '../helpers/mcp.ts'
+import { afterIdle } from '../helpers/receipts.ts'
 import { fixtureFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
@@ -66,6 +68,7 @@ it.effect.each(['call', 'http'] as const)(
           newTask(project, { title: 'Autumn issue' }),
         )
         const views: TaskView[] = []
+        const factsIdle = yield* Deferred.make<void>()
         const { sessions, sandboxes } = yield* runWithFakes(
           (turn, prompt, session) => {
             if (session.env.NIGEL_STAGE === 'draft')
@@ -112,7 +115,7 @@ it.effect.each(['call', 'http'] as const)(
               start: (spec) =>
                 Effect.gen(function* () {
                   const invoke = yield* toolCaller(path, spec.tools)
-                  return yield* fake.start({
+                  const session = yield* fake.start({
                     ...spec,
                     tools: {
                       ...spec.tools,
@@ -126,12 +129,20 @@ it.effect.each(['call', 'http'] as const)(
                         ),
                     },
                   })
+                  return spec.env.NIGEL_STAGE === 'facts' &&
+                    spec.env.NIGEL_ATTEMPT === '1'
+                    ? {
+                        ...session,
+                        events: afterIdle(session.events, factsIdle),
+                      }
+                    : session
                 }),
             }),
           },
         )
-        yield* untilTask(task, (t) => t.stage === 'publish')
+        yield* awaitTask(task, (t) => t.stage === 'publish')
         yield* approve(task, 'publish')
+        yield* claimStage(task, 'style')
         const answer = (question: number, text: string) =>
           answerQuestion({
             task,
@@ -140,17 +151,23 @@ it.effect.each(['call', 'http'] as const)(
             actor: alice,
             writer: 'person',
           })
-        yield* untilTask(task, (t) =>
-          Object.values(t.runs).some((r) => r.state === 'waiting'),
-        )
+        yield* awaitTask(task, (t) => t.questions[1]?.state === 'open')
         yield* answer(1, 'Private style answer')
-        yield* untilTask(task, (t) =>
+        yield* TestClock.adjust('1 second')
+        yield* claimStage(task, 'facts')
+        yield* Deferred.await(factsIdle)
+        yield* TestClock.adjust(2999)
+        assert.isFalse(sessions[2]?.ended)
+        yield* TestClock.adjust(1)
+        yield* awaitTask(task, (t) =>
           Object.values(t.runs).some(
-            (r) => r.stage === 'facts' && r.state === 'paused',
+            (r) =>
+              r.stage === 'facts' && r.attempt === 1 && r.state === 'paused',
           ),
         )
         yield* answer(2, '2025')
-        yield* untilTask(task, (t) => t.state === 'finished')
+        yield* claimStage(task, 'facts')
+        yield* awaitTask(task, (t) => t.state === 'finished')
         assert.deepStrictEqual(
           sessions.map((s) => s.env.NIGEL_STAGE),
           ['draft', 'style', 'facts', 'facts'],

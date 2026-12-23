@@ -1,6 +1,21 @@
-import { Deferred, Effect } from 'effect'
+import { Deferred, Effect, Stream } from 'effect'
 import type { fakeHarnessAdapter } from '../../src/harness/fake.ts'
-import type { HarnessAdapter } from '../../src/harness/types.ts'
+import type { HarnessAdapter, Session } from '../../src/harness/types.ts'
+
+// Why: the runner starts its warm timer when it processes idle, after the
+// question commits. Wait for the reader to request the next event.
+export const afterIdle = (
+  events: Session['events'],
+  idle: Deferred.Deferred<void>,
+) =>
+  Stream.flatMap(events, (event) =>
+    Stream.concat(
+      Stream.succeed(event),
+      event.type === 'turn_end'
+        ? Stream.fromEffectDrain(Deferred.succeed(idle, undefined))
+        : Stream.empty,
+    ),
+  )
 
 // Why: the suite ceiling interrupts a missing receipt. Name only the
 // milestone and attempt, never the prompt or the contents of a reply.

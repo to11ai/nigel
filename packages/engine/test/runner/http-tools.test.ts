@@ -27,7 +27,7 @@ import {
   newTask,
   queuedRun,
 } from '../helpers/engine.ts'
-import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import { awaitTask, runWithFakes } from '../helpers/execution.ts'
 import { connect } from '../helpers/mcp.ts'
 import { withStore } from '../helpers/store.ts'
 
@@ -638,7 +638,7 @@ it.effect(
         assert.deepStrictEqual(sessions[0]?.messages, [])
         const listed = yield* Effect.promise(() => client.listTools())
         assert.deepStrictEqual(listed.tools, catalogue())
-        yield* untilTask(id, (t) => t.state === 'finished')
+        yield* awaitTask(id, (t) => t.state === 'finished')
         assert.include(sessions[0]?.messages[0] ?? '', 'Write a plan.')
         assert.strictEqual(
           (yield* list(`Bearer ${token}`, undefined)).status,

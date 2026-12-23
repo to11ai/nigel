@@ -8,7 +8,7 @@ import { Database } from '../../src/store/database.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { eventsOf, signal } from '../helpers/engine.ts'
-import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import { awaitTask, claimStage, runWithFakes } from '../helpers/execution.ts'
 import { fixtures } from '../helpers/fixtures.ts'
 import { applyFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
@@ -30,10 +30,12 @@ const edit = Effect.fnUntraced(function* (holdRelease: boolean) {
     answer: (_, command) => run.answer(command),
   })
   for (const gate of ['review:1', 'review:2']) {
-    yield* untilTask(run.id, (task) => task.gates[gate] !== undefined)
+    yield* awaitTask(run.id, (task) => task.gates[gate] !== undefined)
     yield* run.observe()
+    if (gate === 'review:1') yield* claimStage(run.id, 'write', 2)
+    else yield* claimStage(run.id, 'revise')
   }
-  const task = yield* untilTask(
+  const task = yield* awaitTask(
     run.id,
     (task) => task.gates['release:1'] !== undefined,
   )
@@ -89,7 +91,8 @@ it.effect(
       Effect.gen(function* () {
         const { run, article, publisher } = yield* edit(false)
         yield* run.observe()
-        yield* untilTask(run.id, (task) => task.state === 'finished')
+        yield* claimStage(run.id, 'publish')
+        yield* awaitTask(run.id, (task) => task.state === 'finished')
         assert.deepStrictEqual(yield* run.observe(), {
           expected: article.expect,
           actual: article.expect,
@@ -123,7 +126,8 @@ it.effect(
           alice,
         )
         yield* signal(run.id, 'release', {})
-        const task = yield* untilTask(
+        yield* claimStage(run.id, 'publish')
+        const task = yield* awaitTask(
           run.id,
           (task) =>
             task.state === 'needs_decision' || task.state === 'finished',

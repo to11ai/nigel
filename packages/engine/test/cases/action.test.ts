@@ -1,11 +1,11 @@
 import { hash } from 'node:crypto'
 import { assert, it } from '@effect/vitest'
-import { Effect, Fiber } from 'effect'
+import { Deferred, Effect, Fiber } from 'effect'
 import { TestClock } from 'effect/testing'
 import { startCase } from '../../src/cases/agent.ts'
 import { memoryBlobs } from '../helpers/blobs.ts'
 import { applyProcess, eventsOf } from '../helpers/engine.ts'
-import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import { awaitTask, claimStage, runWithFakes } from '../helpers/execution.ts'
 import { withStore } from '../helpers/store.ts'
 
 const process = `process:
@@ -74,7 +74,7 @@ for (const kind of ['agent', 'action'])
         yield* runWithFakes(run.script, {
           answer: (_, command) => run.answer(command),
         })
-        yield* untilTask(
+        yield* awaitTask(
           run.id,
           (t) => t.state === 'needs_decision' || t.state === 'finished',
         )
@@ -137,7 +137,8 @@ it.effect.each([
         answer: (_, command) => run.answer(command),
         overrides: run.form,
       })
-      yield* untilTask(run.id, (t) => t.state === 'needs_decision')
+      if (check.length === 2) yield* claimStage(run.id, 'check', 2)
+      yield* awaitTask(run.id, (t) => t.state === 'needs_decision')
       assert.deepStrictEqual(yield* run.observe(), {
         expected: expect,
         actual: { state: 'needs_decision', path, stage, reason },
@@ -167,7 +168,7 @@ it.effect(
         yield* runWithFakes(run.script, {
           answer: (_, command) => run.answer(command),
         })
-        yield* untilTask(
+        yield* awaitTask(
           run.id,
           (t) => t.state === 'needs_decision' || t.state === 'finished',
         )
@@ -198,27 +199,30 @@ it.effect(
             ],
           },
         })
-        let first: unknown
+        const scripted = yield* Deferred.make<ReturnType<typeof run.answer>>()
         const runner = yield* runWithFakes(run.script, {
           blobs,
           answer: (_, command) => {
             const answer = run.answer(command)
             if (!answer.end) return answer
-            first = answer
+            Deferred.doneUnsafe(scripted, Effect.succeed(answer))
             return { ...answer, takes: '1 minute' }
           },
         })
-        yield* untilTask(run.id, () => first !== undefined)
+        const first = yield* Deferred.await(scripted)
         const stopping = yield* Effect.forkChild(runner.stop, {
           startImmediately: true,
         })
-        yield* TestClock.adjust(16000)
+        yield* TestClock.adjust(14999)
+        assert.isUndefined(stopping.pollUnsafe())
+        yield* TestClock.adjust(1)
         yield* Fiber.join(stopping)
         const replay = yield* runWithFakes(run.script, {
           blobs,
           answer: (_, command) => run.answer(command),
         })
-        const task = yield* untilTask(
+        yield* claimStage(run.id, 'check', 2)
+        const task = yield* awaitTask(
           run.id,
           (t) => t.state === 'finished' || t.state === 'needs_decision',
         )
@@ -266,7 +270,8 @@ it.effect('a missing action stops the run and names the unscripted entry', () =>
       yield* runWithFakes(run.script, {
         answer: (_, command) => run.answer(command),
       })
-      yield* untilTask(run.id, (t) => t.state === 'needs_decision')
+      yield* claimStage(run.id, 'check', 2)
+      yield* awaitTask(run.id, (t) => t.state === 'needs_decision')
       assert.deepStrictEqual((yield* run.observe())?.problems, [
         { kind: 'state' },
         { kind: 'missing', stage: 'check', entry: 2 },

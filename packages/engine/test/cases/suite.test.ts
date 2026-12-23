@@ -148,7 +148,6 @@ it.effect(
         )
       assert.deepStrictEqual(yield* Effect.promise(() => readdir(dir)), [])
     }),
-  20000,
 )
 
 it.effect(
@@ -245,7 +244,6 @@ it.effect(
       })
       assert.deepStrictEqual(yield* Effect.promise(() => readdir(dir)), [])
     }),
-  20000,
 )
 
 it.effect(
@@ -274,7 +272,6 @@ it.effect(
       assert.equal(attempts, 2)
       assert.deepStrictEqual(yield* Effect.promise(() => readdir(dir)), [])
     }),
-  20000,
 )
 
 it.effect.each(['cancel', 'stuck stop', 'late finish'])(
@@ -289,11 +286,24 @@ it.effect.each(['cancel', 'stuck stop', 'late finish'])(
       )
       const make = RunnerApi.make
       const late = cleanup === 'late finish'
+      const stopping = yield* Deferred.make<void>()
+      const start = runner.startRunner
+      vi.spyOn(runner, 'startRunner').mockImplementationOnce((...args) =>
+        Effect.map(start(...args), (started) => ({
+          ...started,
+          stop: Effect.andThen(
+            Deferred.succeed(stopping, undefined),
+            cleanup === 'stuck stop' ? Effect.never : started.stop,
+          ),
+        })),
+      )
       vi.spyOn(RunnerApi, 'make').mockImplementationOnce((api) =>
         make({
           ...api,
           end: (input) =>
-            late ? Effect.delay(api.end(input), 6000) : api.end(input),
+            late
+              ? Effect.andThen(Deferred.await(stopping), api.end(input))
+              : api.end(input),
           heartbeat: (input) =>
             api.heartbeat(input).pipe(
               Effect.tap(() =>
@@ -310,19 +320,13 @@ it.effect.each(['cancel', 'stuck stop', 'late finish'])(
           (options) => fake({ ...options, script: () => [{ type: 'hang' }] }),
         )
       if (cleanup === 'stuck stop') {
-        const start = runner.startRunner
-        vi.spyOn(runner, 'startRunner').mockImplementationOnce((...args) =>
-          start(...args).pipe(
-            Effect.map((started) => ({ ...started, stop: Effect.never })),
-          ),
-        )
-        const sleep = live.sleep.bind(live)
+        // Why: the observer and cleanup use the same live deadline. Only
+        // expire it once the stalled case has entered cleanup.
+        const original = live.sleep.bind(live)
         vi.spyOn(live, 'sleep').mockImplementation((duration) =>
-          sleep(
-            Duration.toMillis(duration) === 30_000
-              ? Duration.seconds(1)
-              : duration,
-          ),
+          Duration.toMillis(duration) === 30_000
+            ? Deferred.await(stopping)
+            : original(duration),
         )
       }
       const cancel = vi.spyOn(moves, 'cancelTask')
@@ -358,7 +362,6 @@ it.effect.each(['cancel', 'stuck stop', 'late finish'])(
       }
       assert.deepStrictEqual(yield* Effect.promise(() => readdir(dir)), [])
     }),
-  10000,
 )
 
 it.effect(
@@ -378,7 +381,6 @@ it.effect(
       )
       assert.deepStrictEqual(yield* Effect.promise(() => readdir(dir)), [])
     }),
-  20000,
 )
 
 it.live(
@@ -407,7 +409,6 @@ it.live(
       assert.throws(() => process.kill(server, 0))
       assert.deepStrictEqual(yield* Effect.promise(() => readdir(dir)), [])
     }),
-  20000,
 )
 
 it.live(
@@ -415,12 +416,13 @@ it.live(
   () =>
     Effect.gen(function* () {
       const dir = yield* temporary
-      const child = spawnSync(
-        process.execPath,
-        [
-          '--input-type=module',
-          '-e',
-          `
+      const child =
+        /* external deadline: kill a CLI that ignores SIGINT */ spawnSync(
+          process.execPath,
+          [
+            '--input-type=module',
+            '-e',
+            `
       import { Effect } from 'effect'
       import { runSuite } from './src/cases/suite.ts'
       const suite = ${JSON.stringify({ files, cases })}
@@ -431,17 +433,20 @@ it.live(
       } })
       await Effect.runPromise(runSuite(suite))
     `,
-        ],
-        {
-          cwd: new URL('../../', import.meta.url),
-          env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: dir },
-          encoding: 'utf8',
-          timeout: 15000,
-          killSignal: 'SIGKILL',
-        },
-      )
+          ],
+          {
+            cwd: new URL('../../', import.meta.url),
+            env: {
+              PATH: process.env.PATH,
+              HOME: process.env.HOME,
+              TMPDIR: dir,
+            },
+            encoding: 'utf8',
+            timeout: 15000,
+            killSignal: 'SIGKILL',
+          },
+        )
       assert.equal(child.status, 130, child.stderr)
       assert.deepStrictEqual(yield* Effect.promise(() => readdir(dir)), [])
     }),
-  20000,
 )

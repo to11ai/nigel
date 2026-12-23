@@ -11,7 +11,7 @@ import { defaults } from '../../src/store/defaults.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { newTask, withProcess } from '../helpers/engine.ts'
-import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import { awaitTask, claimStage, runWithFakes } from '../helpers/execution.ts'
 import { claim, claimed, report, submit } from '../helpers/runner.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
@@ -180,7 +180,9 @@ describe('a value of with', () => {
               },
             },
           ])
-          yield* untilTask(id, (t) => t.state === 'finished')
+          yield* claimStage(id, 'decision')
+          yield* claimStage(id, 'edit')
+          yield* awaitTask(id, (t) => t.state === 'finished')
           assert.deepStrictEqual(
             sessions.map((s) => s.env.NIGEL_STAGE),
             ['brief', 'decision', 'edit'],

@@ -254,3 +254,18 @@ export const awaitTask = Effect.fnUntraced(function* (
     }),
   )
 })
+
+// Why: the runner claims immediately at startup, then once a second. Only
+// trigger the next claim after the engine has queued the expected entry.
+export const claimStage = Effect.fnUntraced(function* (
+  task: string,
+  stage: string,
+  entry = 1,
+) {
+  yield* awaitTask(task, (t) =>
+    Object.values(t.runs).some(
+      (r) => r.stage === stage && r.entry === entry && r.state === 'queued',
+    ),
+  )
+  yield* TestClock.adjust('1 second')
+})

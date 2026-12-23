@@ -1,5 +1,5 @@
 import { assert, it } from '@effect/vitest'
-import { Clock, Effect, Fiber } from 'effect'
+import { Clock, Deferred, Effect } from 'effect'
 import { TestClock } from 'effect/testing'
 import { vi } from 'vitest'
 import { stageScript, startCase } from '../../src/cases/agent.ts'
@@ -14,7 +14,7 @@ import {
   succeed,
   withProcess,
 } from '../helpers/engine.ts'
-import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import { awaitTask, claimStage, runWithFakes } from '../helpers/execution.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { withStore } from '../helpers/store.ts'
 
@@ -64,7 +64,7 @@ it.effect('a scripted timeout ends the agent run without a verdict', () =>
         expect,
       })
       yield* runWithFakes(run.script, { overrides: run.form })
-      yield* untilTask(run.id, (t) => t.state === 'needs_decision')
+      yield* awaitTask(run.id, (t) => t.state === 'needs_decision')
       assert.deepStrictEqual(yield* run.observe(), {
         expected: expect,
         actual: expect,
@@ -94,7 +94,7 @@ it.effect(
           expect: { state: 'finished', path: ['review', 'check'] },
         })
         yield* runWithFakes(run.script)
-        const task = yield* untilTask(
+        const task = yield* awaitTask(
           run.id,
           (t) => t.state === 'finished' || t.state === 'needs_decision',
         )
@@ -328,7 +328,8 @@ it.effect(
         const run = yield* startCase(project, example)
         assert.isUndefined(yield* run.observe())
         yield* runWithFakes(run.script)
-        const task = yield* untilTask(run.id, (t) => t.state === 'finished')
+        yield* claimStage(run.id, 'check', 2)
+        const task = yield* awaitTask(run.id, (t) => t.state === 'finished')
         assert.deepStrictEqual(
           Object.values(task.runs).map((r) => r.result),
           [{ ready: false }, { ready: true }],
@@ -354,17 +355,19 @@ it.effect(
       Effect.gen(function* () {
         const { project } = yield* applyProcess(process)
         const run = yield* startCase(project, example)
-        let first: unknown
+        const scripted = yield* Deferred.make<ReturnType<typeof run.script>>()
         const runner = yield* runWithFakes((turn, message, session) => {
-          first = run.script(turn, message, session)
+          Deferred.doneUnsafe(
+            scripted,
+            Effect.succeed(run.script(turn, message, session)),
+          )
           return [{ type: 'hang' }]
         })
-        yield* untilTask(run.id, () => first !== undefined)
-        const stopping = yield* Effect.forkChild(runner.stop)
-        yield* TestClock.adjust(16000)
-        yield* Fiber.join(stopping)
+        const first = yield* Deferred.await(scripted)
+        yield* runner.stop
         const replay = yield* runWithFakes(run.script)
-        const task = yield* untilTask(run.id, (t) => t.state === 'finished')
+        yield* claimStage(run.id, 'check', 2)
+        const task = yield* awaitTask(run.id, (t) => t.state === 'finished')
         assert.deepStrictEqual(first, [
           {
             type: 'call',
@@ -449,7 +452,7 @@ it.effect(
           expect,
         })
         yield* runWithFakes(run.script, { harness: { name: 'editor' } })
-        yield* untilTask(run.id, (t) => t.state === 'waiting')
+        yield* awaitTask(run.id, (t) => t.state === 'waiting')
         assert.deepStrictEqual(yield* run.observe(), {
           expected: expect,
           actual: expect,
@@ -476,7 +479,8 @@ it.effect(
           },
         })
         yield* runWithFakes(run.script)
-        yield* untilTask(run.id, (t) => t.state === 'needs_decision')
+        yield* claimStage(run.id, 'check', 2)
+        yield* awaitTask(run.id, (t) => t.state === 'needs_decision')
         const result = yield* run.observe()
         assert.deepStrictEqual(result?.actual, {
           state: 'needs_decision',
@@ -504,7 +508,8 @@ it.effect(
           stages: { check: [{ ready: false }] },
         })
         yield* runWithFakes(run.script)
-        yield* untilTask(run.id, (t) => t.state === 'needs_decision')
+        yield* claimStage(run.id, 'check', 2)
+        yield* awaitTask(run.id, (t) => t.state === 'needs_decision')
         assert.deepStrictEqual((yield* run.observe())?.problems, [
           { kind: 'state' },
           { kind: 'missing', stage: 'check', entry: 2 },
