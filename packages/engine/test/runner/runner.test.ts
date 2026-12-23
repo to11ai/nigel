@@ -25,6 +25,7 @@ import {
   memoryTranscripts,
   TranscriptError,
 } from '../../src/runner/transcripts.ts'
+import type { Batch } from '../../src/runs/append.ts'
 import type { AttemptOver } from '../../src/runs/confirm.ts'
 import { SandboxError, SandboxFileError } from '../../src/sandbox/types.ts'
 import { canonical } from '../../src/store/canonical.ts'
@@ -269,12 +270,20 @@ it.effect(
           'Comment from alice:\n\nPlan it.',
         )
         yield* comment('Before result.')
+        assert.deepInclude((yield* heartbeat(beats, run)).steering[0], {
+          id: 2,
+        })
         yield* heartbeat(beats, run)
-        yield* TestClock.adjust(2000)
+        yield* heartbeat(beats, run)
         yield* awaitRun(id, run, (r) => r.result != null)
         yield* comment('After result.')
         yield* cleanup.started
-        yield* TestClock.adjust(cleanup.duration)
+        assert.deepInclude((yield* heartbeat(beats, run)).steering.at(-1), {
+          id: 3,
+          kind: 'comment',
+          text: 'Comment from alice:\n\nAfter result.',
+        })
+        yield* TestClock.adjust(2000)
         yield* awaitRun(id, run, (r) => r.over)
         yield* TestClock.adjust(defaults.runner.claimMs)
         yield* awaiting(`next stage prompt ${id}`, Deferred.await(nextPrompt))
@@ -823,6 +832,17 @@ it.effect('the end before a queued reminder cannot fail its turn', () =>
   ),
 )
 
+const delayNotice = (duration: Duration.Duration) =>
+  Effect.map(inProcess, (form) => ({
+    append: (batch: Batch) =>
+      batch.events.some((e) => e.type === 'harness.notice')
+        ? /* virtual timer: hold the reminder flush while work resumes */ Effect.delay(
+            form.append(batch),
+            duration,
+          )
+        : form.append(batch),
+  }))
+
 it.effect(
   'work resumed during the immediate reminder flush gets no reminder',
   () =>
@@ -830,7 +850,6 @@ it.effect(
       Effect.gen(function* () {
         const { project } = yield* applyProcess(plan)
         const { id } = yield* createTask(newTask(project))
-        const form = yield* inProcess
         const clock = yield* scriptClock
         const flush = clock.timer(`immediate notice flush ${id}`, 2000)
         const { sessions } = yield* runWithFakes(
@@ -843,15 +862,7 @@ it.effect(
           ],
           {
             injectMidTurn: true,
-            overrides: {
-              append: (batch) =>
-                batch.events.some((e) => e.type === 'harness.notice')
-                  ? /* virtual timer: hold the immediate flush across the restart */ Effect.delay(
-                      form.append(batch),
-                      flush.duration,
-                    )
-                  : form.append(batch),
-            },
+            overrides: yield* delayNotice(flush.duration),
           },
         ).pipe(clock.provide)
         yield* flush.started
@@ -870,7 +881,6 @@ it.effect(
       Effect.gen(function* () {
         const { project } = yield* applyProcess(plan)
         const { id } = yield* createTask(newTask(project))
-        const form = yield* inProcess
         const prompt = firstPrompt(yield* queuedRun(id), 1)
         const clock = yield* scriptClock
         const flush = clock.timer(`idle notice flush ${id}`, 2000)
@@ -889,15 +899,7 @@ it.effect(
           {
             injectMidTurn: true,
             adapter: prompt.adapter,
-            overrides: {
-              append: (batch) =>
-                batch.events.some((e) => e.type === 'harness.notice')
-                  ? /* virtual timer: hold the flush across the idle deadline */ Effect.delay(
-                      form.append(batch),
-                      flush.duration,
-                    )
-                  : form.append(batch),
-            },
+            overrides: yield* delayNotice(flush.duration),
           },
         ).pipe(clock.provide)
         yield* prompt.accepted
@@ -1064,18 +1066,14 @@ for (const delayed of [false, true]) {
             assert.isDefined(beat)
             yield* Deferred.succeed(release, undefined)
             yield* awaiting(`delayed heartbeat ${run}:1`, beat.settled)
-            assert.deepInclude(beat.steering[0], {
-              kind: 'answers',
-              lastQuestion: 1,
-            })
           } else {
-            const beat = yield* heartbeat(beats, run)
-            assert.deepInclude(beat.steering[0], {
-              kind: 'answers',
-              lastQuestion: 1,
-            })
+            yield* heartbeat(beats, run)
             yield* TestClock.adjust(3000)
           }
+          assert.deepInclude(beats[0]?.steering[0], {
+            kind: 'answers',
+            lastQuestion: 1,
+          })
           const task = yield* awaitTask(id, (t) => t.state === 'needs_decision')
           assert.strictEqual(task.reason, 'run_failed:no_result')
           assert.lengthOf(sessions[0]?.messages ?? [], 4)
@@ -1155,6 +1153,7 @@ it.effect('a notice after asking does not hide silence inside the turn', () =>
       const form = yield* inProcess
       const notice = yield* Deferred.make<void>()
       const notices = yield* Queue.unbounded<unknown>()
+      const sent: number[] = []
       const { sessions } = yield* runWithFakes(
         [
           {
@@ -1180,14 +1179,21 @@ it.effect('a notice after asking does not hide silence inside the turn', () =>
           }),
           overrides: {
             append: (batch) =>
-              Effect.tap(form.append(batch), () =>
-                Queue.offerAll(
-                  notices,
-                  batch.events
-                    .filter((e) => e.type === 'harness.notice')
-                    .map((e) => e.payload),
-                ),
-              ),
+              Effect.gen(function* () {
+                const payloads = batch.events
+                  .filter((e) => e.type === 'harness.notice')
+                  .map((e) => e.payload)
+                if (
+                  batch.run !== run ||
+                  batch.attempt !== 1 ||
+                  !payloads.length
+                )
+                  return yield* form.append(batch)
+                sent.push(yield* Clock.currentTimeMillis)
+                const reply = yield* form.append(batch)
+                yield* Queue.offerAll(notices, payloads)
+                return reply
+              }),
           },
         },
       )
@@ -1198,8 +1204,16 @@ it.effect('a notice after asking does not hide silence inside the turn', () =>
         yield* awaiting(`notice flush ${run}:1`, Queue.take(notices)),
         { text: 'Still working.' },
       )
-      yield* TestClock.adjust(299_500)
-      yield* awaiting(`silence warning ${run}:1`, Queue.take(notices))
+      yield* TestClock.adjust(299_499)
+      assert.deepStrictEqual(sent, [500])
+      yield* TestClock.adjust(1)
+      assert.deepStrictEqual(sent, [500, 300_000])
+      assert.deepStrictEqual(
+        yield* awaiting(`silence warning ${run}:1`, Queue.take(notices)),
+        {
+          text: 'The agent is working but the harness has sent nothing for 5 min.',
+        },
+      )
       yield* TestClock.adjust(1_499_999)
       assert.isFalse(sessions[0]?.ended)
       yield* TestClock.adjust(1)
@@ -1732,6 +1746,7 @@ it.effect(
         const prompt = firstPrompt(run, 1)
         const lost = yield* Deferred.make<void>()
         const confirmed = yield* Deferred.make<void>()
+        let reports = 0
         const confirmations: AttemptOver[] = []
         const { sessions, sandboxes } = yield* runWithFakes(
           [{ type: 'wait', duration: 1200 }, submit],
@@ -1741,13 +1756,16 @@ it.effect(
             overrides: {
               ...form,
               end: (input) =>
-                form
-                  .end(input)
-                  .pipe(
-                    Effect.tapErrorTag('NoAnswerError', () =>
-                      Deferred.succeed(lost, undefined),
-                    ),
-                  ),
+                Effect.suspend(() => {
+                  reports++
+                  return form
+                    .end(input)
+                    .pipe(
+                      Effect.tapErrorTag('NoAnswerError', () =>
+                        Deferred.succeed(lost, undefined),
+                      ),
+                    )
+                }),
               confirm: (input) =>
                 Effect.tap(form.confirm(input), (reply) =>
                   Effect.sync(() => {
@@ -1767,8 +1785,10 @@ it.effect(
         assert.strictEqual(task.runs[run]?.state, 'succeeded')
         assert.strictEqual(task.activeMs, 1200)
         yield* TestClock.adjust(999)
+        assert.strictEqual(reports, 1)
         assert.isEmpty(confirmations)
         yield* TestClock.adjust(1)
+        assert.strictEqual(reports, 2)
         yield* awaiting(`end confirmation ${run}:1`, Deferred.await(confirmed))
         assert.deepStrictEqual(confirmations, [
           { run, attempt: 1, activeMs: task.activeMs },
