@@ -164,9 +164,12 @@ test('pre-install selection keeps transitive, mandatory and media checks on a mi
     assert.equal(result.signal, null)
     return result
   }
-  const result = select()
-  assert.equal(result.status, 0, result.stderr)
-  const plan = JSON.parse(result.stdout)
+  function preview(changes = {}, input = inventory) {
+    const result = select(changes, input)
+    assert.equal(result.status, 0, result.stderr)
+    return JSON.parse(result.stdout)
+  }
+  const plan = preview()
   assert.deepEqual(plan.broaden, [])
   assert.deepEqual(plan.selected, [
     'test/guards/source.test.ts',
@@ -178,13 +181,14 @@ test('pre-install selection keeps transitive, mandatory and media checks on a mi
   assert.deepEqual(plan.mandatory, ['static', 'repository', 'smoke', 'crash'])
   assert.deepEqual(plan.extended.names, ['issue', 'questions', 'restart'])
   assert.equal(plan.early, 'run subset')
-  const forced = JSON.parse(select({ FORCED: 'true' }).stdout)
+  const forced = preview({ FORCED: 'true' })
   assert.equal(forced.extended.reason, 'test:extended')
   assert.ok(forced.extended.names.includes('publication'))
 
-  const full = select({}, { ...inventory, cases: inventory.cases.slice(1) })
-  assert.equal(full.status, 0, full.stderr)
-  const deferred = JSON.parse(full.stdout)
+  const deferred = preview(
+    {},
+    { ...inventory, cases: inventory.cases.slice(1) },
+  )
   assert.deepEqual(
     deferred.selected,
     [...plan.selected, ...plan.excluded].sort(),
@@ -194,22 +198,47 @@ test('pre-install selection keeps transitive, mandatory and media checks on a mi
   assert.equal(deferred.advisory, true)
   assert.ok(!('outcome' in deferred))
   assert.deepEqual(deferred.extended.names, forced.extended.names)
-  const push = select({ GITHUB_EVENT_NAME: 'push', HEAD_SHA: merge })
-  assert.equal(push.status, 0, push.stderr)
-  const main = JSON.parse(push.stdout)
+  const main = preview({ GITHUB_EVENT_NAME: 'push', HEAD_SHA: merge })
   assert.deepEqual(main.selected, deferred.selected)
   assert.deepEqual(main.extended.names, forced.extended.names)
 
   for (const stale of [
     { BASE: head },
     { HEAD_SHA: base },
-    { TREE: tree.slice(1) },
+    { TREE: git('rev-parse', `${base}^{tree}`) },
     { GITHUB_RUN_ATTEMPT: '2' },
   ]) {
     const refused = select(stale, null)
     assert.notEqual(refused.status, 0)
     assert.equal(refused.stdout, '')
   }
+
+  put(
+    'src/value.ts',
+    `import { createRequire } from 'node:module'
+export const value = createRequire(import.meta.url)(process.argv[2])`,
+  )
+  git('add', '.')
+  const dynamic = git('write-tree')
+  const edit = git('commit-tree', dynamic, '-p', base, '-m', 'dynamic load')
+  const integration = git(
+    'commit-tree',
+    dynamic,
+    '-p',
+    base,
+    '-p',
+    edit,
+    '-m',
+    'merge',
+  )
+  git('update-ref', 'HEAD', integration)
+  const unknown = preview({
+    TREE: dynamic,
+    HEAD_SHA: edit,
+    GITHUB_SHA: integration,
+  })
+  assert.deepEqual(unknown.selected, deferred.selected)
+  assert.deepEqual(unknown.extended.names, forced.extended.names)
 })
 
 test('an edit reaches an unchanged test through a shared re-export', (t) => {

@@ -83,6 +83,15 @@ const files = git('ls-tree', '-r', '--name-only', '-z', commit, '--', engine)
   .split('\0')
   .map((file) => file.slice(engine.length + 1))
   .filter((file) => /^(src|test)\/.*\.(ts|mjs)$/s.test(file))
+// Why only unchanged files: these loaders resolve installed packages. An
+// edit can introduce a local dependency that the import graph cannot see.
+const externalLoaders = new Set([
+  'src/cli/up.ts',
+  'src/harness/claude-code.ts',
+  'src/local/postgres-installation.ts',
+  'test/helpers/collect.ts',
+  'test/store/database.test.ts',
+])
 const uncertain: string[] = []
 const { tests, paths, broaden } = graph(edits, files, (file) => {
   const path = `${engine}/${file}`
@@ -92,6 +101,8 @@ const { tests, paths, broaden } = graph(edits, files, (file) => {
   }
   const text = readFileSync(path, 'utf8')
   if (
+    (/\bcreateRequire\b/.test(text) &&
+      (!externalLoaders.has(file) || edits.includes(path))) ||
     /\brequire\s*\((?!\s*['"][^'"]+['"]\s*\))|\bimport\.meta\.glob\b|\b(?:import|require)\s*\/[*/]/.test(
       text,
     )
