@@ -50,6 +50,10 @@ function* prose(text: string) {
 }
 
 const linkTarget = /\]\([^)]*\)/g
+// Why: GitHub drops matching emphasis markers but keeps underscores inside
+// words and code spans when it builds heading fragments.
+const headingEmphasis =
+  /(`[^`]*`)|(?<![\p{L}\p{N}_\\])(_{1,3})(?![\s_])(.+?)(?<![\s_\\])\2(?![\p{L}\p{N}_])/gu
 
 export function outline(text: string) {
   const used = new Set<string>()
@@ -62,7 +66,7 @@ export function outline(text: string) {
       const base = title
         .replace(/\s+#+\s*$/, '')
         .replace(linkTarget, ']')
-        .replace(/(`[^`]*`)|(?<!\w)_([^\s_](?:[^_]*?\S)?)_(?!\w)/g, '$1$2')
+        .replace(headingEmphasis, '$1$3')
         .trim()
         .toLowerCase()
         .replace(/[^\p{L}\p{N}_ -]/gu, '')
