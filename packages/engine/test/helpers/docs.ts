@@ -65,6 +65,7 @@ function headingText(title: string) {
   }
 
   const open: { index: number; width: number; canClose: boolean }[] = []
+  const rejectedThrough = new Map<number, number>()
   let code = ''
   for (const [i, part] of parts.entries()) {
     if (code) {
@@ -76,18 +77,27 @@ function headingText(title: string) {
       const after = parts[i + 1]?.match(/^./u)?.[0] ?? ' '
       const canOpen = boundary.test(before) && !/\s/.test(after)
       const canClose = boundary.test(after) && !/\s/.test(before)
+      // Why: the rule of three gives six closer classes. Once a class
+      // rejects every earlier opener, scanning them again is quadratic.
+      const kind = (canOpen ? 3 : 0) + (part.length % 3)
+      const floor = rejectedThrough.get(kind) ?? -1
       let remaining = part.length
       while (canClose && remaining) {
-        // Why: CommonMark's rule of three uses the original run lengths
-        // even when part of a run has already closed inner emphasis.
-        const index = open.findLastIndex(
-          (opener) =>
-            !(canOpen || opener.canClose) ||
-            part.length % 3 === 0 ||
-            (opener.width + part.length) % 3 !== 0,
-        )
-        const opener = open[index]
-        if (!opener) break
+        let index = open.length - 1
+        let opener = open[index]
+        while (
+          opener &&
+          opener.index > floor &&
+          (canOpen || opener.canClose) &&
+          part.length % 3 !== 0 &&
+          (opener.width + part.length) % 3 === 0
+        ) {
+          opener = open[--index]
+        }
+        if (!opener || opener.index <= floor) {
+          rejectedThrough.set(kind, i - 1)
+          break
+        }
         const markers = parts[opener.index] ?? ''
         const used = Math.min(remaining, markers.length)
         remaining -= used
