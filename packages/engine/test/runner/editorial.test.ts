@@ -156,18 +156,28 @@ it.effect.each(['call', 'http'] as const)(
         yield* TestClock.adjust('1 second')
         yield* claimStage(task, 'facts')
         yield* Deferred.await(factsIdle)
+        const facts = sessions[2]?.env.NIGEL_RUN_ID
+        assert.isDefined(facts)
         yield* TestClock.adjust(2999)
         assert.isFalse(sessions[2]?.ended)
         yield* TestClock.adjust(1)
-        yield* awaitTask(task, (t) =>
-          Object.values(t.runs).some(
-            (r) =>
-              r.stage === 'facts' && r.attempt === 1 && r.state === 'paused',
-          ),
+        yield* awaitTask(
+          task,
+          (t) =>
+            t.runs[facts]?.attempt === 1 && t.runs[facts]?.state === 'paused',
         )
         yield* answer(2, '2025')
-        yield* claimStage(task, 'facts')
+        const resumed = yield* awaitTask(task, (t) => {
+          const run = t.runs[facts]
+          return (
+            run?.attempt === 2 || (run?.attempt === 1 && run.state === 'queued')
+          )
+        })
+        if (resumed.runs[facts]?.attempt === 1)
+          yield* TestClock.adjust('1 second')
         yield* awaitTask(task, (t) => t.state === 'finished')
+        assert.strictEqual(sessions[3]?.env.NIGEL_RUN_ID, facts)
+        assert.strictEqual(sessions[3]?.env.NIGEL_ATTEMPT, '2')
         assert.deepStrictEqual(
           sessions.map((s) => s.env.NIGEL_STAGE),
           ['draft', 'style', 'facts', 'facts'],

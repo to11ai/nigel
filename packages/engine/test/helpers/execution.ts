@@ -255,17 +255,18 @@ export const awaitTask = Effect.fnUntraced(function* (
   )
 })
 
-// Why: the runner claims immediately at startup, then once a second. Only
-// trigger the next claim after the engine has queued the expected entry.
+// Why: a claim already in flight can start the first attempt before the
+// listener folds the new entry. Only trigger a tick if it still needs one.
 export const claimStage = Effect.fnUntraced(function* (
   task: string,
   stage: string,
   entry = 1,
 ) {
-  yield* awaitTask(task, (t) =>
-    Object.values(t.runs).some(
-      (r) => r.stage === stage && r.entry === entry && r.state === 'queued',
-    ),
-  )
-  yield* TestClock.adjust('1 second')
+  const run = (t: FoldedTask) =>
+    Object.values(t.runs).find((r) => r.stage === stage && r.entry === entry)
+  const ready = yield* awaitTask(task, (t) => {
+    const r = run(t)
+    return r?.state === 'queued' ? r.attempt === null : r?.attempt === 1
+  })
+  if (run(ready)?.attempt === null) yield* TestClock.adjust('1 second')
 })
