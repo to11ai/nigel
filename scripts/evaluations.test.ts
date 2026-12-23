@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { test } from 'node:test'
+import { evaluate } from './evaluations.ts'
 
 const revision = 'a'.repeat(40)
 
@@ -18,15 +19,19 @@ test('a standalone skill cannot disappear from a mixed change', () => {
 })
 
 function check(paths: string[], options = {}, status = 0, ...args: string[]) {
-  const result = spawnSync(
-    process.execPath,
-    ['scripts/evaluations.ts', ...args],
-    {
-      input: JSON.stringify({ revision, paths, ...options }),
-      env: { PATH: '' },
-      encoding: 'utf8',
-    },
-  )
+  const result =
+    /* external deadline: stop a stalled evaluation CLI */ spawnSync(
+      process.execPath,
+      ['scripts/evaluations.ts', ...args],
+      {
+        input: JSON.stringify({ revision, paths, ...options }),
+        env: { PATH: '' },
+        encoding: 'utf8',
+        timeout: 10_000,
+        killSignal: 'SIGKILL',
+      },
+    )
+  assert.ifError(result.error)
   assert.equal(result.status, status, result.stderr || result.stdout)
   return JSON.parse(result.stdout)
 }
@@ -73,7 +78,8 @@ test('each shared lint, install and check input selects both controls on its own
     'packages/engine/vitest.config.ts',
     '.github/workflows/check.yml',
   ]) {
-    const plan = check([path])
+    const plan = evaluate({ revision, paths: [path] }, false)
+    assert.equal(plan.status, 'planned', path)
     assert.equal(plan.tier, 'shared', path)
     assert.deepEqual(plan.cases, ['handoffs', 'redirect-v1'], path)
   }

@@ -1,24 +1,30 @@
 # nigel
 
-nigel is an open-source orchestration engine for AI agents. It turns signals from outside systems into tasks, moves each task through a process that it enforces, and hands each step to an agent harness such as Claude Code or Codex in a sandbox. People can watch the work and steer it from Slack.
+**nigel is an open-source orchestration engine for agentic business processes.** It coordinates people, AI agents and existing systems, enforces the rules you define, and records every decision along the way.
 
-> **Status: building 0.1-alpha.** The engine is under development. The first milestone tests one real issue on a trusted machine. The [roadmap](docs/roadmap.md) says what each release must prove. The [design](docs/design/) describes how the parts work together.
+How do you make sure the video you deliver is the exact cut a reviewer approved? You can tell nigel to give the delivery step only the file version the reviewer approved. If the reviewer rejects a cut, the next cut needs fresh approval. The whole process can run through commands and human decisions, without an agent or a model login.
+
+> **Status: building 0.1-alpha.** Today you can define and test a process, create a task, inspect its history and approve or reject work on one trusted machine. The local runner executes commands and agents as your operating system user, with access to your files and credentials. Use only projects and inputs you trust.
+
+As a developer, you can self-host nigel under [Apache-2.0](LICENSE) and build your own applications with its [HTTP API](docs/design/http-api.md). You need no to11 account or service.
+
+to11 is a **planned commercial, closed-source AI agent platform** built on nigel. The plan is to offer it as SaaS for business teams, including people without technical expertise.
 
 ## What you can build with it
 
-A project on nigel is a factory. Work comes in, moves through stages and leaves as a finished result. An agent does a stage, or a plain command does, and a person or an agent approves where the process says so.
+A project on nigel is a factory. Work comes in, moves through stages and leaves as a finished result. You decide which stages need an agent, which can run a command and where the work must wait for a person.
 
-- **A software factory** takes an issue to a merged pull request. In 0.1-alpha a person merges and nigel verifies the outcome. Milestone 0.1 also takes an idea through an approved spec to published tickets.
-- **[A video converter](docs/video-converter.md)** runs a command without an agent. A person supplies a recording, FFmpeg converts it, and the person downloads the result. The same runner can run a whole process of commands without a model login.
-- **[A content factory](docs/content-factory.md)** takes a brief to a finished video. An agent can write the script. Actions generate clips and a voiceover, then assemble the cut. A reviewer checks it against the brief, and a person approves and downloads it. The local example for 0.1 uses a scripted pair of scenes and tones in place of speech. It needs no model or vendor login. Vendor examples and large-file support follow in 0.2. The project chooses the media tools. The same process can take an outline to a post, review it against a style guide and publish it after approval.
+- **[A video converter](docs/video-converter.md)** runs one stage locally. You supply a recording, FFmpeg converts it and you download the MP4. No agent or external service takes part.
+- **[A content factory](docs/content-factory.md)** takes a one-word brief, `sunrise` or `sunset`, to a finished video. Local commands generate two scripted scenes and tones in place of speech, assemble the cut and check it. You compare the preview with the brief, approve or reject the cut and download the approved files. It needs no model or vendor login.
+- **[A software factory](.nigel/project.yaml)** is how nigel tests its own process. The [test cases](.nigel/tests/) simulate work on an issue through review, a human merge and verification of the outcome. The goal for 0.1-alpha is to prove that flow on one real issue. Milestone 0.1 also calls for taking an idea through an approved spec to published tickets. Today that path stops with the approved breakdown for a person to publish.
 
-The core of nigel does not know what a repository, a video or a post is. The project defines the stages, commands and any agents and their instructions in files. The same engine can therefore run all three processes and other work that people, commands and agents share.
+The core of nigel does not know what a repository, a video or a post is. The project defines the stages, commands and any agents and their instructions in files. You choose the tools. For example, an agent could write a script and your media tools could generate clips and a voiceover. The roadmap puts vendor examples and large-file support in 0.2. Another project could turn an outline into a post, check it against a style guide and publish it after approval.
 
 ## Why
 
-nigel is meant to run agent work for many kinds of product, for example a software factory. Most engines that exist today do one of two things, and often both. They let a model decide what happens next, so the order of the work depends on the model. Or they run the agent as the user who started them, with that user's credentials, so the agent can do whatever that user can do. A team that has a process to defend cannot hand its work to either as it is.
+nigel is meant to run agent work for many kinds of product, for example a software factory. A team that has to defend its process faces two problems. If a model decides what happens next, the order of the work depends on the model. If an agent runs as the user who started it, the agent can do whatever that user can do.
 
-nigel is built for such a team. The engine enforces the process that the team declares, and an agent reaches only what its run was given. Such a team also has its own kind of work, its own tools and its own places where work begins. Three needs follow from that:
+nigel enforces the process that the team declares. Limiting an agent to what its run was given also requires isolation. The local runner provides none. That boundary is a goal for 0.2. Each team has its own kind of work, its own tools and its own places where work begins. Three needs follow from that:
 
 1. Work must be able to enter from anywhere: Slack, Linear, a spec, a failing test, an incoming call.
 2. The engine must fit any kind of work. A project declares its own process, agents and instructions in files, and the engine has no process of its own.
@@ -26,23 +32,25 @@ nigel is built for such a team. The engine enforces the process that the team de
 
 ## What nigel must be best at
 
+These are goals for the engine. Some require more than the local runner can offer today.
+
 - **Deterministic by default.** When a rule can decide from recorded facts, nigel spends no model tokens on that decision. Reserve models for work that needs interpretation, judgement or generation. In the [example process](#a-process-as-an-example), a command runs the tests, the engine decides whether to retry and an agent works out how to fix a failure.
 - **Proof.** The engine enforces the order of the work. Every step from one stage to the next is recorded with what it read, so anyone can check why a task is where it is.
-- **Approvals that hold.** Rules that people would check by hand are gates. A named person in a role approves exact content, and the record says who approved and what. From 0.2 a gate can name an agent in the place of a role, and the record is the same.
-- **Containment.** An agent reaches no long-lived credential and no network that was not allowed (see [What an agent can reach](docs/design/runs-and-sandboxes.md#what-an-agent-can-reach)).
-- **Watching and steering.** Several people, each within a role, see the work live where they already talk, and they can steer it in the middle of a turn.
-- **Openness.** Self-hosted, Postgres only, and no fee per agent or per run. Users and roles are part of the open core.
+- **Approvals that hold.** A gate can wait for your approval of an exact result or file version. The record says who approved what. Milestone 0.2 calls for gates that require a person in a particular role or name an agent instead. The record must identify the person or agent in either case.
+- **Containment.** An isolated run must keep long-lived credentials out of an agent's reach and allow only approved network destinations (see [What an agent can reach](docs/design/runs-and-sandboxes.md#what-an-agent-can-reach)).
+- **Watching and steering.** The goal for 0.3 is for several people, each within a role, to see the work live where they already talk and steer it in the middle of a turn.
+- **Openness.** Self-hosted, Postgres only, and no fee per agent or per run. Users and roles must be part of the open core.
 
 ## What nigel must also do well
 
-Other engines do these well today. nigel must do them well too, and it does not have to lead in them.
+Other engines do these well today. These are goals for nigel too, though it does not have to lead in them.
 
 - **Choice.** Any harness, any model that the harness can use, any kind of sandbox and any connector. Each kind of plug-in is behind an interface with a conformance kit.
 - **Speed.** A run starts from a kept sandbox, a warm spare or a snapshot whenever it can.
 - **Measurement.** Cycle time, rework, active time and tokens come from the thread, exact and without extra instrumentation, and recorded tasks can be replayed against a changed definition.
 - **Context.** What an agent was told is typed and recorded.
 
-A run can execute in a folder or a git worktree on your machine, in a container, in a microVM, in a hosted sandbox, or with a hosted agent service such as Claude Managed Agents (see [Where a run executes](docs/design/runs-and-sandboxes.md#where-a-run-executes)). The first version covers the folder and the container. The worktree and either a microVM or a hosted sandbox come with 0.4. The other kinds, the hosted agent service among them, come later.
+Today a run executes in a folder on your machine. The first version also calls for a container in 0.2. Milestone 0.4 adds a git worktree and either a microVM or a hosted sandbox. Other kinds, including a hosted agent service such as Claude Managed Agents, are longer-term goals (see [Where a run executes](docs/design/runs-and-sandboxes.md#where-a-run-executes)).
 
 ## What nigel must never become
 
@@ -59,18 +67,21 @@ The goals of the first version, and what it leaves out, are in [Overview](docs/d
 
 The engine is the coordinator. It decides what happens next, and each agent is a worker that does one stage.
 
-1. A **connector** receives something from outside, for example a labelled issue, and turns it into a **signal**.
-2. **Triage** decides whether the signal starts a **task** or belongs to a task that exists.
-3. The task moves through a **process** that the project declares in files: stages, typed results, conditions and gates.
-4. Each stage is a **run**. A **runner** claims it, starts a **sandbox** and drives a **harness** that works in it. A stage can also be a plain command, which costs no tokens.
-5. Everything that happens is an event in the task's **thread**. People and agents read it. On a **board**, people answer questions, approve and steer.
-6. The engine checks the result of each stage and decides what comes next. Order, approvals and budgets do not depend on an agent behaving well.
+1. You create a **task** from the command line or through the local API. A task is one piece of work, such as a recording to convert.
+2. The task follows the **process** that the project declares in files: stages, typed results, conditions and gates.
+3. For a command or agent stage, a **runner** claims a **run** and prepares a **sandbox**. A plain command needs no model tokens. For an agent, the runner starts a **harness**, the program that drives the agent. The local runner supports Claude Code and a fake harness that returns a fixed result without calling a model. Codex is planned for 0.2.
+4. The engine checks the result against the rules you defined. It can move on, repeat work in a loop or wait at a **gate** for a decision. You can inspect what needs approval before you answer.
+5. The task's **thread** records events in order. You can follow the work, answer questions, steer an agent and check why the task moved.
 
-[Overview](docs/design/overview.md) defines each term, shows the full flow and says how [the engine coordinates the work](docs/design/overview.md#the-engine-coordinates-the-work).
+In the planned team workflow, a **connector** turns an outside event, such as a labelled issue, into a **signal**. **Triage** decides whether it starts a task or belongs to an existing one. People can then follow the thread, answer questions, approve and steer from a **board** such as Slack.
+
+The [glossary](GLOSSARY.md) defines the terms. [Overview](docs/design/overview.md) shows the full design and explains how [the engine coordinates the work](docs/design/overview.md#the-engine-coordinates-the-work) so that order, approvals and budgets need not depend on an agent behaving well. Today the engine enforces time limits but not token budgets.
 
 ## A process, as an example
 
-A project declares its process in files. The process is a graph: each stage names the stages that it needs, and a loop repeats the stages that it holds until all of them pass. This example takes a labelled issue to a merged pull request.
+A project declares its process in files. The process is a graph: each stage names the stages that it needs, and a loop repeats the stages that it holds until all of them pass.
+
+This example shows the planned 0.3 workflow from a labelled issue to a merged pull request. It illustrates the rules, not a project you can run locally as written. It calls for Docker, automatic intake from GitHub and a Slack board. Today you create tasks and report merges yourself.
 
 | Stage | Done by | What the engine does |
 | --- | --- | --- |
@@ -80,13 +91,15 @@ A project declares its process in files. The process is a graph: each stage name
 | `build` | A loop around `implement` and `check` | Starts only when `planning` has passed. Repeats the two stages until the tests pass, three rounds at most. |
 | `implement` | An agent | The agent pushes a branch and opens a pull request. |
 | `check` | A command, without a model | Runs the tests. When they fail, the next round starts at `implement`. |
-| `merged` | A person or the GitHub connector | Starts only when `build` has passed. Ends the task when the pull request was merged. |
+| `merged` | A person or the GitHub connector | Starts only when `build` has passed. Ends the task only if the answer says the pull request was merged. |
 
 When a stage does not pass and no loop can repeat it, for example after the third failed round of `build` or when the pull request was closed without a merge, the task waits for a decision from a person.
 
-The files of this example are in [Definitions and skills](docs/design/definitions.md#definition-files).
+See the [example files](packages/engine/test/fixtures/issue-to-pr/) and the explanation in [Definitions and skills](docs/design/definitions.md#definition-files).
 
 ## Milestones
+
+These are the goals for each release, not a list of shipped features.
 
 | Milestone | Who it is for, or what it proves |
 | --- | --- |
@@ -101,9 +114,11 @@ The files of this example are in [Definitions and skills](docs/design/definition
 | [**0.8 Factory assistant**](docs/roadmap.md#08-factory-assistant) | People who want to ask about work and steer it through conversation |
 | [**0.9 Autonomous management**](docs/roadmap.md#09-autonomous-management) | Teams that delegate ongoing responsibilities within explicit limits |
 
-The first version is complete with 0.3. [The roadmap](docs/roadmap.md) says what each milestone adds. Work is tracked in [GitHub issues](https://github.com/to11ai/nigel/issues), one milestone per release.
+The first version runs through 0.3. [The roadmap](docs/roadmap.md) says what each milestone must prove. Work is tracked in [GitHub issues](https://github.com/to11ai/nigel/issues), one milestone per release.
 
 ## Documents
+
+The [design](docs/design/) describes how the parts work together, including capabilities planned for later milestones.
 
 | Document | What it holds |
 | --- | --- |
