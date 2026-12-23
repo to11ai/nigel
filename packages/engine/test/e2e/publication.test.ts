@@ -1,10 +1,12 @@
 import { assert, it } from '@effect/vitest'
-import { Effect } from 'effect'
+import { Deferred, Effect, Queue } from 'effect'
 import { TestClock } from 'effect/testing'
 import { decideGate } from '../../src/engine/answer.ts'
 import { createTask } from '../../src/engine/create.ts'
-import { type FoldedTask, foldTask } from '../../src/engine/fold.ts'
+import { foldTask } from '../../src/engine/fold.ts'
+import { inProcess } from '../../src/runner/api.ts'
 import { Admission } from '../../src/runs/admission.ts'
+import type { AttemptEnd } from '../../src/runs/end.ts'
 import { runnerGone } from '../../src/runs/leases.ts'
 import {
   acceptExecutionRisk,
@@ -12,7 +14,7 @@ import {
   inspectExecution,
   RecoveryOwner,
 } from '../../src/runs/recovery.ts'
-import { TaskState } from '../../src/store/task.ts'
+import { defaults } from '../../src/store/defaults.ts'
 import { verifyThread } from '../../src/store/thread.ts'
 import { acceptanceFakes, merged } from '../helpers/acceptance.ts'
 import { memoryBlobs } from '../helpers/blobs.ts'
@@ -25,7 +27,8 @@ import {
   reject,
   signal,
 } from '../helpers/engine.ts'
-import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import { runWithFakes } from '../helpers/execution.ts'
+import { awaiting } from '../helpers/receipts.ts'
 import { applyFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
@@ -41,53 +44,6 @@ function replay(task: string, gate: string, digest: string) {
     shown: 'client',
   })
 }
-
-const stages = new Set([
-  'triage',
-  'planning',
-  'plan',
-  'plan_review',
-  'plan_identity',
-  'plan_approval',
-  'approved_plan',
-  'build',
-  'implement',
-  'check',
-  'measure',
-  'no_plan',
-  'evaluate',
-  'reviews',
-  'answer',
-  'confirm_follow_ups',
-  'approved_follow_ups',
-  'prepare_standards',
-  'standards_review',
-  'prepare_requirements',
-  'requirements_review',
-  'prepare_integrity',
-  'integrity_review',
-  'prepare_security',
-  'security',
-  'check_security',
-  'prepare_ci_security',
-  'ci_security_review',
-  'prepare_comment',
-  'comment_review',
-  'prepare_adversarial',
-  'adversarial_review',
-  'prepare_ux',
-  'ux_review',
-  'review_verdict',
-  'correct',
-  'conformance',
-  'deviations',
-  'confirm_without_plan',
-  'pull_request',
-  'eligibility',
-  'merged',
-  'verify_merge',
-  'outcome',
-])
 
 for (const history of ['complete', 'unknown'] as const) {
   it.effect(
@@ -106,66 +62,65 @@ for (const history of ['complete', 'unknown'] as const) {
             adapter: () => fakes.harness,
             secrets: fakes.secrets,
           }
-          const runner = yield* runWithFakes([], options)
-          function wait(
-            checkpoint:
-              | 'initialPlanApproval'
-              | 'revisedPlanApproval'
-              | 'firstCorrection'
-              | 'deviationsPause'
-              | 'droppedPublisherEnd'
-              | 'recoveryAfterRelease'
-              | 'terminalAfterMerge',
-            reached: (task: FoldedTask) => boolean,
-          ) {
-            let observations = 0
-            let last: FoldedTask | undefined
-            return untilTask(id, (task) => {
-              observations++
-              last = task
-              return reached(task)
-            }).pipe(
-              Effect.tapDefect(() =>
-                Effect.sync(() => {
-                  if (observations !== 200 || !last) return
-                  const { state, stage } = last
-                  console.error(
-                    'publication wait',
-                    JSON.stringify({
-                      history,
-                      checkpoint,
-                      observations,
-                      state: TaskState.literals.includes(state)
-                        ? state
-                        : 'unknown',
-                      stage: stage && stages.has(stage) ? stage : 'unknown',
-                    }),
-                  )
-                }),
-              ),
+          const start = Effect.gen(function* () {
+            const api = yield* inProcess
+            const claims =
+              yield* Queue.unbounded<
+                Effect.Success<ReturnType<typeof api.claim>>
+              >()
+            const ended = yield* Queue.unbounded<AttemptEnd>()
+            const { stop } = yield* runWithFakes([], {
+              ...options,
+              overrides: {
+                claim: (input) =>
+                  Effect.tap(api.claim(input), (reply) =>
+                    Queue.offer(claims, reply),
+                  ),
+                end: (input) =>
+                  Effect.tap(api.end(input), () => Queue.offer(ended, input)),
+              },
+            })
+            const claim = awaiting(
+              `${history} publication claim`,
+              Queue.take(claims),
             )
-          }
-          const paused = (t: FoldedTask) =>
-            t.state === 'waiting' || t.state === 'needs_decision'
-          assert.equal(
-            (yield* wait('initialPlanApproval', paused)).stage,
-            'plan_approval',
-          )
+            const advance = Effect.gen(function* () {
+              while (true) {
+                const next = yield* claim
+                assert.isDefined(next)
+                assert.strictEqual(next.task, id)
+                const { run, attempt } = next
+                const report = yield* awaiting(
+                  `${history} report ${run}:${attempt}`,
+                  Queue.take(ended),
+                )
+                assert.deepInclude(report, { run, attempt })
+                const [task] = yield* app.query(
+                  'select state from tasks where id = $1',
+                  [id],
+                )
+                if (task?.state !== 'open') return yield* foldTask(app, id)
+                yield* /* virtual timer: claim the successor committed by this report */ TestClock.adjust(
+                  defaults.runner.claimMs,
+                )
+              }
+            })
+            return { stop, claim, advance }
+          })
+          const runner = yield* start
+          assert.equal((yield* runner.advance).stage, 'plan_approval')
           const first = yield* readOpenGate(id, 'plan_approval')
           yield* reject(id, 'plan_approval', 'Name HTTP 410')
-          assert.equal(
-            (yield* wait('revisedPlanApproval', paused)).stage,
-            'plan_approval',
-          )
+          yield* TestClock.adjust(defaults.runner.claimMs)
+          assert.equal((yield* runner.advance).stage, 'plan_approval')
           assert.deepInclude(yield* replay(id, 'plan_approval', first.digest), {
             refused: 'digest_mismatch',
           })
           yield* approve(id, 'plan_approval')
-          yield* wait('firstCorrection', (t) => t.visits.correct === 1)
-          assert.equal(
-            (yield* wait('deviationsPause', paused)).stage,
-            'deviations',
-          )
+          yield* TestClock.adjust(defaults.runner.claimMs)
+          const deviations = yield* runner.advance
+          assert.equal(deviations.visits.correct, 1)
+          assert.equal(deviations.stage, 'deviations')
           yield* runner.stop
           const gate = yield* readOpenGate(id, 'deviations')
           assert.deepInclude((gate.subject as { result: object }).result, {
@@ -180,18 +135,23 @@ for (const history of ['complete', 'unknown'] as const) {
           })
           assert.isEmpty(writes)
           // Lose the runner after the command returns, before its report reaches Postgres.
-          let dropped: string | undefined
+          const dropped = yield* Deferred.make<AttemptEnd>()
           const publisher = yield* runWithFakes([], {
             ...options,
             overrides: {
-              end: (input) => {
-                dropped = input.run
-                return Effect.interrupt
-              },
+              end: (input) =>
+                Effect.andThen(
+                  Deferred.succeed(dropped, input),
+                  Effect.interrupt,
+                ),
             },
           }).pipe(Effect.provide(Admission.layer))
-          yield* wait('droppedPublisherEnd', () => dropped !== undefined)
-          assert.equal(dropped, run)
+          const lost = yield* awaiting(
+            `publisher report ${run}:1`,
+            Deferred.await(dropped),
+          )
+          assert.deepInclude(lost, { run, attempt: 1 })
+          assert.strictEqual(lost.outcome.state, 'succeeded')
           yield* publisher.stop
           resetDestinationReads(history)
           assert.deepStrictEqual(writes, ['create'])
@@ -206,9 +166,14 @@ for (const history of ['complete', 'unknown'] as const) {
             attempt: 1,
             evidence: 'unknown',
           })
-          yield* inspect
-          yield* runWithFakes([], options).pipe(Effect.provide(Admission.layer))
-          yield* TestClock.adjust(5000)
+          assert.deepStrictEqual(yield* inspect, {
+            retryAfterMs: defaults.local.killDelayMs,
+          })
+          yield* TestClock.adjust(defaults.local.killDelayMs - 1)
+          const replacement = yield* start.pipe(Effect.provide(Admission.layer))
+          assert.isUndefined(yield* replacement.claim)
+          assert.deepStrictEqual(yield* inspect, { retryAfterMs: 1 })
+          yield* TestClock.adjust(1)
           const { cursor } = yield* inspect
           if (!cursor) return assert.fail('Expected an execution hold')
           const [held] = (yield* executionRecovery({ task: id })).executions
@@ -231,15 +196,26 @@ for (const history of ['complete', 'unknown'] as const) {
           assert.deepInclude(yield* replay(id, 'deviations', gate.digest), {
             refused: 'not_open',
           })
-          yield* TestClock.adjust(5000)
+          yield* TestClock.adjust(defaults.runner.claimMs)
+          assert.isUndefined(yield* replacement.claim)
           assert.lengthOf(keys, 1)
           assert.deepInclude((yield* foldTask(app, id)).runs[run], {
             state: 'queued',
             attempt: 1,
           })
           yield* release.pipe(Effect.provideService(RecoveryOwner, alice))
-          const recovered = yield* wait('recoveryAfterRelease', paused)
+          yield* TestClock.adjust(defaults.runner.claimMs)
+          const recovered = yield* replacement.advance
           assert.equal(recovered.runs[run]?.attempt, 2)
+          assert.deepStrictEqual(
+            sandbox.record
+              .filter((box) => box.id.startsWith(`${run}-`))
+              .map((box) => [box.id, box.ended]),
+            [
+              [`${run}-1`, true],
+              [`${run}-2`, true],
+            ],
+          )
           assert.include(reads, history)
           assert.isString(keys[0])
           assert.deepStrictEqual(keys, [keys[0], keys[0]])
@@ -256,6 +232,7 @@ for (const history of ['complete', 'unknown'] as const) {
               state: 'needs_decision',
             })
             assert.isUndefined(recovered.visits.eligibility)
+            yield* replacement.stop
             assert.isTrue((yield* verifyThread(app, id)).fits)
             return
           }
@@ -265,10 +242,9 @@ for (const history of ['complete', 'unknown'] as const) {
             head: merged.head,
           })
           yield* signal(id, 'merged', merged)
-          const end = yield* wait(
-            'terminalAfterMerge',
-            (t) => t.state === 'finished' || t.state === 'needs_decision',
-          )
+          yield* TestClock.adjust(defaults.runner.claimMs)
+          const end = yield* replacement.advance
+          yield* replacement.stop
           assert.equal(end.state, 'finished')
           assert.deepInclude(end.results.outcome, {
             verdict: 'met',
@@ -277,6 +253,5 @@ for (const history of ['complete', 'unknown'] as const) {
           assert.isTrue((yield* verifyThread(app, id)).fits)
         }),
       ),
-    30_000,
   )
 }

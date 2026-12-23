@@ -1,16 +1,18 @@
 import { assert, it } from '@effect/vitest'
-import { Effect, Fiber } from 'effect'
+import { Deferred, Effect, Fiber } from 'effect'
 import { TestClock } from 'effect/testing'
 import { expect, test } from 'vitest'
 import { createTask } from '../../src/engine/create.ts'
 import { foldTask } from '../../src/engine/fold.ts'
 import { cancelTask, moveTask } from '../../src/engine/move.ts'
+import { inProcess, type RunnerForm } from '../../src/runner/api.ts'
 import { maskerOf, outputCap, outputStream } from '../../src/runner/step.ts'
 import { SandboxFileError } from '../../src/sandbox/types.ts'
 import { Database } from '../../src/store/database.ts'
 import { defaults } from '../../src/store/defaults.ts'
 import { eventsOf, newTask, queuedRun, withProcess } from '../helpers/engine.ts'
-import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import { awaitTask, claimAfter, runWithFakes } from '../helpers/execution.ts'
+import { awaiting } from '../helpers/receipts.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
@@ -128,6 +130,24 @@ const longCheck = (command: string) =>
     ? { takes: '1 minute' as const, stderr: '12345678discardfinish' }
     : {}
 
+const headReceipt = Effect.fnUntraced(function* (
+  run: string,
+  type: 'setup.output' | 'action.output',
+) {
+  const api = yield* inProcess
+  const stored = yield* Deferred.make<void>()
+  const append: RunnerForm['append'] = (batch) =>
+    Effect.tap(api.append(batch), () =>
+      batch.run === run && batch.attempt === 1 && batch.events[0]?.type === type
+        ? Deferred.succeed(stored, undefined)
+        : Effect.void,
+    )
+  return {
+    append,
+    stored: awaiting(`${type} ${run}:1`, Deferred.await(stored)),
+  }
+})
+
 for (const change of ['move', 'cancel']) {
   it.effect(
     `${change} ends the action without waiting for stop or sending its tail`,
@@ -143,10 +163,12 @@ for (const change of ['move', 'cancel']) {
 `)
           // Why one event: the head fills a batch without a timer racing the reader.
           Object.assign(defaults.runner, { batchEvents: 1 })
+          const head = yield* headReceipt(run, 'action.output')
           const { stop, sandboxes, batches, beats } = yield* runWithFakes([], {
             answer: longCheck,
+            overrides: { append: head.append },
           })
-          yield* untilTask(id, () => batches.length > 0, 'hold')
+          yield* head.stored
           yield* TestClock.adjust(2000)
           const stopping = yield* Effect.forkChild(stop, {
             startImmediately: true,
@@ -157,19 +179,20 @@ for (const change of ['move', 'cancel']) {
           // Let a heartbeat sent before cancellation finish, then send one more.
           yield* beats.at(-1)?.settled ?? Effect.void
           yield* TestClock.adjust(defaults.runner.heartbeatMs)
-          const task = yield* untilTask(
-            id,
-            (t) => t.runs[run]?.over === true,
-            'hold',
-          )
           yield* Fiber.join(stopping)
+          const task = yield* foldTask(yield* Database, id)
           assert.isTrue(sandboxes[0]?.ended)
           assert.strictEqual(
             task.state,
             change === 'move' ? 'open' : 'cancelled',
           )
           const ended = task.runs[run]
-          assert.deepInclude(ended, { state: 'cancelled', holder: null })
+          assert.deepInclude(ended, {
+            attempt: 1,
+            state: 'cancelled',
+            holder: null,
+            over: true,
+          })
           assert.isAtLeast(ended?.activeMs ?? 0, 2000)
           assert.isBelow(ended?.activeMs ?? 0, 5000)
           const thread = yield* eventsOf(id)
@@ -207,6 +230,7 @@ for (const repeatable of [true, false]) {
       repeatable: ${repeatable}
 `)
           const reads: string[] = []
+          const spawned = yield* Deferred.make<void>()
           let closed = false
           const { stop, sandboxes } = yield* runWithFakes([], {
             answer: longCheck,
@@ -217,11 +241,14 @@ for (const repeatable of [true, false]) {
                   ...sandbox,
                   spawn: (args, options) =>
                     Effect.tap(sandbox.spawn(args, options), () =>
-                      args[2] === 'check'
-                        ? Effect.addFinalizer(() =>
-                            Effect.sync(() => {
-                              closed = true
-                            }),
+                      spec.id === `${run}-1` && args[2] === 'check'
+                        ? Effect.andThen(
+                            Effect.addFinalizer(() =>
+                              Effect.sync(() => {
+                                closed = true
+                              }),
+                            ),
+                            Deferred.succeed(spawned, undefined),
                           )
                         : Effect.void,
                     ),
@@ -232,7 +259,7 @@ for (const repeatable of [true, false]) {
                 })),
             }),
           })
-          yield* untilTask(id, () => sandboxes[0]?.commands.length === 3)
+          yield* awaiting(`check spawn ${run}:1`, Deferred.await(spawned))
           const stopping = yield* Effect.forkChild(stop, {
             startImmediately: true,
           })
@@ -304,7 +331,7 @@ for (const end of [
                 ? { stdout: started ? '12345678' : '12345678discardfinish' }
                 : {},
         })
-        yield* untilTask(
+        yield* awaitTask(
           id,
           (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state !== 'running',
         )
@@ -367,7 +394,7 @@ it.effect(
               })),
           }),
         })
-        yield* untilTask(
+        yield* awaitTask(
           id,
           (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state === 'queued',
         )
@@ -412,32 +439,39 @@ for (const end of [
           // Why hold: even a successful preparation can finish before the head receipt.
           const short = end !== 'timeout'
           if (short) Object.assign(defaults.runner, { batchEvents: 1 })
+          const receipt = yield* headReceipt(run, 'setup.output')
+          const preparing = yield* Deferred.make<void>()
           const { sessions, sandboxes, batches, stop } = yield* runWithFakes(
             [submit],
             {
+              overrides: { append: receipt.append },
               secrets: [
                 ['GITHUB_TOKEN', 'short'],
                 ['ANTHROPIC_API_KEY', 'short'],
               ],
-              answer: (command) =>
-                command === 'prepare'
-                  ? {
-                      stdout: '12345678discardABCD',
-                      takes: short ? '5 seconds' : '31 minutes',
-                      end: { kind: 'exited', code: end === 'failure' ? 1 : 0 },
-                    }
-                  : { stderr: 'ok' },
+              answer: (command) => {
+                if (command !== 'prepare') return { stderr: 'ok' }
+                Deferred.doneUnsafe(preparing, Effect.void)
+                return {
+                  stdout: '12345678discardABCD',
+                  takes: short ? '5 seconds' : '31 minutes',
+                  end: { kind: 'exited', code: end === 'failure' ? 1 : 0 },
+                }
+              },
             },
           )
-          // The long command still exercises the periodic flush.
-          yield* untilTask(
-            id,
-            () => batches.length > 0,
-            short ? 'hold' : 'advance',
-          )
+          if (!short) {
+            yield* Deferred.await(preparing)
+            yield* TestClock.adjust(defaults.runner.batchMs - 1)
+            assert.isEmpty(batches)
+            yield* TestClock.adjust(1)
+          }
+          yield* receipt.stored
           const head = { ...setup, text: '12345678' }
           assert.deepStrictEqual(
-            batches.flatMap((b) => b.events.map((e) => e.payload)),
+            (yield* eventsOf(id))
+              .filter((e) => e.type === 'setup.output')
+              .map((e) => e.payload),
             [head],
           )
           if (end === 'stop') {
@@ -452,10 +486,20 @@ for (const end of [
             )
             return
           }
-          if (end === 'cancel')
+          if (end === 'cancel') {
             yield* cancelTask({ task: id, writer: 'person', actor: alice })
-          if (end === 'timeout') yield* TestClock.adjust('30 minutes')
-          const task = yield* untilTask(id, (t) => t.runs[run]?.over === true)
+            yield* TestClock.adjust(defaults.runner.heartbeatMs)
+          } else if (end === 'timeout') {
+            yield* TestClock.adjust(
+              defaults.runner.setupMs - defaults.runner.batchMs - 1,
+            )
+            assert.isFalse(sandboxes[0]?.ended)
+            yield* TestClock.adjust(1)
+          } else yield* TestClock.adjust('5 seconds')
+          const task = yield* awaitTask(
+            id,
+            (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.over === true,
+          )
           const thread = yield* eventsOf(id)
           const output = thread.filter((e) => e.type === 'setup.output')
           assert.isTrue(sandboxes[0]?.ended)
@@ -513,7 +557,7 @@ it.effect(
   () =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id } = yield* prepare(`process:
+        const { id, run } = yield* prepare(`process:
   start: build
   stages:
     build:
@@ -539,11 +583,12 @@ it.effect(
                     end: { kind: 'exited', code: ++checks === 1 ? 1 : 0 },
                   },
         })
-        const task = yield* untilTask(id, (t) => t.state === 'finished')
-        assert.deepInclude(
-          Object.values(task.runs).find((r) => r.stage === 'check')?.result,
-          { ok: false },
-        )
+        const check = yield* claimAfter(id, run)
+        const retry = yield* claimAfter(id, check)
+        const recheck = yield* claimAfter(id, retry)
+        const task = yield* awaitTask(id, (t) => t.state === 'finished')
+        assert.strictEqual(task.runs[recheck]?.attempt, 1)
+        assert.deepInclude(task.runs[check]?.result, { ok: false })
         const output = (yield* eventsOf(id)).filter(
           (e) => e.type === 'action.output',
         )

@@ -254,3 +254,21 @@ export const awaitTask = Effect.fnUntraced(function* (
     }),
   )
 })
+
+// Why: the runner checks for another run on its next claim tick. Only
+// advance once the preceding attempt has committed its successor.
+export const claimAfter = Effect.fnUntraced(function* (
+  task: string,
+  run: string,
+  attempt = 1,
+) {
+  const state = yield* awaitTask(
+    task,
+    (t) => t.runs[run]?.attempt === attempt && t.runs[run]?.over === true,
+  )
+  const next = Object.entries(state.runs).find(([, r]) => r.state === 'queued')
+  if (!next)
+    return yield* Effect.die(new Error(`No successor to ${run}:${attempt}`))
+  yield* TestClock.adjust('1 second')
+  return next[0]
+})
