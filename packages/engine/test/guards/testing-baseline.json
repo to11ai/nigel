@@ -1,5 +1,4 @@
 [
-  "../../scripts/campaign.test.ts:+46:26 Date.now 9ae9909595fc888a module",
   "test/api/apply.test.ts:+27:3 timeout 1c3a6b8523bd7e71 counts discarded case bytes at the HTTP",
   "test/api/body.test.ts:+57:5 timeout 8346bcfaffc067ea counts declared and chunked bytes before",
   "test/api/create.test.ts:+21:48 setImmediate f6be1a6fb559c254 keeps an early upload refusal even when",

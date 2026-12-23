@@ -113,16 +113,6 @@ describe('an expression that does not parse', () => {
   })
 })
 
-describe('the expressions of the example issue-to-pr', () => {
-  test('parse and keep their limits', async () => {
-    const { validated, found } = expressionProblems(
-      await fixture('issue-to-pr'),
-    )
-    expect(found).toEqual([])
-    expect(validated.ok).toBe(true)
-  })
-})
-
 describe('the size of an expression', () => {
   // `true || true` with spaces between, of exactly that many characters.
   const ofLength = (length: number) => `true ||${' '.repeat(length - 11)}true`

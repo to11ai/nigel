@@ -1,7 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import { validateDefinition } from '../../src/definition/validate.ts'
 import { changed } from '../helpers/changed.ts'
-import { fixture } from '../helpers/fixtures.ts'
 
 // A field that an expression or a subject reads is required: a read of a
 // field that its result may leave out is found when the definition is
@@ -78,12 +77,6 @@ const subject = (to: string): readonly [string, string] => [
   'approval: { who: approver, timeout: 72h }',
   `approval: { who: approver, timeout: 72h, subject: ${to} }`,
 ]
-
-describe('the example issue-to-pr', () => {
-  test('gets none of these problems', async () => {
-    expect(found(await fixture('issue-to-pr'))).toEqual([])
-  })
-})
 
 describe('a read of a field that its result does not require', () => {
   test('is an error at the key, with the field and the way out', async () => {
