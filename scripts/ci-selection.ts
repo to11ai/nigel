@@ -84,14 +84,17 @@ const files = git('ls-tree', '-r', '--name-only', '-z', commit, '--', engine)
   .split('\0')
   .map((file) => file.slice(engine.length + 1))
   .filter((file) => /^(src|test)\/.*\.(ts|mjs)$/s.test(file))
-// Why only unchanged files: these loaders resolve installed packages. An
-// edit can introduce a local dependency that the import graph cannot see.
-const externalLoaders = new Set([
-  'src/cli/up.ts',
-  'src/harness/claude-code.ts',
-  'src/local/postgres-installation.ts',
-  'test/helpers/collect.ts',
-  'test/store/database.test.ts',
+// Why pin the reviewed Git blobs: these loaders resolve installed packages.
+// A local load added on an earlier base would be invisible in this diff.
+const externalLoaders = new Map([
+  ['src/cli/up.ts', '497b7902510c5b6cab52cee490cea51e8f0f2f9f'],
+  ['src/harness/claude-code.ts', 'e0b74342128d828650c3ca861ecfd9e9117a12a7'],
+  [
+    'src/local/postgres-installation.ts',
+    '785f217f804ace9065620d004bc1b1a560dd1c95',
+  ],
+  ['test/helpers/collect.ts', '24237e2aed4b4fe11226358e7b81019c3029a0bc'],
+  ['test/store/database.test.ts', 'fe6eb313b2807ec7b2b30fb749df87f9f6c55671'],
 ])
 const uncertain: string[] = []
 const { tests, paths, broaden, callers } = graph(edits, files, (file) => {
@@ -103,7 +106,8 @@ const { tests, paths, broaden, callers } = graph(edits, files, (file) => {
   const text = readFileSync(path, 'utf8')
   if (
     (/\bcreateRequire\b/.test(text) &&
-      (!externalLoaders.has(file) || edits.includes(path))) ||
+      externalLoaders.get(file) !==
+        git('rev-parse', `${commit}:${path}`).trim()) ||
     /\brequire\s*\((?!\s*['"][^'"]+['"]\s*\))|\bimport\.meta\.glob\b|\b(?:import|require)\s*\/[*/]/.test(
       text,
     )
@@ -133,10 +137,8 @@ try {
 }
 // Why: Vitest runs these for the database project without an import from
 // each test file, so a path into setup affects every database test.
-const databaseSetup = callers.some(
-  (file) =>
-    file === 'test/setup/database.ts' || file === 'test/setup/timing.ts',
-)
+const globalSetup = callers.includes('test/setup/database.ts')
+const databaseSetup = globalSetup || callers.includes('test/setup/timing.ts')
 const selected: string[] = []
 const excluded: string[] = []
 const reasons: Record<string, string> = {}
@@ -175,9 +177,13 @@ console.log(
     excluded,
     reasons,
     mandatory: ['static', 'repository', 'smoke', 'crash'],
-    extended: broaden.length
-      ? { names: [...scenarios.keys()], reason: 'full selection' }
-      : impact(changed, forced),
+    extended:
+      broaden.length || globalSetup
+        ? {
+            names: [...scenarios.keys()],
+            reason: broaden.length ? 'full selection' : 'database setup',
+          }
+        : impact(changed, forced),
     early: excluded.length ? 'run subset' : 'defer to full projects',
   }),
 )
