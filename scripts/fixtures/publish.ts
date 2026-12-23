@@ -1,17 +1,15 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { copyFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { basename, resolve } from 'node:path'
+import { basename } from 'node:path'
 import type { TestFile } from './pure-results.ts'
 
 // Why resolve here: the isolated checkout links the engine's frozen install.
 const pg = createRequire(import.meta.url)('pg')
-const [, , setup, input] = process.argv
-assert(setup && input)
+const [, , setup, workspace, input, ...editions] = process.argv
+assert(setup && workspace && input)
 const { startServer } = await import(setup)
 const selected: TestFile['work'] = JSON.parse(input)
-const workspace = mkdtempSync(resolve('../work-'))
 const server = await startServer({ directory: workspace })
 const connect = () => new pg.Client({ connectionString: server.address })
 let db = connect()
@@ -44,15 +42,10 @@ async function publish(): Promise<TestFile['work']> {
   const postgres = rows[0].server_version
   await db.query(readFileSync('migration.sql', 'utf8'))
   if (selected.layer === 'acceptance') {
-    const cli = resolve(workspace, 'edition.mjs')
-    copyFileSync('edition.mjs', cli)
-    assert.deepEqual(readFileSync(cli), readFileSync('edition.mjs'))
+    assert.equal(editions.length, selected.scenarios.length)
     const scenarios = []
-    for (const scenario of selected.scenarios) {
-      const id = Number(
-        /* external deadline: bound the installed command */
-        execFileSync(process.execPath, [cli, scenario], { timeout: 5000 }),
-      )
+    for (const [index, scenario] of selected.scenarios.entries()) {
+      const id = Number(editions[index])
       assert(scenario === 'draft' || scenario === 'final')
       assert.equal(id, { draft: 1, final: 2 }[scenario])
       await db.query('insert into published values ($1)', [id])
@@ -95,5 +88,4 @@ try {
 } finally {
   await db.end()
   await server.stop()
-  rmSync(workspace, { recursive: true, force: true })
 }

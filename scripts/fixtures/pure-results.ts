@@ -33,11 +33,17 @@ type Result = {
   work: Work
 }
 
-function distinct(names: readonly string[]) {
+function distinct(values: readonly unknown[]) {
   return (
-    Array.isArray(names) &&
-    names.length > 0 &&
-    new Set(names).size === names.length &&
+    Array.isArray(values) &&
+    values.length > 0 &&
+    new Set(values).size === values.length
+  )
+}
+
+function named(names: readonly string[]) {
+  return (
+    distinct(names) &&
     names.every((name) => typeof name === 'string' && name.trim())
   )
 }
@@ -57,16 +63,14 @@ function known(work: Work, cwd: string, files: Record<string, string>) {
       readFileSync(resolve(cwd, 'editions.json'), 'utf8'),
     )
     return (
-      distinct(work.scenarios) &&
+      named(work.scenarios) &&
       work.scenarios.every((name) => Object.hasOwn(editions, name))
     )
   }
   return (
     work.layer === 'crash' &&
-    distinct(work.control) &&
-    Array.isArray(work.injections) &&
-    work.injections.length > 0 &&
-    new Set(work.injections).size === work.injections.length &&
+    named(work.control) &&
+    distinct(work.injections) &&
     work.injections.every(
       (n) => Number.isSafeInteger(n) && n >= 1 && n <= work.control.length,
     )
@@ -80,7 +84,7 @@ function observe(cwd: string, task: TestFile, files: Record<string, string>) {
     !Object.hasOwn(files, task.file) ||
     !task.platform.trim() ||
     !task.runtime.trim() ||
-    !distinct(task.cases)
+    !named(task.cases)
   )
     return
   try {

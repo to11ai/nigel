@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import {
+  copyFileSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -34,7 +36,21 @@ const files = {
 function checkouts(t: TestContext, suite: Record<string, string> = files) {
   mkdirSync('.amp/in/orb-backup', { recursive: true })
   const root = mkdtempSync(resolve('.amp/in/orb-backup/results-'))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
+  t.after(async () => {
+    // Why sweep before removal: a killed probe cannot stop its own server.
+    for (const name of readdirSync(root)) {
+      if (!name.startsWith('work-')) continue
+      const workspace = resolve(root, name)
+      if (!readdirSync(workspace).some((file) => file !== 'edition.mjs'))
+        continue
+      const { removeDeadFolders } = await import(
+        '../packages/engine/test/setup/database.ts'
+      )
+      await removeDeadFolders(workspace)
+      assert(readdirSync(workspace).every((file) => file === 'edition.mjs'))
+    }
+    rmSync(root, { recursive: true, force: true })
+  })
   const first = resolve(root, 'first')
   const second = resolve(root, 'second')
   const git = (...args: string[]) =>
@@ -164,6 +180,27 @@ const database = {
 } as const
 
 function publish(cwd: string, selected: TestFile) {
+  // Why sibling processes: killing a stalled probe must not strand the command.
+  const workspace = mkdtempSync(resolve(cwd, '../../work-'))
+  const editions: string[] = []
+  if (selected.work.layer === 'acceptance') {
+    const source = resolve(cwd, 'edition.mjs')
+    const cli = resolve(workspace, 'edition.mjs')
+    copyFileSync(source, cli)
+    assert.deepEqual(readFileSync(cli), readFileSync(source))
+    for (const scenario of selected.work.scenarios) {
+      const output =
+        /* external deadline: bound the installed command even if it ignores SIGTERM */
+        execFileSync(process.execPath, [cli, scenario], {
+          cwd,
+          env: selected.env,
+          encoding: 'utf8',
+          timeout: 5000,
+          killSignal: 'SIGKILL',
+        })
+      editions.push(output.trim())
+    }
+  }
   const child =
     /* external deadline: bound the database probe including server startup and teardown */
     spawnSync(
@@ -172,13 +209,16 @@ function publish(cwd: string, selected: TestFile) {
         selected.file,
         new URL('../packages/engine/test/setup/database.ts', import.meta.url)
           .href,
+        workspace,
         JSON.stringify(selected.work),
+        ...editions,
       ],
       {
         cwd,
         env: selected.env,
         encoding: 'utf8',
         timeout: 15000,
+        killSignal: 'SIGKILL',
       },
     )
   assert.ifError(child.error)
