@@ -136,18 +136,18 @@ export const runWithFakes = Effect.fnUntraced(function* (
           Effect.gen(function* () {
             const steering: SteeringMessage[] = []
             const settled = Deferred.makeUnsafe<void>()
-            beats.push({
-              ...beat,
-              at: yield* Clock.currentTimeMillis,
-              steering,
-              settled: Deferred.await(settled),
-            })
-            const replies = yield* form
-              .heartbeat(beat)
-              .pipe(Effect.ensuring(Deferred.succeed(settled, undefined)))
-            for (const reply of replies)
-              if (reply.alive) steering.push(...reply.steering)
-            return replies
+            const at = yield* Clock.currentTimeMillis
+            const done = Deferred.await(settled)
+            beats.push({ ...beat, at, steering, settled: done })
+            // Why: a waiter can resume as soon as the heartbeat settles.
+            return yield* form.heartbeat(beat).pipe(
+              Effect.map((replies) => {
+                for (const reply of replies)
+                  if (reply.alive) steering.push(...reply.steering)
+                return replies
+              }),
+              Effect.ensuring(Deferred.succeed(settled, undefined)),
+            )
           }),
       }),
     ),
