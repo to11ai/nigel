@@ -595,11 +595,12 @@ function findings({ path, text }: SourceFile): string[] {
               .trim(),
           }
         }
-        // Node accepts test(options, fn). Property tests take generators first.
+        // Node tests and suites may omit the title. Property tests take generators first.
         const args = node.arguments.map(unwrapped)
         const first = args[0]
         const unnamed =
-          nodeTest.test(target) &&
+          (nodeTest.test(target) ||
+            /^(describe|suite)(\.(only|skip|todo))?$/.test(target)) &&
           first &&
           (namedOptions.has(first) || hasOptions(first))
         const options = args.slice(
@@ -1053,7 +1054,8 @@ test('a reason covers just the matching timer, probe or external operation', () 
     vi.setConfig(config)
     beforeEach(cleanup, { signal })
     import runner, * as nt from 'node:test'
-    nt.describe('group', { timeout: 500 }, setup)
+    nt.describe({ timeout: 500 }, setup)
+    runner.suite({ signal }, setup)
     nt.test('child', t => t.waitFor(read))
     runner('default', { timeout: 500 }, ctx => ctx.waitFor(read))
     function parent(t = fallback) { return t.test('child', {signal}, child => child.waitFor(read)) }
