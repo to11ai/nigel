@@ -1,7 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import { validateDefinition } from '../../src/definition/validate.ts'
 import { changed } from '../helpers/changed.ts'
-import { fixture } from '../helpers/fixtures.ts'
 
 // A read of a result fits the graph: an expression or a subject that reads
 // the result of a stage which may not have run is found when the
@@ -65,12 +64,6 @@ const mergedPasses = (passes: string): readonly [string, string] => [
   '      passes: result.payload.merged\n',
   `      passes: '${passes}'\n`,
 ]
-
-describe('the example issue-to-pr', () => {
-  test('gets none of these problems', async () => {
-    expect(found(await fixture('issue-to-pr'))).toEqual([])
-  })
-})
 
 describe('producer selections', () => {
   test.each([

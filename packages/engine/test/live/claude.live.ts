@@ -9,9 +9,9 @@ import { listenForTools } from '../../src/runner/http-tools.ts'
 import type { Process, Sandbox } from '../../src/sandbox/types.ts'
 import {
   freshSandbox,
-  qualification,
   qualificationCalls,
   releaseAfterNote,
+  startQualification,
 } from '../harness/loopback.ts'
 
 function withStdin(
@@ -41,8 +41,8 @@ it.live.each(['result', 'steering', 'isolated', 'settings control'] as const)(
   'Claude live: %s',
   (scenario) =>
     Effect.gen(function* () {
-      const { model, env } = qualification(process.env)
-      const sandbox = yield* freshSandbox
+      const { model, env, trigger, limitMicrosUSD, sandbox } =
+        yield* startQualification(process.env, scenario, freshSandbox)
       const control = scenario === 'settings control'
       const steering = scenario === 'steering'
       const hooks = []
@@ -73,7 +73,13 @@ it.live.each(['result', 'steering', 'isolated', 'settings control'] as const)(
         }
       }
       const adapter = yield* claudeCodeAdapter(startAcpSession)
-      yield* Effect.logInfo({ scenario, versions: adapter.versions, model })
+      yield* Effect.logInfo({
+        scenario,
+        versions: adapter.versions,
+        model,
+        trigger,
+        limitMicrosUSD,
+      })
       const suffix = randomUUID()
       const fixture = yield* qualificationCalls(steering ? suffix : undefined)
       const open = yield* listenForTools()

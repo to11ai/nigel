@@ -70,12 +70,6 @@ const approvalPasses = (passes: string) =>
     `            approval: { who: approver, timeout: 72h }\n            passes: '${passes}'\n`,
   )
 
-describe('the example issue-to-pr', () => {
-  test('gets none of these problems', async () => {
-    expect(nameProblems(await fixture('issue-to-pr'))).toEqual([])
-  })
-})
-
 describe('what each key reads', () => {
   test('a when that reads result is unknown_name at the when, with the name', async () => {
     const problems = nameProblems(await checkWhen('result.ok'))

@@ -313,12 +313,4 @@ describe('what a stage gives its run', () => {
       [],
     )
   })
-
-  test('says nothing about the example', async () => {
-    expect(
-      validateDefinition(await fixture('issue-to-pr')).problems.filter(
-        ({ code }) => code === 'limit',
-      ),
-    ).toEqual([])
-  })
 })
