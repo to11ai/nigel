@@ -60,7 +60,7 @@ function headingText(title: string) {
     if (part.startsWith('`')) lastTick.set(part, i)
   }
 
-  const open: number[] = []
+  const open: { index: number; remaining: number }[] = []
   let code = ''
   for (const [i, part] of parts.entries()) {
     if (code) {
@@ -70,18 +70,22 @@ function headingText(title: string) {
     } else if (part.startsWith('_')) {
       const before = parts[i - 1] ?? ' '
       const after = parts[i + 1] ?? ' '
-      const opener = open.at(-1)
-      if (
-        opener !== undefined &&
-        parts[opener] === part &&
-        !/[\s\\]$/.test(before) &&
-        !/^[\p{L}\p{N}]/u.test(after)
-      ) {
-        parts[opener] = ''
-        parts[i] = ''
-        open.pop()
-      } else if (!/[\p{L}\p{N}\\]$/u.test(before) && !/^\s/.test(after)) {
-        open.push(i)
+      let remaining = part.length
+      if (!/[\s\\]$/.test(before) && !/^[\p{L}\p{N}]/u.test(after)) {
+        // Why: a single run can close both inner and outer emphasis.
+        while (remaining) {
+          const opener = open.at(-1)
+          if (!opener) break
+          const used = Math.min(remaining, opener.remaining)
+          remaining -= used
+          opener.remaining -= used
+          parts[opener.index] = '_'.repeat(opener.remaining)
+          if (!opener.remaining) open.pop()
+        }
+        parts[i] = '_'.repeat(remaining)
+      }
+      if (remaining && !/[\p{L}\p{N}\\]$/u.test(before) && !/^\s/.test(after)) {
+        open.push({ index: i, remaining })
       }
     }
   }

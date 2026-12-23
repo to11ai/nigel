@@ -6,7 +6,7 @@ test('the inventory keeps the preamble and fenced bytes but not sample headings 
   const files = new Map([
     [
       'docs/a.md',
-      'Intro\n## A\n[Other](b.md#two)\n~~~~\n~~~\n## A\n[Missing](x)\n~~~~\n## A\n[First](#a)\n### What does _not_ qualify\n### run_id and `_id_`\n### _foo_bar_ __strong__ ___both___\n### __outer _inner_ text__ and ``_id_ ` x``',
+      'Intro\n## A\n[Other](b.md#two)\n~~~~\n~~~\n## A\n[Missing](x)\n~~~~\n## A\n[First](#a)\n### What does _not_ qualify\n### run_id and `_id_`\n### _foo_bar_ __strong__ ___both___\n### __outer _inner_ text__ and ``_id_ ` x``\n### __outer _inner___ and ___inner_ outer__',
     ],
   ])
   const { sections, links } = inventory(files)
@@ -20,6 +20,7 @@ test('the inventory keeps the preamble and fenced bytes but not sample headings 
       ['docs/a.md#run_id-and-_id_', 12],
       ['docs/a.md#foo_bar-strong-both', 13],
       ['docs/a.md#outer-inner-text-and-_id_--x', 14],
+      ['docs/a.md#outer-inner-and-inner-outer', 15],
     ],
   )
   assert.deepEqual(links, [
