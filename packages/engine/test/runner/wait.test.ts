@@ -259,6 +259,21 @@ const notices = (id: string) =>
     events.filter((e) => e.type === 'harness.notice').map((e) => e.payload),
   )
 
+const pendingNotice =
+  'Comment delivery is pending. An owner can redirect to interrupt the current work.'
+
+const expectPendingNotice = Effect.fnUntraced(function* (
+  id: string,
+  notice: Effect.Effect<number>,
+  prior: readonly unknown[],
+) {
+  const start = yield* Clock.currentTimeMillis
+  yield* TestClock.adjust(9999)
+  assert.deepStrictEqual(yield* notices(id), prior)
+  yield* TestClock.adjust(1)
+  assert.strictEqual(yield* notice, start + 10000)
+})
+
 it.effect.each([false, true])(
   'active work delays several comments with one notice at ten seconds (long sub-agent name: %s)',
   (longName) =>
@@ -303,7 +318,7 @@ it.effect.each([false, true])(
         const expected = [
           {
             text: longName
-              ? 'Comment delivery is pending. An owner can redirect to interrupt the current work.'
+              ? pendingNotice
               : 'Comment delivery is pending while the agent works on “Read ***”. An owner can redirect to interrupt the current work.',
           },
         ]
@@ -344,15 +359,19 @@ it.effect(
             [n],
           )
           yield* received(n + 1, 'during_turn')
-          yield* /* virtual timer: cross the notice deadline only for the later sends */ TestClock.adjust(
-            n === 1 ? 5000 : 10000,
-          )
-          if (n > 1) yield* notice
+          if (n === 1)
+            yield* /* virtual timer: reply halfway to the notice deadline */ TestClock.adjust(
+              5000,
+            )
+          else
+            yield* expectPendingNotice(
+              id,
+              notice,
+              Array(n - 2).fill({ text: pendingNotice }),
+            )
           assert.deepStrictEqual(
             yield* notices(id),
-            Array(n - 1).fill({
-              text: 'Comment delivery is pending. An owner can redirect to interrupt the current work.',
-            }),
+            Array(n - 1).fill({ text: pendingNotice }),
           )
           assert.lengthOf(sessions[0]?.attempts ?? [], n + 1)
           assert.strictEqual(sessions[0]?.interrupts, 0)
@@ -360,9 +379,10 @@ it.effect(
           assert.deepStrictEqual((yield* beat).attempts[0]?.confirmed, [
             { id: n, way: 'during_turn' },
           ])
-          yield* /* virtual timer: a gap longer than the notice interval */ TestClock.adjust(
-            11000,
+          yield* /* virtual timer: leave a full notice interval between sends */ TestClock.adjust(
+            10000,
           )
+          assert.isEmpty((yield* beat).steering)
           assert.lengthOf(yield* notices(id), n - 1)
         }
         assert.lengthOf(
@@ -3566,8 +3586,10 @@ it.effect(
           [1],
         )
         yield* notice
-        yield* TestClock.adjust(10000)
-        yield* notice
+        const reminder = {
+          text: 'The turn ended without a result and without a question. Sent a reminder.',
+        }
+        yield* expectPendingNotice(id, notice, [reminder])
         yield* Deferred.succeed(late, undefined)
         yield* beat
         assert.deepStrictEqual(
@@ -3576,7 +3598,10 @@ it.effect(
         )
         yield* TestClock.adjust(12000)
         yield* beat
-        assert.lengthOf(yield* notices(id), 2)
+        assert.deepStrictEqual(yield* notices(id), [
+          reminder,
+          { text: pendingNotice },
+        ])
         assert.strictEqual(sessions[0]?.interrupts, 0)
       }),
     ),
@@ -4812,7 +4837,7 @@ const delayedAsk = Effect.fnUntraced(function* (
           input.tool === 'ask'
             ? Effect.andThen(
                 Deferred.succeed(committed, undefined),
-                /* virtual timer: keep the asking turn active across a heartbeat */ Effect.sleep(
+                /* virtual timer: keep the question active through a heartbeat */ Effect.sleep(
                   1500,
                 ),
               )
