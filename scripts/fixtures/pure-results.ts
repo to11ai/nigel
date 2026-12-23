@@ -4,7 +4,19 @@ import { resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { type fakeTaskCache, restore } from './task-cache.ts'
 
-export type PureFile = {
+type Work =
+  | { layer: 'pure' }
+  | { layer: 'database'; postgres: string }
+  | { layer: 'acceptance'; postgres: string; scenarios: readonly string[] }
+  | {
+      layer: 'crash'
+      postgres: string
+      control: readonly string[]
+      injections: readonly number[]
+    }
+
+export type TestFile = {
+  work: Work
   purpose: 'ordinary' | 'benchmark' | 'control' | 'audit' | 'flake'
   file: string
   cases: readonly string[]
@@ -18,18 +30,61 @@ type Result = {
   file: string
   passed: boolean
   cases: { name: string; status: string }[]
+  work: Work
+}
+
+function distinct(values: readonly unknown[]) {
+  return (
+    Array.isArray(values) &&
+    values.length > 0 &&
+    new Set(values).size === values.length
+  )
+}
+
+function named(names: readonly string[]) {
+  return (
+    distinct(names) &&
+    names.every((name) => typeof name === 'string' && name.trim())
+  )
+}
+
+function known(work: Work, cwd: string, files: Record<string, string>) {
+  if (work?.layer === 'pure') return true
+  if (
+    !files['migration.sql'] ||
+    typeof work?.postgres !== 'string' ||
+    !/^\d+\.\d+$/.test(work.postgres)
+  )
+    return false
+  if (work.layer === 'database') return true
+  if (work.layer === 'acceptance') {
+    if (!files['edition.mjs'] || !files['editions.json']) return false
+    const editions = JSON.parse(
+      readFileSync(resolve(cwd, 'editions.json'), 'utf8'),
+    )
+    return (
+      named(work.scenarios) &&
+      work.scenarios.every((name) => Object.hasOwn(editions, name))
+    )
+  }
+  return (
+    work.layer === 'crash' &&
+    named(work.control) &&
+    distinct(work.injections) &&
+    work.injections.every(
+      (n) => Number.isSafeInteger(n) && n >= 1 && n <= work.control.length,
+    )
+  )
 }
 
 // Why the whole directory: this closed fixture reads data outside its import graph.
-function observe(cwd: string, task: PureFile, files: Record<string, string>) {
+function observe(cwd: string, task: TestFile, files: Record<string, string>) {
   if (
     task.purpose !== 'ordinary' ||
     !Object.hasOwn(files, task.file) ||
     !task.platform.trim() ||
     !task.runtime.trim() ||
-    !task.cases.length ||
-    task.cases.some((name) => !name.trim()) ||
-    new Set(task.cases).size !== task.cases.length
+    !named(task.cases)
   )
     return
   try {
@@ -51,6 +106,7 @@ function observe(cwd: string, task: PureFile, files: Record<string, string>) {
       )
         return
     }
+    if (!known(task.work, cwd, files)) return
     return hash('sha256', JSON.stringify({ task, files }))
   } catch {
     // An unreadable input leaves execution to the runner.
@@ -58,7 +114,7 @@ function observe(cwd: string, task: PureFile, files: Record<string, string>) {
   }
 }
 
-export function pureResults(
+export function fileResults(
   remote: ReturnType<typeof fakeTaskCache>['remote'],
   reviewed: Record<string, string>,
 ) {
@@ -73,8 +129,8 @@ export function pureResults(
   return function run(
     credential: symbol | undefined,
     cwd: string,
-    task: PureFile,
-    execute: (cwd: string, task: PureFile) => Result,
+    task: TestFile,
+    execute: (cwd: string, task: TestFile) => Result,
   ) {
     const key = observe(cwd, task, files)
     if (!key || !credential)
@@ -84,6 +140,7 @@ export function pureResults(
       file: task.file,
       passed: true,
       cases: task.cases.map((name) => ({ name, status: 'passed' })),
+      work: task.work,
     }
     const entry = restore(remote, credential, key)
     if (
@@ -102,7 +159,7 @@ export function pureResults(
       try {
         receipts.set(
           key,
-          remote.upload(credential, key, JSON.stringify(result)),
+          remote.upload(credential, key, JSON.stringify(expected)),
         )
       } catch {
         // A read-only handle still gets the fresh result.

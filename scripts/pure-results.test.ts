@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import {
+  copyFileSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -11,7 +13,7 @@ import {
 } from 'node:fs'
 import { relative, resolve } from 'node:path'
 import { type TestContext, test } from 'node:test'
-import { type PureFile, pureResults } from './fixtures/pure-results.ts'
+import { fileResults, type TestFile } from './fixtures/pure-results.ts'
 import { fakeTaskCache } from './fixtures/task-cache.ts'
 
 const file = 'elapsed.test.mjs'
@@ -31,10 +33,24 @@ const files = {
   'pnpm-lock.yaml': readFileSync('pnpm-lock.yaml', 'utf8'),
 }
 
-function checkouts(t: TestContext) {
+function checkouts(t: TestContext, suite: Record<string, string> = files) {
   mkdirSync('.amp/in/orb-backup', { recursive: true })
-  const root = mkdtempSync(resolve('.amp/in/orb-backup/pure-'))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const root = mkdtempSync(resolve('.amp/in/orb-backup/results-'))
+  t.after(async () => {
+    // Why sweep before removal: a killed probe cannot stop its own server.
+    for (const name of readdirSync(root)) {
+      if (!name.startsWith('work-')) continue
+      const workspace = resolve(root, name)
+      if (!readdirSync(workspace).some((file) => file !== 'edition.mjs'))
+        continue
+      const { removeDeadFolders } = await import(
+        '../packages/engine/test/setup/database.ts'
+      )
+      await removeDeadFolders(workspace)
+      assert(readdirSync(workspace).every((file) => file === 'edition.mjs'))
+    }
+    rmSync(root, { recursive: true, force: true })
+  })
   const first = resolve(root, 'first')
   const second = resolve(root, 'second')
   const git = (...args: string[]) =>
@@ -50,7 +66,7 @@ function checkouts(t: TestContext) {
     })
   mkdirSync(resolve(first, 'suite'), { recursive: true })
   git('init', '-q')
-  for (const [path, text] of Object.entries(files))
+  for (const [path, text] of Object.entries(suite))
     writeFileSync(resolve(first, 'suite', path), text)
   git('add', '.')
   git(
@@ -73,6 +89,7 @@ function checkouts(t: TestContext) {
 }
 
 const task = {
+  work: { layer: 'pure' },
   purpose: 'ordinary',
   file,
   cases: ['second', 'pair'],
@@ -81,7 +98,7 @@ const task = {
   runtime: process.version,
 } as const
 
-function execute(cwd: string, selected: PureFile) {
+function execute(cwd: string, selected: TestFile) {
   const child =
     /* external deadline: stop a stalled Vitest process before accepting its report */
     spawnSync(
@@ -120,10 +137,11 @@ function execute(cwd: string, selected: PureFile) {
         status: row.status,
       }),
     ),
+    work: { layer: 'pure' } as const,
   }
 }
 
-function cache() {
+function cache(suite: Record<string, string> = files) {
   const repository = 'acme/api'
   const { workflow, remote } = fakeTaskCache(repository, [])
   const writer = workflow({ event: 'push', repository, ref: 'refs/heads/main' })
@@ -138,9 +156,211 @@ function cache() {
     remote,
     writer,
     reader,
-    run: pureResults(remote, files),
+    run: fileResults(remote, suite),
   }
 }
+
+const databaseFiles = {
+  'publish.ts': readFileSync('scripts/fixtures/publish.ts', 'utf8'),
+  'migration.sql': 'create table published (id int primary key)',
+  'pnpm-lock.yaml': files['pnpm-lock.yaml'],
+}
+const postgres = JSON.parse(
+  readFileSync('packages/engine/package.json', 'utf8'),
+)
+  .dependencies['embedded-postgres'].split('.')
+  .slice(0, 2)
+  .join('.')
+const database = {
+  ...task,
+  file: 'publish.ts',
+  env: {},
+  cases: ['publish'],
+  work: { layer: 'database', postgres },
+} as const
+
+function publish(cwd: string, selected: TestFile) {
+  // Why sibling processes: killing a stalled probe must not strand the command.
+  const workspace = mkdtempSync(resolve(cwd, '../../work-'))
+  const editions: string[] = []
+  if (selected.work.layer === 'acceptance') {
+    const source = resolve(cwd, 'edition.mjs')
+    const cli = resolve(workspace, 'edition.mjs')
+    copyFileSync(source, cli)
+    assert.deepEqual(readFileSync(cli), readFileSync(source))
+    for (const scenario of selected.work.scenarios) {
+      const output =
+        /* external deadline: bound the installed command even if it ignores SIGTERM */
+        execFileSync(process.execPath, [cli, scenario], {
+          cwd,
+          env: selected.env,
+          encoding: 'utf8',
+          timeout: 5000,
+          killSignal: 'SIGKILL',
+        })
+      editions.push(output.trim())
+    }
+  }
+  const child =
+    /* external deadline: bound the database probe including server startup and teardown */
+    spawnSync(
+      process.execPath,
+      [
+        selected.file,
+        new URL('../packages/engine/test/setup/database.ts', import.meta.url)
+          .href,
+        workspace,
+        JSON.stringify(selected.work),
+        ...editions,
+      ],
+      {
+        cwd,
+        env: selected.env,
+        encoding: 'utf8',
+        timeout: 15000,
+        killSignal: 'SIGKILL',
+      },
+    )
+  assert.ifError(child.error)
+  assert.equal(child.signal, null)
+  assert(child.stdout, child.stderr)
+  return { ...JSON.parse(child.stdout), exit: child.status }
+}
+
+function reuse(
+  t: TestContext,
+  suite: Record<string, string>,
+  selected: TestFile,
+) {
+  const { first, second } = checkouts(t, suite)
+  const { run, writer, reader } = cache(suite)
+  const fresh = run(writer, first, selected, publish)
+  assert.equal(fresh.cache, 'miss')
+  assert.equal(fresh.result.passed, true)
+  assert.deepEqual(
+    run(reader, second, selected, () => assert.fail('executed on a hit')),
+    {
+      cache: 'hit',
+      result: fresh.result,
+    },
+  )
+  return { second, run, reader, writer, result: fresh.result }
+}
+
+test('a database pass requires the same PostgreSQL version and migration', (t) => {
+  const { second, run, reader } = reuse(t, databaseFiles, database)
+  const changed = { ...database, work: { ...database.work, postgres: '17.1' } }
+  assert.equal(run(reader, second, changed, publish).cache, 'miss')
+  writeFileSync(
+    resolve(second, 'migration.sql'),
+    'create table published (id int)',
+  )
+  assert.equal(run(reader, second, database, publish).result.passed, false)
+})
+
+const acceptanceFiles = {
+  ...databaseFiles,
+  'edition.mjs': `import { readFileSync } from 'node:fs'
+    const editions = JSON.parse(readFileSync('editions.json', 'utf8'))
+    console.log(editions[process.argv[2]])`,
+  'editions.json': '{"draft":1,"final":2}',
+}
+const acceptance = {
+  ...database,
+  work: { layer: 'acceptance', postgres, scenarios: ['draft', 'final'] },
+} as const
+
+test('acceptance checks the selected scenarios, installed command and external fixture', (t) => {
+  const { second, run, reader, writer } = reuse(t, acceptanceFiles, acceptance)
+  const subset = {
+    ...acceptance,
+    work: { ...acceptance.work, scenarios: ['draft'] },
+  }
+  const fresh = run(writer, second, subset, publish)
+  assert.equal(fresh.cache, 'miss')
+  assert.deepEqual(fresh.result.work, subset.work)
+  const other = {
+    ...acceptance,
+    work: { ...acceptance.work, scenarios: ['final'] },
+  }
+  assert.equal(run(reader, second, other, () => failed).cache, 'miss')
+  for (const [path, fault] of [
+    ['edition.mjs', 'console.log(1)'],
+    ['editions.json', '{"draft":1,"final":3}'],
+  ] as const) {
+    writeFileSync(resolve(second, path), fault)
+    assert.equal(
+      run(reader, second, acceptance, publish).result.passed,
+      false,
+      path,
+    )
+    writeFileSync(resolve(second, path), acceptanceFiles[path])
+  }
+})
+
+const crash = {
+  ...database,
+  work: {
+    layer: 'crash',
+    postgres,
+    control: ['draft', 'final'],
+    injections: [1, 2],
+  },
+} as const
+
+test('a crash pass covers the uninterrupted control and each requested lost reply', (t) => {
+  const { second, run, reader, writer, result } = reuse(t, databaseFiles, crash)
+  for (const point of [1, 2]) {
+    const selected = { ...crash, work: { ...crash.work, injections: [point] } }
+    const fresh = run(writer, second, selected, publish)
+    assert.equal(fresh.cache, 'miss')
+    assert.deepEqual(fresh.result.work, selected.work)
+  }
+  const changed = {
+    ...crash,
+    work: { ...crash.work, control: ['final', 'draft'] },
+  }
+  assert.equal(run(reader, second, changed, () => failed).cache, 'miss')
+  const fresh = run(reader, second, { ...crash, purpose: 'control' }, publish)
+  assert.deepEqual(fresh, { cache: 'disabled', result })
+})
+
+test('a green file summary cannot cover unknown inputs or missing layer evidence', (t) => {
+  const { first } = checkouts(t, acceptanceFiles)
+  const { writer, run, remote } = cache(acceptanceFiles)
+  const upload = t.mock.method(remote, 'upload')
+  const summary = {
+    exit: 0,
+    file: database.file,
+    passed: true,
+    cases: [{ name: 'publish', status: 'passed' }],
+  }
+  for (const work of [
+    { ...database.work, postgres: '' },
+    { ...acceptance.work, scenarios: [] },
+    { ...acceptance.work, scenarios: ['preview'] },
+    { ...crash.work, control: [] },
+    { ...crash.work, injections: [3] },
+  ]) {
+    const selected = { ...database, work }
+    assert.equal(
+      run(writer, first, selected, () => ({ ...summary, work })).cache,
+      'disabled',
+    )
+  }
+  for (const [selected, work] of [
+    [database, { ...database.work, postgres: '17.1' }],
+    [acceptance, { ...acceptance.work, scenarios: ['draft'] }],
+    [crash, { ...crash.work, control: ['final', 'draft'] }],
+    [crash, { ...crash.work, injections: [1] }],
+  ] as const) {
+    assert.equal(
+      run(writer, first, selected, () => ({ ...summary, work })).cache,
+      'miss',
+    )
+  }
+  assert.equal(upload.mock.callCount(), 0)
+})
 
 test('an isolated checkout reuses a complete pure file across an unrelated edit', (t) => {
   const { first, second } = checkouts(t)
@@ -198,7 +418,13 @@ test('each changed execution input runs fresh and a transitive fault reaches Vit
 
 const secondCase = { name: 'second', status: 'passed' }
 const pair = { name: 'pair', status: 'passed' }
-const pass = { exit: 0, file, passed: true, cases: [secondCase, pair] }
+const pass = {
+  exit: 0,
+  file,
+  passed: true,
+  cases: [secondCase, pair],
+  work: task.work,
+}
 const failed = { ...pass, exit: 1, passed: false }
 
 test('a failing, incomplete or mismatched execution cannot supply a later pass', (t) => {

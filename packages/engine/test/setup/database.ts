@@ -289,10 +289,10 @@ async function isRunOf(pid: number, folder: string): Promise<boolean> {
   const changed = (await stat(folder)).mtimeMs
   let elapsed: string
   try {
-    elapsed = execFileSync('ps', ['-o', 'etime=', '-p', `${pid}`], {
-      encoding: 'utf8',
-    }).trim()
+    elapsed = processField(pid, 'etime').trim()
   } catch {
+    // Why keep the folder on timeout: a live run can still be starting
+    // its server and have no postmaster.pid yet.
     return true
   }
   // ps writes the time since the start as [[dd-]hh:]mm:ss.
@@ -347,14 +347,20 @@ async function serverPid(folder: string): Promise<number | undefined> {
   return pid > 0 ? pid : undefined
 }
 
+function processField(pid: number, field: 'args' | 'etime') {
+  return /* external deadline: bound process inspection even after a killed probe */ execFileSync(
+    'ps',
+    ['-ww', '-o', `${field}=`, '-p', `${pid}`],
+    { encoding: 'utf8', timeout: 2000, killSignal: 'SIGKILL' },
+  )
+}
+
 // Why the command line is read: the process id in a postmaster.pid that a
 // killed server left can belong to another process by now, which must not be
 // stopped.
 function isServerOf(pid: number, folder: string): boolean {
   try {
-    const args = execFileSync('ps', ['-ww', '-o', 'args=', '-p', `${pid}`], {
-      encoding: 'utf8',
-    })
+    const args = processField(pid, 'args')
     // Why the whole name: the folder of another run can begin with the name
     // of this one, and its server must not be stopped for it.
     return `${args.trimEnd()} `.includes(`-D ${folder} `)
