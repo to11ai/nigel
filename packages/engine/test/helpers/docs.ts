@@ -71,7 +71,10 @@ function headingText(title: string) {
     if (code) {
       if (part === code) code = ''
     } else if (part.startsWith('`')) {
-      if (lastTick.get(part) !== i) code = part
+      // Why: outside code a lone backslash escapes only the first tick.
+      // Inside code the backslash is literal, so closers keep their full width.
+      const ticks = parts[i - 1] === '\\' ? part.slice(1) : part
+      if ((lastTick.get(ticks) ?? -1) > i) code = ticks
     } else if (part.startsWith('_')) {
       const before = parts[i - 1]?.match(/.$/u)?.[0] ?? ' '
       const after = parts[i + 1]?.match(/^./u)?.[0] ?? ' '

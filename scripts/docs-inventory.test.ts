@@ -16,6 +16,9 @@ test('the inventory keeps the preamble and fenced bytes but not sample headings 
         String.raw`### \\_foo_ and \_lit_`,
         '### __a!_?',
         '### ×_foo_',
+        '### \\`_word_\\` then `_id_`',
+        '### \\``_id_` then _word_',
+        '### `_id_\\` then _word_',
       ].join('\n'),
     ],
   ])
@@ -34,6 +37,9 @@ test('the inventory keeps the preamble and fenced bytes but not sample headings 
       ['docs/a.md#foo-and-_lit_', 16],
       ['docs/a.md#__a_', 17],
       ['docs/a.md#_foo_', 18],
+      ['docs/a.md#word-then-_id_', 19],
+      ['docs/a.md#_id_-then-word', 20],
+      ['docs/a.md#_id_-then-word-1', 21],
     ],
   )
   assert.deepEqual(links, [
