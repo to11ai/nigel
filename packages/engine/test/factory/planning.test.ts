@@ -1,5 +1,4 @@
 import { ok } from 'node:assert/strict'
-import { execFileSync, spawnSync } from 'node:child_process'
 import {
   cpSync,
   existsSync,
@@ -29,6 +28,7 @@ import {
 import { claim, report, submit } from '../helpers/runner.ts'
 import { applyFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
+import { outputOf, runCommand } from './command.ts'
 
 const root = resolve(import.meta.dirname, '../../../..')
 const base = 'abcdef0123456789abcdef0123456789abcdef01'
@@ -102,7 +102,7 @@ const identifyPlan = Effect.fnUntraced(function* (
   yield* Effect.addFinalizer(() =>
     Effect.sync(() => rmSync(cwd, { recursive: true, force: true })),
   )
-  execFileSync('sh', ['-ec', spec.command], {
+  outputOf('sh', ['-ec', spec.command], {
     cwd,
     env: Object.fromEntries(
       spec.variables.map(({ name, value }) => [name, value]),
@@ -183,29 +183,30 @@ const taskBranch = Effect.gen(function* () {
     GIT_CONFIG_VALUE_0: 'https://github.com/to11ai/nigel.git',
   }
   const git = (...args: string[]) =>
-    execFileSync('git', args, { cwd: repo, env, encoding: 'utf8' }).trim()
+    outputOf('git', args, { cwd: repo, env }).trim()
   git('init', '-q', '-b', 'main')
   git('config', 'user.name', 'Alice')
   git('config', 'user.email', 'alice@example.org')
-  const commit = (path: string, text: string) => {
+  const write = (path: string, text: string) =>
     writeFileSync(join(repo, path), text)
+  const commit = (path: string, text: string) => {
+    write(path, text)
     git('add', path)
     git('commit', '-qm', 'change')
     return git('rev-parse', 'HEAD')
   }
   mkdirSync(join(repo, 'scripts'))
-  commit('package.json', '{}')
-  commit('pnpm-lock.yaml', "lockfileVersion: '9.0'\nimporters:\n  .: {}\n")
-  commit('unchanged.ts', 'const link = verifyExpiry(value)')
+  write('package.json', '{}')
+  write('pnpm-lock.yaml', "lockfileVersion: '9.0'\nimporters:\n  .: {}\n")
+  write('unchanged.ts', 'const link = verifyExpiry(value)')
   const unusual = 'a\tb\nc.ts'
-  commit(unusual, 'verifyExpiry(input)')
+  write(unusual, 'verifyExpiry(input)')
   if (process.platform === 'linux') {
     const name = Buffer.concat([Buffer.from(`${repo}/`), Buffer.from([255])])
     writeFileSync(name, 'verifyBytes(input)')
-    git('add', '-A')
   }
-  commit('identity.json', 'existing identity')
-  commit('change.patch', 'existing patch')
+  write('identity.json', 'existing identity')
+  write('change.patch', 'existing patch')
   for (const file of [
     'scripts/factory-review.ts',
     'scripts/review-source.ts',
@@ -219,22 +220,28 @@ const taskBranch = Effect.gen(function* () {
     'scripts/evaluations.ts',
   ]) {
     cpSync(join(root, file), join(repo, file), { recursive: true })
-    git('add', file)
   }
   // Stand in for the nested check suite, with a tail beyond the prompt's result preview.
-  const revision = commit(
+  write(
     'scripts/check-integration.ts',
     `
       const [base, head, flag] = process.argv.slice(2)
       if (flag !== '--json') throw Error('expected JSON')
-      const git = require('node:child_process').execFileSync
-      const tree = git('git', ['merge-tree', '--write-tree', base, head]).toString().trim()
-      const failed = git('git', ['show', head + ':README.md']).toString() === 'broken'
+      const { execFileSync } = require('node:child_process')
+      const git = (...args) =>
+        /* external deadline: stop stalled Git inside the check */ execFileSync('git', args, {
+          timeout: 3000, killSignal: 'SIGKILL', encoding: 'utf8',
+        })
+      const tree = git('merge-tree', '--write-tree', base, head).trim()
+      const failed = git('show', head + ':README.md') === 'broken'
       const reports = failed ? {head: {tail: 'x'.repeat(3000) + 'FAIL spelling'}} : {}
       console.log(JSON.stringify({base, head, tree, reports, classification: failed ? 'regression' : 'passed'}))
       process.exitCode = failed ? 1 : 0
     `,
   )
+  git('add', '-A')
+  git('commit', '-qm', 'base')
+  const revision = git('rev-parse', 'HEAD')
   const { project } = yield* factory
   const { id: task } = yield* createTask(newTask(project))
   yield* handIn('triage', {
@@ -257,7 +264,6 @@ const taskBranch = Effect.gen(function* () {
     }
     const options = {
       cwd,
-      encoding: 'utf8' as const,
       env: {
         ...env,
         ...Object.fromEntries(
@@ -267,7 +273,7 @@ const taskBranch = Effect.gen(function* () {
         NIGEL_RESULT_FILE: result,
       },
     }
-    const start = spawnSync(
+    const start = runCommand(
       'sh',
       [
         '-ec',
@@ -286,8 +292,7 @@ const taskBranch = Effect.gen(function* () {
     const { spec } = attempt
     ok(spec.kind === 'action')
     assert.strictEqual(start.status, 0, start.stderr)
-    const run = spawnSync('sh', ['-c', spec.command], options)
-    ok(run.status !== null)
+    const run = runCommand('sh', ['-c', spec.command], options)
     const file = JSON.parse(readFileSync(result, 'utf8'))
     assert.deepInclude(file, { base: expectedBase, head })
     if (file.classification === 'regression')
@@ -393,7 +398,6 @@ it.effect(
           const cwd = mkdtempSync(join(repo, 'workspace-'))
           const options = {
             cwd,
-            encoding: 'utf8' as const,
             env: {
               ...env,
               NIGEL_STAGE: stage,
@@ -402,14 +406,14 @@ it.effect(
               HEAD_COMMIT: small,
             },
           }
-          const start = spawnSync(
+          const start = runCommand(
             'sh',
             ['-ec', [...environment.setup, ...environment.start].join('\n')],
             options,
           )
           assert.strictEqual(start.status, 0, `${stage}: ${start.stderr}`)
           assert.equal(
-            execFileSync(
+            outputOf(
               'git',
               ['rev-parse', 'HEAD', 'FETCH_HEAD'],
               options,
@@ -418,7 +422,7 @@ it.effect(
           )
           options.env.HEAD_COMMIT = broken
           assert.notStrictEqual(
-            spawnSync('sh', ['-ec', environment.start.join('\n')], options)
+            runCommand('sh', ['-ec', environment.start.join('\n')], options)
               .status,
             0,
           )
@@ -569,7 +573,7 @@ it.effect(
         const receipt = yield* workspace('approved_plan')
         ok(receipt.attempt.spec.kind === 'action')
         assert.equal(receipt.attempt.spec.files[0]?.digest, identity.digest)
-        execFileSync('sh', ['-ec', receipt.attempt.spec.command], {
+        outputOf('sh', ['-ec', receipt.attempt.spec.command], {
           ...receipt.options,
           env: { ...receipt.options.env, NIGEL_FILES: identity.cwd },
         })
@@ -621,7 +625,7 @@ importers:
         const builder = yield* workspace('implement')
         assert.equal(builder.start.status, 0, builder.start.stderr)
         const local = (...args: string[]) =>
-          execFileSync('git', args, builder.options).trim()
+          outputOf('git', args, builder.options).trim()
         assert.equal(local('rev-parse', 'HEAD'), sensitive)
         assert.equal(
           local('diff', '--name-only', '--diff-filter=U'),
@@ -665,12 +669,11 @@ importers:
         const { setup, start } = builder.attempt.spec.environment
         const prepare = (base: string) => {
           const cwd = mkdtempSync(join(repo, 'correction-'))
-          const result = spawnSync(
+          const result = runCommand(
             'sh',
             ['-ec', [...setup, ...start].join('\n')],
             {
               cwd,
-              encoding: 'utf8',
               env: { ...builder.options.env, BASE_COMMIT: base },
             },
           )
@@ -699,11 +702,7 @@ importers:
         const stale = yield* workspace('check')
         assert.notEqual(stale.start.status, 0)
         assert.equal(
-          execFileSync(
-            'git',
-            ['rev-parse', 'FETCH_HEAD'],
-            stale.options,
-          ).trim(),
+          outputOf('git', ['rev-parse', 'FETCH_HEAD'], stale.options).trim(),
           unexpected,
         )
       }).pipe(Effect.scoped),

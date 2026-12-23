@@ -1,5 +1,4 @@
 import { ok } from 'node:assert/strict'
-import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -28,6 +27,7 @@ import { awaitTask, runWithFakes } from '../helpers/execution.ts'
 import { call, claim, report, submit } from '../helpers/runner.ts'
 import { applyFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
+import { outputOf, runCommand } from './command.ts'
 
 const root = resolve(import.meta.dirname, '../../../..')
 const feature = Effect.gen(function* () {
@@ -217,7 +217,7 @@ it.effect(
           const check = yield* next('check_spec')
           ok(check.spec.kind === 'action')
           const result = join(dir, `result-${check.run}`)
-          execFileSync('sh', ['-ec', check.spec.command], {
+          outputOf('sh', ['-ec', check.spec.command], {
             cwd: root,
             env: {
               PATH: process.env.PATH,
@@ -423,7 +423,7 @@ const split = Effect.fnUntraced(function* (
   )
   writeFileSync(join(dir, input.path), text)
   const result = join(dir, 'result')
-  const { status } = spawnSync('sh', ['-ec', check.spec.command], {
+  const { status } = runCommand('sh', ['-ec', check.spec.command], {
     cwd: root,
     env: {
       PATH: process.env.PATH,
@@ -431,7 +431,6 @@ const split = Effect.fnUntraced(function* (
       NIGEL_RESULT_FILE: result,
     },
   })
-  ok(status !== null)
   const file = JSON.parse(readFileSync(result, 'utf8'))
   yield* report(check, {
     state: 'succeeded',
