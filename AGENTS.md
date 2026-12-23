@@ -77,7 +77,7 @@ The engine lies in `packages/engine/`. The paths in these rules (`src/...`, `tes
 
 ## Tests
 
-- Write the failing test first, see it fail, then write the code.
+- Before writing code or reviewing a change, follow the [testing guide](docs/agents/testing.md). It governs failing proof, which cases to keep, how to wait and what evidence to review.
 - `pnpm check` runs the type check, the lint and the tests. It passes before every commit.
 - Tests use the fake harness and the fake sandbox. Only tests under `test/live` may need a model or a login. They run with `pnpm test:live` and not in `pnpm check`. The other test groups are in [Testing](docs/design/implementation.md#testing).
 - Fixtures and examples use neutral names such as `acme/api` and `alice`.
