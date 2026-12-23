@@ -4,7 +4,7 @@ import { TestClock } from 'effect/testing'
 import { fakeHarnessAdapter } from '../../src/harness/fake.ts'
 import { fakeSandboxProvider } from '../../src/sandbox/fake.ts'
 import { releaseAfterNote } from './loopback.ts'
-import { steeringContract } from './steering.ts'
+import { isPendingKey, steeringContract } from './steering.ts'
 
 it.effect('holds the tool until the steering prompt write finishes', () =>
   Effect.gen(function* () {
@@ -52,12 +52,15 @@ steeringContract(
     const provider = yield* fakeSandboxProvider({ name: 'fake' })
     const sandbox = yield* provider.create({ id: 'session' })
     const requests: string[][] = []
+    const submitted = yield* Deferred.make<string>()
     const reply = yield* Deferred.make<void>()
     const insert = yield* Deferred.make<'insert' | 'reject' | 'cancel'>()
     if (scenario === 'rejection') yield* Deferred.succeed(insert, 'reject')
     const fake = yield* fakeHarnessAdapter({
       injectMidTurn: true,
       delivery: (key) => {
+        if (isPendingKey(key))
+          Deferred.doneUnsafe(submitted, Effect.succeed(key))
         if (key === 'rejected' || key === 'boundary') return { insert }
         return key === 'note' && scenario !== 'tool' ? { reply } : {}
       },
@@ -118,6 +121,7 @@ steeringContract(
     return {
       session,
       requests,
+      submitted: Deferred.await(submitted),
       idleSnapshots: Effect.sync(() => snapshots),
       finish: TestClock.adjust(wait.duration),
       settle: TestClock.adjust(0),

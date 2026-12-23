@@ -1,11 +1,13 @@
+import { existsSync } from 'node:fs'
 import { mkdtempDisposable, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough, Readable } from 'node:stream'
 import { text } from 'node:stream/consumers'
 import { Schema } from 'effect'
-import { expect, test, vi } from 'vitest'
+import { expect, test } from 'vitest'
 import { TaskDetail } from '../../src/api/contract.ts'
+import { directorySignal } from '../helpers/directory.ts'
 import { invoke, local } from './task.ts'
 
 const id = 'tsk_01m904g9m0fparxt416r4hcvvb'
@@ -144,10 +146,7 @@ test('interrupting /edit lets the editor clean up without sending its draft', as
   await writeFile(
     editor,
     `#!/bin/sh
-trap 'echo restored > "$0.state"; exit 0' TERM
-echo draft > "$1"
-echo editing > "$0.state"
-while :; do sleep 0.1; done
+exec '${process.execPath}' '${join(import.meta.dirname, 'editor.ts')}' "$0" "$1"
 `,
     { mode: 0o700 },
   )
@@ -164,18 +163,17 @@ while :; do sleep 0.1; done
     env: { ...io.env, EDITOR: editor },
     signal: stop.signal,
   })
-  const state = () => readFile(`${editor}.state`, 'utf8')
+  const state = `${editor}.state`
   try {
-    await vi.waitFor(async () => expect(await state()).toBe('editing\n'), {
-      timeout: 5000,
-    })
+    await directorySignal(dir.path, () => existsSync(state), 4000)
   } finally {
     stop.abort('SIGTERM')
+    await walk
   }
   const result = await walk
   expect(result.code).toBe(143)
   expect(requests).toEqual(['GET'])
-  expect(await state()).toBe('restored\n')
+  expect(await readFile(state, 'utf8')).toBe('restored\n')
 })
 
 test.each([
@@ -280,8 +278,10 @@ test.each(['typing', 'confirmed', 'pending'])(
         output.push(line)
         if (phase === 'confirmed' && line.includes('Skipped question 5'))
           stop.abort('SIGINT')
-        if (phase === 'typing' && line.includes('question 8'))
-          setImmediate(() => stop.abort('SIGINT'))
+        if (phase === 'typing' && line.includes('question 8')) {
+          stdin.once('data', () => stop.abort('SIGINT'))
+          stdin.write('partial')
+        }
       },
     })
     expect(result.code).toBe(130)

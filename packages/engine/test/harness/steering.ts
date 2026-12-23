@@ -2,10 +2,14 @@ import { assert, it } from '@effect/vitest'
 import { Effect, Exit, Fiber, Scope, Stream } from 'effect'
 import type { HarnessEvent, Session } from '../../src/harness/types.ts'
 
+export const isPendingKey = (key: string) =>
+  key === 'note' || key === 'boundary'
+
 export interface SteeringFixture {
   readonly session: Session
   /** One snapshot per inference, with the user messages in conversation order. */
   readonly requests: ReadonlyArray<ReadonlyArray<string>>
+  readonly submitted: Effect.Effect<string>
   /** Drain work up to the next controlled wait, including the event reader. */
   readonly settle: Effect.Effect<void>
   readonly release: Effect.Effect<void>
@@ -57,7 +61,17 @@ function opener<E>(start: Start<E>) {
         .map((event) => [event.reason, event.delivered])
     assert.isEmpty(ends())
     const tools = () => events.filter((event) => event.type === 'tool_call')
-    return { ...fixture, events, ends, reader, tools, scope }
+    const pendingSend = Effect.fnUntraced(function* (
+      message: string,
+      key: string,
+    ) {
+      const pending = yield* Effect.forkScoped(session.send(message, key), {
+        startImmediately: true,
+      })
+      assert.strictEqual(yield* fixture.submitted, key)
+      return pending
+    })
+    return { ...fixture, events, ends, reader, tools, scope, pendingSend }
   })
 }
 
@@ -69,14 +83,12 @@ function insertionContract<E>(start: Start<E>) {
     'a comment joins once while the original tool runs to completion',
     () =>
       Effect.gen(function* () {
-        const { session, tools, ends, requests, settle, release, finish } =
+        const { pendingSend, tools, ends, requests, settle, release, finish } =
           yield* open('tool')
         const calls = () => tools().map((event) => [event.id, event.status])
         const id = tools()[0]?.id
         assert.deepStrictEqual(calls(), [[id, 'started']])
-        const note = yield* Effect.forkScoped(
-          session.send('include the appendix', 'note'),
-        )
+        const note = yield* pendingSend('include the appendix', 'note')
         yield* settle
         assert.deepStrictEqual(calls(), [[id, 'started']])
         assert.isEmpty(ends())
@@ -131,13 +143,11 @@ function insertionContract<E>(start: Start<E>) {
     'a comment does not decide permission and its pending reply does not block a decision',
     () =>
       Effect.gen(function* () {
-        const { session, events, ends, settle, acknowledge } =
+        const { session, pendingSend, events, ends, settle, acknowledge } =
           yield* open('permission')
         const request = events.find((event) => event.type === 'permission')
         assert.isDefined(request)
-        const note = yield* Effect.forkScoped(
-          session.send('keep the draft', 'note'),
-        )
+        const note = yield* pendingSend('keep the draft', 'note')
         yield* settle
         assert.isEmpty(ends())
         assert.isUndefined(note.pollUnsafe())
@@ -158,11 +168,17 @@ export function steeringContract<E>(start: Start<E>) {
     'interrupt overtakes a pending reply and its late arrival cannot end the replacement',
     () =>
       Effect.gen(function* () {
-        const { session, tools, ends, requests, settle, acknowledge, release } =
-          yield* open('late reply')
-        const note = yield* Effect.forkScoped(
-          session.send('keep the draft', 'note'),
-        )
+        const {
+          session,
+          pendingSend,
+          tools,
+          ends,
+          requests,
+          settle,
+          acknowledge,
+          release,
+        } = yield* open('late reply')
+        const note = yield* pendingSend('keep the draft', 'note')
         const repeat = yield* Effect.forkScoped(
           session.send('keep the draft', 'note'),
         )
@@ -205,11 +221,9 @@ export function steeringContract<E>(start: Start<E>) {
     'an ignored interrupt leaves work active until close releases a lost acknowledgement',
     () =>
       Effect.gen(function* () {
-        const { session, tools, ends, settle, scope, reader } =
+        const { session, pendingSend, tools, ends, settle, scope, reader } =
           yield* open('ignored interrupt')
-        const note = yield* Effect.forkScoped(
-          session.send('keep the draft', 'note'),
-        )
+        const note = yield* pendingSend('keep the draft', 'note')
         yield* settle
         assert.deepStrictEqual(
           tools().map((event) => event.status),
@@ -233,10 +247,9 @@ function deliveryOutcomes<E>(start: Start<E>) {
     'process exit fails the stream and an unacknowledged insertion without claiming rejection',
     () =>
       Effect.gen(function* () {
-        const { session, settle, release, reader, ends } = yield* open('exit')
-        const note = yield* Effect.forkScoped(
-          session.send('keep the draft', 'note'),
-        )
+        const { session, pendingSend, settle, release, reader, ends } =
+          yield* open('exit')
+        const note = yield* pendingSend('keep the draft', 'note')
         yield* settle
         assert.isUndefined(note.pollUnsafe())
         yield* release
@@ -282,7 +295,7 @@ function deliveryOutcomes<E>(start: Start<E>) {
     () =>
       Effect.gen(function* () {
         const {
-          session,
+          pendingSend,
           settle,
           release,
           insert,
@@ -290,9 +303,7 @@ function deliveryOutcomes<E>(start: Start<E>) {
           ends,
           idleSnapshots,
         } = yield* open('duplicate idle')
-        const pending = yield* Effect.forkScoped(
-          session.send('after idle', 'boundary'),
-        )
+        const pending = yield* pendingSend('after idle', 'boundary')
         yield* settle
         assert.isUndefined(pending.pollUnsafe())
         yield* release

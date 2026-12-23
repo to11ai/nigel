@@ -378,15 +378,15 @@ it.live('Claude makes no inference when discovery stalls', () =>
       Effect.gen(function* () {
         const session = yield* start(endpoint.url, tools)
         assert.isDefined(session.ready)
+        const ready = yield* Effect.forkScoped(session.ready, {
+          startImmediately: true,
+        })
         yield* endpoint.discovery
         assert.strictEqual(
           yield* session.send('Early', 'early'),
           'not_delivered',
         )
-        const failure = yield* Effect.flip(
-          Effect.timeout(session.ready, '1 second'),
-        )
-        assert.strictEqual(failure._tag, 'TimeoutError')
+        assert.isUndefined(ready.pollUnsafe())
       }),
     )
     endpoint.quiet()

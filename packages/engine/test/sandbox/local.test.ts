@@ -16,6 +16,7 @@ import fs, { mkdtemp, rm } from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { getDefaultHighWaterMark } from 'node:stream'
 import { assert, it } from '@effect/vitest'
 import { Duration, Effect, Exit, Fiber, Scope, Stream } from 'effect'
 import { vi } from 'vitest'
@@ -23,6 +24,7 @@ import {
   inspectLocalWork,
   localSandboxProvider,
 } from '../../src/sandbox/local.ts'
+import { directorySignal } from '../helpers/directory.ts'
 
 const temporary = Effect.acquireRelease(
   Effect.promise(() => mkdtemp(join(realpathSync(tmpdir()), 'nigel-'))),
@@ -32,6 +34,14 @@ const temporary = Effect.acquireRelease(
 function registrations(folder: string) {
   return readdirSync(folder).filter((name) => name.startsWith('.nigel-work-'))
 }
+
+const firstLine = <E>(pipe: Stream.Stream<Uint8Array, E>) =>
+  pipe.pipe(
+    Stream.decodeText(),
+    Stream.splitLines,
+    Stream.take(1),
+    Stream.mkString,
+  )
 
 it.live(
   'a command can see its own guard registration from its first instruction',
@@ -221,13 +231,22 @@ it.live(
 )
 
 function crash(root: string, phase: string) {
-  const runner = spawnSync(
-    process.execPath,
-    [join(import.meta.dirname, 'crashing-runner.ts'), phase],
-    { cwd: root, env: {}, encoding: 'utf8', timeout: 3000 },
-  )
+  const runner =
+    /* external deadline: runner fails to reach its crash point */ spawnSync(
+      process.execPath,
+      [join(import.meta.dirname, 'crashing-runner.ts'), phase],
+      { cwd: root, env: {}, encoding: 'utf8', timeout: 3000 },
+    )
   assert.strictEqual(runner.signal, 'SIGKILL', runner.stderr)
 }
+
+const gone = (pid: number) =>
+  Effect.promise(() =>
+    /* external poll: orphan processes and groups have no child exit event */ vi.waitFor(
+      () => assert.throws(() => process.kill(pid, 0), /ESRCH/),
+      { timeout: 1000, interval: 10 },
+    ),
+  )
 
 for (const [phase, groups] of [
   ['managed', 'occupied'],
@@ -240,21 +259,20 @@ for (const [phase, groups] of [
         const root = yield* temporary
         const folder = join(root, 'abandoned')
         crash(root, phase)
-        const file = join(folder, String(registrations(folder)[0]))
-        const evidence = readFileSync(file, 'utf8')
-        const { guard } = JSON.parse(evidence)
-        const survivor = yield* Effect.promise(() =>
-          vi.waitFor(() => {
-            if (phase === 'detached')
-              assert.throws(() => process.kill(-guard, 0), /ESRCH/)
-            const pid = Number(
-              readFileSync(join(folder, 'workspace/survivor'), 'utf8'),
-            )
-            assert.isAbove(pid, 1)
-            return pid
-          }),
-        )
+        const workspace = join(folder, 'workspace')
+        const published = join(workspace, 'survivor')
+        let survivor: number | undefined
         try {
+          yield* Effect.promise(() =>
+            directorySignal(workspace, () => existsSync(published), 1000),
+          )
+          const pid = Number(readFileSync(published, 'utf8'))
+          assert.isAbove(pid, 1)
+          survivor = pid
+          const file = join(folder, String(registrations(folder)[0]))
+          const evidence = readFileSync(file, 'utf8')
+          const { guard } = JSON.parse(evidence)
+          if (phase === 'detached') yield* gone(-guard)
           assert.throws(() => process.kill(guard, 0), /ESRCH/)
           assert.deepStrictEqual(yield* inspectLocalWork(root, 'abandoned'), {
             groups,
@@ -265,12 +283,16 @@ for (const [phase, groups] of [
           assert.isTrue(process.kill(survivor, 0))
           assert.strictEqual(readFileSync(file, 'utf8'), evidence)
         } finally {
-          writeFileSync(join(folder, 'workspace/release'), '')
-          yield* Effect.promise(() =>
-            vi.waitFor(() =>
-              assert.throws(() => process.kill(survivor, 0), /ESRCH/),
-            ),
-          )
+          writeFileSync(join(workspace, 'release'), '')
+          const released = () => existsSync(join(workspace, 'released'))
+          if (survivor !== undefined) {
+            yield* gone(survivor)
+            assert.isTrue(released())
+          } else {
+            yield* Effect.promise(() =>
+              directorySignal(workspace, released, 1000),
+            )
+          }
         }
       }),
   )
@@ -293,11 +315,7 @@ for (const phase of ['registering', 'running']) {
         yield* localSandboxProvider({ root })
         assert.strictEqual(readFileSync(file, 'utf8'), evidence)
         assert.strictEqual(readFileSync(join(root, 'other'), 'utf8'), 'keep')
-        yield* Effect.promise(() =>
-          vi.waitFor(() =>
-            assert.throws(() => process.kill(guard, 0), /ESRCH/),
-          ),
-        )
+        yield* gone(guard)
         const owner = join(folder, 'workspace/guard')
         if (phase === 'registering') {
           assert.isFalse(existsSync(owner))
@@ -313,7 +331,7 @@ for (const phase of ['registering', 'running']) {
           .map(Number)
         assert.strictEqual(new Set(pids).size, 3)
         yield* Effect.promise(() =>
-          vi.waitFor(
+          /* external poll: orphan descendants have no child exit events */ vi.waitFor(
             () => {
               for (const pid of pids)
                 assert.throws(() => process.kill(pid, 0), /ESRCH/)
@@ -403,16 +421,17 @@ for (const scenario of ['request', 'stop', 'incomplete', 'exhausted']) {
         join(import.meta.dirname, 'closed-control.ts'),
         scenario,
       ]
-      const runner = spawnSync(
-        '/bin/sh',
-        ['-c', 'ulimit -n 48 && exec "$@"', 'runner', ...args],
-        {
-          cwd: yield* temporary,
-          env: {},
-          encoding: 'utf8',
-          timeout: 3000,
-        },
-      )
+      const runner =
+        /* external deadline: guard fails to close broken pipes */ spawnSync(
+          '/bin/sh',
+          ['-c', 'ulimit -n 48 && exec "$@"', 'runner', ...args],
+          {
+            cwd: yield* temporary,
+            env: {},
+            encoding: 'utf8',
+            timeout: 3000,
+          },
+        )
       assert.strictEqual(runner.status, 0, runner.stderr)
     }),
   )
@@ -665,37 +684,37 @@ it.live(
     }),
 )
 
-it.live(
-  'ends the whole process group even when a child ignores SIGTERM',
-  () =>
-    Effect.gen(function* () {
-      const provider = yield* localSandboxProvider({
-        root: yield* temporary,
-        killDelayMs: 50,
-      })
-      const box = yield* provider.create({ id: 'group' })
-      const child = yield* Effect.scoped(
-        Effect.gen(function* () {
-          const command = yield* box.spawn(
-            [
-              '/bin/sh',
-              '-c',
-              `trap '' TERM; /bin/sleep 4 & echo ready >&2; wait`,
-            ],
-            { env: {} },
-          )
-          yield* Stream.runHead(command.stderr)
-          return command
-        }),
-      )
-      assert.deepStrictEqual(yield* child.end, {
-        kind: 'signaled',
-        signal: 'SIGKILL',
-      })
-      // The sleep holds its copy of stdout open until it too is gone.
-      yield* Stream.runDrain(child.stdout).pipe(Effect.timeout('1 second'))
-    }),
-  { timeout: 3000 },
+it.live('ends the whole process group even when a child ignores SIGTERM', () =>
+  Effect.gen(function* () {
+    const provider = yield* localSandboxProvider({
+      root: yield* temporary,
+      killDelayMs: 50,
+    })
+    const box = yield* provider.create({ id: 'group' })
+    const child = yield* Effect.scoped(
+      Effect.gen(function* () {
+        const command = yield* box.spawn(
+          [
+            '/bin/sh',
+            '-c',
+            `trap '' TERM; /bin/sleep 4 & echo ready >&2; wait`,
+          ],
+          { env: {} },
+        )
+        assert.strictEqual(yield* firstLine(command.stderr), 'ready')
+        return command
+      }),
+    )
+    assert.deepStrictEqual(yield* child.end, {
+      kind: 'signaled',
+      signal: 'SIGKILL',
+    })
+    yield* Stream.runDrain(child.stdout).pipe(
+      /* external deadline: surviving child holds stdout open */ Effect.timeout(
+        '1 second',
+      ),
+    )
+  }),
 )
 
 it.live(
@@ -788,26 +807,22 @@ it.live(
       const provider = yield* localSandboxProvider({ root: yield* temporary })
       const box = yield* provider.create({ id: 'tail' })
       const scope = yield* Scope.fork(yield* Effect.scope)
+      // Why: fill both sides of the duplex buffer before the final line.
+      const capacity = 2 * getDefaultHighWaterMark(false)
       const command = yield* Scope.provide(scope)(
         box.spawn(
           [
             process.execPath,
             '-e',
-            `process.stdout.write(Buffer.alloc(1024 * 1024)); console.log('last line')`,
+            `process.stdout.write(Buffer.alloc(${capacity})); console.log('last line')`,
           ],
           { env: {} },
         ),
       )
-      const [chunks, end] = yield* Effect.all(
-        [
-          Stream.runCollect(Stream.tap(command.stdout, () => Effect.sleep(50))),
-          Effect.ensuring(command.end, Scope.close(scope, Exit.void)),
-        ],
-        { concurrency: 'unbounded' },
-      )
-      assert.deepStrictEqual(end, { kind: 'exited', code: 0 })
-      const bytes = Buffer.concat(chunks)
-      assert.strictEqual(bytes.length, 1024 * 1024 + 10)
+      assert.deepStrictEqual(yield* command.end, { kind: 'exited', code: 0 })
+      yield* Scope.close(scope, Exit.void)
+      const bytes = Buffer.concat(yield* Stream.runCollect(command.stdout))
+      assert.strictEqual(bytes.length, capacity + 10)
       assert.strictEqual(bytes.subarray(-10).toString(), 'last line\n')
     }),
 )
@@ -827,17 +842,16 @@ it.live(
             [
               process.execPath,
               '-e',
-              `process.stdout.write(Buffer.alloc(1024*1024)); setTimeout(()=>console.error('ready'),100);setTimeout(()=>{},5000)`,
+              `if (!process.stdout.write(Buffer.alloc(1024 * 1024))) console.error('blocked')`,
             ],
             { env: {} },
           )
-          yield* Stream.runHead(command.stderr)
+          assert.strictEqual(yield* firstLine(command.stderr), 'blocked')
           return command
         }),
       )
       assert.strictEqual((yield* child.end).kind, 'signaled')
     }),
-  { timeout: 3000 },
 )
 
 it.live(
@@ -971,5 +985,4 @@ it.live(
       )
       assert.isFalse(yield* next.exists('old'))
     }),
-  { timeout: 3000 },
 )

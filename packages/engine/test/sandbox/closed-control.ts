@@ -75,7 +75,11 @@ await Effect.runPromise(
       const provider = yield* localSandboxProvider({ root: process.cwd() })
       const box = yield* provider.create({ id: 'guard' })
       const child = yield* box.spawn(['/bin/true'], { env: {} })
-      const end = yield* child.end.pipe(Effect.timeout('1 second'))
+      const end = yield* child.end.pipe(
+        /* external deadline: guard never reports a broken pipe */ Effect.timeout(
+          '1 second',
+        ),
+      )
       if (exhausted) {
         assert(end.kind === 'not_started')
         assert.match(end.detail, /EMFILE/)

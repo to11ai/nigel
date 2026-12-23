@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { Dirent } from 'node:fs'
+import { Dirent, readdirSync } from 'node:fs'
 import {
   mkdir,
   mkdtemp,
@@ -13,7 +13,6 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { text } from 'node:stream/consumers'
-import { setTimeout } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { Ajv2020 } from 'ajv/dist/2020.js'
 import { Effect } from 'effect'
@@ -23,6 +22,7 @@ import { type CliIo, runCli } from '../../src/cli/run.ts'
 import { publishedSchemas } from '../../src/definition/json-schema.ts'
 import type { ToolEvidence } from '../../src/definition/working-tools.ts'
 import * as guard from '../../src/sandbox/process-guard.mjs'
+import { directorySignal } from '../helpers/directory.ts'
 
 const valid = new Ajv2020().compile(publishedSchemas.case)
 
@@ -1068,15 +1068,16 @@ test.each([
   },
 )
 
+const executable = fileURLToPath(
+  new URL('../../bin/nigel.mjs', import.meta.url),
+)
+
 test('the executable can show help without a home directory', () => {
-  const executable = fileURLToPath(
-    new URL('../../bin/nigel.mjs', import.meta.url),
-  )
   const preload = `import os from 'node:os'
     import { syncBuiltinESMExports } from 'node:module'
     os.homedir = () => { throw new Error('no home') }
     syncBuiltinESMExports()`
-  const result = spawnSync(
+  const result = /* external deadline: hung help process */ spawnSync(
     process.execPath,
     [
       '--import',
@@ -1096,34 +1097,34 @@ test('the executable can show help without a home directory', () => {
     stderr: '',
     stdout: expect.stringContaining('Usage: nigel validate'),
   })
-}, 20000)
+})
 
 test('the executable ignores broken configuration and never inherits a parent definition', async () => {
-  const executable = fileURLToPath(
-    new URL('../../bin/nigel.mjs', import.meta.url),
-  )
   const cwd = join(dir, 'child')
   await mkdir(cwd)
   await symlink(dir, join(dir, '.nigel'))
   const run = (...args: string[]) =>
-    spawnSync(process.execPath, [executable, ...args], {
-      cwd,
-      encoding: 'utf8',
-      timeout: 15000,
-      env: {
-        PATH: process.env.PATH,
-        HOME: dir,
-        CI: 'true',
-        NIGEL_URL: 'invalid',
-        NIGEL_DATA: join(dir, 'project.yaml'),
+    /* external deadline: hung CLI */ spawnSync(
+      process.execPath,
+      [executable, ...args],
+      {
+        cwd,
+        encoding: 'utf8',
+        timeout: 15000,
+        env: {
+          PATH: process.env.PATH,
+          HOME: dir,
+          CI: 'true',
+          NIGEL_URL: 'invalid',
+          NIGEL_DATA: join(dir, 'project.yaml'),
+        },
       },
-    })
+    )
   expect(run('--version')).toMatchObject({ status: 0, stderr: '' })
   const root = run('--json')
   expect(root.status).toBe(0)
-  expect(
-    JSON.parse(root.stdout).commands.map((c: { name: string }) => c.name),
-  ).toEqual([
+  const { commands } = JSON.parse(root.stdout)
+  expect(commands.map((c: { name: string }) => c.name)).toEqual([
     'init',
     'doctor',
     'validate',
@@ -1270,12 +1271,12 @@ test.each([
   async (signal, json, status) => {
     const temp = join(dir, 'temp')
     await mkdir(temp)
-    const child = spawn(
+    const child = /* external deadline: kill a hung suite */ spawn(
       process.execPath,
       ['bin/nigel.mjs', 'test', dir, ...(json ? ['--json'] : [])],
       {
         cwd: new URL('../../', import.meta.url),
-        env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: temp },
+        env: { PATH: process.env.PATH, HOME: dir, TMPDIR: temp },
         timeout: 15000,
         killSignal: 'SIGKILL',
       },
@@ -1289,16 +1290,16 @@ test.each([
       err += chunk
     })
     const closed = once(child, 'close')
-    while (child.exitCode === null && child.signalCode === null) {
-      if (
-        (await readdir(temp)).some((name) => name.startsWith('nigel-suite-'))
-      ) {
-        child.kill(signal)
-        break
-      }
-      await setTimeout(10)
+    try {
+      const initializing = () =>
+        readdirSync(temp).some((name) => name.startsWith('nigel-suite-'))
+      await directorySignal(temp, initializing, 15000)
+    } finally {
+      child.kill(signal)
+      await closed
     }
-    expect((await closed)[0], err).toBe(status)
+    const [code] = await closed
+    expect(code, err).toBe(status)
     if (json) expect(err).toBe('')
     else expect(err).toContain('incomplete suite: interrupted')
     if (json)

@@ -1,9 +1,9 @@
+import { existsSync } from 'node:fs'
 import { mkdtempDisposable, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { text } from 'node:stream/consumers'
-import { setTimeout as delay } from 'node:timers/promises'
 import { assert, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import { expect, vi } from 'vitest'
@@ -14,6 +14,7 @@ import { Admission } from '../../src/runs/admission.ts'
 import { heartbeat } from '../../src/runs/heartbeat.ts'
 import * as guard from '../../src/sandbox/process-guard.mjs'
 import { TransactionClock } from '../../src/store/transaction-clock.ts'
+import { directorySignal } from '../helpers/directory.ts'
 import { applyProcess, chain, claimOf, newTask } from '../helpers/engine.ts'
 import { alice, withStore } from '../helpers/store.ts'
 import { invoke, local } from './task.ts'
@@ -105,19 +106,11 @@ it('stops the editor behind a wrapper before discarding an interrupted draft', a
     posts++
     res.end()
   })
-  await writeFile(state, '')
   await writeFile(
     editor,
     `#!/bin/sh
-if [ "$1" != child ]; then
-  "$0" child "$1" &
-  wait
-  exit
-fi
-trap 'while [ ! -s "$0.snapshots" ]; do sleep 0.02; done; [ -f "$2" ] && echo stopped > "$0.state"; exit' TERM
-echo draft > "$2"
-printf '%s\\n%s\\n' "$$" "$2" > "$0.state"
-while [ -f "$2" ]; do sleep 0.05; done 2>/dev/null
+'${process.execPath}' '${join(import.meta.dirname, 'editor.ts')}' "$0" "$1" wrapped &
+wait
 `,
     { mode: 0o700 },
   )
@@ -130,15 +123,11 @@ while [ -f "$2" ]; do sleep 0.05; done 2>/dev/null
   })
   let ready = ''
   try {
-    while (!ready) {
-      await Promise.race([
-        delay(10),
-        result.then(() => assert.fail('Editor exited before it was ready')),
-      ])
-      ready = (await readFile(state, 'utf8')).trim()
-    }
+    await directorySignal(dir.path, () => existsSync(state), 4000)
+    ready = (await readFile(state, 'utf8')).trim()
   } finally {
     controller.abort('SIGTERM')
+    await result
   }
   assert.equal((await result).code, 143)
   const child = launch.mock.results[0]?.value
