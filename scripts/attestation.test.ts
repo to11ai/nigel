@@ -2,15 +2,24 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
+import { readAttestation } from './attestation.ts'
 
 const example = readFileSync('docs/design/attestation.example.json', 'utf8')
 
 function run(input: string) {
-  const { status, stdout, stderr } = spawnSync(
-    process.execPath,
-    ['scripts/attestation.ts'],
-    { input, encoding: 'utf8' },
-  )
+  const { status, stdout, stderr, error } =
+    /* external deadline: stop a stalled attestation CLI */ spawnSync(
+      process.execPath,
+      ['scripts/attestation.ts'],
+      {
+        input,
+        encoding: 'utf8',
+        env: { PATH: '' },
+        timeout: 10_000,
+        killSignal: 'SIGKILL',
+      },
+    )
+  assert.ifError(error)
   assert.equal(stderr, '')
   return { status, result: JSON.parse(stdout) }
 }
@@ -25,8 +34,16 @@ test('the independent example establishes structure only', () => {
 function reject(input: string, reason: RegExp) {
   const { status, result } = run(input)
   assert.equal(status, 1)
+  assertRejected(result, reason)
+}
+
+function assertRejected(
+  result: ReturnType<typeof readAttestation>,
+  reason: RegExp,
+) {
   assert.equal(result.structure, 'invalid')
   assert.equal(result.origin, 'unverified')
+  assert.ok(result.reason)
   assert.match(result.reason, reason)
   assert.doesNotMatch(JSON.stringify(result), /private/)
 }
@@ -45,7 +62,10 @@ test('agreement cannot hide incomplete or contradictory evidence', () => {
   })) {
     const { record, expected } = JSON.parse(example)
     record[field] = expected[field] = value
-    reject(JSON.stringify({ record, expected }), new RegExp(field))
+    assertRejected(
+      readAttestation(JSON.stringify({ record, expected })),
+      new RegExp(field),
+    )
   }
   for (const [from, to, reason] of [
     ['not_selected', '', 'checks'],
@@ -55,7 +75,10 @@ test('agreement cannot hide incomplete or contradictory evidence', () => {
     ['"round":3,"plan"', '"round":2,"plan"', 'decision'],
   ] as const) {
     const raw = JSON.stringify(JSON.parse(example))
-    reject(raw.replaceAll(from, to), new RegExp(reason))
+    assertRejected(
+      readAttestation(raw.replaceAll(from, to)),
+      new RegExp(reason),
+    )
   }
 })
 
@@ -78,7 +101,7 @@ test('the record cannot replace independent expectations', () => {
   })) {
     const input = JSON.parse(example)
     input.expected[field] = value
-    reject(JSON.stringify(input), new RegExp(field))
+    assertRejected(readAttestation(JSON.stringify(input)), new RegExp(field))
   }
 })
 

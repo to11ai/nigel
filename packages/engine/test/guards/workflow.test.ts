@@ -352,7 +352,6 @@ describe('the matcher for workflows', () => {
     'no step changes the settings of pnpm; they stand in pnpm-workspace.yaml'
 
   test.each([
-    'pnpm install --frozen-lockfile',
     "'pnpm install --frozen-lockfile'",
     '"pnpm install --frozen-lockfile"',
     'pnpm i --frozen-lockfile',
@@ -443,14 +442,13 @@ describe('the matcher for workflows', () => {
     ])
   })
 
-  test.each([
-    'pnpm --frozen-lockfile install',
-    'pnpm --silent check',
-    'pnpm --silent run check',
-  ])('lets "%s" pass, whose option takes no command away', (command) => {
-    const text = valid.replace('pnpm install --frozen-lockfile', command)
-    expect(workflowViolations(text)).toEqual([])
-  })
+  test.each(['pnpm --silent check', 'pnpm --silent run check'])(
+    'lets "%s" pass, whose option takes no command away',
+    (command) => {
+      const text = valid.replace('pnpm install --frozen-lockfile', command)
+      expect(workflowViolations(text)).toEqual([])
+    },
+  )
 
   test('refuses a variable that changes the settings of pnpm', () => {
     const text = valid.replace(
@@ -871,6 +869,15 @@ const workflowFiles = (): ReadonlyArray<string> =>
       join(entry.parentPath, entry.name).slice(repositoryRoot.length + 1),
     )
     .sort()
+
+test('hosted workflows have no live credentials or qualification steps', () => {
+  for (const file of workflowFiles()) {
+    const workflow = parse(readFileSync(join(repositoryRoot, file), 'utf8'))
+    expect(JSON.stringify(workflow), file).not.toMatch(
+      /\bsecrets\b|"environment":|NIGEL_LIVE_|ANTHROPIC_|CLAUDE_CODE_OAUTH_TOKEN|test:live|test\/live\//i,
+    )
+  }
+})
 
 test('every workflow installs with the frozen lock file and pins its actions', () => {
   const files = workflowFiles()

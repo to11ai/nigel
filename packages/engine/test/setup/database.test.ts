@@ -576,20 +576,28 @@ describe('a run that is interrupted', () => {
 })
 
 describe('a run that is killed with SIGKILL', () => {
+  beforeEach(() => {
+    vi.stubEnv('NIGEL_TEST_PRIVATE_TMPDIR', '1')
+    vi.stubEnv('TMPDIR', directory)
+    return () => {
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('leaves its server, which the sweep of the next run stops and removes', async ({
     signal,
   }) => {
     const parent = directory
-    nestedRun = startRun({ TMPDIR: parent })
+    const hidden = await folder(`nigel-test-${deadPid()}-host`)
+    nestedRun = startRun()
     const run = await nestedRun
     signal.throwIfAborted()
-    // Only the process of Vitest, as `kill -9 <pid>` does. Its server is in
-    // the same process group and would die with it.
+    // Kill only Vitest. A group signal would kill its server too.
     const killed = new Promise((resolve) => run.child.once('exit', resolve))
     run.child.kill('SIGKILL')
     await killed
     signal.throwIfAborted()
-    // Nothing can run in a process that is killed so.
+    assert.isTrue(existsSync(hidden), 'the nested run swept private storage')
     assert.isTrue(isRunning(run.server.pid), 'the server has ended')
     assert.isTrue(existsSync(run.server.folder), 'the folder is gone')
 
