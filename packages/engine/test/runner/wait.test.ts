@@ -3154,8 +3154,11 @@ it.effect('an unanswered question releases the only place at warm expiry', () =>
     Effect.gen(function* () {
       const first = yield* asking('3s')
       const turn = yield* turns(first.run)
+      const form = yield* inProcess
+      const reply = yield* Deferred.make<void>()
+      const reported = yield* Deferred.make<void>()
       let started = 0
-      const { sessions } = yield* runWithFakes(
+      const { sessions, full } = yield* runWithFakes(
         () =>
           ++started === 1
             ? [
@@ -3165,7 +3168,19 @@ it.effect('an unanswered question releases the only place at warm expiry', () =>
                 { type: 'hang' },
               ]
             : [submit],
-        { places: 1, adapter: turn.adapter },
+        {
+          places: 1,
+          adapter: turn.adapter,
+          overrides: {
+            pause: (input) =>
+              Effect.tap(form.pause(input), () =>
+                Effect.andThen(
+                  Deferred.await(reply),
+                  Deferred.succeed(reported, undefined),
+                ),
+              ),
+          },
+        },
       )
       yield* first.asked
       yield* turn.idle
@@ -3180,6 +3195,11 @@ it.effect('an unanswered question releases the only place at warm expiry', () =>
         { reason: 'warm_period' },
       )
       const next = yield* asking('3s')
+      yield* TestClock.adjust(1000)
+      assert.isTrue(full())
+      assert.lengthOf(sessions, 1)
+      yield* Deferred.succeed(reply, undefined)
+      yield* Deferred.await(reported)
       yield* TestClock.adjust(1000)
       yield* finished(next.id, next.run)
       assert.lengthOf(sessions, 2)
