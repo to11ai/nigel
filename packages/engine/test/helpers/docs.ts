@@ -50,10 +50,43 @@ function* prose(text: string) {
 }
 
 const linkTarget = /\]\([^)]*\)/g
-// Why: GitHub drops matching emphasis markers but keeps underscores inside
-// words and code spans when it builds heading fragments.
-const headingEmphasis =
-  /(`[^`]*`)|(?<![\p{L}\p{N}_\\])(_{1,3})(?![\s_])(.+?)(?<![\s_\\])\2(?![\p{L}\p{N}_])/gu
+
+function headingText(title: string) {
+  // Why: only an equal-width backtick run closes code. An unmatched run
+  // leaves the rest of the heading open to emphasis.
+  const parts = title.match(/`+|_+|[^`_]+/g) ?? []
+  const lastTick = new Map<string, number>()
+  for (const [i, part] of parts.entries()) {
+    if (part.startsWith('`')) lastTick.set(part, i)
+  }
+
+  const open: number[] = []
+  let code = ''
+  for (const [i, part] of parts.entries()) {
+    if (code) {
+      if (part === code) code = ''
+    } else if (part.startsWith('`')) {
+      if (lastTick.get(part) !== i) code = part
+    } else if (part.startsWith('_')) {
+      const before = parts[i - 1] ?? ' '
+      const after = parts[i + 1] ?? ' '
+      const opener = open.at(-1)
+      if (
+        opener !== undefined &&
+        parts[opener] === part &&
+        !/[\s\\]$/.test(before) &&
+        !/^[\p{L}\p{N}]/u.test(after)
+      ) {
+        parts[opener] = ''
+        parts[i] = ''
+        open.pop()
+      } else if (!/[\p{L}\p{N}\\]$/u.test(before) && !/^\s/.test(after)) {
+        open.push(i)
+      }
+    }
+  }
+  return parts.join('')
+}
 
 export function outline(text: string) {
   const used = new Set<string>()
@@ -63,10 +96,9 @@ export function outline(text: string) {
   for (const { index, line } of prose(text)) {
     const title = /^ {0,3}#{1,6}\s+(.+)/.exec(line)?.[1]
     if (title) {
-      const base = title
-        .replace(/\s+#+\s*$/, '')
-        .replace(linkTarget, ']')
-        .replace(headingEmphasis, '$1$3')
+      const base = headingText(
+        title.replace(/\s+#+\s*$/, '').replace(linkTarget, ']'),
+      )
         .trim()
         .toLowerCase()
         .replace(/[^\p{L}\p{N}_ -]/gu, '')
