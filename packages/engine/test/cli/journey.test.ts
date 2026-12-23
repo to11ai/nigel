@@ -22,7 +22,7 @@ import { TaskState } from '../../src/store/task.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { TransactionClock } from '../../src/store/transaction-clock.ts'
 import { memoryBlobs } from '../helpers/blobs.ts'
-import { applyProcess, newTask } from '../helpers/engine.ts'
+import { applyProcess, newTask, queuedRun } from '../helpers/engine.ts'
 import { awaitTask, runWithFakes } from '../helpers/execution.ts'
 import { fixtures } from '../helpers/fixtures.ts'
 import { claimed, report } from '../helpers/runner.ts'
@@ -267,12 +267,14 @@ it.effect(
           draft('Hello!\n'),
           draft(greeting),
         ]
+        const initial = yield* queuedRun(id)
         const { sessions, beats } = yield* runWithFakes(
           () => turns.shift() ?? [],
           { blobs },
         )
         const waiting = (
           checkpoint: 'question' | 'first review' | 'revised review',
+          run: string,
         ) => {
           let observations = 0
           let state = 'unobserved'
@@ -286,9 +288,17 @@ it.effect(
               ['editing', 'draft', 'review', 'published'].find(
                 (name) => name === task.stage,
               ) ?? (task.stage === null ? 'none' : 'unknown')
-            if (task.state !== 'waiting') return false
-            if (checkpoint === 'question') return task.stage === 'draft'
+            const draft = task.runs[run]
+            if (task.state !== 'waiting' || draft?.attempt !== 1) return false
+            if (checkpoint === 'question')
+              return (
+                task.stage === 'draft' &&
+                Object.values(task.questions).some(
+                  (q) => q.run === run && q.state === 'open',
+                )
+              )
             return (
+              draft.state === 'succeeded' &&
               task.stage === 'review' &&
               task.visits.review === (checkpoint === 'first review' ? 1 : 2)
             )
@@ -312,7 +322,7 @@ it.effect(
             ),
           )
         }
-        yield* waiting('question')
+        yield* waiting('question', initial)
         const [question] = (yield* json('show', id)).questions
         assert.equal(question.text, 'Who should I greet?')
         assert.include(
@@ -320,7 +330,7 @@ it.effect(
           'Answered',
         )
         yield* TestClock.adjust(defaults.runner.heartbeatMs)
-        yield* waiting('first review')
+        yield* waiting('first review', initial)
         assert.include(sessions[0]?.messages[1] ?? '', 'Alice')
         const inspect = ['approval', 'show', id, 'review']
         const first = yield* json(...inspect)
@@ -331,8 +341,10 @@ it.effect(
         )
         assert.include(lost.stderr, 'outcome_unknown')
         assert.equal(lost.stdout, '')
+        const revised = yield* queuedRun(id)
+        assert.notEqual(revised, initial)
         yield* TestClock.adjust(defaults.runner.claimMs)
-        yield* waiting('revised review')
+        yield* waiting('revised review', revised)
         const current = yield* json(...inspect)
         assert.notEqual(current.digest, first.digest)
         assert.deepEqual(current.subject, { greeting })
