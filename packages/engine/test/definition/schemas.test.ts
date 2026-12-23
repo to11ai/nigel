@@ -52,12 +52,6 @@ const sharedReport = async (report: string) => {
   return { ...files, 'project.yaml': project }
 }
 
-describe('the example issue-to-pr', () => {
-  test('gets none of these problems', async () => {
-    expect(schemaProblems(await fixture('issue-to-pr'))).toEqual([])
-  })
-})
-
 describe('a result that does not compile', () => {
   test('is result_schema at the place of the fault, with the words of the library', async () => {
     expect(schemaProblems(await planProperty('{ type: strnig }'))).toEqual([

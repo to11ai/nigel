@@ -82,6 +82,7 @@ describe('outer', () => describe('inner', () => test('parser', () => {})))`,
   for (const name of Object.keys(env))
     if (name.startsWith('GIT_')) delete env[name]
   const git = (...args: string[]) =>
+    /* external deadline: stop a stalled Git command during checkout setup */
     execFileSync('git', args, {
       cwd,
       env,
@@ -138,7 +139,7 @@ test('pre-install selection keeps transitive, mandatory and media checks on a mi
     ],
   }
   function select(changes = {}, input: unknown = inventory) {
-    const result = spawnSync(
+    const result = /* external deadline: stop a hung selector */ spawnSync(
       process.execPath,
       [resolve('scripts/ci-selection.ts')],
       {
