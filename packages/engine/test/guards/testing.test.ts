@@ -251,6 +251,7 @@ const namespaces = new Map([
   ['effect/testing/TestClock', 'TestClock'],
   ['vitest', ''],
   ['@effect/vitest', '@effect/vitest'],
+  ['node:test', 'node:test'],
   ['child_process', 'node:child_process'],
   ['process', 'process'],
   ['timers', ''],
@@ -268,14 +269,15 @@ function findings({ path, text }: SourceFile): string[] {
   for (const item of program.body) {
     if (item.type !== 'ImportDeclaration' || item.importKind === 'type')
       continue
-    const source = item.source.value.replace(/^node:/, '')
+    // Why keep the prefix: only node:test names the built-in test runner.
+    const source = item.source.value.replace(/^node:(?!test$)/, '')
     const prefix = source.startsWith('.') ? '' : namespaces.get(source)
     for (const binding of item.specifiers) {
       if (
         prefix !== undefined &&
         (binding.type === 'ImportNamespaceSpecifier' ||
           (binding.type === 'ImportDefaultSpecifier' &&
-            /^(timers|child_process|process)$/.test(source)))
+            /^(node:test|timers|child_process|process)$/.test(source)))
       )
         aliases.set(binding.local.name, prefix)
       if (binding.type === 'ImportSpecifier' && binding.importKind !== 'type') {
@@ -298,6 +300,8 @@ function findings({ path, text }: SourceFile): string[] {
       return registration(called) ? called : ''
     return called
       .replace(/^[\w$]+/, (id) => aliases.get(id) ?? id)
+      .replace(/^node:test(?:\.default)?(?=$|\.(only|skip|todo)$)/, 'test')
+      .replace(/^node:test(?:\.default)?\./, '')
       .replace(/^@effect\/vitest\.(live|effect|layer|prop)\b/, 'it.$1')
       .replace(/^(?:@effect\/vitest|globalThis|global)?\./, '')
       .replace(/^vitest\./, 'vi.')
@@ -1048,6 +1052,10 @@ test('a reason covers just the matching timer, probe or external operation', () 
     const config = { retry: 2 }
     vi.setConfig(config)
     beforeEach(cleanup, { signal })
+    import runner, * as nt from 'node:test'
+    nt.describe('group', { timeout: 500 }, setup)
+    nt.test('child', t => t.waitFor(read))
+    runner('default', { timeout: 500 }, ctx => ctx.waitFor(read))
     function parent(t = fallback) { return t.test('child', {signal}, child => child.waitFor(read)) }
     test('parent', parent)
     test(async context => { await context.waitFor(read) })
@@ -1105,6 +1113,10 @@ test('a reason covers just the matching timer, probe or external operation', () 
     'fiber.pollUnsafe',
     'retry',
     'retry',
+    'timeout',
+    't.waitFor',
+    'timeout',
+    'ctx.waitFor',
     'child.waitFor',
     'context.waitFor',
     'timeout',
