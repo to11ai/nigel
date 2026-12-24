@@ -384,6 +384,7 @@ it.effect('the active budget bounds a stalled skill write', () =>
       const { id } = yield* createTask(newTask(project))
       const run = yield* queuedRun(id)
       const writing = yield* Deferred.make<void>()
+      const interrupted = yield* Deferred.make<void>()
       const { sessions } = yield* runWithFakes([submit], {
         provider: (fake) => ({
           ...fake,
@@ -394,7 +395,9 @@ it.effect('the active budget bounds a stalled skill write', () =>
                 path.endsWith('/SKILL.md')
                   ? Effect.andThen(
                       Deferred.succeed(writing, undefined),
-                      Effect.never,
+                      Effect.onInterrupt(Effect.never, () =>
+                        Deferred.succeed(interrupted, undefined),
+                      ),
                     )
                   : sandbox.writeFile(path, bytes),
             })),
@@ -403,7 +406,12 @@ it.effect('the active budget bounds a stalled skill write', () =>
       yield* awaiting(`skill write ${run}:1`, Deferred.await(writing))
       yield* TestClock.adjust(4999)
       assert.isFalse((yield* foldTask(yield* Database, id)).runs[run]?.over)
+      assert.isFalse(Deferred.isDoneUnsafe(interrupted))
       yield* TestClock.adjust(1)
+      yield* awaiting(
+        `skill interruption ${run}:1`,
+        Deferred.await(interrupted),
+      )
       const task = yield* awaitRun(id, run, (r) => r.over)
       assert.strictEqual(task.reason, 'run_failed:budget_time')
       assert.lengthOf(sessions, 0)
@@ -1822,6 +1830,7 @@ it.effect(
         const prompt = firstPrompt(run, 1)
         const clock = yield* scriptClock
         const cleanup = clock.timer(`session cleanup ${run}:1`, 16_000)
+        const release = yield* Deferred.make<void>()
         const confirmed = yield* Deferred.make<void>()
         const replies: boolean[] = []
         const logs: unknown[] = []
@@ -1843,10 +1852,12 @@ it.effect(
                   }),
                 ),
             },
-            cleanup:
+            cleanup: Effect.raceFirst(
+              Deferred.await(release),
               /* virtual timer: outlast the session cleanup deadline */ Effect.sleep(
                 cleanup.duration,
               ),
+            ),
           },
         ).pipe(
           clock.provide,
@@ -1858,6 +1869,8 @@ it.effect(
             ]),
           ),
         )
+        // Why: a failed assertion can leave the detached close waiting for the last tick.
+        yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined))
         yield* prompt.accepted
         phase('lateHeartbeat.expiry')
         yield* passing('55 seconds')
