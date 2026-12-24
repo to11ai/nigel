@@ -1,6 +1,11 @@
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
-import { brokenLinks, copiedLines, readDocs } from '../helpers/docs.ts'
+import {
+  brokenLinks,
+  copiedLines,
+  readDocs,
+  staleMarkers,
+} from '../helpers/docs.ts'
 import { fixtures } from '../helpers/fixtures.ts'
 import { repositoryRoot } from './source.ts'
 
@@ -8,18 +13,20 @@ const broken = join(fixtures, 'docs-broken')
 
 test('a shared line names each document once, ignoring fenced and short lines', async () => {
   expect(copiedLines(await readDocs(broken))).toEqual([
-    { line: '1234567890'.repeat(9), in: ['docs/a.md', 'docs/b.md'] },
+    { line: '1234567890'.repeat(9), in: ['docs/a.md:9', 'docs/b.md:3'] },
   ])
-  const line = 'x'.repeat(80)
+  const line = 'One fact'.repeat(10)
   const docs = [
     {
       path: 'a.md',
       text: ` ${line} \n${line}\nshort\n~~~~\n~~~\n${line}y\n~~~~`,
     },
     { path: 'b.md', text: `${line}\nshort\n${line}y` },
-    { path: 'c.md', text: `${line}\n${line}z\n${line}z` },
+    { path: 'c.md', text: `${line.replace(' ', '  ')}\n${line}z\n${line}z` },
   ]
-  expect(copiedLines(docs)).toEqual([{ line, in: ['a.md', 'b.md', 'c.md'] }])
+  expect(copiedLines(docs)).toEqual([
+    { line, in: ['a.md:1', 'b.md:1', 'c.md:1'] },
+  ])
   expect(copiedLines(docs, 81)).toEqual([])
 })
 
@@ -27,10 +34,71 @@ test('each long line has one home', async () => {
   expect(copiedLines(await readDocs(repositoryRoot))).toEqual([])
 })
 
+test('documents leave work markers in examples, not instructions', async () => {
+  const path = 'docs/guide.mdx'
+  const text = [
+    'Avoid `TODO` and ``FIXME: `field` ``.',
+    '~~~~md',
+    '~~~',
+    'TODO: example',
+    '~~~~',
+    'Use `nigel start`. TODO: add the next step.',
+    '<!-- FIXME: replace the old link -->',
+    '> ```md',
+    '> TODO: quoted example',
+    '> ```',
+    '> TODO: real instruction',
+    '- Run the example:',
+    '',
+    '    ~~~text',
+    '    TODO: list example',
+    '    ~~~',
+    'TODO: after the list',
+  ].join('\n')
+  expect(staleMarkers([{ path, text }])).toEqual([
+    { path, line: 6, marker: 'TODO' },
+    { path, line: 7, marker: 'FIXME' },
+    { path, line: 11, marker: 'TODO' },
+    { path, line: 17, marker: 'TODO' },
+  ])
+  expect(staleMarkers(await readDocs(repositoryRoot))).toEqual([])
+})
+
 test('missing files and missing headings have distinct reasons', async () => {
   expect(await brokenLinks(broken, await readDocs(broken))).toEqual([
-    { from: 'docs/a.md', link: 'b.md#three', reason: 'heading' },
-    { from: 'docs/a.md', link: 'c.md', reason: 'file' },
+    { from: 'docs/a.md:3', link: 'b.md#three', reason: 'heading' },
+    { from: 'docs/a.md:3', link: 'c.md', reason: 'file' },
+  ])
+})
+
+test('reference links report the broken destination at its definition', async () => {
+  const text = [
+    '[Guide][START] [Setup][old] [Example][example] [Lost][hidden]',
+    '',
+    '[start]: guide.mdx#start "First task"',
+    '[old]: guide.mdx#setup',
+    '[example]: gone.md',
+    '```md',
+    '[hidden]: hidden.md',
+    '[Sample][missing]',
+    '```',
+    'Use `[label][id]` or \\[literal][id].',
+    '[Read][valid] [More][stale]',
+    '',
+    '[valid]:',
+    '  <guide.mdx#start> "Read first"',
+    '[stale]:',
+    '  gone.mdx',
+  ].join('\n')
+  const docs = [
+    { path: 'a.md', text },
+    { path: 'guide.mdx', text: '## Start' },
+  ]
+  expect(await brokenLinks(broken, docs)).toEqual([
+    { from: 'a.md:1', link: '[Lost][hidden]', reason: 'definition' },
+    { from: 'a.md:4', link: 'guide.mdx#setup', reason: 'heading' },
+    { from: 'a.md:5', link: 'gone.md', reason: 'file' },
+    { from: 'a.md:16', link: 'gone.mdx', reason: 'file' },
   ])
 })
 
@@ -40,14 +108,14 @@ test('the entire fragment must match a heading', async () => {
     { path: 'b.md', text: '## Two' },
   ]
   expect(await brokenLinks(broken, docs)).toEqual([
-    { from: 'a.md', link: 'b.md#two#missing', reason: 'heading' },
+    { from: 'a.md:1', link: 'b.md#two#missing', reason: 'heading' },
   ])
 })
 
 test('a directory above the repository cannot satisfy a link', async () => {
   const docs = [{ path: 'docs/a.md', text: '[Root](../) [Outside](../../)' }]
   expect(await brokenLinks(broken, docs)).toEqual([
-    { from: 'docs/a.md', link: '../../', reason: 'file' },
+    { from: 'docs/a.md:1', link: '../../', reason: 'file' },
   ])
 })
 
@@ -63,8 +131,8 @@ test('security links resolve repeated headings, directories and files outside th
     },
   ]
   expect(await brokenLinks(repositoryRoot, docs)).toEqual([
-    { from: 'SECURITY.md', link: 'docs/a.md#none', reason: 'heading' },
-    { from: 'docs/a.md', link: '#hidden', reason: 'heading' },
+    { from: 'SECURITY.md:1', link: 'docs/a.md#none', reason: 'heading' },
+    { from: 'docs/a.md:3', link: '#hidden', reason: 'heading' },
   ])
 })
 
@@ -77,7 +145,7 @@ test('a heading includes the link label but not the destination', async () => {
   ]
   expect(await brokenLinks(repositoryRoot, docs)).toEqual([
     {
-      from: 'docs/a.md',
+      from: 'docs/a.md:2',
       link: '#decision-for-417httpsexampleorg',
       reason: 'heading',
     },
@@ -90,15 +158,17 @@ test('all local document links resolve', async () => {
   ).toEqual([])
 })
 
-test('the guard reads nested documents and the three root documents when present', async () => {
+test('the guard reads nested Markdown and MDX and the root documents when present', async () => {
   expect((await readDocs(broken)).map((doc) => doc.path)).toEqual([
     'docs/a.md',
     'docs/b.md',
+    'docs/guide/start.mdx',
   ])
   expect((await readDocs(repositoryRoot)).map((doc) => doc.path)).toEqual(
     expect.arrayContaining([
       'README.md',
       'AGENTS.md',
+      'GLOSSARY.md',
       'SECURITY.md',
       'docs/design/overview.md',
       'packages/engine/AGENTS.md',

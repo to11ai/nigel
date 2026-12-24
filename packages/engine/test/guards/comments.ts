@@ -5,6 +5,7 @@ import { isCode } from './source.ts'
 export interface Comment {
   readonly line: number
   readonly text: string
+  readonly block?: number
 }
 
 // The comments of a file. The name of the file says how it writes a
@@ -26,10 +27,12 @@ export function commentsOf(path: string, text: string): Comment[] | undefined {
 // without text is left out.
 function linesBetween(text: string, from: number, to: number): Comment[] {
   const first = text.slice(0, from).split('\n').length
+  const block = text.slice(from - 2, from) === '/*' ? from : undefined
   return text
     .slice(from, to)
     .split('\n')
     .map((line, index) => ({
+      block,
       line: first + index,
       text: line
         .trim()

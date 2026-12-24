@@ -13,7 +13,9 @@ export async function readDocs(root: string): Promise<Doc[]> {
     .filter(
       (entry) =>
         entry.isFile() &&
-        ['README.md', 'AGENTS.md', 'SECURITY.md'].includes(entry.name),
+        ['README.md', 'AGENTS.md', 'GLOSSARY.md', 'SECURITY.md'].includes(
+          entry.name,
+        ),
     )
     .map((entry) => entry.name)
   const rules = 'packages/engine/AGENTS.md'
@@ -25,7 +27,7 @@ export async function readDocs(root: string): Promise<Doc[]> {
       recursive: true,
       withFileTypes: true,
     })) {
-      if (entry.isFile() && entry.name.endsWith('.md')) {
+      if (entry.isFile() && /\.mdx?$/i.test(entry.name)) {
         paths.push(relative(root, join(entry.parentPath, entry.name)))
       }
     }
@@ -39,17 +41,65 @@ export async function readDocs(root: string): Promise<Doc[]> {
 }
 
 function* prose(text: string) {
-  let fence: string | undefined
+  let fence: { marker: string; depth: number; indent: number } | undefined
+  let listIndent = 0
   for (const [index, line] of text.split(/\r?\n/).entries()) {
-    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1]
+    const quotes = /^(?: {0,3}> ?)+/.exec(line)?.[0] ?? ''
+    const depth = quotes.split('>').length - 1
+    const body = line.slice(quotes.length)
+    const spaces = body.length - body.trimStart().length
     if (fence) {
-      if (marker?.startsWith(fence) && line.trim() === marker) fence = undefined
-    } else if (marker) fence = marker
+      // Why: leaving a quote or list ends its example even without a closer.
+      if (depth < fence.depth || (body.trim() && spaces < fence.indent)) {
+        fence = undefined
+      } else {
+        const close = body.trim()
+        if (
+          depth === fence.depth &&
+          spaces <= fence.indent + 3 &&
+          close.startsWith(fence.marker) &&
+          /^(?:`+|~+)$/.test(close)
+        )
+          fence = undefined
+        continue
+      }
+    }
+    const item = /^ *(?:[-+*]|\d{1,9}[.)]) +/.exec(body)?.[0]
+    if (item) listIndent = item.length
+    else if (body.trim() && spaces < listIndent) listIndent = 0
+    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(body.slice(listIndent))?.[1]
+    if (marker) fence = { marker, depth, indent: listIndent }
     else yield { index, line }
   }
 }
 
+export const workMarkers = [/\b(?:TODO|FIXME|HACK|XXX)\b/g, /@todo\b/gi]
+
+const inlineCode = /(?<![`\\])(`+)(?!`).*?(?<!`)\1(?!`)/g
+
+export function staleMarkers(docs: Doc[]) {
+  const stale: { path: string; line: number; marker: string }[] = []
+  for (const { path, text } of docs) {
+    for (const { index, line } of prose(text)) {
+      // Why: the writing rules quote forbidden markers in inline code.
+      const words = line.replace(inlineCode, ' ')
+      for (const pattern of workMarkers) {
+        const marker = words.match(pattern)?.[0]
+        if (marker) {
+          stale.push({ path, line: index + 1, marker })
+          break
+        }
+      }
+    }
+  }
+  return stale
+}
+
 const linkTarget = /\]\([^)]*\)/g
+
+function inlineLinks(line: string) {
+  return Array.from(line.matchAll(linkTarget), ([match]) => match.slice(2, -1))
+}
 
 // Why: GitHub treats ASCII symbols and Unicode punctuation as boundaries
 // for underscore emphasis, but not other symbols such as ×.
@@ -137,8 +187,7 @@ export function outline(text: string) {
       links = []
       sections.push({ index, fragment: `#${anchor}`, links })
     }
-    for (const [match] of line.matchAll(linkTarget))
-      links.push(match.slice(2, -1))
+    links.push(...inlineLinks(line))
   }
   if (sections[0]?.index !== 0)
     sections.unshift({ index: 0, fragment: '', links: preamble })
@@ -148,8 +197,12 @@ export function outline(text: string) {
 export interface BrokenLink {
   from: string
   link: string
-  reason: 'file' | 'heading'
+  reason: 'file' | 'heading' | 'definition'
 }
+
+const labelKey = (label: string) =>
+  label.trim().replace(/\s+/g, ' ').toLowerCase()
+const referenceUse = /(?<!\\)\[[^[\]]*\]\[([^[\]]+)\]/g
 
 async function localTarget(root: string, target: string) {
   if (target === '..' || target.startsWith(`..${sep}`) || isAbsolute(target))
@@ -177,25 +230,52 @@ export async function brokenLinks(
   docs: Doc[],
 ): Promise<BrokenLink[]> {
   const directory = await realpath(root)
-  const outlines = docs.map(({ path, text }) => ({
-    path,
-    sections: outline(text),
-  }))
   const headings = new Map(
-    outlines.map(({ path, sections }) => [
+    docs.map(({ path, text }) => [
       path,
-      new Set(sections.map((s) => s.fragment)),
+      new Set(outline(text).map((s) => s.fragment)),
     ]),
   )
   const broken: BrokenLink[] = []
-  for (const { path: from, sections } of outlines) {
-    for (const { links } of sections) {
+  for (const doc of docs) {
+    // Why: a reference can precede its definition, but only in the same page.
+    const lines = [...prose(doc.text)]
+    const labels = new Set<string>()
+    const destinations = new Map<number, string>()
+    for (const [i, { index, line }] of lines.entries()) {
+      const definition = /^ {0,3}\[([^[\]^]+)\]:\s*(.*)$/.exec(line)
+      if (!definition?.[1]) continue
+      let value = definition[2]
+      let location = index
+      if (!value) {
+        const next = lines[i + 1]
+        if (next?.index !== index + 1 || !/^\s/.test(next.line)) continue
+        value = next.line.trimStart()
+        location = next.index
+      }
+      const target = /^(?:<([^>]+)>|(\S+))/.exec(value)
+      const destination = target?.[1] ?? target?.[2]
+      if (destination) {
+        labels.add(labelKey(definition[1]))
+        destinations.set(location, destination)
+      }
+    }
+    for (const { index, line } of lines) {
+      const from = `${doc.path}:${index + 1}`
+      const words = line.replace(inlineCode, ' ')
+      for (const [link, label] of words.matchAll(referenceUse)) {
+        if (label && !labels.has(labelKey(label)))
+          broken.push({ from, link, reason: 'definition' })
+      }
+      const links = inlineLinks(line)
+      const destination = destinations.get(index)
+      if (destination) links.push(destination)
       for (const link of links) {
         if (/^(https?:\/\/|mailto:)/i.test(link)) continue
         const hash = link.indexOf('#')
         const path = hash < 0 ? link : link.slice(0, hash)
         const fragment = hash < 0 ? '' : link.slice(hash + 1)
-        const target = path ? join(dirname(from), path) : from
+        const target = path ? join(dirname(doc.path), path) : doc.path
         const names = headings.get(target)
         if (names) {
           if (fragment && !names.has(`#${fragment}`))
@@ -215,19 +295,24 @@ export interface CopiedLine {
 }
 
 export function copiedLines(docs: Doc[], minLength = 80): CopiedLine[] {
-  const homes = new Map<string, Set<string>>()
+  const homes = new Map<string, Map<string, number>>()
   for (const { path, text } of docs) {
-    for (const { line: raw } of prose(text)) {
-      const line = raw.trim()
-      if ([...line].length < minLength) continue
-      const paths = homes.get(line)
-      if (paths) paths.add(path)
-      else homes.set(line, new Set([path]))
+    for (const { index, line } of prose(text)) {
+      const trimmed = line.trim()
+      if ([...trimmed].length < minLength) continue
+      // Why: spaces inside inline code can change the example.
+      const key = trimmed.includes('`')
+        ? trimmed
+        : trimmed.replace(/[ \t]+/g, ' ')
+      const paths = homes.get(key)
+      if (!paths) homes.set(key, new Map([[path, index + 1]]))
+      else if (!paths.has(path)) paths.set(path, index + 1)
     }
   }
   const copies: CopiedLine[] = []
   for (const [line, paths] of homes) {
-    if (paths.size > 1) copies.push({ line, in: [...paths] })
+    if (paths.size > 1)
+      copies.push({ line, in: [...paths].map(([path, n]) => `${path}:${n}`) })
   }
   return copies
 }
