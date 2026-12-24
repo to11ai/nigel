@@ -1,5 +1,5 @@
 import { resolve } from 'node:path'
-import { assert, it } from '@effect/vitest'
+import { assert, beforeAll, it } from '@effect/vitest'
 import { Effect, Queue } from 'effect'
 import { TestClock } from 'effect/testing'
 import type { Step } from '../../../../scripts/checkpoint.ts'
@@ -67,6 +67,12 @@ const inputs = Effect.runSync(
     ),
   ),
 )
+
+// Why: a shuffle can put the longest case first. Suite validation belongs
+// to file setup, outside that case's safety ceiling.
+beforeAll(async () => {
+  await Effect.runPromise(inputs)
+})
 
 const start = Effect.fnUntraced(function* (
   name: string,
