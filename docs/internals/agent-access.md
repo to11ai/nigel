@@ -16,7 +16,7 @@ For an exact edit, put `{ kind: edit, match: 'breakdown.json', workspace: true, 
 
 ## Who gets a secret
 
-Suppose an environment names `INSTALL_TOKEN` for `setup`. The [runner](../../packages/engine/src/runner/runner.ts) resolves each distinct name once per attempt, before creating a sandbox. The [local store](../../packages/engine/src/local/secrets.ts) prefers the exact private file in the data folder. It is not encrypted. Only absence permits fallback to the same name in the startup environment. An invalid name, unsafe file, read failure or missing value stops that work with `secret_missing`, not a retry with another credential.
+Suppose an environment names `INSTALL_TOKEN` for `setup`. Trace the name from [harness startup](../design/implementation.md#starting-a-harness-in-01) to the [local store](../../packages/engine/src/local/secrets.ts). If the token is missing or comes from an unexpected source, check the [file, fallback and failure rules](../design/implementation.md#the-api-and-the-data-folder-in-01) before changing the definition.
 
 Give the value only to the process whose definition names it. Environment secrets go to `setup`, none to `start`, action secrets to the action command, and agent secrets and `harness.auth` to the harness. Keep the [environment order](../design/runs-and-sandboxes.md#what-an-agent-can-reach) even when a definition sets `PATH` or tries to set `HOME`. This limits what the runner passes, not what a local process can obtain.
 
