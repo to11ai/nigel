@@ -153,6 +153,9 @@ it.effect.each(['call', 'http'] as const)(
             writer: 'person',
           })
         yield* awaitTask(task, (t) => t.questions[1]?.state === 'open')
+        // Why: the draft can still have a heartbeat in flight when style starts.
+        const previous = runner.beats.at(-1)
+        if (previous) yield* previous.settled
         yield* answer(1, 'Private style answer')
         yield* TestClock.adjust('1 second')
         yield* claimStage(task, 'facts')

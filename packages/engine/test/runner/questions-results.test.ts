@@ -120,11 +120,20 @@ for (const path of ['call', 'http'] as const) {
         yield* Queue.take(accepted)
         return reply
       })
+      const firstBeat = Effect.gen(function* () {
+        const [first] = beats
+        assert.isDefined(first)
+        assert.isTrue(
+          first.attempts.some((a) => a.run === run && a.attempt === 1),
+        )
+        yield* first.settled
+      })
       return {
         task,
         run,
         sessions,
         beats,
+        firstBeat,
         tickClaim,
         call,
         submit,
@@ -257,6 +266,7 @@ for (const path of ['call', 'http'] as const) {
             run,
             sessions,
             beats,
+            firstBeat,
             submit,
             call,
             receipt,
@@ -271,9 +281,7 @@ for (const path of ['call', 'http'] as const) {
           )
           const active = yield* submit('get_task', {})
           yield* TestClock.adjust(1000)
-          const [first] = beats
-          assert.isDefined(first)
-          yield* first.settled
+          yield* firstBeat
           yield* redirectTask({ task, run, ...by, text: 'Use HTTPS.' })
           // While the first call is held, the reader can move past turn_end
           // only once the redirect has paused new calls.
@@ -390,7 +398,7 @@ for (const path of ['call', 'http'] as const) {
             const entered = yield* Deferred.make<void>()
             const interrupted = yield* Deferred.make<void>()
             const calls: string[] = []
-            const { task, run, submit, project, next } = yield* setup(
+            const scenario = yield* setup(
               {
                 callTool: Effect.fnUntraced(function* (input) {
                   if (input.tool === 'post_update')
@@ -404,6 +412,7 @@ for (const path of ['call', 'http'] as const) {
               },
               60000,
             )
+            const { task, run, submit, project, next, firstBeat } = scenario
             const active = yield* submit('ask', { questions: [port] })
             yield* Deferred.await(entered)
             const queued = yield* submit('submit_result', {
@@ -414,6 +423,7 @@ for (const path of ['call', 'http'] as const) {
             const { call } = yield* next
             assert.isTrue((yield* call('post_update', { text: 'Before' })).ok)
             assert.deepStrictEqual(calls, ['ask'])
+            yield* firstBeat
             yield* cancelTask({ task, ...by })
             yield* TestClock.adjust(1000)
             yield* awaitTask(
