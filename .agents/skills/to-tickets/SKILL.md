@@ -14,7 +14,7 @@ The issue tracker and triage label vocabulary should have been provided to you. 
 
 ### 1. Gather context
 
-Read the source plan, conversation or full issue and comments. Follow [the approved split workflow](../../../docs/agents/development.md#publish-only-the-approved-split) from prerequisite checks through publication.
+Read the source plan, conversation or full issue and comments. Follow “Publish only the approved split” in `docs/agents/development.md` from the trusted checkout root.
 
 ### 2. Explore the codebase (optional)
 

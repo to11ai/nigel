@@ -4,7 +4,7 @@ description: "Turn the current conversation into a spec and publish it to the pr
 disable-model-invocation: true
 ---
 
-Before drafting, [check related decisions afresh](../../../docs/agents/development.md#carry-decisions-into-the-spec). Synthesize the agreed scope without another interview. Stop for missing answers or conflicts.
+Before drafting, follow “Carry decisions into the spec” in `docs/agents/development.md` from the trusted checkout root. Check related decisions afresh. Synthesize the agreed scope without another interview. Stop for missing answers or conflicts.
 
 The issue tracker and triage label vocabulary should have been provided to you. If not, tell the user to run `/setup-matt-pocock-skills`.
 
