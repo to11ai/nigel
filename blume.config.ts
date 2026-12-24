@@ -10,6 +10,7 @@ export default defineConfig({
   navigation: {
     sidebar: [
       { label: 'Get started', items: ['/', '/review-a-video'] },
+      { label: 'Use cases', items: ['/use-cases'] },
       { label: 'Learn', items: ['/learn/processes'] },
     ],
   },
