@@ -48,22 +48,26 @@ Keep secrets out of requests. nigel masks known values in text and can return `m
 
 ### `POST /definitions`
 
+**Omitted files can disappear from the active definition.** Existing tasks keep their original version.
+
 **Body:** `files`. Optional: `project`, `keep_possible_secrets`.
 
-Apply the full definition of a [project](../learn/processes.md#projects-and-processes). Map relative paths to file text in `files`, including `project.yaml`. Omit `tests/`. To update or rename an existing project, supply its ID or current name in `project`. Otherwise nigel selects or creates the project by the name in `project.yaml`. **Omitted files can disappear from the active definition.** Existing tasks keep their original version.
+Apply the full definition of a [project](../learn/processes.md#projects-and-processes). Map relative paths to file text in `files`, including `project.yaml`. Omit `tests/`. To update or rename an existing project, supply its ID or current name in `project`. Otherwise nigel selects or creates the project by the name in `project.yaml`.
 
 The reply gives the stable `project` ID, `name`, `created` (boolean), `renamed_from` on rename, `version`, sorted `changed` paths including deletions and `problems`. Even an unchanged application advances the version. **422** `invalid_definition` leaves the active definition intact. Check `error.problems` for each `level`, `code`, `path` and `message`, plus `file`, `line`, `column` and `hint` when available.
 
 ### `POST /tasks`
 
+**Creating a [task](../learn/processes.md#tasks-and-stages) can start work immediately.**
+
 **Body:** `project`, `title`. Optional: `body`, `labels`, `start`, `needs`, `creation_ref`, `keep_possible_secrets`.
 
-**Creating a [task](../learn/processes.md#tasks-and-stages) can start work immediately.** Send `project` (ID or current name) and `title` (up to 1 KiB). Optional fields:
+Send `project` (ID or current name) and `title` (up to 1 KiB). Optional fields:
 
 - `body`: text up to 256 KiB, empty by default.
 - `labels`: up to 100 strings of up to 256 bytes each, default `[]`.
 - `start`: a permitted starting stage. Omit to use the project default.
-- `needs`: up to 100 task IDs or short references in the same project, counting duplicates, default `[]`. Unfinished dependencies block the task. Unknown or cancelled dependencies give **422**.
+- `needs`: up to 100 task IDs or short references in the same project, counting duplicates, default `[]`. Unfinished dependencies block the task. For a new task, unknown or cancelled dependencies give **422**. A matching replay still returns **200** if a dependency was cancelled after creation.
 - `creation_ref`: a fresh lowercase UUID v4. Save it with the request, using the stable project ID and dependency IDs from the start.
 
 For example, use a trusted test project that needs only a title. Have your HTTP client fill in the token, the project ID from [applying the definition](#post-definitions) and a fresh UUID in place of the sample. Let the client set the content length.
@@ -204,11 +208,15 @@ Both gate writes take the inspected digest. Optional `board` is `api` (default) 
 
 ### `POST /tasks/:id/gates/:name/decision`
 
+**Approval can release the work.**
+
 **Body:** `digest`, `decision`. Optional: `note`, `board`, `shown`, `keep_possible_secrets`.
 
-**Approval can release the work.** Send the reviewer’s [decision](../learn/processes.md#decisions-and-approvals) as `approved` or `rejected`, with the [inspected digest](#get-tasksidgatesname) and optionally a text note up to 64 KiB. Ask for a fresh decision if the opening changed.
+Send the reviewer’s [decision](../learn/processes.md#decisions-and-approvals) as `approved` or `rejected`, with the [inspected digest](#get-tasksidgatesname) and optionally a text note up to 64 KiB. Ask for a fresh decision if the opening changed.
 
 ### `POST /tasks/:id/gates/:name/signal`
+
+**An accepted payload closes the signal gate and can start the next stage immediately.** Even `false` or `null` counts as an answer.
 
 **Body:** `digest`, `payload`. Optional: `board`, `shown`, `keep_possible_secrets`.
 
@@ -240,15 +248,19 @@ Send `text` to add a comment to the [thread](../learn/processes.md#history-and-a
 
 ### `POST /tasks/:id/redirect`
 
+**A redirect skips open questions and can discard a pending result.**
+
 **Body:** `run`, `text`. Optional: `keep_possible_secrets`.
 
-**A redirect skips open questions and can discard a pending result.** Interrupt an [agent](../learn/processes.md#people-agents-and-actions) with a new instruction. Use the inspected `run.id`. Expect a change receipt. A new attempt of the same run still matches. **409** `stale_run` means a replacement run, `no_live_run` means no running, waiting or paused agent. Inspect again before redirecting.
+Interrupt an [agent](../learn/processes.md#people-agents-and-actions) with a new instruction. Use the inspected `run.id`. Expect a change receipt. A new attempt of the same run still matches. **409** `stale_run` means a replacement run, `no_live_run` means no running, waiting or paused agent. Inspect again before redirecting.
 
 ## Recovery and removal
 
-Successful writes below return a change receipt. Check the task first: repeating work can repeat effects outside nigel. A state that disallows a move, manual result, time change or cancellation gives **409** `invalid_state`.
+Check the task first. Successful writes below return a change receipt. A state that disallows a move, manual result, time change or cancellation gives **409** `invalid_state`.
 
 ### `POST /tasks/:id/retry`
+
+**A retry can repeat effects outside nigel.** Check what the previous attempt did before retrying.
 
 **Body:** `failure`. Optional: `comment`, `keep_possible_secrets`.
 
@@ -256,27 +268,40 @@ When a [task needs a decision](../learn/processes.md#conditions-and-exceptions) 
 
 ### `POST /tasks/:id/raise`
 
+**Changing the limit can restart work stopped for `budget_time`.**
+
 **Body:** `duration_ms`. Optional: `comment`, `keep_possible_secrets`.
 
-Set the **whole** active time limit for the [task](../learn/processes.md#tasks-and-stages), in integer milliseconds above time already used. This can restart work stopped for `budget_time`. Read `budget.old_ms` (null if previously unlimited), `budget.new_ms` and `budget.active_ms`.
+Set the **whole** active time limit for the [task](../learn/processes.md#tasks-and-stages), in integer milliseconds above time already used. Read `budget.old_ms` (null if previously unlimited), `budget.new_ms` and `budget.active_ms`.
 
 ### `POST /tasks/:id/move`
 
+**A move can bypass a [gate](../learn/processes.md#decisions-and-approvals) or repeat work, including changes outside nigel.** It ends live runs, closes open questions and gates and enters the target stage without checking its `when` condition.
+
 **Body:** `stage`. Optional: `comment` unless closing a gate, `keep_possible_secrets`.
 
-Move an unfinished, unblocked task to `stage`. This can bypass a [gate](../learn/processes.md#decisions-and-approvals) or repeat work. Include a `comment` when closing an open gate, otherwise it’s optional. The receipt identifies `task.moved`.
+For a task that isn’t blocked, finished or cancelled, send the target `stage`. Include a nonblank `comment` explaining why if the move closes an open gate. The receipt identifies `task.moved`.
 
 ### `POST /tasks/:id/result`
 
+**A manual [result](../learn/processes.md#results-and-artifacts) can advance the task without rerunning the failed stage.**
+
 **Body:** `stage`, `result`, `comment`. Optional: `keep_possible_secrets`.
 
-Supply a [result](../learn/processes.md#results-and-artifacts) by hand after a run failed. Send the failed `stage`, a `result` that meets its requirements and a nonblank `comment` explaining the source. Check the new `run` ID and `run.ended` cursor. The process judges the result and can move on.
+When the task needs a decision for `run_failed:*`, send the failed `stage`, a nonblank `comment` explaining the source and a `result` for that stage:
+
+- **Agent:** Send a value that matches the stage’s result schema, or `{}` if it declares none.
+- **Action:** Send an object with a boolean `ok` and a safe integer `exit_code`, even without a result schema. When `ok` is `true`, the other fields must match the declared schema, if any. When `ok` is `false`, nigel skips that schema check.
+
+An invalid result gives **422** `invalid_input`. On success, check the new `run` ID and `run.ended` cursor.
 
 ### `POST /tasks/:id/cancel`
 
+**Cancellation ends the task for good.** It doesn’t undo outside effects or prove all local work stopped.
+
 **Body:** optional `comment`, `keep_possible_secrets`.
 
-End the [task](../learn/processes.md#tasks-and-stages) with `{}` or a `comment`. The receipt identifies `task.cancelled`. Cancellation doesn’t undo outside effects or prove all local work stopped.
+End the [task](../learn/processes.md#tasks-and-stages) with `{}` or a `comment`. The receipt identifies `task.cancelled`.
 
 ### `GET /tasks/:id/recovery`
 
@@ -286,14 +311,16 @@ Check local work even after a [task](../learn/processes.md#tasks-and-stages) end
 
 ### `POST /tasks/:id/accept-risk`
 
+**The old attempt may still act.** Check local processes and outside effects before accepting that risk for a [task](../learn/processes.md#tasks-and-stages).
+
 **Body:** `inspection`, `note`. Optional: `keep_possible_secrets`.
 
-**The old attempt may still act.** Check local processes and outside effects before accepting that risk for a [task](../learn/processes.md#tasks-and-stages). Send the latest inspection cursor only for `outcome: "needs_person"`, a risk other than `none` and evidence other than `occupied`. Give a nonblank note up to 64 KiB. This records `execution.risk_accepted`. It doesn’t stop processes or finish cleanup. **409** `stale_inspection` includes repeated decisions and occupied process groups. Inspect again instead of forcing acceptance.
+Send the latest inspection cursor only for `outcome: "needs_person"`, a risk other than `none` and evidence other than `occupied`. Give a nonblank note up to 64 KiB. This records `execution.risk_accepted`. It doesn’t stop processes or finish cleanup. **409** `stale_inspection` includes repeated decisions and occupied process groups. Inspect again instead of forcing acceptance.
 
 ### `POST /tasks/:id/remove-payload`
 
-**Body:** `cursor`, `reason`. Optional: `keep_possible_secrets`.
-
 **Removal permanently takes content out of an [event](../learn/processes.md#history-and-accountability).** It can break an approval or prevent creation replay. It leaves structure and a removal mark and cannot recall delivered copies. Revoke exposed credentials at their source.
+
+**Body:** `cursor`, `reason`. Optional: `keep_possible_secrets`.
 
 Send the event `cursor` and a nonblank `reason` up to 64 KiB. The `payload.removed` receipt includes `removed: true`, `emptied` copies, `deleted` (contents count and transcript references), `prompts`, reader `runs` and `same` (other events holding equal content by cursor and type). An absent event gives **404** `unknown_event`, a repeat **409** `already_removed`.

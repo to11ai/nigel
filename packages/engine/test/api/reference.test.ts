@@ -178,14 +178,16 @@ it.effect(
           (match) => match[1],
         )
         assert.lengthOf(examples, 1, 'Expected one HTTP request example')
-        const [request, json] = (examples[0] ?? '').split('\n\n')
+        const example = examples[0] ?? ''
+        const separator = example.indexOf('\n\n')
+        assert.isAtLeast(separator, 0, 'Expected a blank line before the body')
         assert.equal(
-          request,
+          example.slice(0, separator),
           'POST /tasks HTTP/1.1\nHost: 127.0.0.1:4646\nAuthorization: Bearer <token>\nContent-Type: application/json',
         )
-        assert.isDefined(json)
+        const json = example.slice(separator + 2)
         const { project } = yield* applyProcess(chain)
-        const token = 'local-control'
+        const token = crypto.randomUUID()
         const port = yield* listenForApi(token, app, {
           writes: {
             user: alice,
