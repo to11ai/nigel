@@ -98,9 +98,11 @@ export function inventory(paths: Set<string>) {
   include('docs/design/implementation.md')
   include('docs/design/review-verdict.md')
   include('docs/internals/effect.md')
+  include('docs/internals/test-fixtures.md')
   include('docs/internals/transactions.md')
   include('docs/operations/dependencies.md')
   include('docs/operations/measurement.md')
+  include('docs/operations/test-runs.md')
   include('docs/operations/upgrades.md')
   for (const path of paths) {
     if (

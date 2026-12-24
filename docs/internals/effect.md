@@ -24,7 +24,7 @@ Model input has no such shape guarantee. Check the attempt **before** interpreti
 
 ## Tests
 
-Use `it.effect` from `@effect/vitest` for a [scoped test](../../packages/engine/test/effect.test.ts) and `Effect.flip` to assert error tags and fields. For database work, `yield* testDatabase` supplies fresh migrated contents with both roles. A [shared layer](../../packages/engine/test/helpers/database.ts) outlives one case; keep shared use explicit and mutable state independent. Use `testTransactionClock` with `TestClock`; create fakes inside effects and wait with `Effect.sleep` so virtual time controls them. Follow the [testing guide](../agents/testing.md) and [suite setup](../design/implementation.md#testing).
+Use `it.effect` from `@effect/vitest` for a [scoped test](../../packages/engine/test/effect.test.ts) and `Effect.flip` to assert error tags and fields. For database work, `yield* testDatabase` supplies fresh migrated contents with both roles. A [shared layer](../../packages/engine/test/helpers/database.ts) outlives one case; keep shared use explicit and mutable state independent. Use `testTransactionClock` with `TestClock`; create fakes inside effects and wait with `Effect.sleep` so virtual time controls them. Follow the [testing guide](../agents/testing.md) and [test server settings](../operations/test-runs.md#use-a-test-server).
 
 ## Plug-in lifetimes
 
