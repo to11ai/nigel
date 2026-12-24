@@ -38,7 +38,7 @@ export async function readDocs(root: string): Promise<Doc[]> {
   )
 }
 
-function* prose(text: string) {
+export function* prose(text: string) {
   let fence: string | undefined
   for (const [index, line] of text.split(/\r?\n/).entries()) {
     const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1]
