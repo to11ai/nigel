@@ -8,6 +8,8 @@ import { cancelTask } from '../../src/engine/move.ts'
 import { redirectTask } from '../../src/engine/redirect.ts'
 import { inProcess, losing } from '../../src/runner/api.ts'
 import { BlobError } from '../../src/runner/blobs.ts'
+import type { AttemptEnd } from '../../src/runs/end.ts'
+import type { ToolCall } from '../../src/runs/tool-call.ts'
 import {
   SandboxError,
   SandboxFileError,
@@ -65,7 +67,7 @@ it.effect(
         const blobs = memoryBlobs()
         const run = yield* queuedRun(id)
         const lost = yield* Deferred.make<void>()
-        const calls: string[] = []
+        const calls: ToolCall[] = []
         const api = yield* losing(yield* inProcess, [
           { call: 'callTool', when: 'after' },
         ])
@@ -85,7 +87,7 @@ it.effect(
             overrides: {
               callTool: (input) =>
                 Effect.gen(function* () {
-                  calls.push(input.id)
+                  calls.push(structuredClone(input))
                   return yield* Effect.tapError(api.callTool(input), (error) =>
                     error._tag === 'NoAnswerError'
                       ? Deferred.succeed(lost, undefined)
@@ -97,11 +99,22 @@ it.effect(
         )
         yield* awaiting(`lost attachment reply ${run}:1`, Deferred.await(lost))
         yield* TestClock.adjust(defaults.noAnswer.firstPauseMs - 1)
-        assert.deepStrictEqual(calls, [`${run}:1:call:1`])
+        const digest = hash('sha256', audio)
+        assert.deepStrictEqual(calls, [
+          {
+            run,
+            attempt: 1,
+            id: `${run}:1:call:1`,
+            tool: 'add_artifact',
+            arguments: { path: 'voice.wav' },
+            file: { digest, size: 15 },
+          },
+        ])
         yield* TestClock.adjust(1)
         yield* awaitAttemptState(id, run, 1, 'finished')
+        assert.deepStrictEqual(calls[1], calls[0])
         assert.deepStrictEqual(
-          calls,
+          calls.map((call) => call.id),
           [1, 1, 2, 3].map((n) => `${run}:1:call:${n}`),
         )
         const files = (yield* eventsOf(id))
@@ -110,7 +123,6 @@ it.effect(
         assert.lengthOf(files, 2)
         assert.deepStrictEqual(files[1], { url: 'https://example.org/a' })
         const file = files[0]
-        const digest = hash('sha256', audio)
         assert.include(file, {
           path: 'voice.wav',
           size: 15,
@@ -328,7 +340,7 @@ it.effect(
         const { id } = yield* createTask(newTask(project))
         const run = yield* queuedRun(id)
         const lost = yield* Deferred.make<void>()
-        const reports: string[] = []
+        const reports: AttemptEnd[] = []
         const api = yield* losing(yield* inProcess, [
           { call: 'end', when: 'after' },
         ])
@@ -338,7 +350,7 @@ it.effect(
           overrides: {
             end: (input) =>
               Effect.gen(function* () {
-                reports.push(`${input.run}:${input.attempt}`)
+                reports.push(structuredClone(input))
                 return yield* Effect.tapError(api.end(input), (error) =>
                   error._tag === 'NoAnswerError'
                     ? Deferred.succeed(lost, undefined)
@@ -364,10 +376,23 @@ it.effect(
         })
         yield* awaiting(`lost end reply ${run}:1`, Deferred.await(lost))
         yield* TestClock.adjust(defaults.noAnswer.firstPauseMs - 1)
-        assert.deepStrictEqual(reports, [`${run}:1`])
+        assert.lengthOf(reports, 1)
+        const digest = hash('sha256', audio)
+        assert.deepInclude(reports[0], {
+          run,
+          attempt: 1,
+          outcome: {
+            state: 'succeeded',
+            files: [
+              { path: 'voice.wav', digest, size: 15 },
+              { path: 'copy.wav', digest, size: 15 },
+            ],
+          },
+        })
         yield* TestClock.adjust(1)
         yield* stop
-        assert.deepStrictEqual(reports, [`${run}:1`, `${run}:1`])
+        assert.lengthOf(reports, 2)
+        assert.deepStrictEqual(reports[1], reports[0])
         assert.strictEqual(
           (yield* foldTask(yield* Database, id)).state,
           'finished',
@@ -379,7 +404,7 @@ it.effect(
         assert.property(files[1]?.payload, 'replaces')
         assert.include(files[2]?.payload, {
           path: 'copy.wav',
-          digest: hash('sha256', audio),
+          digest,
         })
         assert.strictEqual(promotions, 1)
       }),
