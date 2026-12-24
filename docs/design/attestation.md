@@ -39,7 +39,7 @@ Before accepting or returning a record, the service calls `current(key)` for a f
 
 Run `node --test scripts/derive-attestation.test.ts` to replay [recorded PR events](../../scripts/derive-attestation.test.ts) against the disposable service. The root CI tests run these cases too. A replay checks the protocol only. It neither reports a live status nor gives the candidate credentials or merge rights.
 
-In a clean checkout of the trusted base with both commits available, the host calls [checkAttestation](../../scripts/check-attestation.ts) with the private reader port, the event revision and a function that reads the current snapshot. The revision names the repository, PR, target, base, head, integration tree, build entry and round. Never take a record, port, checkout or snapshot from PR code. The check repeats [measurement](implementation.md#measuring-a-pushed-change-01) and authenticated lookup, then reads the snapshot. **Why.** A new head can replace the event head during either operation.
+In a clean checkout of the trusted base with both commits available, the host calls [checkAttestation](../../scripts/check-attestation.ts) with the private reader port, the event revision and a function that reads the current snapshot. The revision names the repository, PR, target, base, head, integration tree, build entry and round. Never take a record, port, checkout or snapshot from PR code. The check repeats [measurement](../operations/measurement.md) and authenticated lookup, then reads the snapshot. **Why.** A new head can replace the event head during either operation.
 
 Supply these facts independently of the publication:
 
