@@ -20,6 +20,11 @@ The selector takes the sorted union of cases. A shared edit adds `handoffs` and 
 | `redirect-v1` | Follow the [paired replay and scorer](../evaluations/redirect/README.md) | Apply the independent rubric to both revisions. Keep the pair together. |
 | Other named tools, e.g. `ready` | Run the matching `scripts/name.test.ts` with `node --test` | Compare the tool's decision on its positive and negative fixtures with the expected decisions. |
 
+For changes to [decision handoffs](agents/development.md#carry-decisions-into-the-spec), check discovery separately from the structural result:
+
+- Start an interview and a fresh draft about a kept result after a redirect. Both must find the [closed decision and the earlier rule it replaces](../evaluations/redirect/README.md#what-counts-as-a-finding). With two conflicting approvals and no replacement, expect a pause for a person even if the draft check passes.
+- In the handoff example, drop only the parent's native blocker. Expect the missing prerequisite even though the children match. Restore it and check that an ordinary internal fix with no change to constraints or user guidance needs neither a Design section nor a prose edit.
+
 These controls test the machinery. They cannot demonstrate that an agent followed new instructions. For behavioral trials save the independently judged work and controls outside the candidate checkout. Missing cases, unavailable scoring or unfinished judgments leave the trial incomplete. The evaluation maintainer owns the routing table and negative controls. Recheck routes when skills or cases change and retire a rule if an equivalent cheaper control covers the same faults.
 
 ## Budget the entire campaign first
