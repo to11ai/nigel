@@ -16,7 +16,7 @@ import {
   newTask,
   withProcess,
 } from '../helpers/engine.ts'
-import { awaitTask, claimStage, runWithFakes } from '../helpers/execution.ts'
+import { awaitTask, runWithFakes } from '../helpers/execution.ts'
 import { marks, toolCaller } from '../helpers/mcp.ts'
 import { afterIdle } from '../helpers/receipts.ts'
 import { fixtureFiles } from '../helpers/snapshots.ts'
@@ -69,7 +69,7 @@ it.effect.each(['call', 'http'] as const)(
         )
         const views: TaskView[] = []
         const factsIdle = yield* Deferred.make<void>()
-        const { sessions, sandboxes } = yield* runWithFakes(
+        const runner = yield* runWithFakes(
           (turn, prompt, session) => {
             if (session.env.NIGEL_STAGE === 'draft')
               return [
@@ -140,6 +140,7 @@ it.effect.each(['call', 'http'] as const)(
             }),
           },
         )
+        const { sessions, sandboxes, claimStage, tickClaim } = runner
         yield* awaitTask(task, (t) => t.stage === 'publish')
         yield* approve(task, 'publish')
         yield* claimStage(task, 'style')
@@ -173,8 +174,7 @@ it.effect.each(['call', 'http'] as const)(
             run?.attempt === 2 || (run?.attempt === 1 && run.state === 'queued')
           )
         })
-        if (resumed.runs[facts]?.attempt === 1)
-          yield* TestClock.adjust('1 second')
+        if (resumed.runs[facts]?.attempt === 1) yield* tickClaim
         yield* awaitTask(task, (t) => t.state === 'finished')
         assert.strictEqual(sessions[3]?.env.NIGEL_RUN_ID, facts)
         assert.strictEqual(sessions[3]?.env.NIGEL_ATTEMPT, '2')

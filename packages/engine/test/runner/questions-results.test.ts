@@ -58,7 +58,7 @@ for (const path of ['call', 'http'] as const) {
       const server =
         path === 'http' ? yield* ToolServer.http : ToolServer.inProcess
       // Keep each turn open until the test advances the clock.
-      const { sessions, beats } = yield* runWithFakes(
+      const { sessions, beats, tickClaim } = yield* runWithFakes(
         (turn, text, session) => {
           if (
             session.env.NIGEL_RUN_ID === run &&
@@ -125,6 +125,7 @@ for (const path of ['call', 'http'] as const) {
         run,
         sessions,
         beats,
+        tickClaim,
         call,
         submit,
         tools,
@@ -304,7 +305,7 @@ for (const path of ['call', 'http'] as const) {
             const entered = yield* Deferred.make<void>()
             const stopped = yield* Deferred.make<void>()
             const interrupt = delay !== 'unsupported'
-            const { task, run, sessions, tools, next } = yield* setup(
+            const scenario = yield* setup(
               {
                 heartbeat: Effect.fnUntraced(function* (beat) {
                   const replies = yield* api.heartbeat(beat)
@@ -329,6 +330,7 @@ for (const path of ['call', 'http'] as const) {
                   )
                 }),
             )
+            const { task, run, sessions, tools, next, tickClaim } = scenario
             yield* redirectTask({ task, run, ...by, text: 'Use HTTPS.' })
             yield* TestClock.adjust(1000)
             if (interrupt) {
@@ -354,7 +356,7 @@ for (const path of ['call', 'http'] as const) {
               )
             })
             assert.isTrue(sessions[0]?.ended)
-            if (returned.runs[run]?.attempt === 1) yield* TestClock.adjust(1000)
+            if (returned.runs[run]?.attempt === 1) yield* tickClaim
             const replacement = yield* next
             assert.strictEqual(replacement.env.NIGEL_RUN_ID, run)
             assert.strictEqual(replacement.env.NIGEL_ATTEMPT, '2')

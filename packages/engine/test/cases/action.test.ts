@@ -5,7 +5,7 @@ import { TestClock } from 'effect/testing'
 import { startCase } from '../../src/cases/agent.ts'
 import { memoryBlobs } from '../helpers/blobs.ts'
 import { applyProcess, eventsOf } from '../helpers/engine.ts'
-import { awaitTask, claimStage, runWithFakes } from '../helpers/execution.ts'
+import { awaitTask, runWithFakes } from '../helpers/execution.ts'
 import { withStore } from '../helpers/store.ts'
 
 const process = `process:
@@ -133,7 +133,7 @@ it.effect.each([
         stages: { check },
         expect,
       })
-      yield* runWithFakes(run.script, {
+      const { claimStage } = yield* runWithFakes(run.script, {
         answer: (_, command) => run.answer(command),
         overrides: run.form,
       })
@@ -221,7 +221,7 @@ it.effect(
           blobs,
           answer: (_, command) => run.answer(command),
         })
-        yield* claimStage(run.id, 'check', 2)
+        yield* replay.claimStage(run.id, 'check', 2)
         const task = yield* awaitTask(
           run.id,
           (t) => t.state === 'finished' || t.state === 'needs_decision',
@@ -267,7 +267,7 @@ it.effect('a missing action stops the run and names the unscripted entry', () =>
         ...example,
         stages: { check: [{ exit_code: 1 }] },
       })
-      yield* runWithFakes(run.script, {
+      const { claimStage } = yield* runWithFakes(run.script, {
         answer: (_, command) => run.answer(command),
       })
       yield* claimStage(run.id, 'check', 2)

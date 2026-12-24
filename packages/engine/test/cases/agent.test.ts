@@ -16,7 +16,7 @@ import {
   succeed,
   withProcess,
 } from '../helpers/engine.ts'
-import { awaitTask, claimStage, runWithFakes } from '../helpers/execution.ts'
+import { awaitTask, runWithFakes } from '../helpers/execution.ts'
 import { firstPrompt } from '../helpers/receipts.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { withStore } from '../helpers/store.ts'
@@ -330,7 +330,7 @@ it.effect(
         const { project } = yield* applyProcess(process)
         const run = yield* startCase(project, example)
         assert.isUndefined(yield* run.observe())
-        yield* runWithFakes(run.script)
+        const { claimStage } = yield* runWithFakes(run.script)
         yield* claimStage(run.id, 'check', 2)
         const task = yield* awaitTask(run.id, (t) => t.state === 'finished')
         assert.deepStrictEqual(
@@ -386,7 +386,7 @@ it.effect(
         yield* runner.stop
         assert.strictEqual(runner.sessions[0]?.interrupts, 1)
         const replay = yield* runWithFakes(run.script)
-        yield* claimStage(run.id, 'check', 2)
+        yield* replay.claimStage(run.id, 'check', 2)
         const task = yield* awaitTask(run.id, (t) => t.state === 'finished')
         assert.deepStrictEqual(first, [
           {
@@ -498,7 +498,7 @@ it.effect(
             path: ['review', 'check'],
           },
         })
-        yield* runWithFakes(run.script)
+        const { claimStage } = yield* runWithFakes(run.script)
         yield* claimStage(run.id, 'check', 2)
         yield* awaitTask(run.id, (t) => t.state === 'needs_decision')
         const result = yield* run.observe()
@@ -527,7 +527,7 @@ it.effect(
           ...example,
           stages: { check: [{ ready: false }] },
         })
-        yield* runWithFakes(run.script)
+        const { claimStage } = yield* runWithFakes(run.script)
         yield* claimStage(run.id, 'check', 2)
         yield* awaitTask(run.id, (t) => t.state === 'needs_decision')
         assert.deepStrictEqual((yield* run.observe())?.problems, [

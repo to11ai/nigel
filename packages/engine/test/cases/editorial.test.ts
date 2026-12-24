@@ -8,7 +8,7 @@ import { Database } from '../../src/store/database.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { eventsOf, signal } from '../helpers/engine.ts'
-import { awaitTask, claimStage, runWithFakes } from '../helpers/execution.ts'
+import { awaitTask, runWithFakes } from '../helpers/execution.ts'
 import { fixtures } from '../helpers/fixtures.ts'
 import { applyFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
@@ -24,7 +24,7 @@ const edit = Effect.fnUntraced(function* (holdRelease: boolean) {
     project,
     holdRelease ? { ...article, gates: review } : article,
   )
-  const { sandboxes, sessions } = yield* runWithFakes(run.script, {
+  const { sandboxes, sessions, claimStage } = yield* runWithFakes(run.script, {
     blobs: yield* Blobs,
     overrides: run.form,
     answer: (_, command) => run.answer(command),
@@ -81,7 +81,7 @@ const edit = Effect.fnUntraced(function* (holdRelease: boolean) {
     sandboxes.find((sandbox) =>
       sandbox.commands.some(({ env }) => env.NIGEL_STAGE === 'publish'),
     )
-  return { run, article, publisher, approved }
+  return { run, article, publisher, approved, claimStage }
 })
 
 it.effect(
@@ -89,7 +89,7 @@ it.effect(
   () =>
     withStore(() =>
       Effect.gen(function* () {
-        const { run, article, publisher } = yield* edit(false)
+        const { run, article, publisher, claimStage } = yield* edit(false)
         yield* run.observe()
         yield* claimStage(run.id, 'publish')
         yield* awaitTask(run.id, (task) => task.state === 'finished')
@@ -118,7 +118,7 @@ it.effect(
   () =>
     withStore(() =>
       Effect.gen(function* () {
-        const { run, approved, publisher } = yield* edit(true)
+        const { run, approved, publisher, claimStage } = yield* edit(true)
         yield* removePayload(
           run.id,
           approved.cursor,
