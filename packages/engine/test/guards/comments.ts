@@ -5,6 +5,7 @@ import { isCode } from './source.ts'
 export interface Comment {
   readonly line: number
   readonly text: string
+  readonly trailing?: boolean
   readonly block?: { lastLine: number; after: string }
 }
 
@@ -28,6 +29,10 @@ export function commentsOf(path: string, text: string): Comment[] | undefined {
 function linesBetween(text: string, from: number, to: number): Comment[] {
   const first = text.slice(0, from).split('\n').length
   const lines = text.slice(from, to).split('\n')
+  const start = from - (text[from - 1] === '#' ? 1 : 2)
+  const trailing = /\S/.test(
+    text.slice(text.lastIndexOf('\n', start) + 1, start),
+  )
   const block =
     text.slice(from - 2, from) === '/*'
       ? {
@@ -38,6 +43,7 @@ function linesBetween(text: string, from: number, to: number): Comment[] {
   return lines
     .map((line, index) => ({
       block,
+      ...(trailing && { trailing }),
       line: first + index,
       text: line
         .trim()

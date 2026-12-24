@@ -114,11 +114,27 @@ test('inline code hides markers and references only between its delimiters', asy
     'Unmatched `TODO: [Check][]',
     '',
     'New paragraph `OK`.',
+    '',
+    '> Avoid `TODO:',
+    '[Sample][]',
+    '> example`. FIXME: [Quoted][]',
+    '[quoted]: a.md',
+    '',
+    '- Avoid `TODO:',
+    '[Sample][]',
+    '  example`. FIXME: [Listed][]',
+    '[listed]: a.md',
+    '',
+    '> [Outside][]',
+    '',
+    '[outside]: a.md',
   ].join('\n')
   expect.soft(staleMarkers([{ path, text }])).toEqual([
     { path, line: 2, marker: 'FIXME' },
     { path, line: 7, marker: 'FIXME' },
     { path, line: 8, marker: 'TODO' },
+    { path, line: 14, marker: 'FIXME' },
+    { path, line: 19, marker: 'FIXME' },
   ])
   expect(await brokenLinks(broken, [{ path, text }])).toEqual([
     { from: 'a.md:1', link: '[Real][missing]', reason: 'definition' },
@@ -126,6 +142,8 @@ test('inline code hides markers and references only between its delimiters', asy
     { from: 'a.md:3', link: '[Guide][]', reason: 'definition' },
     { from: 'a.md:7', link: '[Example][]', reason: 'definition' },
     { from: 'a.md:8', link: '[Check][]', reason: 'definition' },
+    { from: 'a.md:14', link: '[Quoted][]', reason: 'definition' },
+    { from: 'a.md:19', link: '[Listed][]', reason: 'definition' },
   ])
 })
 
@@ -234,11 +252,29 @@ test('reference definitions cannot interrupt a paragraph', async () => {
     '[Four][] [Five][]',
     '***',
     '[five]: a.md',
+    '',
+    '[Guide title][] [Next][] [Old][] [Extra][] [Prose][]',
+    '',
+    '[guide title]: a.md',
+    '  "Guide title"',
+    '[next]:',
+    '  a.md',
+    '  (Next title)',
+    '[old]: old.md "Old title"',
+    '  "Not a second title"',
+    '[extra]: a.md',
+    '',
+    '[more]: a.md',
+    '  "Not a title" either',
+    '[prose]: a.md',
   ].join('\n')
   expect(await brokenLinks(broken, [{ path: 'a.md', text }])).toEqual([
     { from: 'a.md:1', link: '[Guide][guide]', reason: 'definition' },
     { from: 'a.md:4', link: '[Word][word]', reason: 'definition' },
     { from: 'a.md:10', link: 'missing.md', reason: 'file' },
+    { from: 'a.md:19', link: '[Extra][]', reason: 'definition' },
+    { from: 'a.md:19', link: '[Prose][]', reason: 'definition' },
+    { from: 'a.md:26', link: 'old.md', reason: 'file' },
   ])
 })
 

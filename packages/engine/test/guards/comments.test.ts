@@ -93,6 +93,7 @@ const rules: ReadonlyArray<{
       if (!first || second) return false
       let next = first.block?.lastLine ?? first.line
       let code = first.block?.after ?? ''
+      if (first.trailing && !code.trim()) return false
       while (!code.trim() && next < lines.length) code = lines[next++] ?? ''
       const name =
         /^\s*(?:export\s+)?(?:async\s+)?(?:function|const|let|class|interface|type)\s+([\w$]+)/.exec(
@@ -688,6 +689,11 @@ test('a comment cannot just repeat the next declaration', () => {
     '/* Result */ export type Result = string',
     '/* other */ log(message)',
     'const other = read()',
+    'log(message) // reply',
+    'const reply = read()',
+    'log(reply) /* response */',
+    '',
+    'const response = read()',
   ].join('\n')
   const faults = faultsOf('example.ts', text) ?? []
   expect(faults.map((fault) => failureOf('example.ts', fault))).toEqual([

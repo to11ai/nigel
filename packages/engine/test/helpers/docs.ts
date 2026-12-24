@@ -40,10 +40,15 @@ export async function readDocs(root: string): Promise<Doc[]> {
   )
 }
 
+const blockBoundary =
+  /^ {0,3}(?:#{1,6}(?:\s|$)|(?:=+|-+|([*_-])(?:\s*\1){2,})?\s*$)/
+const containerStart = /^ {0,3}(?:> ?|(?:[-+*]|\d{1,9}[.)]) +)/
+const fenceStart = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/
+
 function* prose(text: string) {
   let fence: string | undefined
   const containers: string[] = []
-  let container = -1
+  let inParagraph = false
   for (const [index, line] of text.split(/\r?\n/).entries()) {
     let body = line
     // Why: leaving a nested item ends its fence but not the parent list.
@@ -58,8 +63,16 @@ function* prose(text: string) {
         body = body.slice(prefix.length)
         continue
       }
+      // Why: a paragraph can wrap without repeating its list or quote prefix.
+      if (
+        inParagraph &&
+        !blockBoundary.test(body) &&
+        !containerStart.test(body) &&
+        !fenceStart.test(body)
+      )
+        break
       containers.length = depth
-      container = index
+      inParagraph = false
       fence = undefined
       break
     }
@@ -70,14 +83,17 @@ function* prose(text: string) {
     }
     // Why: extra quote and list marks inside a fence belong to the example.
     while (true) {
-      const opener = /^ {0,3}(?:> ?|(?:[-+*]|\d{1,9}[.)]) +)/.exec(body)?.[0]
+      const opener = containerStart.exec(body)?.[0]
       if (!opener) break
       containers.push(opener.includes('>') ? '>' : ' '.repeat(opener.length))
-      container = index
+      inParagraph = false
       body = body.slice(opener.length)
     }
-    fence = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/.exec(body)?.[1]
-    if (!fence) yield { index, line, body, container }
+    fence = fenceStart.exec(body)?.[1]
+    const paragraph = !fence && !blockBoundary.test(body)
+    if (!fence)
+      yield { index, line, body, startsBlock: !inParagraph || !paragraph }
+    inParagraph = paragraph
   }
 }
 
@@ -85,18 +101,9 @@ export const workMarkers = [/\b(?:TODO|FIXME|HACK|XXX)\b/g, /@todo\b/gi]
 
 function* inlineProse(text: string) {
   const lines = [...prose(text)]
-  const boundary =
-    /^ {0,3}(?:#{1,6}(?:\s|$)|(?:=+|-+|([*_-])(?:\s*\1){2,})?\s*$)/
   let start = 0
-  for (const [i, current] of lines.entries()) {
-    const next = lines[i + 1]
-    if (
-      next?.index === current.index + 1 &&
-      next.container === current.container &&
-      !boundary.test(current.body) &&
-      !boundary.test(next.body)
-    )
-      continue
+  for (const i of lines.keys()) {
+    if (lines[i + 1]?.startsBlock === false) continue
     // Why: a code span can wrap. Keep offsets for labels with code and
     // remove paired backslashes before testing which openers are escaped.
     const paragraph = lines.slice(start, i + 1)
@@ -109,7 +116,7 @@ function* inlineProse(text: string) {
       )
       .split('\n')
     for (const [j, row] of paragraph.entries())
-      yield { ...row, startsBlock: j === 0, masked: masked[j] ?? row.line }
+      yield { ...row, masked: masked[j] ?? row.line }
     start = i + 1
   }
 }
@@ -238,8 +245,9 @@ export interface BrokenLink {
 const labelKey = (label: string) =>
   label.trim().replace(/\s+/g, ' ').toLowerCase()
 const referenceUse = /(?<!\\)\[([^[\]]*)\]\[([^[\]]*)\]/dg
-const referenceTarget =
-  /^(?:<([^<>]+)>|([^\s<>]+))(?:\s+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\)))?\s*$/
+const referenceTarget = /^(?:<([^<>]+)>|([^\s<>]+))(?:\s+(.+))?$/
+const referenceTitle =
+  /^(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\))$/
 
 async function localTarget(root: string, target: string) {
   if (target === '..' || target.startsWith(`..${sep}`) || isAbsolute(target))
@@ -279,26 +287,37 @@ export async function brokenLinks(
     const lines = [...inlineProse(doc.text)]
     const labels = new Set<string>()
     const destinations = new Map<number, string>()
+    let nextDefinition = 0
     for (const [i, { index, body, startsBlock, masked }] of lines.entries()) {
       // Why: definitions can follow each other but cannot interrupt prose.
-      if (!startsBlock && !destinations.has(index - 1)) continue
+      if (!startsBlock && i !== nextDefinition) continue
       if (!masked.includes('[')) continue
       const definition = /^ {0,3}\[([^[\]^]+)\]:\s*(.*)$/.exec(body)
       if (!definition?.[1]) continue
       let value = definition[2]
       let location = index
+      let following = i + 1
       if (!value) {
-        const next = lines[i + 1]
+        const next = lines[following++]
         if (!next || next.startsBlock) continue
         value = next.body.trimStart()
         location = next.index
       }
-      const target = referenceTarget.exec(value)
+      const target = referenceTarget.exec(value.trimEnd())
       const destination = target?.[1] ?? target?.[2]
-      if (destination) {
-        labels.add(labelKey(definition[1]))
-        destinations.set(location, destination)
-      }
+      const title = target?.[3]
+      if (!destination || (title && !referenceTitle.test(title))) continue
+      labels.add(labelKey(definition[1]))
+      destinations.set(location, destination)
+      const next = lines[following]
+      if (
+        !title &&
+        next &&
+        !next.startsBlock &&
+        referenceTitle.test(next.body.trim())
+      )
+        following++
+      nextDefinition = following
     }
     for (const { index, line, masked } of lines) {
       const from = `${doc.path}:${index + 1}`
