@@ -86,6 +86,19 @@ export function select(names: string[]) {
   )
 }
 
+export function caseOutcomes(raw: string) {
+  const count = select([]).length
+  const states =
+    raw.length === count && /^[PF?]+$/.test(raw) ? raw : '?'.repeat(count)
+  const outcomes: Record<string, string> = {}
+  let offset = 0
+  for (const [scenario, [, ...cases]] of scenarios) {
+    outcomes[scenario] = states.slice(offset, offset + cases.length)
+    offset += cases.length
+  }
+  return { scenarios: outcomes, completePass: states === 'P'.repeat(count) }
+}
+
 type Case = { file: string; name: string }
 
 export function verify(

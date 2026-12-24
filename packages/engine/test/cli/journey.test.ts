@@ -7,13 +7,14 @@ import { join } from 'node:path'
 import { text } from 'node:stream/consumers'
 import { fileURLToPath } from 'node:url'
 import { assert, expect, it } from '@effect/vitest'
-import { Clock, Effect } from 'effect'
+import { Clock, Deferred, Effect } from 'effect'
 import { TestClock } from 'effect/testing'
 import { apiClient } from '../../src/api/client.ts'
 import { ContentCheck } from '../../src/api/content.ts'
 import { listenForApi } from '../../src/api/server.ts'
 import { createTask } from '../../src/engine/create.ts'
 import type { Step } from '../../src/harness/fake.ts'
+import { inProcess } from '../../src/runner/api.ts'
 import { localBlobs } from '../../src/runner/blobs.ts'
 import { Admission } from '../../src/runs/admission.ts'
 import { localSandboxProvider } from '../../src/sandbox/local.ts'
@@ -25,6 +26,7 @@ import { memoryBlobs } from '../helpers/blobs.ts'
 import { applyProcess, newTask, queuedRun } from '../helpers/engine.ts'
 import { awaitTask, runWithFakes } from '../helpers/execution.ts'
 import { fixtures } from '../helpers/fixtures.ts'
+import { awaiting } from '../helpers/receipts.ts'
 import { claimed, report } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
 import { local } from './task.ts'
@@ -268,9 +270,19 @@ it.effect(
           draft(greeting),
         ]
         const initial = yield* queuedRun(id)
+        const runnerApi = yield* inProcess
+        const emptyClaim = yield* Deferred.make<void>()
         const { sessions, beats } = yield* runWithFakes(
           () => turns.shift() ?? [],
-          { blobs },
+          {
+            blobs,
+            overrides: {
+              claim: (input) =>
+                Effect.tap(runnerApi.claim(input), (reply) =>
+                  reply ? Effect.void : Deferred.succeed(emptyClaim, undefined),
+                ),
+            },
+          },
         )
         const waiting = (
           checkpoint: 'question' | 'first review' | 'revised review',
@@ -303,7 +315,7 @@ it.effect(
               task.visits.review === (checkpoint === 'first review' ? 1 : 2)
             )
           }).pipe(
-            Effect.tapCause(() =>
+            Effect.onError(() =>
               Effect.gen(function* () {
                 const clockMs = yield* Clock.currentTimeMillis
                 const messages = sessions.reduce(
@@ -336,6 +348,12 @@ it.effect(
         const first = yield* json(...inspect)
         assert.deepEqual(first.subject, { greeting: 'Hello!\n' })
         const [original] = (yield* json('show', id)).files
+        // Why before rejection: the heartbeat also starts a claim. A late
+        // empty reply can schedule its next tick after the revision's tick.
+        yield* awaiting(
+          'claim at the answer heartbeat',
+          Deferred.await(emptyClaim),
+        )
         const lost = yield* Effect.promise(() =>
           disconnect(url, id, 'reject', first.digest),
         )
