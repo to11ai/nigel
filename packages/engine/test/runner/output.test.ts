@@ -7,7 +7,10 @@ import { foldTask } from '../../src/engine/fold.ts'
 import { cancelTask, moveTask } from '../../src/engine/move.ts'
 import { inProcess, type RunnerForm } from '../../src/runner/api.ts'
 import { maskerOf, outputCap, outputStream } from '../../src/runner/step.ts'
-import { SandboxFileError } from '../../src/sandbox/types.ts'
+import {
+  SandboxFileError,
+  type SandboxProvider,
+} from '../../src/sandbox/types.ts'
 import { Database } from '../../src/store/database.ts'
 import { defaults } from '../../src/store/defaults.ts'
 import { eventsOf, newTask, queuedRun, withProcess } from '../helpers/engine.ts'
@@ -135,6 +138,42 @@ const longCheck = (command: string) =>
     ? { takes: '1 minute' as const, stderr: '12345678discardfinish' }
     : {}
 
+// Why: the command scope closes at expiry, before the last output batch
+// reaches the store and the worker releases the sandbox.
+function commandScope(run: string, command: string) {
+  const spawned = Deferred.makeUnsafe<void>()
+  const closed = Deferred.makeUnsafe<void>()
+  const reads: string[] = []
+  const provider = (fake: SandboxProvider): SandboxProvider => ({
+    ...fake,
+    create: (spec) =>
+      Effect.map(fake.create(spec), (sandbox) => ({
+        ...sandbox,
+        spawn: (args, options) =>
+          Effect.tap(sandbox.spawn(args, options), () =>
+            spec.id === `${run}-1` && args[2] === command
+              ? Effect.andThen(
+                  Effect.addFinalizer(() =>
+                    Deferred.succeed(closed, undefined),
+                  ),
+                  Deferred.succeed(spawned, undefined),
+                )
+              : Effect.void,
+          ),
+        readFile: (path, limit) => {
+          reads.push(path)
+          return sandbox.readFile(path, limit)
+        },
+      })),
+  })
+  return {
+    provider,
+    reads,
+    spawned: awaiting(`${command} spawn ${run}:1`, Deferred.await(spawned)),
+    closed: Deferred.isDone(closed),
+  }
+}
+
 const headReceipt = Effect.fnUntraced(function* (
   run: string,
   type: 'setup.output' | 'action.output',
@@ -242,47 +281,22 @@ for (const repeatable of [true, false]) {
       environment: docker-node
       repeatable: ${repeatable}
 `)
-          const reads: string[] = []
-          const spawned = yield* Deferred.make<void>()
-          let closed = false
+          const check = commandScope(run, 'check')
           const { stop, sandboxes } = yield* runWithFakes([], {
             answer: longCheck,
-            provider: (fake) => ({
-              ...fake,
-              create: (spec) =>
-                Effect.map(fake.create(spec), (sandbox) => ({
-                  ...sandbox,
-                  spawn: (args, options) =>
-                    Effect.tap(sandbox.spawn(args, options), () =>
-                      spec.id === `${run}-1` && args[2] === 'check'
-                        ? Effect.andThen(
-                            Effect.addFinalizer(() =>
-                              Effect.sync(() => {
-                                closed = true
-                              }),
-                            ),
-                            Deferred.succeed(spawned, undefined),
-                          )
-                        : Effect.void,
-                    ),
-                  readFile: (path, limit) => {
-                    reads.push(path)
-                    return sandbox.readFile(path, limit)
-                  },
-                })),
-            }),
+            provider: check.provider,
           })
-          yield* awaiting(`check spawn ${run}:1`, Deferred.await(spawned))
+          yield* check.spawned
           const stopping = yield* Effect.forkChild(stop, {
             startImmediately: true,
           })
           yield* TestClock.adjust(14_999)
-          assert.isFalse(closed)
+          assert.isFalse(yield* check.closed)
           yield* TestClock.adjust(1)
-          assert.isTrue(closed)
+          assert.isTrue(yield* check.closed)
           yield* Fiber.join(stopping)
           assert.isTrue(sandboxes[0]?.ended)
-          assert.isEmpty(reads)
+          assert.isEmpty(check.reads)
           const task = yield* foldTask(yield* Database, id)
           assert.strictEqual(task.state, repeatable ? 'open' : 'needs_decision')
           assert.deepInclude(
@@ -453,18 +467,18 @@ for (const end of [
           const short = end !== 'timeout'
           if (short) Object.assign(defaults.runner, { batchEvents: 1 })
           const receipt = yield* headReceipt(run, 'setup.output')
-          const preparing = yield* Deferred.make<void>()
+          const preparing = commandScope(run, 'prepare')
           const { sessions, sandboxes, batches, stop } = yield* runWithFakes(
             [submit],
             {
               overrides: { append: receipt.append },
+              provider: preparing.provider,
               secrets: [
                 ['GITHUB_TOKEN', 'short'],
                 ['ANTHROPIC_API_KEY', 'short'],
               ],
               answer: (command) => {
                 if (command !== 'prepare') return { stderr: 'ok' }
-                Deferred.doneUnsafe(preparing, Effect.void)
                 return {
                   stdout: '12345678discardABCD',
                   takes: short ? '5 seconds' : '31 minutes',
@@ -474,7 +488,7 @@ for (const end of [
             },
           )
           if (!short) {
-            yield* Deferred.await(preparing)
+            yield* preparing.spawned
             yield* TestClock.adjust(defaults.runner.batchMs - 1)
             assert.isFalse(yield* receipt.started)
             yield* TestClock.adjust(1)
@@ -506,8 +520,9 @@ for (const end of [
             yield* TestClock.adjust(
               defaults.runner.setupMs - defaults.runner.batchMs - 1,
             )
-            assert.isFalse(sandboxes[0]?.ended)
+            assert.isFalse(yield* preparing.closed)
             yield* TestClock.adjust(1)
+            assert.isTrue(yield* preparing.closed)
           } else yield* TestClock.adjust('5 seconds')
           const task = yield* awaitTask(
             id,
@@ -516,6 +531,8 @@ for (const end of [
           const thread = yield* eventsOf(id)
           const output = thread.filter((e) => e.type === 'setup.output')
           assert.isTrue(sandboxes[0]?.ended)
+          if (end === 'timeout')
+            assert.strictEqual(task.runs[run]?.reason, 'setup_timeout')
           if (end === 'cancel') {
             assert.strictEqual(task.state, 'cancelled')
             assert.deepStrictEqual(
