@@ -119,34 +119,45 @@ const submit = (plan: string) =>
     args: { result: { plan } },
   }) as const
 
-it.effect('a failed redirect checks the remaining budget after cleanup', () =>
-  withStore(() =>
-    Effect.gen(function* () {
-      const { id, run, end } = yield* plan()
-      const hold = yield* holdCleanup
-      const { turn } = yield* runWithFakes([{ type: 'hang' }], {
-        harness: { interrupt: false },
-        cleanup: hold.cleanup,
-      })
-      yield* Effect.addFinalizer(() => hold.release)
-      yield* turn(1)
-      yield* redirectTask({
-        run,
-        task: id,
-        writer: 'person',
-        actor: alice,
-        text: 'Change direction.',
-      })
-      yield* TestClock.adjust(1000)
-      yield* Deferred.await(hold.closing)
-      yield* TestClock.adjust(4000)
-      yield* hold.release
-      const task = yield* end
-      assert.strictEqual(task.reason, 'run_failed:budget_time')
-      assert.strictEqual(task.runs[run]?.giveBacks, 0)
-      assert.notMatch(JSON.stringify(yield* eventsOf(id)), /starts again/)
-    }),
-  ),
+it.effect.each([4999, 5000])(
+  'a failed redirect checks the remaining budget after cleanup at %i ms',
+  (activeMs) =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const { id, run, end } = yield* plan()
+        const hold = yield* holdCleanup
+        const { turn } = yield* runWithFakes([{ type: 'hang' }], {
+          harness: { interrupt: false },
+          cleanup: hold.cleanup,
+        })
+        yield* Effect.addFinalizer(() => hold.release)
+        yield* turn(1)
+        yield* redirectTask({
+          run,
+          task: id,
+          writer: 'person',
+          actor: alice,
+          text: 'Change direction.',
+        })
+        yield* TestClock.adjust(1000)
+        yield* Deferred.await(hold.closing)
+        yield* TestClock.adjust(activeMs - 1000)
+        yield* hold.release
+        const task = yield* end
+        assert.strictEqual(task.activeMs, activeMs)
+        const notices = JSON.stringify(
+          (yield* eventsOf(id)).filter((e) => e.type === 'harness.notice'),
+        )
+        if (activeMs === 4999) {
+          assert.deepInclude(task.runs[run], { state: 'queued', giveBacks: 1 })
+          assert.match(notices, /starts again with the redirect/)
+        } else {
+          assert.strictEqual(task.reason, 'run_failed:budget_time')
+          assert.strictEqual(task.runs[run]?.giveBacks, 0)
+          assert.notMatch(notices, /starts again/)
+        }
+      }),
+    ),
 )
 
 it.effect.each(['receipt', 'interrupt'])(
