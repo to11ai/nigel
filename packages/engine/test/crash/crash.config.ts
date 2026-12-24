@@ -5,7 +5,7 @@ export default defineConfig({
   test: {
     allowOnly: false,
     disableConsoleIntercept: true,
-    tags: journeyTags,
+    tags: [...journeyTags, { name: 'crash-matrix', timeout: 900_000 }],
     include: ['test/crash/*.crash.ts', 'test/e2e/publication.test.ts'],
     globalSetup: ['test/setup/database.ts'],
   },
