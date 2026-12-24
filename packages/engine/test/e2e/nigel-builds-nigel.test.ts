@@ -1,9 +1,15 @@
 import { assert, it } from '@effect/vitest'
-import { Deferred, Effect } from 'effect'
+import { Deferred, Effect, Exit } from 'effect'
 import { createTask } from '../../src/engine/create.ts'
 import type { Step } from '../../src/harness/fake.ts'
 import { acceptanceFakes } from '../helpers/acceptance.ts'
-import { approve, newTask, readOpenGate, signal } from '../helpers/engine.ts'
+import {
+  approve,
+  newTask,
+  queuedRun,
+  readOpenGate,
+  signal,
+} from '../helpers/engine.ts'
 import { runWithFakes } from '../helpers/execution.ts'
 import { awaiting } from '../helpers/receipts.ts'
 import { applyFiles, named } from '../helpers/snapshots.ts'
@@ -37,27 +43,60 @@ it.effect(
         const { project } = yield* applyFiles(named(definition, 'api'))
         const { id } = yield* createTask(newTask(project, task))
         const { end: report, through } = yield* journeyReports(id)
+        const accepted = yield* Deferred.make<string>()
+        // Why: stopping inside the adapter's reply can cancel the sender
+        // before the runner marks the turn as prompted.
+        const sent = (key: string) =>
+          Effect.map(Effect.fiber, (sender) => {
+            sender.addObserver((exit) => {
+              if (Exit.isSuccess(exit))
+                Deferred.doneUnsafe(accepted, Effect.succeed(key))
+            })
+          })
         const options = {
           provider: () => sandbox,
           secrets,
           overrides: { end: report },
         }
-        const review = yield* Deferred.make<Step[]>()
-        const runner = yield* runWithFakes((turn, message, session) => {
-          const steps = script(turn, message, session)
-          if (session.env.NIGEL_STAGE === 'triage')
-            steps.unshift({ type: 'say', text: 'Checking expiry.' })
-          if (session.env.NIGEL_STAGE !== 'plan_review') return steps
-          Deferred.doneUnsafe(review, Effect.succeed(steps))
-          return [{ type: 'hang' }]
-        }, options)
-        const interrupted = yield* Effect.gen(function* () {
+        let interrupted: Step[] | undefined
+        const runner = yield* runWithFakes(
+          (turn, message, session) => {
+            const steps = script(turn, message, session)
+            if (session.env.NIGEL_STAGE === 'triage')
+              steps.unshift({ type: 'say', text: 'Checking expiry.' })
+            if (session.env.NIGEL_STAGE !== 'plan_review') return steps
+            interrupted = steps
+            return [{ type: 'hang' }]
+          },
+          {
+            ...options,
+            adapter: (fake) => ({
+              ...fake,
+              start: (spec) =>
+                Effect.map(fake.start(spec), (session) => {
+                  if (spec.env.NIGEL_STAGE !== 'plan_review') return session
+                  return {
+                    ...session,
+                    send: (text, key) =>
+                      Effect.tap(session.send(text, key), (answer) =>
+                        answer === 'next_turn' ? sent(key) : Effect.void,
+                      ),
+                  }
+                }),
+            }),
+          },
+        )
+        yield* Effect.gen(function* () {
           assert.equal(
             (yield* through('first review', 'plan_review')).stage,
             'plan_review',
           )
+          const key = `${yield* queuedRun(id)}:1:message:1`
           yield* nextClaim
-          return yield* awaiting('review prompt', Deferred.await(review))
+          assert.equal(
+            yield* awaiting(`review prompt ${key}`, Deferred.await(accepted)),
+            key,
+          )
         }).pipe(timed('e2e.review'))
         yield* runner.stop
         yield* runWithFakes([], { ...options, adapter: () => harness }).pipe(
@@ -69,6 +108,7 @@ it.effect(
           (s) => s.env.NIGEL_STAGE === 'plan_review',
         )
         assert.lengthOf(reviews, 3)
+        assert.deepInclude(reviews[0], { interrupts: 1, ended: true })
         const keys = reviews.map((s) => s.env.NIGEL_IDEMPOTENCY_KEY)
         assert.isString(keys[0])
         assert.equal(keys[1], keys[0])
