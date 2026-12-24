@@ -1,0 +1,43 @@
+{
+  "/": [
+    "what-do-you-want-to-enforce",
+    "what-do-you-build",
+    "can-you-run-it-today"
+  ],
+  "/guides/add-an-approval": [
+    "ask-about-the-same-draft",
+    "give-the-publisher-the-approved-version",
+    "test-the-new-requirement"
+  ],
+  "/guides/automate-a-stage": [
+    "check-the-file-before-review",
+    "test-both-results"
+  ],
+  "/guides/design-a-process": [
+    "start-with-a-working-case",
+    "decide-what-must-repeat",
+    "check-that-a-missed-review-would-matter"
+  ],
+  "/guides/handle-rejection": [
+    "recover-with-a-corrected-draft",
+    "stop-when-neither-draft-passes"
+  ],
+  "/learn/processes": [
+    "projects-and-processes",
+    "tasks-and-stages",
+    "people-agents-and-actions",
+    "decisions-and-approvals",
+    "conditions-and-exceptions",
+    "results-and-artifacts",
+    "history-and-accountability"
+  ],
+  "/review-a-video": [
+    "from-a-brief-to-a-preview",
+    "two-decisions-before-delivery",
+    "what-if-the-reviewer-rejects-the-release"
+  ],
+  "/use-cases": [
+    "marketing-and-content-video-production",
+    "finance-and-procurement-budget-approvals"
+  ]
+}
