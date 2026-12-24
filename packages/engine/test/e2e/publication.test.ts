@@ -253,5 +253,6 @@ for (const history of ['complete', 'unknown'] as const) {
           assert.isTrue((yield* verifyThread(app, id)).fits)
         }),
       ),
+    { tags: ['journey'] },
   )
 }

@@ -28,6 +28,7 @@ import {
   runWithFakes,
 } from '../helpers/execution.ts'
 import { awaiting } from '../helpers/receipts.ts'
+import { runRedirect } from '../helpers/redirect.ts'
 import { passing } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
@@ -193,7 +194,8 @@ it.effect(
         const run = yield* queuedRun(id)
         const reads: string[] = []
         let starts = 0
-        yield* runWithFakes(
+        const { beat, reclaim } = yield* runRedirect(
+          run,
           () => (++starts === 1 ? [submit, { type: 'hang' }] : [submit]),
           {
             harness: { interrupt: false },
@@ -221,12 +223,8 @@ it.effect(
           writer: 'person',
           text: 'Record it again.',
         })
-        yield* TestClock.adjust(defaults.runner.heartbeatMs)
-        yield* awaitTask(
-          id,
-          (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state === 'queued',
-        )
-        yield* TestClock.adjust(defaults.runner.claimMs)
+        yield* beat
+        yield* reclaim(id)
         const done = yield* awaitTask(
           id,
           (t) =>
