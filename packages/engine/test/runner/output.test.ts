@@ -495,11 +495,12 @@ for (const end of [
           }
           yield* receipt.stored
           const head = { ...setup, text: '12345678' }
+          const prefix = yield* eventsOf(id)
           assert.deepStrictEqual(
-            (yield* eventsOf(id))
-              .filter((e) => e.type === 'setup.output')
-              .map((e) => e.payload),
-            [head],
+            prefix.slice(
+              prefix.findLastIndex((e) => e.type === 'run.spec') + 1,
+            ),
+            [{ type: 'setup.output', payload: head }],
           )
           if (end === 'stop') {
             yield* stop

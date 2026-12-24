@@ -151,7 +151,13 @@ for (const history of ['complete', 'unknown'] as const) {
             Deferred.await(dropped),
           )
           assert.deepInclude(lost, { run, attempt: 1 })
-          assert.strictEqual(lost.outcome.state, 'succeeded')
+          assert(lost.outcome.state === 'succeeded')
+          assert.deepInclude(lost.outcome.result, { ok: true, exit_code: 0 })
+          assert.deepInclude(lost.outcome.result?.file, {
+            status: 'open',
+            number: merged.number,
+            head: merged.head,
+          })
           yield* publisher.stop
           resetDestinationReads(history)
           assert.deepStrictEqual(writes, ['create'])
