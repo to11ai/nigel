@@ -66,7 +66,7 @@ These failures came from changing working trees. They lack equivalent clean revi
 
 ## Shadow comparisons repeated the suite
 
-Owners ran one [comparison](design/implementation.md#testing) per representative working edit, selected first, then full. Each row shows counts **per run**. All six runs exited 0 with no missing files, exclusions, failures or observed misses. There were zero failures against which to measure recall.
+Owners ran one [comparison](operations/test-runs.md#preview-affected-tests) per representative working edit, selected first, then full. Each row shows counts **per run**. All six runs exited 0 with no missing files, exclusions, failures or observed misses. There were zero failures against which to measure recall.
 
 **Full here means engine Vitest only.** The [selector](../scripts/affected.ts) ran the engine replay suite for #423. For #438 and #446, changes outside the engine triggered fallback without running the changed root command tests (`scripts/ready.test.ts` and `scripts/context.test.ts`, respectively). Both comparison arms omit those tests, so even a failure in one would be invisible in the miss count. The separate cold `pnpm check` runs passed the [root Node tests and definition cases](../package.json), engine tests, lint and types. No paired root-test timings, selection recall for script defects or line coverage were measured. Working edits could change before the mandatory check.
 
