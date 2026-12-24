@@ -9,7 +9,7 @@ Use the offline project from [Add an approval](./add-an-approval.md). Keep the l
 
 ## Recover with a corrected draft
 
-In `tests/article.yaml`, keep the two drafts and command results. Replace everything from `gates:` to the end with:
+In `tests/article.yaml`, keep the two drafts and command results. Replace everything from [`gates:`](../reference/definitions.md#test-cases) to the end with:
 
 ```yaml
 gates:

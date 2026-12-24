@@ -21,11 +21,11 @@ Expect `1 of 1 passed`. Keep this shell open for the other guides. Use this exam
 
 ## Decide what must repeat
 
-Open `project.yaml` in your copy. Map each part of the rule to a [stage](../learn/processes.md#tasks-and-stages):
+Open [`project.yaml`](../reference/definitions.md#project-file) in your copy. Map each part of the rule to a [stage](../learn/processes.md#tasks-and-stages):
 
 1. **Review the draft, not the notes.** The `write` stage produces two files. The `review` [gate](../learn/processes.md#decisions-and-approvals) needs `write` and asks for approval of `article.md` alone.
 2. **Review every replacement.** Keep both stages inside `editing`. This [loop](../learn/processes.md#conditions-and-exceptions) allows two rounds. Rejecting the first draft sends the task back to `write`.
-3. **Publish only the approved version.** Keep `revise`, `release` and `publish` outside the loop. Even though `revise` replaces `article.md`, `publish` requests the version approved by `review`, not the latest file at that path.
+3. **Publish only the approved version.** Keep `revise`, `release` and `publish` outside the loop. Even though `revise` replaces `article.md`, `publish` requests the [version approved by `review`](../reference/definitions.md#files-and-artifacts), not the latest file at that path.
 
 ## Check that a missed review would matter
 
