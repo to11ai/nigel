@@ -280,6 +280,8 @@ it.effect.each(['cancel', 'stuck stop', 'late finish'])(
     Effect.gen(function* () {
       const dir = yield* temporary
       const live = yield* TestClock.withLive(Clock.Clock)
+      // Why: the runner renews during setup, before the hang or final report.
+      let stalled = false
       let beats = 0
       vi.spyOn(live, 'monotonicTimeNanosUnsafe').mockImplementation(
         () => BigInt(beats) * 10_000_000_000n,
@@ -300,24 +302,32 @@ it.effect.each(['cancel', 'stuck stop', 'late finish'])(
       vi.spyOn(RunnerApi, 'make').mockImplementationOnce((api) =>
         make({
           ...api,
-          end: (input) =>
-            late
-              ? Effect.andThen(Deferred.await(stopping), api.end(input))
-              : api.end(input),
-          heartbeat: (input) =>
-            api.heartbeat(input).pipe(
-              Effect.tap(() =>
-                Effect.sync(() => {
-                  if (input.attempts.length) beats++
-                }),
-              ),
-            ),
+          end: Effect.fnUntraced(function* (input) {
+            if (late) {
+              stalled = true
+              yield* Deferred.await(stopping)
+            }
+            return yield* api.end(input)
+          }),
+          heartbeat: Effect.fnUntraced(function* (input) {
+            const count = stalled && input.attempts.length > 0
+            const replies = yield* api.heartbeat(input)
+            if (count) beats++
+            return replies
+          }),
         }),
       )
       const fake = harness.fakeHarnessAdapter
       if (!late)
         vi.spyOn(harness, 'fakeHarnessAdapter').mockImplementationOnce(
-          (options) => fake({ ...options, script: () => [{ type: 'hang' }] }),
+          (options) =>
+            fake({
+              ...options,
+              script: () => {
+                stalled = true
+                return [{ type: 'hang' }]
+              },
+            }),
         )
       if (cleanup === 'stuck stop') {
         // Why: the observer and cleanup use the same live deadline. Only
