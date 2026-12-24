@@ -25,3 +25,5 @@ files: [{ approved_by: release }]
 The next cut goes through creative review again. The example uses preset edits: a straight cut, a fade in, then fades at both ends. It records your note but doesn’t interpret it. After three unsuccessful rounds the task waits for a decision.
 
 To try the [local walkthrough](https://github.com/to11ai/nigel/blob/main/docs/content-factory.md), use a trusted checkout and trusted inputs. The commands run with your local permissions. Both decisions use the same approver role, so this example doesn’t enforce separation between two people.
+
+[Check the task history](./learn/processes.md#history-and-accountability) to see which account approved or rejected each cut.
