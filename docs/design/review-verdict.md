@@ -30,13 +30,15 @@ The trusted base selects the union of reviews for all changed paths, including d
 
 | Source | When it applies | What the reviewer checks |
 | --- | --- | --- |
-| `adversarial_review` | Engine source under `definition`, `engine`, `store`, `runs`, `runner`, `harness` or `sandbox` | Concrete failure cases, especially cancellation, retries, consistency and cleanup |
+| `adversarial_review` | Engine source under `definition`, `engine`, `store`, `runs`, `runner`, `harness` or `sandbox`; Markdown and MDX in `docs/user/`, `docs/operations/` or `examples/`, including the [video converter](../video-converter.md) and [content factory](../content-factory.md) guides still at the root of `docs/` | Concrete failure cases, especially cancellation, retries, consistency, cleanup and unsafe instructions |
 | `ux_review` | Engine `bin` or source under `cli`, `api` or `local` | Public behaviour, errors and machine-readable output |
-| `comment_review` | TypeScript, TSX or MJS in engine source, tests, bin or repository scripts, or an `AGENTS.md`, `CLAUDE.md` or `SKILL.md` file | Whether guidance still describes what the code does |
+| `comment_review` | TypeScript, TSX or MJS in engine source, tests, bin or repository scripts; any `.md` or `.mdx` file | Whether comments, instructions and examples still describe what the code does |
 | `ci_security_review` | GitHub workflows or reusable actions | Permissions and handling of inputs in automation |
-| `integrity_review` | Those CI paths, skill evaluation inputs, `.nigel/`, `scripts/` or `docs/agents/` | Whether the change weakens verification or its evidence. Judge proposed rules under the approved rules. |
+| `integrity_review` | Those CI paths, skill evaluation inputs, `.nigel/`, `scripts/`, `docs/agents/` or `.greptile` at any depth | Whether the change weakens verification or its evidence. Judge proposed rules under the approved rules. |
 
-`evaluateSkills` selects a separate check for the guidance files above, `.agents/skills/`, `.claude/skills/`, `.nigel/agents/`, `.nigel/skills/`, `scripts/review-prompts/` and `evaluations/`. The verdict command judges review reports only. A passing verdict cannot substitute for this check.
+**Why.** Readers follow instructions in guides, runbooks and examples on their own machines. Select Adversarial for these paths without guessing which commands are safe from the patch. [Greptile rules](../../.greptile/config.json) supplement independent review. They cannot clear a finding, lift a human objection or authorise a merge.
+
+`evaluateSkills` selects a separate check for `AGENTS.md`, `CLAUDE.md` and `SKILL.md` at any depth, `.agents/skills/`, `.claude/skills/`, `.nigel/agents/`, `.nigel/skills/`, `scripts/review-prompts/` and `evaluations/`. The verdict command judges review reports only. A passing verdict cannot substitute for this check.
 
 After `no_plan`, the `evaluate` action repeats measurement in a fresh workspace. It checks [routing and behaviour](../evaluation-selection.md#check-the-build) for the whole change when selected. Otherwise it records a reason for skipping. The result must match the measured base, head and selection. A missing, incomplete or failed evaluation stops the build for a decision. **Why.** The builder cannot supply independent observations or authorize another trial.
 

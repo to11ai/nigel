@@ -1,0 +1,34 @@
+{
+  "rules": [
+    {
+      "scope": [
+        "README.md",
+        "docs/video-converter.md",
+        "docs/content-factory.md",
+        "docs/user/**/*.md",
+        "docs/user/**/*.mdx",
+        "examples/**/*.md",
+        "examples/**/*.mdx"
+      ],
+      "rule": "Compare developer instructions and examples with the supported CLI, API and definition language. Cite the exact step that would fail or mislead, including a missing warning before local execution. Distinguish simulations and planned features from working behaviour. Leave accurate explanations alone."
+    },
+    {
+      "scope": [
+        "docs/operations/**",
+        "docs/agents/**",
+        "AGENTS.md",
+        "**/AGENTS.md"
+      ],
+      "rule": "Trace the procedure against the scripts and permissions it relies on. Flag steps that skip a prerequisite, expose credentials or turn evidence into permission to merge or release."
+    },
+    {
+      "scope": [
+        "docs/design/**",
+        "docs/internals/**",
+        "docs/adr/**",
+        "GLOSSARY.md"
+      ],
+      "rule": "Check that edits preserve existing constraints and distinguish requirements from current behaviour. Point out duplicate sources that can drift. Do not request prose that merely restates code."
+    }
+  ]
+}

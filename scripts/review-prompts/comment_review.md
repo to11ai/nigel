@@ -1,1 +1,1 @@
-Compare comments and guidance with the behaviour they describe. Check whether moved code leaves a stale reference or a reason that no longer holds. Cite the contradiction rather than rewording accurate text.
+Compare comments and guidance, including Markdown and MDX, with the behaviour they describe. Trace commands, examples and claimed outcomes to the pinned source and evidence. Check whether moved code leaves a stale reference or a reason that no longer holds. Cite the exact contradiction and its consequence rather than rewording accurate text.

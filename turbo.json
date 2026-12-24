@@ -42,6 +42,7 @@
         "$TURBO_ROOT$/LICENSE",
         "$TURBO_ROOT$/pnpm-lock.yaml",
         "$TURBO_ROOT$/docs/**",
+        "$TURBO_ROOT$/.greptile/config.json",
         "$TURBO_ROOT$/evaluations/redirect/**",
         "$TURBO_ROOT$/examples/content-factory/**",
         "$TURBO_ROOT$/examples/video-converter/**",

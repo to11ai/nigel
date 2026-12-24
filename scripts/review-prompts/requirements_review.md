@@ -1,1 +1,3 @@
 Check every original criterion and constraint, including ones the plan omits. Add a coverage array with one object per requirement id. Give id and status: met with evidence of behaviour, unmet with a critical or high finding id in finding, deferred with the approved owner and authority, or unverified if proof is missing. Any unverified item leaves the review incomplete.
+
+Check coverage in both directions. Trace changed public behaviour to the affected user guidance and each new promise to evidence. Check required examples against their results and published pages against the rendered preview. A future requirement is not evidence of current behaviour.

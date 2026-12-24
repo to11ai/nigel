@@ -473,7 +473,7 @@ test('the factory checks the whole revision and returns each answer only to its 
   assert.equal(run().verdict, 'ask')
   // Triage requires Security for the README even though no path selects it.
   env.SECURITY_REQUIRED = 'true'
-  for (const role of ['standards_review', 'security'])
+  for (const role of ['standards_review', 'comment_review', 'security'])
     supply(role, `${role.replace('_review', '')}.json`, {
       ...report(role),
       head: answerHead,
@@ -583,7 +583,11 @@ test('the factory checks the whole revision and returns each answer only to its 
     BUILD_ROUND: '4',
     HEAD_COMMIT: corrected,
   })
-  for (const role of ['standards_review', 'requirements_review'])
+  for (const role of [
+    'standards_review',
+    'requirements_review',
+    'comment_review',
+  ])
     supply(role, `${role.replace('_review', '')}.json`, {
       ...report(role),
       head: corrected,
@@ -639,7 +643,10 @@ test('review templates require integrity review and evaluation', (t) => {
   const { write, commit, base, check, measure } = evaluationRepository(t)
   write('scripts/review-prompts/standards_review.md', 'Proposed rule')
   const head = commit()
-  assert.deepEqual(measure(base, head).specialists, ['integrity_review'])
+  assert.deepEqual(measure(base, head).specialists, [
+    'comment_review',
+    'integrity_review',
+  ])
   assert.deepEqual(check(head, {}, 2).cases, ['handoffs', 'redirect-v1'])
 })
 
@@ -799,7 +806,7 @@ test('the pinned change is small at 40 lines and not at 41', (t) => {
     patchAvailable: true,
     small: true,
     security: false,
-    specialists: [],
+    specialists: ['comment_review'],
     evaluateSkills: false,
     files: [
       { path: 'docs/a.md', additions: 23, deletions: 17, security: false },
@@ -836,7 +843,30 @@ test('specialists follow both sides of a move, independently of skill evaluation
   write('.nigel/agents/reviewer.md', 'instructions')
   const policy = measure(next, commit())
   assert.equal(policy.evaluateSkills, true)
-  assert.deepEqual(policy.specialists, ['integrity_review'])
+  assert.deepEqual(policy.specialists, ['comment_review', 'integrity_review'])
+  write('.greptile/config.json', '{}')
+  const context = measure(policy.head, commit())
+  assert.deepEqual(context.specialists, ['integrity_review'])
+  assert.equal(context.evaluateSkills, false)
+})
+
+test('moving a guide out of the site still calls for review of its instructions', (t) => {
+  const { git, write, commit, measure } = repository(t)
+  write('docs/user/setup.mdx', 'Run the project locally.')
+  const base = commit()
+  git('mv', 'docs/user/setup.mdx', 'notes.txt')
+  const report = measure(base, commit())
+  assert.deepEqual(report.specialists, ['adversarial_review', 'comment_review'])
+  assert.equal(report.evaluateSkills, false)
+  for (const guide of ['docs/video-converter.md', 'docs/content-factory.md']) {
+    const before = git('rev-parse', 'HEAD')
+    write(guide, 'Run the project locally.')
+    assert.deepEqual(
+      measure(before, commit()).specialists,
+      report.specialists,
+      guide,
+    )
+  }
 })
 
 test('guidance at any depth calls for comment and integrity reviews plus evaluation', (t) => {

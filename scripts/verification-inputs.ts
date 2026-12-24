@@ -99,6 +99,7 @@ export function inventory(paths: Set<string>) {
   include('docs/design/review-verdict.md')
   for (const path of paths) {
     if (
+      path.split('/').includes('.greptile') ||
       names.has(basename(path)) ||
       roots.some((root) => path.startsWith(root))
     )
