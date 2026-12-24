@@ -761,6 +761,19 @@ test('a foreign issue with the approved number cannot stand in for a local block
 })
 
 test('compare the approved split with native membership and directed blockers, not prose', () => {
+  const input = sample()
+  const split = { ...input, approvedParentBlockers: [9] }
+  const parent = { ...input.parent, blockedBy: [native(9)] }
+  check({ ...split, parent }, 0)
+  for (const incomplete of [split, { ...input, parent }]) {
+    assert.deepEqual(check(incomplete).findings, [
+      '/to-tickets: supply both approvedParentBlockers and parent.blockedBy',
+    ])
+  }
+  assert.deepEqual(
+    check({ ...split, parent: { ...parent, blockedBy: [] } }).findings,
+    ['/to-tickets: #10 missing native blocker #9'],
+  )
   const subIssues = [
     { ...native(12), blockedBy: [native(13)], body: 'Blocked by: #11' },
     { ...native(13), blockedBy: [] },
@@ -945,6 +958,11 @@ test('Markdown evidence links are content but the untouched Design instruction i
   assert.deepEqual(check(input).findings, ['/pr: fill in Design'])
   input.pr.body = input.pr.body.replace(
     /<only when.*>/s,
+    '<choices, confirmed departures or changes to constraints>',
+  )
+  assert.deepEqual(check(input).findings, ['/pr: fill in Design'])
+  input.pr.body = input.pr.body.replace(
+    /<choices,.*>/,
     'No departures. Replay in insertion order.',
   )
   check(input, 0)
