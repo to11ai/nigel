@@ -62,9 +62,7 @@ export const toolCaller = Effect.fnUntraced(function* (
   })
 })
 
-export const toolSessions = Effect.fnUntraced(function* (
-  path: 'call' | 'http',
-) {
+export const sessionReceipts = Effect.gen(function* () {
   const handles = yield* Queue.unbounded<{
     spec: SessionSpec
     received: Effect.Effect<string>
@@ -85,15 +83,26 @@ export const toolSessions = Effect.fnUntraced(function* (
   })
   const next = Effect.gen(function* () {
     const { spec, received } = yield* Queue.take(handles)
-    // Why: HTTP discovery must finish before the runner sends the prompt.
-    const call = yield* toolCaller(path, spec.tools)
     const key = `${spec.env.NIGEL_RUN_ID}:${spec.env.NIGEL_ATTEMPT}:message:`
     const receipt = (n: number) =>
       Effect.map(awaiting(`${key}${n}`, received), (id) =>
         assert.strictEqual(id, `${key}${n}`),
       )
+    return { spec, receipt }
+  })
+  return { track, next }
+})
+
+export const toolSessions = Effect.fnUntraced(function* (
+  path: 'call' | 'http',
+) {
+  const sessions = yield* sessionReceipts
+  const next = Effect.gen(function* () {
+    const { spec, receipt } = yield* sessions.next
+    // Why: HTTP discovery must finish before the runner sends the prompt.
+    const call = yield* toolCaller(path, spec.tools)
     yield* receipt(1)
     return { ...spec, call, receipt }
   })
-  return { track, next }
+  return { track: sessions.track, next }
 })

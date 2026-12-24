@@ -277,5 +277,30 @@ function trackClaims(api: RunnerForm) {
     })
     if (run(ready)?.attempt === null) yield* tickClaim
   })
-  return { form: { ...api, claim }, claims: { tickClaim, claimStage } }
+  const advanceToRetry = Effect.fnUntraced(function* (
+    task: string,
+    run: string,
+  ) {
+    const db = yield* Database
+    yield* TestClock.adjust(9999)
+    const before = (yield* foldTask(db, task)).runs[run]
+    const due = new Date((yield* Clock.currentTimeMillis) + 1).toISOString()
+    if (
+      before?.attempt !== 1 ||
+      before.state !== 'queued' ||
+      before.nextTry !== due
+    )
+      return yield* Effect.die(
+        new Error(`Expected ${run}:1 to retry at ${due}`),
+      )
+    yield* TestClock.adjust(1)
+    // Why: an empty claim from before the deadline can finish exactly at it.
+    // In that case the runner cannot claim attempt 2 until its next tick.
+    yield* settled.await
+    if ((yield* foldTask(db, task)).runs[run]?.attempt === 1) yield* tickClaim
+  })
+  return {
+    form: { ...api, claim },
+    claims: { tickClaim, claimStage, advanceToRetry },
+  }
 }

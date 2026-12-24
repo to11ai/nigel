@@ -704,7 +704,7 @@ it.effect(
     withStore(() =>
       Effect.gen(function* () {
         const { id, run, overrides, proof, workingTools } = yield* prepare
-        const { sessions } = yield* runWithFakes([submit], {
+        const { sessions, advanceToRetry } = yield* runWithFakes([submit], {
           overrides,
           harness: { versions: installed.versions },
           adapter: (fake) => ({
@@ -723,7 +723,7 @@ it.effect(
           placement: 'split',
           qualification: 'b'.repeat(32),
         }
-        yield* TestClock.adjust('10 seconds')
+        yield* advanceToRetry(id, run)
         yield* awaitTask(id, (t) => t.state === 'finished')
         assert.lengthOf(sessions, 1)
         const specs = (yield* eventsOf(id)).filter((e) => e.type === 'run.spec')

@@ -17,7 +17,7 @@ import {
   withProcess,
 } from '../helpers/engine.ts'
 import { awaitTask, runWithFakes } from '../helpers/execution.ts'
-import { marks, toolCaller } from '../helpers/mcp.ts'
+import { marks, sessionReceipts, toolCaller } from '../helpers/mcp.ts'
 import { afterIdle } from '../helpers/receipts.ts'
 import { fixtureFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
@@ -68,6 +68,7 @@ it.effect.each(['call', 'http'] as const)(
           newTask(project, { title: 'Autumn issue' }),
         )
         const views: TaskView[] = []
+        const receipts = yield* sessionReceipts
         const factsIdle = yield* Deferred.make<void>()
         const runner = yield* runWithFakes(
           (turn, prompt, session) => {
@@ -129,21 +130,25 @@ it.effect.each(['call', 'http'] as const)(
                         ),
                     },
                   })
+                  const tracked = yield* receipts.track(spec, session)
                   return spec.env.NIGEL_STAGE === 'facts' &&
                     spec.env.NIGEL_ATTEMPT === '1'
                     ? {
-                        ...session,
-                        events: afterIdle(session.events, factsIdle),
+                        ...tracked,
+                        events: afterIdle(tracked.events, factsIdle),
                       }
-                    : session
+                    : tracked
                 }),
             }),
           },
         )
         const { sessions, sandboxes, claimStage, tickClaim } = runner
+        yield* (yield* receipts.next).receipt(1)
         yield* awaitTask(task, (t) => t.stage === 'publish')
         yield* approve(task, 'publish')
         yield* claimStage(task, 'style')
+        const styleSession = yield* receipts.next
+        yield* styleSession.receipt(1)
         const answer = (question: number, text: string) =>
           answerQuestion({
             task,
@@ -158,7 +163,9 @@ it.effect.each(['call', 'http'] as const)(
         if (previous) yield* previous.settled
         yield* answer(1, 'Private style answer')
         yield* TestClock.adjust('1 second')
+        yield* styleSession.receipt(2)
         yield* claimStage(task, 'facts')
+        yield* (yield* receipts.next).receipt(1)
         yield* Deferred.await(factsIdle)
         const facts = sessions[2]?.env.NIGEL_RUN_ID
         assert.isDefined(facts)
@@ -178,6 +185,7 @@ it.effect.each(['call', 'http'] as const)(
           )
         })
         if (resumed.runs[facts]?.attempt === 1) yield* tickClaim
+        yield* (yield* receipts.next).receipt(1)
         yield* awaitTask(task, (t) => t.state === 'finished')
         assert.strictEqual(sessions[3]?.env.NIGEL_RUN_ID, facts)
         assert.strictEqual(sessions[3]?.env.NIGEL_ATTEMPT, '2')

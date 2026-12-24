@@ -51,7 +51,7 @@ for (const path of ['call', 'http'] as const) {
       steps: Parameters<typeof runWithFakes>[0] = [{ type: 'hang' }],
     ) {
       const handles = yield* toolSessions(path)
-      const { sessions } = yield* runWithFakes(steps, {
+      const { sessions, advanceToRetry } = yield* runWithFakes(steps, {
         ...options,
         server: path === 'http' ? yield* ToolServer.http : ToolServer.inProcess,
         adapter: (fake) => ({
@@ -68,7 +68,7 @@ for (const path of ['call', 'http'] as const) {
         assert.strictEqual(env.NIGEL_TASK_ID, task)
         return { invoke, sandbox }
       })
-      return { ...(yield* next), sessions, next }
+      return { ...(yield* next), sessions, next, advanceToRetry }
     })
 
     it.effect(
@@ -142,7 +142,7 @@ for (const path of ['call', 'http'] as const) {
             const run = yield* queuedRun(task)
             const api = yield* inProcess
             const updates: string[] = []
-            const { invoke, next, sessions } = yield* start(
+            const { invoke, next, sessions, advanceToRetry } = yield* start(
               task,
               {
                 overrides: {
@@ -201,7 +201,7 @@ for (const path of ['call', 'http'] as const) {
               (t) =>
                 t.runs[run]?.attempt === 1 && t.runs[run]?.state === 'queued',
             )
-            yield* TestClock.adjust('10 seconds')
+            yield* advanceToRetry(task, run)
             const { invoke: retry } = yield* next
             const prompt = sessions[1]?.messages[0] ?? ''
             assert.include(prompt, 'new port')
