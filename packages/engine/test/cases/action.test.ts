@@ -202,8 +202,25 @@ it.effect(
           },
         })
         const scripted = yield* Deferred.make<ReturnType<typeof run.answer>>()
+        const closed = yield* Deferred.make<void>()
         const runner = yield* runWithFakes(run.script, {
           blobs,
+          provider: (fake) => ({
+            ...fake,
+            create: (spec) =>
+              Effect.map(fake.create(spec), (sandbox) => ({
+                ...sandbox,
+                spawn: Effect.fnUntraced(function* (command, options) {
+                  const child = yield* sandbox.spawn(command, options)
+                  // Why: setup also runs npm ci, but only the action takes a script entry.
+                  if (Deferred.isDoneUnsafe(scripted))
+                    yield* Effect.addFinalizer(() =>
+                      Deferred.succeed(closed, undefined),
+                    )
+                  return child
+                }),
+              })),
+          }),
           answer: (_, command) => {
             const answer = run.answer(command)
             if (!answer.end) return answer
@@ -216,8 +233,9 @@ it.effect(
           startImmediately: true,
         })
         yield* TestClock.adjust(14999)
-        assert.isUndefined(stopping.pollUnsafe())
+        assert.isFalse(yield* Deferred.isDone(closed))
         yield* TestClock.adjust(1)
+        assert.isTrue(yield* Deferred.isDone(closed))
         yield* Fiber.join(stopping)
         const replay = yield* runWithFakes(run.script, {
           blobs,

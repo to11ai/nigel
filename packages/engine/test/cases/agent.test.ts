@@ -3,7 +3,6 @@ import { Clock, Deferred, Effect } from 'effect'
 import { TestClock } from 'effect/testing'
 import { vi } from 'vitest'
 import { stageScript, startCase } from '../../src/cases/agent.ts'
-import { inProcess } from '../../src/runner/api.ts'
 import { appendEvents } from '../../src/runs/append.ts'
 import { Database } from '../../src/store/database.ts'
 import * as thread from '../../src/store/thread.ts'
@@ -18,7 +17,7 @@ import {
 } from '../helpers/engine.ts'
 import { awaitTask, runWithFakes } from '../helpers/execution.ts'
 import { runPrompted } from '../helpers/mcp.ts'
-import { firstPrompt } from '../helpers/receipts.ts'
+import { awaiting, firstPrompt } from '../helpers/receipts.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { withStore } from '../helpers/store.ts'
 
@@ -361,8 +360,7 @@ it.effect(
         const { project } = yield* applyProcess(process)
         const run = yield* startCase(project, example)
         const prompt = firstPrompt(yield* queuedRun(run.id), 1)
-        const api = yield* inProcess
-        const working = yield* Deferred.make<void>()
+        const received = yield* Deferred.make<void>()
         let first: unknown
         const runner = yield* runWithFakes(
           (turn, message, session) => {
@@ -373,18 +371,30 @@ it.effect(
             ]
           },
           {
-            adapter: prompt.adapter,
-            overrides: {
-              callTool: (input) =>
-                Effect.tap(api.callTool(input), () =>
-                  Deferred.succeed(working, undefined),
-                ),
-            },
+            adapter: (fake) => ({
+              ...fake,
+              start: (spec) =>
+                prompt.adapter(fake).start({
+                  ...spec,
+                  tools: {
+                    ...spec.tools,
+                    call: (name, args) =>
+                      Effect.tap(spec.tools.call(name, args), (reply) =>
+                        name === 'get_task' && reply.ok
+                          ? Deferred.succeed(received, undefined)
+                          : Effect.void,
+                      ),
+                  },
+                }),
+            }),
           },
         )
-        // Why: the fake can accept a prompt before the runner sees foreground work.
+        // Why: stopping at dispatch can interrupt the call instead of the hang.
         yield* prompt.accepted
-        yield* Deferred.await(working)
+        yield* awaiting(
+          'get_task reply before replay',
+          Deferred.await(received),
+        )
         yield* runner.stop
         assert.strictEqual(runner.sessions[0]?.interrupts, 1)
         const replay = yield* runPrompted(run.script)
