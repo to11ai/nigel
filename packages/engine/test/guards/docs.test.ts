@@ -56,9 +56,10 @@ test('documents leave work markers in examples, not instructions', async () => {
     'TODO: after the list',
     '- Another example:',
     '  ```md',
-    '  > TODO: example',
+    '  > TODO: [Example](example.md)',
     '  ```',
     'TODO: [Missing](gone.md)',
+    '- ```example``` [Missing](gone.md)',
   ].join('\n')
   expect.soft(staleMarkers([{ path, text }])).toEqual([
     { path, line: 6, marker: 'TODO' },
@@ -69,6 +70,7 @@ test('documents leave work markers in examples, not instructions', async () => {
   ])
   expect(await brokenLinks(broken, [{ path, text }])).toEqual([
     { from: 'docs/guide.mdx:22', link: 'gone.md', reason: 'file' },
+    { from: 'docs/guide.mdx:23', link: 'gone.md', reason: 'file' },
   ])
   expect(staleMarkers(await readDocs(repositoryRoot))).toEqual([])
 })
@@ -105,6 +107,11 @@ test('reference links report the broken destination at its definition', async ()
     'guide.mdx#start',
     '[outdated]:',
     'guide.mdx#removed',
+    '',
+    'Use [`nigel test`][] or [Test][`nigel test`].',
+    'Unlike `[Sample][]`, [`nigel run`][] and [`run`][old `run`] need definitions.',
+    '',
+    '[`nigel test`]: guide.mdx',
   ].join('\n')
   const docs = [
     { path: 'a.md', text },
@@ -117,6 +124,8 @@ test('reference links report the broken destination at its definition', async ()
     { from: 'a.md:16', link: 'gone.mdx', reason: 'file' },
     { from: 'a.md:18', link: '[Guide][]', reason: 'definition' },
     { from: 'a.md:23', link: 'guide.mdx#removed', reason: 'heading' },
+    { from: 'a.md:26', link: '[`nigel run`][]', reason: 'definition' },
+    { from: 'a.md:26', link: '[`run`][old `run`]', reason: 'definition' },
   ])
 })
 

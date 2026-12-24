@@ -72,7 +72,9 @@ function* prose(text: string) {
     const item = /^ *(?:[-+*]|\d{1,9}[.)]) +/.exec(body)?.[0]
     if (item) listIndent = item.length
     else if (body.trim() && spaces < listIndent) listIndent = 0
-    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(body.slice(listIndent))?.[1]
+    const marker = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/.exec(
+      body.slice(listIndent),
+    )?.[1]
     if (marker) fence = { marker, depth, indent: listIndent }
     else yield { index, line }
   }
@@ -207,7 +209,7 @@ export interface BrokenLink {
 
 const labelKey = (label: string) =>
   label.trim().replace(/\s+/g, ' ').toLowerCase()
-const referenceUse = /(?<!\\)\[([^[\]]*)\]\[([^[\]]*)\]/g
+const referenceUse = /(?<!\\)\[([^[\]]*)\]\[([^[\]]*)\]/dg
 
 async function localTarget(root: string, target: string) {
   if (target === '..' || target.startsWith(`..${sep}`) || isAbsolute(target))
@@ -267,11 +269,14 @@ export async function brokenLinks(
     }
     for (const { index, line } of lines) {
       const from = `${doc.path}:${index + 1}`
-      const words = line.replace(inlineCode, ' ')
-      for (const [link, text, id] of words.matchAll(referenceUse)) {
-        const label = id || text
+      // Why: brackets inside code are literal, but code can be part of a label.
+      const masked = line.replace(inlineCode, (span) => ' '.repeat(span.length))
+      for (const match of masked.matchAll(referenceUse)) {
+        const [link, text, id] = match.indices ?? []
+        if (!link || !text || !id) continue
+        const label = line.slice(...id) || line.slice(...text)
         if (label && !labels.has(labelKey(label)))
-          broken.push({ from, link, reason: 'definition' })
+          broken.push({ from, link: line.slice(...link), reason: 'definition' })
       }
       const links = inlineLinks(line)
       const destination = destinations.get(index)
