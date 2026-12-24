@@ -11,6 +11,15 @@ export default defineConfig({
     sidebar: [
       { label: 'Get started', items: ['/', '/review-a-video'] },
       { label: 'Learn', items: ['/learn/processes'] },
+      {
+        label: 'Guides',
+        items: [
+          '/guides/design-a-process',
+          '/guides/automate-a-stage',
+          '/guides/add-an-approval',
+          '/guides/handle-rejection',
+        ],
+      },
     ],
   },
   ai: { openInChat: false },
