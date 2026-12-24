@@ -49,7 +49,7 @@ const skipped = [
   'security',
 ]
 const rules = [{ id: 'policy', sha256: 'd'.repeat(64) }]
-const model = 'claude-opus-5-5'
+const model = 'claude-opus-5-6'
 const identity = {
   repository: 'acme/api',
   target: 'main',
@@ -690,7 +690,7 @@ function sessions(
         family === 'astra'
           ? 'gpt-6.3-astra'
           : role === 'comment_review'
-            ? 'claude-sonnet-5-5'
+            ? 'claude-sonnet-5-6'
             : model
       input.trusted.models[id] = actual
       const receipt = {
@@ -737,7 +737,7 @@ test('qualified sessions keep every actual model in verdict order', () => {
       ['astra:standards_review', 'gpt-6.3-astra'],
       ['claude:requirements_review', model],
       ['astra:requirements_review', 'gpt-6.3-astra'],
-      ['claude:comment_review', 'claude-sonnet-5-5'],
+      ['claude:comment_review', 'claude-sonnet-5-6'],
       ['astra:comment_review', 'gpt-6.3-astra'],
     ],
   )
@@ -869,7 +869,7 @@ test('selected checks and specialist runs replace their skips', () => {
     batch.checklist.evaluation =
       { status: 'complete', id: 'e'.repeat(64) }
   const source = 'comment_review'
-  const model = 'claude-sonnet-5-5'
+  const model = 'claude-sonnet-5-6'
   input.trusted.current.specialists = batch.current.specialists = [source]
   input.trusted.models[source] = model
   batch.checklist.reviews.push(source)

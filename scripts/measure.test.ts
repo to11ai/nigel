@@ -224,8 +224,8 @@ test('the factory checks the whole revision and returns each answer only to its 
             family === 'astra'
               ? 'gpt-6.3-astra'
               : stage === 'comment_review'
-                ? 'claude-sonnet-5-5'
-                : 'claude-opus-5-5',
+                ? 'claude-sonnet-5-6'
+                : 'claude-opus-5-6',
           confirmedEffort: family === 'astra' ? settings.effort : null,
           report: { ...result, family },
         }

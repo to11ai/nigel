@@ -16,8 +16,8 @@ export function modelFor(family: Family, role: string) {
   return family === 'astra'
     ? 'gpt-6.3-astra'
     : role === 'comment_review'
-      ? 'claude-sonnet-5-5'
-      : 'claude-opus-5-5'
+      ? 'claude-sonnet-5-6'
+      : 'claude-opus-5-6'
 }
 
 export function riskPathsFor(files: { path: string; security: boolean }[]) {

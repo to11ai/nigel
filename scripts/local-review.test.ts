@@ -336,7 +336,7 @@ test('Claude checks the subscription and follows up in the same isolated environ
     } else {
       const {observations} = JSON.parse(fs.readFileSync(0,'utf8').split('\\n').at(-1))
       const answer = observations.length ? ${JSON.stringify(report)} : {request:{tree:'candidate',read:'caller.ts'}}
-      send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{'claude-opus-5-5':{}},result:JSON.stringify(answer)})
+      send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{'claude-opus-5-6':{}},result:JSON.stringify(answer)})
     }
     const {HOME,PATH,CLAUDE_CODE_SAFE_MODE,CLAUDE_CODE_SKIP_PROMPT_HISTORY,DISABLE_AUTO_COMPACT}=process.env
     log({HOME,PATH,CLAUDE_CODE_SAFE_MODE,CLAUDE_CODE_SKIP_PROMPT_HISTORY,DISABLE_AUTO_COMPACT,files:fs.readdirSync('.')})`,
@@ -391,7 +391,7 @@ test('Claude can search literal whitespace without treating an empty query as a 
       const {observations} = JSON.parse(fs.readFileSync(0,'utf8').split('\\n').at(-1))
       log({observations})
       const request = {tree:'candidate',search:observations.length?'':'\\t \\t'}
-      send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{'claude-opus-5-5':{}},result:JSON.stringify({request})})
+      send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{'claude-opus-5-6':{}},result:JSON.stringify({request})})
     }`,
   )
   assert.equal(run().status, 'incomplete')
@@ -444,7 +444,7 @@ test('Claude sees the approved base separately from the patch origin and candida
       log({prompt,empty:fs.readdirSync('.').length===0})
       const {observations} = JSON.parse(prompt.split('\\n').at(-1))
       const request = {tree:observations.length?'candidate':'base',read:'caller.ts'}
-      send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{'claude-opus-5-5':{}},result:JSON.stringify(observations.length===2?{status:'incomplete'}:{request})})
+      send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{'claude-opus-5-6':{}},result:JSON.stringify(observations.length===2?{status:'incomplete'}:{request})})
     }`,
   )
   assert.equal(
@@ -480,7 +480,7 @@ test('source requests cannot leave the pinned files or act on the host', (t) => 
       `if(args[0]==='auth') send(${maxLogin})
     else {
       log(fs.readFileSync(0,'utf8'))
-      send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{'claude-opus-5-5':{}},result:${JSON.stringify(JSON.stringify(value))}})
+      send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{'claude-opus-5-6':{}},result:${JSON.stringify(JSON.stringify(value))}})
     }`,
       init,
     )
@@ -553,7 +553,7 @@ test('Claude accepts the offline safe-mode built-ins only without capabilities',
       else {
         fs.readFileSync(0,'utf8')
         ${extra}
-        send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{'claude-opus-5-5':{}},result:JSON.stringify(${JSON.stringify(report)})})
+        send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{'claude-opus-5-6':{}},result:JSON.stringify(${JSON.stringify(report)})})
       }`,
       { ...init, ...overrides },
     )
@@ -987,7 +987,7 @@ test('all measured reviews overlap, see only their own brief and finish in rever
     assert.equal(session.confirmedEffort, null)
     assert.equal(
       session.model,
-      narrow ? 'claude-sonnet-5-5' : 'claude-opus-5-5',
+      narrow ? 'claude-sonnet-5-6' : 'claude-opus-5-6',
     )
     assert.ok(
       Number.isSafeInteger(session.durationMs) && session.durationMs >= 0,
@@ -1215,7 +1215,7 @@ for (const builder of ['astra', 'claude'])
       else {
         const prompt = fs.readFileSync(0,'utf8')
         ${read}
-        send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{'claude-opus-5-5':{inputTokens:7,outputTokens:3}},result:JSON.stringify(result)})
+        send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{'claude-opus-5-6':{inputTokens:7,outputTokens:3}},result:JSON.stringify(result)})
       }`,
       )
       fake(
@@ -1318,13 +1318,13 @@ test('Astra changes get fresh Claude sessions with only the measured patch and o
     else {
       log(fs.readFileSync(0,'utf8'))
       const model = args[args.indexOf('--model')+1]
-      const source = model==='claude-sonnet-5-5'?'comment_review':'standards_review'
+      const source = model==='claude-sonnet-5-6'?'comment_review':'standards_review'
       send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage:{[model]:{inputTokens:12,outputTokens:0}},result:JSON.stringify({version: 2,...${JSON.stringify(build)},source,status:'complete',findings:[]})})
     }`,
   )
   for (const [source, model] of [
-    ['standards_review', 'claude-opus-5-5'],
-    ['comment_review', 'claude-sonnet-5-5'],
+    ['standards_review', 'claude-opus-5-6'],
+    ['comment_review', 'claude-sonnet-5-6'],
   ]) {
     const result = run({ source })
     assert.deepEqual(result.report, {
@@ -2088,7 +2088,7 @@ test('an unidentified final turn keeps the observed Claude model but cannot comp
     `if(args[0]==='auth') send(${maxLogin})
     else {
       const {observations} = JSON.parse(fs.readFileSync(0,'utf8').split('\\n').at(-1))
-      const modelUsage = observations.length ? {} : {'claude-opus-5-5':{inputTokens:6,outputTokens:3}}
+      const modelUsage = observations.length ? {} : {'claude-opus-5-6':{inputTokens:6,outputTokens:3}}
       const result = observations.length ? {...${JSON.stringify(build)},version:2,source:'standards_review',status:'complete',findings:[]} : {request:{tree:'base',read:'caller.ts'}}
       send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage,result:JSON.stringify(result)})
     }`,
@@ -2097,7 +2097,7 @@ test('an unidentified final turn keeps the observed Claude model but cannot comp
   assert.equal(result.status, 'incomplete')
   assert.equal(result.report, undefined)
   assert.equal(result.usage, null)
-  assert.equal(result.model, 'claude-opus-5-5')
+  assert.equal(result.model, 'claude-opus-5-6')
 })
 
 test('Claude keeps usage for a large response and cannot attribute a mixed-model answer from counts alone', (t) => {
@@ -2113,14 +2113,14 @@ test('Claude keeps usage for a large response and cannot attribute a mixed-model
     fake(
       'claude',
       `if(args[0]==='auth') send(${maxLogin});else {
-      const modelUsage = {'claude-opus-5-5':{inputTokens:6,outputTokens:3}}
+      const modelUsage = {'claude-opus-5-6':{inputTokens:6,outputTokens:3}}
       if (${mixed}) modelUsage.auxiliary = {inputTokens:2,outputTokens:1}
       send({type:'result',subtype:'success',is_error:false,stop_reason:'end_turn',modelUsage,result:' '.repeat(1024*1024)+JSON.stringify(${JSON.stringify(report)})})
     }`,
     )
     const result = run()
     assert.deepEqual(result.report, mixed ? undefined : report)
-    assert.equal(result.model, mixed ? null : 'claude-opus-5-5')
+    assert.equal(result.model, mixed ? null : 'claude-opus-5-6')
     assert.deepEqual(
       result.usage,
       mixed
@@ -2163,11 +2163,12 @@ test('reject failed turns, provider rerouting, quota errors and stale reports wi
     subtype: 'success',
     is_error: false,
     stop_reason: 'end_turn',
-    modelUsage: { 'claude-opus-5-5': usage },
+    modelUsage: { 'claude-opus-5-6': usage },
     result: JSON.stringify(report),
   }
   for (const { exit = 0, ...change } of [
     { exit: 1 },
+    { modelUsage: { 'claude-opus-5-5': usage } },
     { is_error: true, error: 'rate_limit' },
     { stop_reason: 'max_tokens' },
     { result: '{' },
