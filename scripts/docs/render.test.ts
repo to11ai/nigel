@@ -18,6 +18,7 @@ const diff =
   '<Diff before="docs/user/drafts/old.txt" after="docs/user/drafts/new.txt" />'
 const table = '<AutoTypeTable path="docs/user/drafts/order.ts" name="Order" />'
 const include = '<include>./example.md</include>'
+const warning = '<Visibility for="web">Use only disposable data.</Visibility>'
 
 function site(t: TestContext, component: string, example: string) {
   // Why: Astro treats absolute component paths as site-relative when the
@@ -53,6 +54,13 @@ export default { ...site, navigation: { sidebar: [
   )
   const docs = join(cwd, 'docs/user')
   mkdirSync(join(docs, 'drafts'), { recursive: true })
+  const image =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="12"><title>Orders</title></svg>'
+  writeFileSync(join(docs, 'orders.svg'), image)
+  writeFileSync(
+    join(docs, 'drafts/orders.svg'),
+    image.replace('Orders', 'DRAFT_CHART'),
+  )
   writeFileSync(join(docs, 'drafts/old.txt'), 'DRAFT_BEFORE')
   writeFileSync(join(docs, 'drafts/new.txt'), 'DRAFT_AFTER')
   writeFileSync(
@@ -93,7 +101,11 @@ const result = label
       {
         cwd,
         encoding: 'utf8',
-        env: { ...process.env, ASTRO_TELEMETRY_DISABLED: '1' },
+        env: {
+          ...process.env,
+          ASTRO_TELEMETRY_DISABLED: '1',
+          DOCS_ORIGIN: 'https://docs.example.org',
+        },
         timeout: 120_000,
       },
     )
@@ -109,7 +121,7 @@ test('inline diffs and literal examples build and audit without reading draft ty
   const { run, dist } = site(
     t,
     `<Diff old="Pending" new="Approved" />\n\n${include}`,
-    `\`\`\`mdx\n${diff}\n${table}\n\`\`\``,
+    `![Orders](./orders.svg)\n\n\`\`\`mdx\n${diff}\n${table}\n${warning}\n\`\`\``,
   )
   run('docs:build')
   run('docs:audit')
@@ -122,6 +134,11 @@ test('inline diffs and literal examples build and audit without reading draft ty
     assert(!readFileSync(file).includes('DRAFT_'), `Draft data in ${file}`)
   }
   const comparison = readFileSync(join(dist, 'compare/index.html'), 'utf8')
+  for (const file of ['example.md', 'compare.mdx', 'llms-full.txt']) {
+    const text = readFileSync(join(dist, file), 'utf8')
+    assert(text.includes(warning), file)
+    assert(text.includes('/blume-assets/content/docs/user/orders.svg'), file)
+  }
   assert.match(
     comparison,
     /<blume-diff\b.*?Pending.*?Approved.*?<\/blume-diff>/s,
@@ -148,5 +165,23 @@ test('MDX rejects a type table that reads a draft', (t) => {
   site(t, table, 'Order status').run(
     'docs:build',
     /Use public text instead of AutoTypeTable/,
+  )
+})
+
+test('a warning cannot disappear from agent exports through an include', (t) => {
+  site(t, include, warning).run('docs:build', /one audience/)
+})
+
+test('a wrapped image label cannot publish a draft outside the download list', (t) => {
+  site(t, 'Order status', '![Order\nchart](./drafts/orders.svg)').run(
+    'docs:build',
+    /Unlisted image/,
+  )
+})
+
+test('a second link to a public image must also work in the mirror', (t) => {
+  site(t, '![Orders](./orders.svg)', '![Order\nchart](./orders.svg)').run(
+    'docs:build',
+    /Relative image in mirror/,
   )
 })

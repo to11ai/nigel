@@ -8,6 +8,15 @@ import {
   realpathSync,
 } from 'node:fs'
 import { join, relative, resolve, sep } from 'node:path'
+import type { RouteManifestEntry } from 'blume/core/types.ts'
+
+export function publicPage(route: RouteManifestEntry) {
+  assert(
+    route.sourcePath && !route.draft && !route.hidden && !route.aiExclude,
+    `Non-public page: ${route.path}`,
+  )
+  return route.sourcePath
+}
 
 // Why: MDX runs JavaScript during rendering. Imports and expressions can
 // read files that never appear in Blume's include or download inventories.

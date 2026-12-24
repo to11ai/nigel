@@ -1,15 +1,18 @@
 import assert from 'node:assert/strict'
 import { hash } from 'node:crypto'
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join, normalize, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildLlmsFiles } from 'blume/ai/llms.ts'
 import { buildRawMarkdown } from 'blume/ai/markdown.ts'
+import { applyAgentVisibility } from 'blume/ai/visibility.ts'
 import { collectContentAssets } from 'blume/core/content-assets.ts'
 import { scanProject } from 'blume/core/project-graph.ts'
+import { isRelativeImageTarget } from 'blume/core/relative-files.ts'
+import { extractLinks } from 'blume/core/sources/normalize.ts'
 import { readExpandedEntryText } from 'blume/core/sources/read.ts'
 import { buildSearchDocuments } from 'blume/search/documents.ts'
-import { assertStaticMdx, publicInputs } from './docs-public.ts'
+import { assertStaticMdx, publicInputs, publicPage } from './docs-public.ts'
 
 // Why: the native serializers know which headings, components and links
 // survive each conversion. Derive expectations from the sources, not dist/.
@@ -17,18 +20,30 @@ export async function publicBuild() {
   const root = process.cwd()
   const project = await scanProject(root, { mode: 'build' })
   const assets = await collectContentAssets(project)
+  const downloads = Object.values(assets)
   const inputs = publicInputs(
     root,
-    project.manifest.routes.map(({ sourcePath, draft, hidden, path }) => {
-      assert(sourcePath && !draft && !hidden, `Non-public page: ${path}`)
-      return sourcePath
-    }),
+    project.manifest.routes.map(publicPage),
     project.graph.pages.flatMap((page) => page.includes ?? []),
-    Object.values(assets),
+    downloads,
   )
   for (const page of project.graph.pages) {
+    const text = await readExpandedEntryText(project, page)
+    assert(
+      applyAgentVisibility(text) === text,
+      `Do not hide guidance from one audience in ${page.id}`,
+    )
     if (page.format === 'mdx' && page.includes?.length) {
-      assertStaticMdx(page.id, await readExpandedEntryText(project, page))
+      assertStaticMdx(page.id, text)
+    }
+  }
+  // Why: Astro imports images even when Blume misses a wrapped label.
+  // Check the resolved file before optimisation obscures its source.
+  const listed = new Set(downloads.map((file) => realpathSync(file)))
+  function checkImage(id: string) {
+    const file = id.replace(/\?.*$/s, '')
+    if (/\.(?:apng|avif|bmp|gif|ico|jpe?g|png|svg|tiff|webp)$/i.test(file)) {
+      assert(listed.has(realpathSync(file)), `Unlisted image: ${file}`)
     }
   }
   const rendered = [
@@ -71,8 +86,21 @@ export async function publicBuild() {
 
   // Why: record the remaining rendered files at generation time. Later
   // audits check their original bytes as well as the metadata contract.
-  return (dir: URL) => {
+  function record(dir: URL) {
     const dist = fileURLToPath(dir)
+    // Why: another page can list an image for download while this mirror
+    // still points to the author's local file.
+    for (const { path, sourcePath } of project.manifest.routes) {
+      const mirror = mirrors[path]
+      assert(mirror, `Missing Markdown mirror: ${path}`)
+      const format = sourcePath?.endsWith('.mdx') ? 'mdx' : 'md'
+      for (const link of extractLinks(mirror.mdx, 0, format)) {
+        assert(
+          !link.image || !isRelativeImageTarget(link.target),
+          `Relative image in mirror ${path}:${link.line}: ${link.target}`,
+        )
+      }
+    }
     for (const entry of readdirSync(join(dist, '_astro'), {
       recursive: true,
       withFileTypes: true,
@@ -88,4 +116,5 @@ export async function publicBuild() {
       JSON.stringify({ inputs, output }),
     )
   }
+  return { checkImage, record }
 }

@@ -6,20 +6,14 @@ import type { Navigation, NavNode } from 'blume'
 import type { ApiPagesIndex } from 'blume/ai/api/handlers.ts'
 import type { BlumeManifest } from 'blume/core/types.ts'
 import type { SearchDocument } from 'blume/search/documents.ts'
-import { checkFiles, publicInputs } from './docs-public.ts'
+import { checkFiles, publicInputs, publicPage } from './docs-public.ts'
 
 const json = (file: string) => JSON.parse(readFileSync(file, 'utf8'))
 const read = (file: string) => readFileSync(join('dist', file), 'utf8')
 
 const { routes }: BlumeManifest = json('.blume/blume.manifest.json')
 const { inputs, output } = json('.blume/public-docs.json')
-const sources = routes.map((route) => {
-  assert(
-    route.sourcePath && !route.draft && !route.hidden,
-    `Non-public page: ${route.path}`,
-  )
-  return route.sourcePath
-})
+const sources = routes.map(publicPage)
 const includes = Object.keys(json('.blume/src/generated/includes.json'))
 const prefix = normalize('blume-assets/content/')
 const downloads = Object.keys(output)

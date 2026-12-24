@@ -1,6 +1,7 @@
 import { defineConfig } from 'blume'
+import type { publicBuild } from './scripts/docs-build.ts'
 
-let record: (dir: URL) => void
+let build: Awaited<ReturnType<typeof publicBuild>>
 const site = new URL(process.env.DOCS_ORIGIN ?? 'http://localhost:4321')
 if (site.href !== `${site.origin}/` || !/^https?:$/.test(site.protocol)) {
   throw new Error(
@@ -27,9 +28,21 @@ export default defineConfig({
         },
         'astro:build:start': async () => {
           const { publicBuild } = await import('./scripts/docs-build.ts')
-          record = await publicBuild()
+          build = await publicBuild()
         },
-        'astro:build:done': ({ dir }) => record(dir),
+        'astro:build:setup': ({ updateConfig }) => {
+          updateConfig({
+            plugins: [
+              {
+                name: 'public-images',
+                transform(_, id) {
+                  build.checkImage(id)
+                },
+              },
+            ],
+          })
+        },
+        'astro:build:done': ({ dir }) => build.record(dir),
       },
     },
   ],
