@@ -26,6 +26,8 @@ Check [future upgrade requirements](../design/implementation.md#upgrades) before
 
 ## Stored threads
 
+**Check the [test server settings](test-runs.md#use-a-test-server) before either Vitest command.** Never point `NIGEL_TEST_DATABASE_URL` at a deployment: setup can reset the application password. In a private PID namespace, isolate the temporary directory so cleanup cannot delete a running host server's data.
+
 From an [installed workspace](dependencies.md), run `pnpm --filter @nigel/engine exec vitest run test/upgrade/stored-threads.test.ts`. These [checks](../../packages/engine/test/upgrade/stored-threads.test.ts) also run in `pnpm check`. For every release fixture, verify both chains and the payloads and [compare the folded state with the stored rows](../internals/test-fixtures.md#postgresql-databases). The startup case needs its own private data folder.
 
 The [fake journey](../../packages/engine/test/e2e/nigel-builds-nigel.test.ts) substitutes `acme/api` before apply. It captures the open `plan_approval` gate and the finished task after verified merge. Each [capture](../../packages/engine/test/helpers/stored.ts) reads ordered migration names and all other public tables in one repeatable read, preserving ids, salts and hashes. The current loader requires a fresh test database with the same migrations and table inventory; it does not test migration from a different release yet.
