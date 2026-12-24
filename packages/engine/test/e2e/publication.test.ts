@@ -152,11 +152,24 @@ for (const history of ['complete', 'unknown'] as const) {
           )
           assert.deepInclude(lost, { run, attempt: 1 })
           assert(lost.outcome.state === 'succeeded')
-          assert.deepInclude(lost.outcome.result, { ok: true, exit_code: 0 })
-          assert.deepInclude(lost.outcome.result?.file, {
+          const publication = {
             status: 'open',
+            repository: 'acme/api',
+            url: `https://github.com/acme/api/pull/${merged.number}`,
             number: merged.number,
+            target: merged.target,
             head: merged.head,
+            base: 'a'.repeat(40),
+            tree: 'e'.repeat(40),
+            entry: 1,
+            round: 3,
+            ticket: 2,
+            parent: 1,
+          }
+          assert.deepStrictEqual(lost.outcome.result, {
+            ok: true,
+            exit_code: 0,
+            file: publication,
           })
           yield* publisher.stop
           resetDestinationReads(history)
@@ -233,6 +246,12 @@ for (const history of ['complete', 'unknown'] as const) {
             number: merged.number,
           })
           if (history === 'unknown') {
+            assert.deepStrictEqual(recovered.runs[run]?.result, {
+              ok: false,
+              exit_code: 1,
+              status: 'needs_decision',
+              reason: 'Incomplete pull request history',
+            })
             assert.deepInclude(recovered, {
               stage: 'pull_request',
               state: 'needs_decision',
@@ -243,9 +262,10 @@ for (const history of ['complete', 'unknown'] as const) {
             return
           }
           assert.equal(recovered.stage, 'merged')
-          assert.deepInclude(recovered.results.pull_request, {
-            number: merged.number,
-            head: merged.head,
+          assert.deepStrictEqual(recovered.results.pull_request, {
+            ...publication,
+            ok: true,
+            exit_code: 0,
           })
           yield* signal(id, 'merged', merged)
           yield* TestClock.adjust(defaults.runner.claimMs)
