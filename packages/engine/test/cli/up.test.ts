@@ -1,6 +1,12 @@
 import { spawn, spawnSync } from 'node:child_process'
-import { once } from 'node:events'
-import { mkdtempDisposable, readdir, readFile } from 'node:fs/promises'
+import { on, once } from 'node:events'
+import { existsSync, readFileSync } from 'node:fs'
+import {
+  mkdtempDisposable,
+  readdir,
+  readFile,
+  writeFile,
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -9,6 +15,7 @@ import { expect, test } from 'vitest'
 import { apiClient } from '../../src/api/client.ts'
 import { freePort } from '../../src/local/postgres.ts'
 import { Database } from '../../src/store/database.ts'
+import { directorySignal } from '../helpers/directory.ts'
 import { driftOfTask } from '../helpers/fold.ts'
 
 const cli = fileURLToPath(new URL('../../bin/nigel.mjs', import.meta.url))
@@ -16,13 +23,13 @@ const cli = fileURLToPath(new URL('../../bin/nigel.mjs', import.meta.url))
 test('piped input cannot grant trust and JSON reports one startup error', async () => {
   await using home = await mkdtempDisposable(join(tmpdir(), 'up-'))
   const data = join(home.path, 'data')
-  const result = spawnSync(
+  const result = /* external deadline: stop a hung trust prompt */ spawnSync(
     process.execPath,
     [cli, 'up', '--data', data, '--json'],
     {
       input: 'yes\n',
       encoding: 'utf8',
-      env: { PATH: process.env.PATH },
+      env: { PATH: process.env.PATH, HOME: home.path },
       timeout: 10000,
     },
   )
@@ -35,11 +42,11 @@ test('piped input cannot grant trust and JSON reports one startup error', async 
   })
   expect(result.stderr).toBe('')
   expect(await readdir(home.path)).toEqual([])
-}, 15000)
+})
 
 async function launch(data: string) {
   const port = await freePort()
-  const child = spawn(
+  const child = /* external deadline: kill a stalled deployment */ spawn(
     process.execPath,
     [
       cli,
@@ -54,21 +61,48 @@ async function launch(data: string) {
       '--json',
     ],
     // Keep a piped test deployment out of the test invoker's terminal group.
-    { detached: true, env: { PATH: process.env.PATH } },
+    {
+      detached: true,
+      env: { PATH: process.env.PATH, HOME: data },
+      timeout: 40000,
+      killSignal: 'SIGKILL',
+    },
   )
   const closed = once(child, 'close')
   let stdout = ''
   let stderr = ''
-  child.stdout.on('data', (chunk) => {
+  child.stdout.setEncoding('utf8').on('data', (chunk) => {
     stdout += chunk
   })
-  child.stderr.on('data', (chunk) => {
+  child.stderr.setEncoding('utf8').on('data', (chunk) => {
     stderr += chunk
   })
+  async function output(
+    stream: 'stdout' | 'stderr',
+    pattern: RegExp,
+    limit: number,
+  ) {
+    const received = () => pattern.test(stream === 'stdout' ? stdout : stderr)
+    if (received()) return
+    const pipe = child[stream]
+    if (!pipe.closed) {
+      const signal =
+        /* external deadline: no startup or shutdown line */ AbortSignal.timeout(
+          limit,
+        )
+      for await (const _ of on(pipe, 'data', { close: ['close'], signal })) {
+        if (received()) return
+      }
+    }
+    throw new Error(`CLI closed ${stream} before ${pattern}`)
+  }
   return {
     port,
+    url: `http://127.0.0.1:${port}`,
     child,
     closed,
+    snapshot: () => output('stdout', /\n/, 10000),
+    stopping: () => output('stderr', /Stopping .*runner.*\n/, 14000),
     get stdout() {
       return stdout
     },
@@ -86,12 +120,11 @@ async function launch(data: string) {
 test('reports one usable startup snapshot before SIGINT and closes cleanly', async () => {
   await using data = await mkdtempDisposable(join(tmpdir(), 'up-'))
   await using server = await launch(data.path)
-  await expect.poll(() => server.stdout, { timeout: 10000 }).toContain('\n')
-  const url = `http://127.0.0.1:${server.port}`
+  await server.snapshot()
   expect(JSON.parse(server.stdout)).toMatchObject({
     status: 'ready',
     version: expect.any(String),
-    url,
+    url: server.url,
     data: data.path,
     database: { host: '127.0.0.1', port: expect.any(Number), name: 'postgres' },
     runner: { capacity: 3, recovery_policy: 'trusted_local' },
@@ -102,7 +135,8 @@ test('reports one usable startup snapshot before SIGINT and closes cleanly', asy
     executions: [],
   })
   const token = await readFile(join(data.path, 'token'), 'utf8')
-  const response = await fetch(`${url}/health`, {
+  const response = await fetch(`${server.url}/health`, {
+    signal: /* external deadline: hung GET */ AbortSignal.timeout(3000),
     headers: { Authorization: `Bearer ${token}` },
   })
   expect(await response.json()).toEqual({ ok: true })
@@ -118,9 +152,9 @@ test.each(['SIGINT', 'SIGTERM'] as const)(
   async (signal) => {
     await using data = await mkdtempDisposable(join(tmpdir(), 'up-'))
     await using server = await launch(data.path)
-    await expect
-      .poll(() => readdir(data.path), { timeout: 10000, interval: 10 })
-      .toContain('db.json')
+    const config = join(data.path, 'db.json')
+    const initializing = () => existsSync(config)
+    await directorySignal(data.path, initializing, 10000)
     server.child.kill(signal)
     expect(await server.closed).toEqual([0, null])
     expect(JSON.parse(server.stdout)).toMatchObject({
@@ -136,8 +170,9 @@ test.each(['SIGINT', 'SIGTERM', 'lock loss', 'forced'] as const)(
   async (signal) => {
     await using home = await mkdtempDisposable(join(tmpdir(), 'up-'))
     const data = join(home.path, 'data')
+    const started = join(home.path, 'started')
     await using server = await launch(data)
-    await expect.poll(() => server.stdout, { timeout: 10000 }).toContain('\n')
+    await server.snapshot()
     const token = await readFile(join(data, 'token'), 'utf8')
     const api = apiClient(server.port, token)
     const files = {
@@ -149,19 +184,20 @@ process:
     publish:
       environment: desk
       run: |
-        echo started >> '${join(home.path, 'started')}'
+        echo started >> '${started}'
         exec sleep 90
       repeatable: false
 `,
       'environments/desk.yaml': 'sandbox: local\n',
     }
+    await writeFile(started, '')
     await Effect.runPromise(api.apply({ files }))
     const { id } = await Effect.runPromise(
       api.createTask({ project: 'notes', title: 'Publish' }),
     )
-    await expect
-      .poll(() => readdir(home.path), { timeout: 10000 })
-      .toContain('started')
+    const published = () => readFileSync(started, 'utf8').includes('\n')
+    await directorySignal(home.path, published, 10000)
+    expect(await readFile(started, 'utf8')).toBe('started\n')
     const loss = signal === 'lock loss'
     const { app } = JSON.parse(await readFile(join(data, 'db.json'), 'utf8'))
     const connect = (port: number) =>
@@ -182,9 +218,7 @@ process:
       )
     } else if (signal === 'forced') {
       server.child.kill('SIGTERM')
-      await expect
-        .poll(() => server.stderr, { timeout: 14000 })
-        .toMatch(/Stopping .*runner/)
+      await server.stopping()
       server.child.kill('SIGINT')
     } else server.child.kill(signal)
     const forced = signal === 'forced'
@@ -198,7 +232,7 @@ process:
     expect(server.stdout.split('\n')).toHaveLength(2)
     expect(server.stderr).not.toMatch(/[a-f0-9]{64}/)
     await using restart = await launch(data)
-    await expect.poll(() => restart.stdout, { timeout: 10000 }).toContain('\n')
+    await restart.snapshot()
     const snapshot = JSON.parse(restart.stdout)
     expect(snapshot.status).toBe(loss || forced ? 'recovery_required' : 'ready')
     if (loss || forced)
@@ -211,7 +245,7 @@ process:
       )
       expect(JSON.stringify(events)).toContain('outcome_unknown')
     }
-    expect(await readFile(join(home.path, 'started'), 'utf8')).toBe('started\n')
+    expect(await readFile(started, 'utf8')).toBe('started\n')
     expect(
       await Effect.runPromise(
         Effect.scoped(

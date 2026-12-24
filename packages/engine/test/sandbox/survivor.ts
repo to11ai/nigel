@@ -1,5 +1,12 @@
 import { spawn } from 'node:child_process'
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs'
+import { directorySignal } from '../helpers/directory.ts'
 
 if (process.argv[2] !== 'outside') {
   const registration = readdirSync('..').find((name) =>
@@ -21,9 +28,8 @@ if (process.argv[2] === 'detached') {
     stdio: 'ignore',
   }).unref()
 } else {
-  writeFileSync('survivor', String(process.pid))
-  setInterval(() => {
-    if (existsSync('release')) process.exit()
-  }, 20)
-  setTimeout(() => process.exit(), 10_000)
+  writeFileSync('pending', String(process.pid))
+  renameSync('pending', 'survivor')
+  await directorySignal('.', () => existsSync('release'), 10_000)
+  writeFileSync('released', '')
 }

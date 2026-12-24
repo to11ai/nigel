@@ -10,7 +10,6 @@ import {
   Exit,
   Fiber,
   Queue,
-  Schedule,
   Scheduler,
   Scope,
   Sink,
@@ -38,7 +37,7 @@ import {
   SandboxError,
 } from '../../src/sandbox/types.ts'
 import { connect } from '../helpers/mcp.ts'
-import { steeringContract } from './steering.ts'
+import { isPendingKey, steeringContract } from './steering.ts'
 
 const localSandbox = Effect.gen(function* () {
   const root = yield* Effect.acquireRelease(
@@ -838,6 +837,7 @@ steeringContract(
     const history: string[] = []
     const infer = () => requests.push([...history])
     const keys: string[] = []
+    const submitted = yield* Deferred.make<string>()
     const drained = yield* Queue.unbounded<void>()
     let ended = false
     let snapshots = 0
@@ -853,6 +853,7 @@ steeringContract(
         ({ id, key, message }) =>
           Effect.gen(function* () {
             keys.push(key)
+            if (isPendingKey(key)) yield* Deferred.succeed(submitted, key)
             if (key === 'rejected') {
               yield* session.sendFrame({
                 id,
@@ -919,11 +920,11 @@ steeringContract(
         ),
       },
       requests,
+      submitted: Deferred.await(submitted),
       settle: Effect.gen(function* () {
         if (ended) return
         // Round-trip an unidentified request behind pending sends, then
         // wait for the event reader to pass the peer's last update.
-        yield* Effect.yieldNow
         yield* session.sendFrame(request('sync', {}))
         const reply = yield* session.reply
         if (scenario === 'late reply' && session.cancels() && !snapshots) {
@@ -2272,16 +2273,52 @@ it.live.each([
   }),
 )
 
+type Output = Stream.Stream<Uint8Array, SandboxError>
+
+function observeOutput(
+  box: Sandbox,
+  observe: (output: Output) => Output,
+): Sandbox {
+  return {
+    ...box,
+    spawn: (...args) =>
+      Effect.map(box.spawn(...args), (peer) => ({
+        ...peer,
+        stdout: observe(peer.stdout),
+      })),
+  }
+}
+
 it.live(
   'closing the scope rejects a pending session/new and stops the peer',
   () =>
     Effect.gen(function* () {
       const box = yield* localSandbox
       const scope = yield* Scope.fork(yield* Effect.scope)
-      const pending = yield* Effect.forkScoped(Scope.provide(scope)(start(box)))
-      const pid = yield* Effect.tryPromise(() =>
-        readFile(join(box.workspace, 'pending'), 'utf8'),
-      ).pipe(Effect.retry({ schedule: Schedule.spaced(10), times: 200 }))
+      const update = yield* Deferred.make<void>()
+      const observed = observeOutput(box, (output) =>
+        output.pipe(
+          Stream.decodeText(),
+          Stream.splitLines,
+          Stream.tap((line) =>
+            JSON.parse(line).method === 'session/update'
+              ? Deferred.succeed(update, undefined)
+              : Effect.void,
+          ),
+          Stream.map((line) => Buffer.from(`${line}\n`)),
+        ),
+      )
+      const pending = yield* Effect.forkScoped(
+        Scope.provide(scope)(start(observed)),
+      )
+      yield* /* external deadline: peer never received session/new */ Effect.timeout(
+        Deferred.await(update),
+        '2 seconds',
+      )
+      assert.isUndefined(pending.pollUnsafe())
+      const pid = yield* Effect.promise(() =>
+        readFile(join(box.workspace, 'pid'), 'utf8'),
+      )
       yield* Scope.close(scope, Exit.void)
       assert.strictEqual(
         (yield* Effect.flip(Fiber.join(pending))).reason,
@@ -2371,50 +2408,67 @@ it.live(
     }),
 )
 
-it.live(
+it.effect(
   'capture preserves fragmented startup output and a stalled reader pauses live stdout',
   () =>
     Effect.gen(function* () {
-      const stdout = [
-        ...Array.from({ length: 128 }, (_, i) => `${i}\n`),
-        'x'.repeat(1024 * 1024),
-        'tail',
-      ]
+      const stdout = Array.from({ length: 128 }, (_, i) => `${i}\n`)
+      const chunk = 'x'.repeat(1024 * 1024)
+      const live = yield* Deferred.make<void>()
+      const tail = yield* Deferred.make<void>()
+      const resume = yield* Deferred.make<void>()
       const provider = yield* fakeSandboxProvider({
         name: 'peer',
         answer: () => ({ stdout }),
       })
       const box = yield* provider.create({ id: 'acp' })
-      const pipe = yield* openAcpStdio(installation, { sandbox: box, env: {} })
+      const pipe = yield* openAcpStdio(installation, {
+        sandbox: observeOutput(box, (output) =>
+          output.pipe(
+            Stream.concat(
+              Stream.fromEffect(
+                Effect.as(Deferred.await(live), Buffer.from(chunk)),
+              ),
+            ),
+            Stream.concat(
+              Stream.fromEffect(
+                Effect.as(
+                  Deferred.succeed(tail, undefined),
+                  Buffer.from('tail'),
+                ),
+              ),
+            ),
+          ),
+        ),
+        env: {},
+      })
       const reader = pipe.input.getReader()
       const read = Effect.promise(() => reader.read())
-      for (let i = 0; i < 125; i++) {
+      for (const expected of stdout) {
         const { value } = yield* read
-        assert.strictEqual(new TextDecoder().decode(value), stdout[i])
+        assert.strictEqual(new TextDecoder().decode(value), expected)
       }
-      const resume = yield* Deferred.make<void>()
       const raw = yield* Effect.forkScoped(
         Stream.runCollect(Stream.tap(pipe.raw, () => Deferred.await(resume))),
         { startImmediately: true },
       )
-      const remaining = yield* Effect.forkScoped(
-        Effect.gen(function* () {
-          for (const expected of stdout.slice(125)) {
-            assert.strictEqual(
-              new TextDecoder().decode((yield* read).value),
-              expected,
-            )
-          }
-        }),
-      )
-      yield* Effect.sleep(50)
+      yield* Deferred.succeed(live, undefined)
+      assert.strictEqual(new TextDecoder().decode((yield* read).value), chunk)
+      const remaining = yield* Effect.forkScoped(read, {
+        startImmediately: true,
+      })
+      yield* Deferred.await(tail)
+      yield* TestClock.adjust(0)
       assert.isUndefined(remaining.pollUnsafe())
       yield* Deferred.succeed(resume, undefined)
-      yield* Fiber.join(remaining)
+      assert.strictEqual(
+        new TextDecoder().decode((yield* Fiber.join(remaining)).value),
+        'tail',
+      )
       assert.isTrue((yield* read).done)
       assert.strictEqual(
         Buffer.concat(yield* Fiber.join(raw)).toString(),
-        stdout.join(''),
+        `${stdout.join('')}${chunk}tail`,
       )
     }),
 )

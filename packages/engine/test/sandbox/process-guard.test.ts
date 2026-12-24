@@ -25,23 +25,25 @@ for (const scenario of ['persistent', 'failed']) {
     )
     const control = guard.stdio[3]
     assert.instanceOf(control, Socket)
+    const signal =
+      /* external deadline: stop a stuck guard */ AbortSignal.timeout(4000)
     const closed = once(guard, 'close')
     const command =
       scenario === 'persistent'
         ? ['/bin/sh', '-c', "trap '' TERM; sleep 10 &"]
         : ['/bin/true']
-    // A restart after the fourth retry would add at least 750 ms.
     const killDelayMs = 1200
     try {
       control.write(
         `${JSON.stringify({ command, env: {}, cwd: dir.path, killDelayMs })}\n`,
       )
-      await once(control, 'data')
-      const start = performance.now()
+      await once(control, 'data', { signal })
       control.write('stop\n')
-      assert.deepEqual(await closed, [null, 'SIGKILL'])
-      assert.isAtLeast(performance.now() - start, killDelayMs - 5)
-      assert.isBelow(performance.now() - start, killDelayMs + 500)
+      assert.deepEqual(await once(guard, 'close', { signal }), [
+        null,
+        'SIGKILL',
+      ])
+      assert.strictEqual(await readFile(`${snapshots}.alive`, 'utf8'), '1199')
       const checks = (await readFile(snapshots, 'utf8')).trim().split('\n')
       if (scenario === 'persistent') {
         assert.isAtLeast(checks.length, 2)
@@ -49,6 +51,7 @@ for (const scenario of ['persistent', 'failed']) {
       } else assert.deepEqual(checks, [String(guard.pid)])
     } finally {
       control.destroy()
+      await closed
     }
   })
 }

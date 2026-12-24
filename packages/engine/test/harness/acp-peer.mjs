@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { linkSync, renameSync, writeFileSync } from 'node:fs'
+import { renameSync, writeFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 
 const send = (/** @type {object} */ frame) =>
@@ -43,7 +43,5 @@ for await (const line of createInterface({ input: process.stdin })) {
         update: { sessionUpdate: 'state_update', state: 'idle' },
       },
     })
-    linkSync('pid', 'pending')
-    setInterval(() => {}, 1000)
   }
 }
