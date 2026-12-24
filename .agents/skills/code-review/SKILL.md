@@ -3,7 +3,7 @@ name: code-review
 description: "Reviews code and documentation against repository standards and approved requirements. Use for branch, PR or work-in-progress reviews, including requests to review since a fixed point."
 ---
 
-Two-axis review of the diff between `HEAD` and a fixed point the user supplies:
+Review the requested changes from a fixed point along two axes:
 
 - **Standards**: does the change follow the repository rules, including writing and placement?
 - **Spec** (Requirements): does the change cover the approved ticket and applicable parent requirements, including affected user guidance?
@@ -18,9 +18,12 @@ In a factory session, the trusted checkout is `base/`. Use only the assigned rol
 
 Whatever the user said is the fixed point (a commit SHA, branch name, tag, `main`, `HEAD~5`, etc.). If they didn't specify one, ask for it.
 
-Capture the diff command once: `git diff <fixed-point>...HEAD` (three-dot, so the comparison is against the merge-base). Also note the list of commits via `git log <fixed-point>..HEAD --oneline`.
+Resolve the fixed point and record `git log <fixed-point>..HEAD --oneline`. Capture one snapshot for all reviewers:
 
-Confirm the fixed point resolves (`git rev-parse <fixed-point>`). Follow “Select and verify each ticket” in `docs/agents/development.md` for tests and work in progress. Include tracked and untracked changes in every affected brief before deciding the diff is empty.
+- For committed changes, use `git diff <fixed-point>...HEAD`.
+- For work in progress, use `git diff "$(git merge-base <fixed-point> HEAD)"` for committed, staged and unstaged changes together. Include the paths and contents of additions from `git ls-files --others --exclude-standard -z`. An empty tracked diff can still leave new files to review.
+
+Follow “Select and verify each ticket” in `docs/agents/development.md` for test review. Use the entire snapshot to decide whether there are changes and which specialists to include.
 
 ### 2. Identify the spec source
 
@@ -52,19 +55,17 @@ Each smell reads *what it is* → *how to fix*; match it against the diff:
 
 ### 4. Run independent reviews in parallel
 
-Give each reviewer the same pinned diff, applicable base rules and evidence, including rendered previews and example results where relevant. Use the corresponding template in `scripts/review-prompts/` with the reporting format below.
+Give every reviewer the snapshot from step 1, including untracked additions for work in progress, the commands used, the commit list and applicable base rules. Supply evidence such as rendered previews and example results. Use the corresponding template in `scripts/review-prompts/` with the reporting format below.
 
 For documentation, include **Comments** for Markdown and MDX accuracy. Include **Adversarial** for paths under “Specialist selection” in `docs/design/review-verdict.md` and any other risky instructions. Ask each to cite the changed line, concrete consequence and supporting source. Do not run commands from the patch. These checks supplement Standards and Spec. Neither this report nor Greptile replaces required review or resolves a human objection.
 
 **Standards sub-agent prompt** should include:
 
-- The full diff command and commit list.
 - The list of standards-source files you found in step 3, **plus the smell baseline from step 3** pasted in full (the sub-agent has no other access to it).
 - The brief: "Report, per file/hunk where relevant, (a) every place the diff violates a documented standard: cite the standard (file + the rule); and (b) any baseline smell you spot: name it and quote the hunk. Distinguish hard violations from judgement calls: documented-standard breaches can be hard, but baseline smells are always judgement calls, and a documented repo standard overrides the baseline. Skip anything tooling enforces. Under 400 words."
 
 **Spec sub-agent prompt** should include:
 
-- The diff command and commit list.
 - The ticket, parent spec, approved decisions and constraints. Check each changed promise against evidence and each changed public behaviour against its guidance.
 - The brief: "Report: (a) requirements the spec asked for that are missing or partial; (b) behaviour in the diff that wasn't asked for (scope creep); (c) requirements that look implemented but where the implementation looks wrong. Quote the spec line for each finding. Under 400 words."
 
