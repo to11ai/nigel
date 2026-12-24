@@ -14,6 +14,7 @@ import { losing, RunnerApi } from '../../src/runner/api.ts'
 import * as runner from '../../src/runner/runner.ts'
 import { Database } from '../../src/store/database.ts'
 import { testDatabase } from '../helpers/database.ts'
+import { sessionReceipts } from '../helpers/mcp.ts'
 
 const files = {
   'project.yaml': `schema: v1
@@ -83,6 +84,38 @@ const temporary = Effect.acquireRelease(
   ),
 )
 
+// Why: each observed case starts one author. A completed report alone
+// cannot tell us whether the harness acknowledged the draft prompt.
+const runDrafts = Effect.fnUntraced(function* (
+  suite: Parameters<typeof runSuite>[0],
+  first?: { hang: boolean; accepted: () => void },
+) {
+  const { track, nextPrompt } = yield* sessionReceipts
+  const fake = harness.fakeHarnessAdapter
+  let hang = first?.hang
+  vi.spyOn(harness, 'fakeHarnessAdapter').mockImplementation(
+    Effect.fnUntraced(function* (options) {
+      const adapter = yield* fake(
+        hang ? { ...options, script: () => [{ type: 'hang' }] } : options,
+      )
+      hang = false
+      return {
+        ...adapter,
+        start: (spec) =>
+          Effect.flatMap(adapter.start(spec), (session) =>
+            track(spec, session),
+          ),
+      }
+    }),
+  )
+  const running = yield* Effect.forkChild(runSuite(suite))
+  yield* nextPrompt
+  first?.accepted()
+  const result = yield* Fiber.join(running)
+  for (let i = 1; i < result.cases.length; i++) yield* nextPrompt
+  return result
+})
+
 it.effect(
   'a mismatch preserves the wait and the next case runs independently of both configured databases',
   () =>
@@ -123,7 +156,7 @@ it.effect(
             },
           }
         })
-      const result = yield* runSuite({ files, cases })
+      const result = yield* runDrafts({ files, cases })
       assert.equal(starts.mock.calls.length, 1)
       assert.deepStrictEqual(states, [
         { number: 1, state: 'cancelled', versions: 1 },
@@ -171,7 +204,7 @@ it.effect(
         state: 'finished',
         path: ['write', 'review', 'publish', 'check', 'check'],
       } as const
-      const result = yield* runSuite({
+      const result = yield* runDrafts({
         files: {
           ...files,
           'project.yaml': `${files['project.yaml'].replace('agent: author', 'agent: author\n      artifacts: [{ file: draft.md }]')}    publish:
@@ -266,7 +299,7 @@ it.effect(
             }),
         })
       })
-      const result = yield* runSuite({ files, cases: cases.slice(1) })
+      const result = yield* runDrafts({ files, cases: cases.slice(1) })
       assert.isTrue(result.complete)
       assert.deepStrictEqual(result.cases[0]?.actual, waiting)
       assert.equal(attempts, 2)
@@ -281,7 +314,8 @@ it.effect.each(['cancel', 'stuck stop', 'late finish'])(
       const dir = yield* temporary
       const live = yield* TestClock.withLive(Clock.Clock)
       // Why: the runner renews during setup, before the hang or final report.
-      let stalled = false
+      let prompted = false
+      let reporting = false
       let beats = 0
       vi.spyOn(live, 'monotonicTimeNanosUnsafe').mockImplementation(
         () => BigInt(beats) * 10_000_000_000n,
@@ -304,31 +338,20 @@ it.effect.each(['cancel', 'stuck stop', 'late finish'])(
           ...api,
           end: Effect.fnUntraced(function* (input) {
             if (late) {
-              stalled = true
+              reporting = true
               yield* Deferred.await(stopping)
             }
             return yield* api.end(input)
           }),
           heartbeat: Effect.fnUntraced(function* (input) {
-            const count = stalled && input.attempts.length > 0
+            const count =
+              prompted && (!late || reporting) && input.attempts.length > 0
             const replies = yield* api.heartbeat(input)
             if (count) beats++
             return replies
           }),
         }),
       )
-      const fake = harness.fakeHarnessAdapter
-      if (!late)
-        vi.spyOn(harness, 'fakeHarnessAdapter').mockImplementationOnce(
-          (options) =>
-            fake({
-              ...options,
-              script: () => {
-                stalled = true
-                return [{ type: 'hang' }]
-              },
-            }),
-        )
       if (cleanup === 'stuck stop') {
         // Why: the observer and cleanup use the same live deadline. Only
         // expire it once the stalled case has entered cleanup.
@@ -340,13 +363,21 @@ it.effect.each(['cancel', 'stuck stop', 'late finish'])(
         )
       }
       const cancel = vi.spyOn(moves, 'cancelTask')
-      const result = yield* runSuite({
-        files,
-        cases: cases.map((c) => ({
-          ...c,
-          stages: { write: [{ ready: false }] },
-        })),
-      })
+      const result = yield* runDrafts(
+        {
+          files,
+          cases: cases.map((c) => ({
+            ...c,
+            stages: { write: [{ ready: false }] },
+          })),
+        },
+        {
+          hang: !late,
+          accepted: () => {
+            prompted = true
+          },
+        },
+      )
       assert.isAtLeast(beats, 3, result.error)
       assert.deepStrictEqual(result.cases[0]?.actual, {
         state: 'open',
@@ -382,7 +413,7 @@ it.effect(
       vi.spyOn(moves, 'cancelTask').mockReturnValueOnce(
         Effect.die(new Error('cancel failed')),
       )
-      const result = yield* runSuite({ files, cases })
+      const result = yield* runDrafts({ files, cases })
       assert.isFalse(result.complete)
       assert.match(result.error ?? '', /cancel failed/u)
       assert.deepStrictEqual(

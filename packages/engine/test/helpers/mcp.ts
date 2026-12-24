@@ -69,9 +69,9 @@ export const sessionReceipts = Effect.gen(function* () {
     spec: SessionSpec
     received: Effect.Effect<string>
   }>()
-  const track = Effect.fnUntraced(function* (
+  const track = Effect.fnUntraced(function* <S extends Session>(
     spec: SessionSpec,
-    session: Session,
+    session: S,
   ) {
     const messages = yield* Queue.unbounded<string>()
     yield* Queue.offer(handles, { spec, received: Queue.take(messages) })
