@@ -42,7 +42,7 @@ A **result** is a value a stage returns. The release result tells you whether th
 
 ## History and accountability
 
-The task’s **thread** is its history in order. Each **event** records what happened and who caused it. To check a release, follow the [local walkthrough](https://github.com/to11ai/nigel/blob/main/docs/content-factory.md) through a release decision. With nigel still running and `id` set to your task ID, read the thread:
+The task’s **thread** is its history in order. Each **event** records what happened and who caused it. To check a release, follow the [local walkthrough](https://github.com/to11ai/nigel/blob/main/docs/content-factory.md) through a release decision. With nigel still running and `id` set to your task ID, [read the thread](../reference/cli.md#nigel-task-tail):
 
 ```sh
 nigel task tail "$id" --from-start --json
