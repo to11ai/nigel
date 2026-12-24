@@ -700,18 +700,29 @@ test('Actions keeps only the step for failed late heartbeat checks', (t) => {
   const manifest = JSON.parse(readFileSync(path, 'utf8'))
   manifest.scripts.check = 'node lint.js'
   writeFileSync(path, JSON.stringify(manifest))
-  const steps = [
-    'lateHeartbeat.startup',
-    'lateHeartbeat.expiry',
-    'lateHeartbeat.heartbeat',
-    'lateHeartbeat.cleanup',
-    'lateHeartbeat.confirm',
-    'lateHeartbeat.lateConfirm',
-    'lateHeartbeat.final',
-  ]
-  writeFileSync(
-    join(cwd, 'lint.js'),
-    `function emit(step, state = 'failed') {
+  // Why: the report keeps at most 16 cases, including rejected checkpoints.
+  for (const steps of [
+    [
+      'lateHeartbeat.startup',
+      'lateHeartbeat.expiry',
+      'lateHeartbeat.heartbeat',
+      'lateHeartbeat.cleanup',
+      'lateHeartbeat.confirm',
+      'lateHeartbeat.lateConfirm',
+      'lateHeartbeat.final',
+    ],
+    [
+      'lateHeartbeat.confirmationReplies',
+      'lateHeartbeat.sessionStillOpen',
+      'lateHeartbeat.sandboxClosed',
+      'lateHeartbeat.eventsUnchanged',
+      'lateHeartbeat.timeoutLog',
+      'lateHeartbeat.sessionClosed',
+    ],
+  ]) {
+    writeFileSync(
+      join(cwd, 'lint.js'),
+      `function emit(step, state = 'failed') {
       console.log('@nigel/engine:test: nigel-timing', JSON.stringify({
         id:'-1_2', state, checkpoint:{step, stage:'plan', run:'running', attempt:1,
           progress:{entry:1}, runnerClaims:{polls:1}, payload:'fake-secret'}
@@ -719,22 +730,24 @@ test('Actions keeps only the step for failed late heartbeat checks', (t) => {
     }
     for (const step of ${JSON.stringify(steps)}) emit(step)
     emit('lateHeartbeat.fake-secret')
+    emit('lateHeartbeat.timeoutLog.fake-secret')
     emit('lateHeartbeat.confirm ')
     emit({step:'lateHeartbeat.final'})
     emit(null)
     emit('lateHeartbeat.final', 'passed')
     emit('lateHeartbeat.startup', 'pending')
     process.exitCode = 1`,
-  )
-  const result = run('--actions')
-  assert.equal(result.status, 1)
-  assert.doesNotMatch(result.stdout + result.stderr, /fake-secret/)
-  const { timings, exit } = JSON.parse(result.stdout)
-  assert.equal(exit, 1)
-  assert.deepEqual(
-    timings.map((row: { checkpoint?: unknown }) => row.checkpoint),
-    [...steps.map((step) => ({ step })), ...Array(6).fill(undefined)],
-  )
+    )
+    const result = run('--actions')
+    assert.equal(result.status, 1)
+    assert.doesNotMatch(result.stdout + result.stderr, /fake-secret/)
+    const { timings, exit } = JSON.parse(result.stdout)
+    assert.equal(exit, 1)
+    assert.deepEqual(
+      timings.map((row: { checkpoint?: unknown }) => row.checkpoint),
+      [...steps.map((step) => ({ step })), ...Array(7).fill(undefined)],
+    )
+  }
 })
 
 test('Actions keeps only the nine fixed replacement correction waits', (t) => {

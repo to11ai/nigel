@@ -1885,15 +1885,20 @@ it.effect(
           `cleanup confirmation ${run}:1`,
           Deferred.await(confirmed),
         )
-        phase('lateHeartbeat.final')
+        phase('lateHeartbeat.confirmationReplies')
         assert.deepStrictEqual(replies, [false])
+        phase('lateHeartbeat.sessionStillOpen')
         assert.isFalse(sessions[0]?.ended)
+        phase('lateHeartbeat.sandboxClosed')
         assert.isTrue(sandboxes[0]?.ended)
+        phase('lateHeartbeat.eventsUnchanged')
         assert.deepStrictEqual(yield* eventsOf(id), expired)
+        phase('lateHeartbeat.timeoutLog')
         assert.deepInclude(logs, [
           'Attempt cleanup timed out',
           { run, attempt: 1, resource: 'session' },
         ])
+        phase('lateHeartbeat.sessionClosed')
         yield* TestClock.adjust(1000)
         assert.isTrue(sessions[0]?.ended)
         clearCheckpoint()
