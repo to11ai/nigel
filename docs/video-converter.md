@@ -2,21 +2,26 @@
 
 The [video-converter project](../examples/video-converter/project.yaml) takes one trusted recording and produces `converted.mp4` in one action. It needs no agent, model login or external service. Use a short recording: both input and output must fit the [task file limits](design/implementation.md#default-numbers).
 
-Use the [workspace versions of Node and pnpm](design/implementation.md#libraries) and run `pnpm install --frozen-lockfile` from the repository root. For the example and `pnpm check`, put `ffmpeg` and `ffprobe` on `PATH`. The Debian and Ubuntu `ffmpeg` package includes both. Use a build with libx264, AAC and MP4 support, plus lavfi, raw video and PCM for the tests. See the [tool comparison](https://github.com/to11ai/nigel/issues/341#issuecomment-7779584039).
+Use the [workspace versions of Node and pnpm](design/implementation.md#libraries) and run `pnpm install --frozen-lockfile` from the root of a trusted checkout. For the example and `pnpm check`, put `ffmpeg` and `ffprobe` on `PATH`. The Debian and Ubuntu `ffmpeg` package includes both. Use a build with libx264, AAC and MP4 support, plus lavfi, raw video and PCM for the content project and tests. See the [tool comparison](https://github.com/to11ai/nigel/issues/341#issuecomment-7779584039).
 
-Start the [local API and runner](design/implementation.md#the-api-and-the-data-folder-in-01) from the repository root as a non-root user. **Trusted local execution lets every project run commands as your OS user**, including access to your files and credentials. Use only trusted projects and media. Use a dedicated data directory and leave port 4646 free. Press Ctrl+C here after downloading to stop.
+Start the [local API and runner](design/implementation.md#the-api-and-the-data-folder-in-01) from the repository root as a non-root user. Leave port 4646 free and choose a fresh data directory. **`--trusted-local` lets every project in that directory run commands as your OS user**, with access to your files and credentials. Consent can persist across restarts. Use only trusted projects and media. Press Ctrl+C here after downloading to stop.
 
 ```sh
 export NIGEL_DATA="$HOME/.nigel-video-converter"
 env -i NIGEL_DATA="$NIGEL_DATA" PATH="$PATH" node packages/engine/bin/nigel.mjs up --trusted-local
 ```
 
-Once you see `Ready`, open another terminal at the repository root with the same account. The CLI reads the local API token automatically. Replace `./recording.mov` with your file. Keep `recording` on the left of `=`.
+Once you see `Ready`, open another terminal at the repository root with the same account. Set `NIGEL_DATA` to the same directory so the CLI can read the local API token.
 
 ```sh
 export NIGEL_DATA="$HOME/.nigel-video-converter"
 unset NIGEL_URL NIGEL_TOKEN
 nigel() { node packages/engine/bin/nigel.mjs "$@"; }
+```
+
+If you’re [reviewing a local cut](content-factory.md), return to that example now. To convert a recording, replace `./recording.mov` with your file. Keep `recording` on the left of `=`.
+
+```sh
 nigel apply examples/video-converter
 nigel task create --project video-converter --title 'Convert recording' --file 'recording=./recording.mov'
 ```

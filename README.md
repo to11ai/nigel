@@ -118,7 +118,7 @@ The first version runs through 0.3. [The roadmap](docs/roadmap.md) says what eac
 
 ## Documents
 
-The [design](docs/design/) describes how the parts work together, including capabilities planned for later milestones.
+Start with the [developer documentation](docs/user/index.md) to run your first task or try a video approval. The [design](docs/design/) describes how the parts work together, including capabilities planned for later milestones.
 
 | Document | What it holds |
 | --- | --- |

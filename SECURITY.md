@@ -1,6 +1,6 @@
 # Security
 
-nigel is at the design stage, and no code exists yet. The design makes promises about what an agent, a harness and an outsider can and cannot do. A gap in such a promise is worth a report today, and a vulnerability in the code will be once code exists.
+nigel is [in development](README.md#nigel). Report vulnerabilities in the code and gaps in the design’s promises about what an agent, a harness or an outsider can do.
 
 ## How to report
 
