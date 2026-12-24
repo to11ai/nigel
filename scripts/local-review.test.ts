@@ -597,6 +597,8 @@ test('risk follows moved and deleted inputs under the base rules', (t) => {
   const { cwd, git, run } = fixture(t)
   const paths = [
     'CODEOWNERS',
+    'docs/design/implementation.md',
+    'docs/operations/measurement.md',
     'packages/engine/src/store/task.ts',
     'packages/engine/src/sandbox/run.ts',
     'packages/engine/src/engine/digest.ts',
@@ -610,7 +612,7 @@ test('risk follows moved and deleted inputs under the base rules', (t) => {
   git('add', ...paths)
   git('commit', '-qm', 'inputs')
   const base = git('rev-parse', 'HEAD')
-  git('mv', 'CODEOWNERS', 'notes.md')
+  git('mv', 'CODEOWNERS', 'docs/operations/notes.md')
   git('rm', ...paths.slice(1))
   git('commit', '-qm', 'remove')
   const head = git('rev-parse', 'HEAD')
