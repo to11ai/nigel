@@ -29,7 +29,7 @@ The first version is complete with 0.3. Work is tracked in [GitHub issues](https
 
 A maintainer can set up one trusted machine by hand. Start with `nigel up`, validate and apply the definition, then create and follow an issue task through the authenticated local API and CLI. The person can answer, steer, cancel, inspect the exact files at a gate, approve or reject, report the merge and verify the thread. Test the [request and file limits](design/implementation.md#api-and-cli) separately. Use [one pinned Claude Code configuration](design/plug-ins.md#plug-in-interfaces). Through 0.1 nigel enables neither native helpers nor external MCP servers.
 
-Run the [shared issue fixture](design/implementation.md#testing) with fakes, then repeat the issue path with real accounts. Require all of the following:
+Run the [shared issue fixture](internals/test-fixtures.md#shared-issue-fixture) with fakes, then repeat the issue path with real accounts. Require all of the following:
 
 - Ask a question, receive the answer and submit a result. Show reported use separately from missing use, including after a lost attempt.
 - Fail a check, fix it and give Standards and Requirements reviewers independent inputs. Refuse stale approval. If the base changes, stop for renewed review.
@@ -119,7 +119,7 @@ The definition runs the same development process that contributors use to build 
 - A medium or low finding starts no round on its own. When only answers remain, the builder gives them without having to make a new commit. A change to the code goes through the checks and reviews again. No severity sets aside a required check or lifts a person's objection (see [Commits and pull requests](../AGENTS.md#commits-and-pull-requests)).
 - Stage results give a short summary. Reviewers and the builder attach structured reports and answers as versioned files. The thread keeps each finding's identity, source, severity, revision, evidence, answers and disposition across rounds. The pull request gets a summary from these records.
 
-The [shared acceptance fixture](design/implementation.md#testing) takes one issue through two rounds of planning and two of `build`, the required approvals, a reported and verified merge and a met outcome. The crash tests and stored threads use this path independently of the feature path.
+The [shared acceptance fixture](internals/test-fixtures.md#shared-issue-fixture) takes one issue through two rounds of planning and two of `build`, the required approvals, a reported and verified merge and a met outcome. The crash tests and stored threads use this path independently of the feature path.
 
 The following checks must also pass:
 

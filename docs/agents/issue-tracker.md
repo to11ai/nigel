@@ -49,7 +49,7 @@ Run `pnpm --silent context origin/main < facts.json` from the working checkout w
 ```
 
 - Read every `required` source. The command resolves the base to a commit and includes rule paths for every proposed file, even before an edit. Supply repository skill names and explicit lists for decisions and evidence (`[]` when none). Add any applicable guidance outside the repository separately.
-- `relevant` previews up to eight callers and eight tests from the checkout's [affected graph](../design/implementation.md#testing), importing tests first. `broaden` explains uncertainty. `onDemand` links the issue, supplied evidence and the `--full` command for all matches and engine-relative import paths. Check the sources before resolving a conflict. The graph cannot see every file read or determine scope.
+- `relevant` previews up to eight callers and eight tests from the checkout's [affected graph](../operations/test-runs.md#preview-affected-tests), importing tests first. `broaden` explains uncertainty. `onDemand` links the issue, supplied evidence and the `--full` command for all matches and engine-relative import paths. Check the sources before resolving a conflict. The graph cannot see every file read or determine scope.
 - To resume, run `pnpm --silent context origin/main PREVIOUS_ID < facts.json` with the saved `id` and refreshed inputs. A mismatch returns fresh context with `stale: true` and exits 1. The ID covers the base, facts, rule and skill contents and graph result. It cannot detect a decision you did not refresh or a change behind an evidence link. Refresh when scope changes. This command grants no authority and never replaces `pnpm check`.
 
 ## Who needs to act
