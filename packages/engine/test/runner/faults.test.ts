@@ -11,9 +11,11 @@ import {
 } from 'effect'
 import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
+import type { SessionRecord } from '../../src/harness/fake.ts'
 import { HarnessError, HarnessStartError } from '../../src/harness/types.ts'
 import { inProcess, losing, type RunnerForm } from '../../src/runner/api.ts'
 import { ToolServer } from '../../src/runner/tools.ts'
+import type { Claim } from '../../src/runs/claim.ts'
 import { outstandingExecutions } from '../../src/runs/executions.ts'
 import { SandboxError } from '../../src/sandbox/types.ts'
 import { canonicalLimits } from '../../src/store/canonical.ts'
@@ -21,7 +23,7 @@ import { Database, NoAnswerError } from '../../src/store/database.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { applyProcess, chain, newTask, queuedRun } from '../helpers/engine.ts'
 import { applyTimedProcess, awaitTask } from '../helpers/execution.ts'
-import { firstPrompt } from '../helpers/receipts.ts'
+import { awaiting, firstPrompt } from '../helpers/receipts.ts'
 import { testRunner, withStore } from '../helpers/store.ts'
 import { runWithFakes } from './scenario.ts'
 
@@ -85,6 +87,37 @@ const queued = Effect.gen(function* () {
       })
   })
   return { id, run, ended }
+})
+
+const retryPrompt = Effect.fnUntraced(function* (run: string) {
+  const api = yield* inProcess
+  const prompt = firstPrompt(run, 2)
+  const request = yield* Deferred.make<Claim>()
+  const due = yield* Deferred.make<void>()
+  const reported = yield* Deferred.make<void>()
+  const end: RunnerForm['end'] = (input) =>
+    Effect.tap(api.end(input), () => Deferred.succeed(reported, undefined))
+  // Why hold the next claim: a late empty reply can skip the runner's
+  // next tick. Check eligibility independently of the claim schedule.
+  const claim: RunnerForm['claim'] = (input) =>
+    Effect.gen(function* () {
+      if (!(yield* Deferred.succeed(request, input))) yield* Deferred.await(due)
+      return yield* api.claim(input)
+    })
+  const check = Effect.fnUntraced(function* (
+    sessions: readonly SessionRecord[],
+  ) {
+    yield* awaiting(`end reply ${run}:1`, Deferred.await(reported))
+    const input = yield* Deferred.await(request)
+    yield* TestClock.adjust(9999)
+    assert.isUndefined(yield* api.claim(input))
+    assert.lengthOf(sessions, 1)
+    yield* TestClock.adjust(1)
+    yield* Deferred.succeed(due, undefined)
+    yield* prompt.accepted
+    assert.include(sessions[1]?.messages[0] ?? '', 'unfinished read')
+  })
+  return { overrides: { claim, end }, adapter: prompt.adapter, check }
 })
 
 it.effect(
@@ -335,7 +368,7 @@ for (const reason of ['harness_gone', 'protocol'] as const)
       withStore(() =>
         Effect.gen(function* () {
           const { run, ended } = yield* queued
-          const retry = firstPrompt(run, 2)
+          const retry = yield* retryPrompt(run)
           const { sessions } = yield* runWithFakes(
             [
               {
@@ -348,7 +381,11 @@ for (const reason of ['harness_gone', 'protocol'] as const)
               { type: 'break', reason },
             ],
             source === 'stream'
-              ? { places: 1, adapter: retry.adapter }
+              ? {
+                  places: 1,
+                  adapter: retry.adapter,
+                  overrides: retry.overrides,
+                }
               : {
                   places: 1,
                   adapter: (fake) => ({
@@ -372,13 +409,8 @@ for (const reason of ['harness_gone', 'protocol'] as const)
             reason === 'protocol' ? 'harness_protocol' : 'could_not_run',
           )
           assert.match(notices.join(), new RegExp(reason))
-          if (reason === 'harness_gone' && source === 'stream') {
-            yield* TestClock.adjust(9999)
-            assert.lengthOf(sessions, 1)
-            yield* TestClock.adjust(1)
-            yield* retry.accepted
-            assert.include(sessions[1]?.messages[0] ?? '', 'unfinished read')
-          }
+          if (reason === 'harness_gone' && source === 'stream')
+            yield* retry.check(sessions)
         }),
       ),
     )
@@ -727,7 +759,7 @@ it.effect('a sandbox lost mid-turn leaves open calls in the next prompt', () =>
     Effect.gen(function* () {
       const { run, ended } = yield* queued
       const lost = yield* Deferred.make<void>()
-      const retry = firstPrompt(run, 2)
+      const retry = yield* retryPrompt(run)
       const { append, received } = yield* receipts
       const { sessions, turn } = yield* runWithFakes(
         [
@@ -743,7 +775,7 @@ it.effect('a sandbox lost mid-turn leaves open calls in the next prompt', () =>
         {
           places: 1,
           adapter: retry.adapter,
-          overrides: { append },
+          overrides: { append, ...retry.overrides },
           provider: (fake) => ({
             ...fake,
             create: Effect.fnUntraced(function* (spec) {
@@ -764,11 +796,7 @@ it.effect('a sandbox lost mid-turn leaves open calls in the next prompt', () =>
       yield* received('tool.call')
       yield* Deferred.succeed(lost, undefined)
       assert.match((yield* ended('could_not_run')).join(), /killed/)
-      yield* TestClock.adjust(10_499)
-      assert.lengthOf(sessions, 1)
-      yield* TestClock.adjust(1)
-      yield* retry.accepted
-      assert.include(sessions[1]?.messages[0] ?? '', 'unfinished read')
+      yield* retry.check(sessions)
     }),
   ),
 )
@@ -845,11 +873,18 @@ it.effect(
           .map((task) => task.id)
           .sort()
           .entries()) {
+          const run = yield* queuedRun(id)
           if (index)
             yield* /* virtual timer: next scheduled claim */ TestClock.adjust(
               1000,
             )
-          yield* awaitTask(id, (task) => task.reason === 'run_failed:quota')
+          yield* awaitTask(
+            id,
+            (task) =>
+              task.runs[run]?.attempt === 1 &&
+              task.runs[run]?.state === 'failed' &&
+              task.reason === 'run_failed:quota',
+          )
         }
         const metrics = yield* Metric.snapshot
         const operations = [

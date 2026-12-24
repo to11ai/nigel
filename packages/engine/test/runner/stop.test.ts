@@ -224,7 +224,13 @@ it.effect(
         )
         const stopping = yield* Effect.forkChild(stop)
         const concurrent = yield* Effect.forkChild(stop)
-        yield* awaitTask(id, (t) => t.state === 'finished')
+        yield* awaitTask(
+          id,
+          (t) =>
+            t.runs[run]?.attempt === 1 &&
+            t.runs[run]?.state === 'succeeded' &&
+            t.state === 'finished',
+        )
         assert.isUndefined(stopping.pollUnsafe())
         assert.isUndefined(concurrent.pollUnsafe())
         yield* Deferred.succeed(reply, undefined)
