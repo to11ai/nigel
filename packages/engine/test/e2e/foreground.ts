@@ -1,5 +1,6 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
-import { once } from 'node:events'
+import { on, once } from 'node:events'
+import { watch } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -20,7 +21,7 @@ export async function install(home: string) {
     join(home, 'package.json'),
     JSON.stringify({ private: true, packageManager }),
   )
-  execFileSync(
+  /* external deadline: stop a stalled offline install */ execFileSync(
     'pnpm',
     [
       '--offline',
@@ -29,12 +30,14 @@ export async function install(home: string) {
       'add',
       `link:${engine}`,
     ],
-    { cwd: home, timeout: 15000 },
+    { cwd: home, timeout: 15000, killSignal: 'SIGKILL' },
   )
 }
 
-export async function notes(home: string, publish = 'exec sleep 90') {
+export async function notes(home: string, detached = false) {
   const definition = join(home, 'notes')
+  const child = join(import.meta.dirname, 'detached.mjs')
+  const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
   await mkdir(join(definition, 'environments'), { recursive: true })
   await writeFile(
     join(definition, 'environments/desk.yaml'),
@@ -59,11 +62,39 @@ process:
       environment: desk
       run: |
         echo receipt > evidence
-        pwd >> '${home.replaceAll("'", "'\\''")}/published'
-        ${publish}
+        pwd >> ${quote(join(home, 'published'))}
+        exec ${quote(process.execPath)} ${quote(child)} ${quote(home)} ${detached ? 'detach' : 'foreground'}
       repeatable: false
 `,
   )
+}
+
+// Why watch the directory first: the child may rename a file into place
+// before the first read or while that read is in flight.
+export async function fileReceipt(
+  path: string,
+  reached: (text: string | undefined) => boolean,
+  timeout = 10000,
+) {
+  const signal =
+    /* external deadline: stop waiting for a child file change */ AbortSignal.timeout(
+      timeout,
+    )
+  const watcher = watch(dirname(path))
+  const changes = on(watcher, 'change', { signal })
+  try {
+    while (true) {
+      const value = await readFile(path, 'utf8').catch((error) => {
+        if (error.code !== 'ENOENT') throw error
+        return undefined
+      })
+      if (reached(value)) return value
+      await changes.next()
+    }
+  } finally {
+    await changes.return?.()
+    watcher.close()
+  }
 }
 
 // If restart fails before it can reclaim PostgreSQL, the killed controller
@@ -77,22 +108,19 @@ async function stopOrphan(data: string, group: number) {
       if (error.code !== 'ENOENT') throw error
     })
   if (!pid || !Number.isSafeInteger(pid) || pid <= 1) return
-  const ps = spawnSync(
+  const ps = /* external deadline: bound process group inspection */ spawnSync(
     '/bin/ps',
     ['-ww', '-p', String(pid), '-o', 'pgid=,command='],
-    { encoding: 'utf8' },
+    { encoding: 'utf8', timeout: 10000, killSignal: 'SIGKILL' },
   )
+  if (ps.error) throw ps.error
   if (
     Number(ps.stdout.trim().split(/\s/)[0]) !== group ||
     !ps.stdout.includes(`/postgres -D ${pg} -p `)
   )
     return
   process.kill(pid, 'SIGINT')
-  await expect
-    .poll(() => readFile(record, 'utf8').catch((error) => error.code), {
-      timeout: 10000,
-    })
-    .toBe('ENOENT')
+  await fileReceipt(record, (value) => value === undefined)
 }
 
 export async function launch(
@@ -126,18 +154,26 @@ export async function launch(
   await once(child, 'spawn')
   const closed = once(child, 'close')
   child.stderr.resume()
+  const startup = Promise.withResolvers<void>()
+  child.stdout.once('end', startup.resolve)
   let output = ''
-  child.stdout.on('data', (chunk) => {
+  child.stdout.setEncoding('utf8').on('data', (chunk) => {
     output += chunk
+    if (output.includes('\n')) startup.resolve()
   })
   function command(args: string[], status = 0, timeout = 15000) {
-    const result = spawnSync('nigel', [...args, '--json'], {
-      cwd: home,
-      env,
-      timeout,
-      killSignal: 'SIGKILL',
-      encoding: 'utf8',
-    })
+    const result =
+      /* external deadline: kill a stalled installed command */ spawnSync(
+        'nigel',
+        [...args, '--json'],
+        {
+          cwd: home,
+          env,
+          timeout,
+          killSignal: 'SIGKILL',
+          encoding: 'utf8',
+        },
+      )
     if (result.error) throw result.error
     expect(
       result.status,
@@ -151,7 +187,11 @@ export async function launch(
     child,
     command,
     async exit() {
-      const force = setTimeout(() => child.kill('SIGKILL'), 15000)
+      const force =
+        /* external deadline: kill a controller stuck shutting down */ setTimeout(
+          () => child.kill('SIGKILL'),
+          15000,
+        )
       try {
         return await closed
       } finally {
@@ -188,7 +228,17 @@ export async function launch(
       return id
     },
     async snapshot() {
-      await expect.poll(() => output, { timeout: 15000 }).toContain('\n')
+      const deadline =
+        /* external deadline: fail a stalled startup */ setTimeout(
+          () => startup.reject(new Error('No startup snapshot')),
+          15000,
+        )
+      try {
+        await startup.promise
+      } finally {
+        clearTimeout(deadline)
+      }
+      expect(output.includes('\n')).toBe(true)
       return JSON.parse(output)
     },
     async [Symbol.asyncDispose]() {
