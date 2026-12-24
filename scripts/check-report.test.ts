@@ -49,7 +49,14 @@ function checkout(t: TestContext) {
   )
   writeFileSync(
     join(cwd, 'turbo.json'),
-    JSON.stringify({ tasks: { '//#lint': {}, test: {}, '//#typecheck': {} } }),
+    JSON.stringify({
+      tasks: {
+        '//#lint': {},
+        test: {},
+        '//#typecheck': {},
+        '//#docs:verify': {},
+      },
+    }),
   )
   writeFileSync(join(cwd, '.gitignore'), 'node_modules/\n.turbo/\n')
   writeFileSync(join(cwd, 'lint.js'), `console.log('full evidence')`)
@@ -521,6 +528,23 @@ test('Actions keeps the check exit and only publishes bounded facts per attempt'
   const changed = JSON.parse(run('--actions').stdout)
   assert.equal(changed.attempt, 1)
   assert.notEqual(changed.integration, report.integration)
+})
+
+test('a failed documentation audit fails the ordinary Actions check', (t) => {
+  const { cwd, run } = checkout(t)
+  const path = join(cwd, 'package.json')
+  const manifest = JSON.parse(readFileSync(path, 'utf8'))
+  const { scripts } = JSON.parse(readFileSync('package.json', 'utf8'))
+  Object.assign(manifest.scripts, {
+    'docs:verify': scripts['docs:verify'],
+    'docs:check': 'node --version',
+    'docs:build': 'node --version',
+    'docs:audit': 'node -e "process.exitCode = 17"',
+  })
+  writeFileSync(path, JSON.stringify(manifest))
+  const failed = run('--actions')
+  assert.equal(failed.status, 17, failed.stderr)
+  assert.equal(JSON.parse(failed.stdout).phase, '//#docs:verify')
 })
 
 test('Actions masks timing records and preserves the exit without a Turbo report', (t) => {

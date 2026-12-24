@@ -3,6 +3,21 @@
   "remoteCache": { "enabled": false },
   "tasks": {
     "typecheck": { "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/scripts/**"] },
+    "//#docs:verify": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "packages/**",
+        "!**/node_modules/**",
+        "!**/.turbo/**",
+        "!.agents/**",
+        "!.claude/**",
+        "!docs/agents/**",
+        "!docs/operations/**",
+        "!docs/roadmap.md",
+        "!packages/engine/test/**/*.test.ts",
+        "!scripts/*.test.ts"
+      ]
+    },
     "//#test": {
       "inputs": [
         ".nigel/**",

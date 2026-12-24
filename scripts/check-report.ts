@@ -20,6 +20,7 @@ const actions = args.length === 1 && args[0] === '--actions'
 let checkExit: number | null = null
 let phase = 'check'
 const logs = new Map([
+  ['//#docs:verify', '.turbo/turbo-docs$colon$verify.log'],
   ['//#lint', '.turbo/turbo-lint.log'],
   ['//#test', '.turbo/turbo-test.log'],
   ['@nigel/engine#typecheck', 'packages/engine/.turbo/turbo-typecheck.log'],

@@ -8,12 +8,13 @@
     "node": ">=24.12"
   },
   "scripts": {
-    "check": "TURBO_TELEMETRY_DISABLED=1 turbo run typecheck lint test",
+    "check": "TURBO_TELEMETRY_DISABLED=1 turbo run typecheck lint test docs:verify",
     "docs:dev": "blume dev",
     "docs:build": "blume build",
     "docs:preview": "blume preview",
     "docs:check": "blume validate --strict --json && blume check --strict",
     "docs:audit": "blume audit",
+    "docs:verify": "pnpm docs:check && pnpm docs:build && pnpm docs:audit && pnpm docs:audit --strict --only anchor_broken,draft_page_published,ai,indexable_page_not_in_sitemap,sitemap_out_of_scope",
     "handoffs": "node scripts/handoffs.ts",
     "ready": "node scripts/ready.ts",
     "context": "node scripts/context.ts",

@@ -93,7 +93,7 @@ export function progress(steps: Step[], log: string | null) {
   for (const line of log?.split('\n') ?? []) {
     if (line.length > 180) continue
     const match =
-      /^(\d{4}-\d\d-\d\dT[\d:.]+Z) check (start|elapsed|child-exit|pipes-closed|report-complete|(?:start|finish) (?:\/\/#(?:test|lint)|@nigel\/engine#(?:test|typecheck))|database-start|database-ready|tests-start|cleanup-start|cleanup-end|case) ms=\d{1,9} root=(unknown|\d{1,6}) engine=(unknown|\d{1,6})\r?$/.exec(
+      /^(\d{4}-\d\d-\d\dT[\d:.]+Z) check (start|elapsed|child-exit|pipes-closed|report-complete|(?:start|finish) (?:\/\/#(?:test|lint|docs:verify)|@nigel\/engine#(?:test|typecheck))|database-start|database-ready|tests-start|cleanup-start|cleanup-end|case) ms=\d{1,9} root=(unknown|\d{1,6}) engine=(unknown|\d{1,6})\r?$/.exec(
         line,
       )
     if (!match) continue
