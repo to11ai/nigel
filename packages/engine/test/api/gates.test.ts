@@ -205,17 +205,18 @@ it.effect(
   () =>
     withStore(() =>
       Effect.gen(function* () {
-        const { api, id, db } = yield* waiting
+        const { api, id } = yield* waiting
         const reject = (digest?: string) =>
           api.decideGate(id, gate, {
             decision: 'rejected',
             ...(digest && { digest }),
           })
+        const before = yield* api.task(id)
         const invalid = yield* Effect.flip(reject('bad\0digest'))
         assert.deepInclude(invalid, { _tag: 'ApiError', status: 422 })
+        assert.deepEqual((yield* api.task(id)).head, before.head)
         const missing = yield* Effect.flip(reject())
-        const head = yield* threadHead(db, id)
-        assert.isDefined(head)
+        const { head } = yield* api.task(id)
         assert.deepInclude(missing, { status: 409 })
         if (missing._tag !== 'ApiError') return assert.fail('expected refusal')
         assert.deepInclude(missing.error, {
@@ -223,19 +224,34 @@ it.effect(
           field: 'digest',
           committed: { type: 'gate.refused', cursor: head.cursor },
         })
+        assert.deepInclude(yield* api.event(id, head.cursor), {
+          type: 'gate.refused',
+          actor: alice,
+          trust: 'person',
+          payload: { gate, reason: 'digest_missing' },
+        })
         const stale = yield* Effect.flip(reject('stale'))
         if (stale._tag !== 'ApiError') return assert.fail('expected refusal')
         assert.deepInclude(stale.error, {
           code: 'digest_mismatch',
           committed: { counted: true },
         })
-        assert.deepEqual(yield* threadHead(db, id), head)
-        const answer = yield* reject((yield* api.gate(id, gate)).digest)
-        assert.deepInclude(
-          (yield* readThread(db, id)).find((e) => e.cursor === answer.cursor)
-            ?.payload,
-          { state: 'rejected', refusals: [{ actor: alice, count: 2 }] },
-        )
+        assert.deepEqual((yield* api.task(id)).head, head)
+        const { digest } = yield* api.gate(id, gate)
+        assert.equal(digest, before.gates[0]?.digest)
+        const answer = yield* reject(digest)
+        const event = yield* api.event(id, answer.cursor)
+        assert.deepInclude(event, {
+          type: 'gate.answered',
+          actor: alice,
+          trust: 'person',
+        })
+        assert.deepInclude(event.payload, {
+          state: 'rejected',
+          role: 'approver',
+          digest,
+          refusals: [{ actor: alice, count: 2 }],
+        })
       }),
     ),
 )
