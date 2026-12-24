@@ -8,7 +8,10 @@ export default defineConfig({
   github: { owner: 'to11ai', repo: 'nigel' },
   content: { root: 'docs/user', exclude: ['**/drafts/**'] },
   navigation: {
-    sidebar: [{ label: 'Get started', items: ['/', '/review-a-video'] }],
+    sidebar: [
+      { label: 'Get started', items: ['/', '/review-a-video'] },
+      { label: 'Learn', items: ['/learn/processes'] },
+    ],
   },
   ai: { openInChat: false },
   feedback: false,
