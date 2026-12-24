@@ -70,9 +70,7 @@ const inputs = Effect.runSync(
 
 // Why: a shuffle can put the longest case first. Suite validation belongs
 // to file setup, outside that case's safety ceiling.
-beforeAll(async () => {
-  await Effect.runPromise(inputs)
-})
+beforeAll(() => inputs)
 
 const start = Effect.fnUntraced(function* (
   name: string,
