@@ -4,14 +4,12 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { assert, it } from '@effect/vitest'
 import { Effect } from 'effect'
-import { TestClock } from 'effect/testing'
 import { readDefinitionDir } from '../../src/definition/read.ts'
 import { decideGate } from '../../src/engine/answer.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { answerQuestion } from '../../src/engine/questions.ts'
 import { readContent } from '../../src/store/content.ts'
 import { Database } from '../../src/store/database.ts'
-import { defaults } from '../../src/store/defaults.ts'
 import type { PayloadOf } from '../../src/store/event-types.ts'
 import { sha256 } from '../../src/store/hash.ts'
 import { withTask } from '../../src/store/with-task.ts'
@@ -51,7 +49,7 @@ it.effect(
       Effect.gen(function* () {
         const task = yield* feature
         const run = yield* queuedRun(task)
-        const { sessions } = yield* runWithFakes(
+        const interview = runWithFakes(
           (_, prompt) => {
             if (prompt.includes('Use 200.'))
               return [
@@ -84,13 +82,25 @@ it.effect(
             warmPeriod: 0,
           },
         )
-        for (const [index, text] of ['Use /health.', 'Use 200.'].entries()) {
-          yield* awaitTask(
-            task,
-            (t) =>
-              t.runs[run]?.state === 'paused' &&
-              t.runs[run]?.attempt === index + 1,
+        // Why: a fresh runner claims the requeued interview on startup,
+        // independent of when the previous runner scheduled its next claim.
+        const round = (attempt: number, state: 'paused' | 'succeeded') =>
+          Effect.scoped(
+            Effect.gen(function* () {
+              const runner = yield* interview
+              yield* awaitTask(
+                task,
+                (t) =>
+                  t.runs[run]?.state === state &&
+                  t.runs[run]?.attempt === attempt,
+              )
+              yield* runner.stop
+              assert.lengthOf(runner.sessions, 1)
+              return runner.sessions[0]?.messages[0]
+            }),
           )
+        for (const [index, text] of ['Use /health.', 'Use 200.'].entries()) {
+          yield* round(index + 1, 'paused')
           yield* answerQuestion({
             task,
             writer: 'person',
@@ -98,15 +108,8 @@ it.effect(
             question: index + 1,
             text,
           })
-          yield* /* virtual timer: claim the interview just requeued by the answer */ TestClock.adjust(
-            defaults.runner.claimMs,
-          )
         }
-        yield* awaitTask(
-          task,
-          (t) =>
-            t.runs[run]?.attempt === 3 && t.runs[run]?.state === 'succeeded',
-        )
+        const prompt = yield* round(3, 'succeeded')
         for (const text of [
           'Found the router.',
           'Which path?',
@@ -115,7 +118,7 @@ it.effect(
           'Which status?',
           'Use 200.',
         ]) {
-          assert.include(sessions[2]?.messages[0], text)
+          assert.include(prompt, text)
         }
         assert.deepStrictEqual(
           (yield* eventsOf(task))
