@@ -4,7 +4,7 @@ import { describe, expect, test } from 'vitest'
 import { repositoryRoot } from './source.ts'
 
 // The settings of the workspace hold the rules for installs: see "Installs"
-// in docs/design/implementation.md. This guard reads pnpm-workspace.yaml as
+// in docs/operations/dependencies.md. This guard reads pnpm-workspace.yaml as
 // text and refuses a change that weakens them.
 
 // A value as written (`raw`, so that `true` and `'true'` differ) and as read.

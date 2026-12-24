@@ -3,7 +3,7 @@ import { manifests } from './source.ts'
 
 // A dependency is written as a `^` range. A few packages keep an exact
 // version, so that their version changes only by an edit that names it: see
-// "Versions" in docs/design/implementation.md.
+// "Versions" in docs/operations/dependencies.md.
 
 // The one list of packages that keep an exact version.
 const exactPackages: ReadonlyArray<string> = [
