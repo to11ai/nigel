@@ -18,7 +18,7 @@ import {
 import { awaitTask } from '../helpers/execution.ts'
 import { awaiting, firstPrompt } from '../helpers/receipts.ts'
 import { alice, withStore } from '../helpers/store.ts'
-import { runWithFakes } from './scenario.ts'
+import { runWithFakes, waitingQuestion } from './scenario.ts'
 
 const plan = Effect.gen(function* () {
   const { project } = yield* applyProcess(`process:
@@ -126,6 +126,7 @@ it.effect(
         const form = yield* inProcess
         const report = yield* Deferred.make<void>()
         const pausing = yield* Deferred.make<void>()
+        const question = yield* waitingQuestion(id, run)
         const { sessions, sandboxes, stop } = yield* runWithFakes(
           [
             {
@@ -136,6 +137,7 @@ it.effect(
           ],
           {
             places: 1,
+            adapter: question.adapter,
             overrides: {
               pause: (input) =>
                 Effect.gen(function* () {
@@ -147,10 +149,7 @@ it.effect(
           },
         )
         yield* Effect.addFinalizer(() => Deferred.succeed(report, undefined))
-        yield* awaitTask(
-          id,
-          (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state === 'waiting',
-        )
+        yield* question.waiting
         const next = yield* createTask(newTask(project))
         const second = yield* queuedRun(next.id)
         yield* TestClock.adjust(1000)
@@ -446,18 +445,18 @@ it.effect(
     withStore(() =>
       Effect.gen(function* () {
         const { id, run } = yield* plan
-        const { sessions, stop } = yield* runWithFakes([
-          {
-            type: 'call',
-            name: 'ask',
-            args: { questions: [{ text: 'Which port?' }] },
-          },
-        ])
-        yield* awaitTask(
-          id,
-          (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state === 'waiting',
+        const question = yield* waitingQuestion(id, run)
+        const { sessions, stop } = yield* runWithFakes(
+          [
+            {
+              type: 'call',
+              name: 'ask',
+              args: { questions: [{ text: 'Which port?' }] },
+            },
+          ],
+          { adapter: question.adapter },
         )
-        yield* TestClock.adjust(1000)
+        yield* question.waiting
         yield* stop
         assert.deepInclude(sessions[0], { ended: true, interrupts: 0 })
         const db = yield* Database

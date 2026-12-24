@@ -1,7 +1,38 @@
 import { assert } from '@effect/vitest'
-import { Effect, Queue, Scope } from 'effect'
-import { runWithFakes as start } from '../helpers/execution.ts'
+import { Deferred, Effect, Queue, Scope, Stream } from 'effect'
+import type { HarnessAdapter } from '../../src/harness/types.ts'
+import { awaitTask, runWithFakes as start } from '../helpers/execution.ts'
 import { awaiting } from '../helpers/receipts.ts'
+
+export const waitingQuestion = Effect.fnUntraced(function* (
+  id: string,
+  run: string,
+) {
+  const idle = yield* Deferred.make<void>()
+  const adapter = (fake: HarnessAdapter): HarnessAdapter => ({
+    ...fake,
+    start: (spec) =>
+      Effect.map(fake.start(spec), (session) => ({
+        ...session,
+        // Why the next pull: ask commits before the runner handles turn_end
+        // and makes the idle place available to another claim.
+        events: Stream.flatMap(session.events, (event) => {
+          const emit = Stream.succeed(event)
+          return event.type === 'turn_end'
+            ? Stream.onEnd(emit, Deferred.succeed(idle, undefined))
+            : emit
+        }),
+      })),
+  })
+  const waiting = Effect.andThen(
+    awaitTask(
+      id,
+      (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state === 'waiting',
+    ),
+    awaiting(`idle after question ${run}:1`, Deferred.await(idle)),
+  )
+  return { adapter, waiting }
+})
 
 export const runWithFakes = Effect.fnUntraced(function* (
   ...[steps, options]: Parameters<typeof start>

@@ -13,9 +13,10 @@ import { inProcess } from '../../src/runner/api.ts'
 import { memoryTranscripts } from '../../src/runner/transcripts.ts'
 import { eventsOf, newTask, queuedRun } from '../helpers/engine.ts'
 import { applyTimedProcess, awaitTask } from '../helpers/execution.ts'
+import { awaiting } from '../helpers/receipts.ts'
 import { alice, withStore } from '../helpers/store.ts'
 import { clearCheckpoint, mark, observed } from '../helpers/timing.ts'
-import { runWithFakes } from './scenario.ts'
+import { runWithFakes, waitingQuestion } from './scenario.ts'
 
 const redirect = Effect.gen(function* () {
   const interrupted = yield* Deferred.make<void>()
@@ -251,6 +252,8 @@ it.effect.each([0, 1400])(
         const { id, run, end } = yield* plan()
         const api = yield* inProcess
         const answered = yield* Deferred.make<void>()
+        const reported = yield* Deferred.make<void>()
+        const question = yield* waitingQuestion(id, run)
         const hold = yield* holdCleanup
         const replies = yield* Queue.unbounded<string>()
         const { sessions, turn } = yield* runWithFakes(
@@ -266,7 +269,12 @@ it.effect.each([0, 1400])(
                 ]
               : [submit('8080'), { type: 'hang' }],
           {
+            adapter: question.adapter,
             overrides: {
+              end: (input) =>
+                Effect.tap(api.end(input), () =>
+                  Deferred.succeed(reported, undefined),
+                ),
               callTool: (input) =>
                 Effect.tap(api.callTool(input), () =>
                   Queue.offer(replies, input.tool),
@@ -283,10 +291,7 @@ it.effect.each([0, 1400])(
         yield* turn(1)
         yield* TestClock.adjust(2000)
         assert.strictEqual(yield* Queue.take(replies), 'ask')
-        yield* awaitTask(
-          id,
-          (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state === 'waiting',
-        )
+        yield* question.waiting
         yield* TestClock.adjust(10_000)
         assert.strictEqual(sessions[0]?.interrupts, 0)
         yield* answerQuestion({
@@ -302,6 +307,7 @@ it.effect.each([0, 1400])(
         yield* Deferred.await(hold.closing)
         yield* TestClock.adjust(cleanup)
         yield* hold.release
+        yield* awaiting(`end reply ${run}:1`, Deferred.await(reported))
         const task = yield* end
         assert.strictEqual(task.state, 'finished')
         assert.deepInclude(task.runs[run], {
