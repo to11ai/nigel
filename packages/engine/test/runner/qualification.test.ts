@@ -595,7 +595,9 @@ it.effect(
         yield* TestClock.adjust('1 second')
         const task = yield* awaitTask(
           id,
-          (t) => t.state === 'needs_decision' || t.runs[run]?.giveBacks === 1,
+          (t) =>
+            t.runs[run]?.attempt === 1 &&
+            (t.state === 'needs_decision' || t.runs[run]?.giveBacks === 1),
         )
         assert.strictEqual(task.runs[run]?.giveBacks, 0)
         assert.strictEqual(task.reason, 'run_failed:harness_protocol')

@@ -344,13 +344,19 @@ for (const path of ['call', 'http'] as const) {
               yield* TestClock.adjust(1)
               yield* Deferred.await(stopped)
             }
-            yield* awaitTask(
-              task,
-              (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.giveBacks === 1,
-            )
+            // Why: a claim in flight can take the run before the first fold.
+            const returned = yield* awaitTask(task, (t) => {
+              const current = t.runs[run]
+              return (
+                current?.giveBacks === 1 &&
+                (current.attempt === 2 ||
+                  (current.attempt === 1 && current.state === 'queued'))
+              )
+            })
             assert.isTrue(sessions[0]?.ended)
-            yield* TestClock.adjust(1000)
+            if (returned.runs[run]?.attempt === 1) yield* TestClock.adjust(1000)
             const replacement = yield* next
+            assert.strictEqual(replacement.env.NIGEL_RUN_ID, run)
             assert.strictEqual(replacement.env.NIGEL_ATTEMPT, '2')
             assert.lengthOf(sessions[1]?.messages ?? [], 1)
             assert.include(sessions[1]?.messages[0] ?? '', 'Use HTTPS.')
