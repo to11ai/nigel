@@ -5,6 +5,8 @@ import { Admission } from '../../src/runs/admission.ts'
 import { runWithFakes } from '../helpers/execution.ts'
 import { currentTiming, observed } from '../helpers/timing.ts'
 
+export const attemptKey = (run: string, attempt: number) => `${run}:${attempt}`
+
 interface Claims {
   starts: number
   empty: number
@@ -39,11 +41,27 @@ export function reviewWait(claims: Claims) {
 
 export const factoryRunner = Effect.fnUntraced(function* (
   steps: Parameters<typeof runWithFakes>[0],
-  options: NonNullable<Parameters<typeof runWithFakes>[1]>,
+  {
+    expected,
+    ...options
+  }: NonNullable<Parameters<typeof runWithFakes>[1]> & {
+    expected?: string
+  },
   settled?: Latch.Latch,
 ) {
   const phases = new Map<string, RunnerPhase>()
   const claims: Claims = { starts: 0, empty: 0, pending: false }
+  function record(run: string, attempt: number, phase: RunnerPhase) {
+    const key = attemptKey(run, attempt)
+    phases.set(key, phase)
+    // Why: admission precedes commit. Only the reply proves the attempt started.
+    if (key !== expected || phase === 'claimPending') return
+    const sample = currentTiming.getStore()?.checkpoint
+    if (!sample) return
+    sample.run = 'running'
+    sample.attempt = attempt
+    if (sample.progress) sample.progress.phase = phase
+  }
   const admission = yield* Admission
   const tracked = Admission.of({
     ...admission,
@@ -54,7 +72,7 @@ export const factoryRunner = Effect.fnUntraced(function* (
         admit &&
         ((run, attempt, recovery) => {
           if (!admit(run, attempt, recovery)) return false
-          phases.set(`${run}:${attempt}`, 'claimPending')
+          record(run, attempt, 'claimPending')
           return true
         }),
     ),
@@ -62,7 +80,7 @@ export const factoryRunner = Effect.fnUntraced(function* (
       const dispatch = admission.forAttempt(run, attempt, refused)
       return (kind, start) =>
         dispatch(kind, () => {
-          if (kind !== 'sandbox') phases.set(`${run}:${attempt}`, 'executing')
+          if (kind !== 'sandbox') record(run, attempt, 'executing')
           return start()
         })
     },
@@ -76,7 +94,7 @@ export const factoryRunner = Effect.fnUntraced(function* (
         claims.starts++
         claims.pending = true
         return Effect.map(form.claim(input), (claim) => {
-          if (claim) phases.set(`${claim.run}:${claim.attempt}`, 'received')
+          if (claim) record(claim.run, claim.attempt, 'received')
           else claims.empty++
           return claim
         })
@@ -95,10 +113,10 @@ export const factoryRunner = Effect.fnUntraced(function* (
     },
     end: (input) =>
       Effect.gen(function* () {
-        const key = `${input.run}:${input.attempt}`
-        phases.set(key, 'submitting')
+        const { run, attempt } = input
+        record(run, attempt, 'submitting')
         const reply = yield* (options.overrides?.end ?? form.end)(input)
-        phases.set(key, 'returned')
+        record(run, attempt, 'returned')
         return reply
       }),
   }

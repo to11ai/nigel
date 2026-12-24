@@ -1,8 +1,7 @@
 import { ok } from 'node:assert/strict'
 import { dirname, resolve } from 'node:path'
-import { assert, beforeAll, beforeEach, describe, it } from '@effect/vitest'
-import { type Context, Effect, Layer, Queue } from 'effect'
-import { TestClock } from 'effect/testing'
+import { assert, beforeAll, describe, it } from '@effect/vitest'
+import { Effect, Queue } from 'effect'
 import { stageScript, startCase } from '../../src/cases/agent.ts'
 import { checkSuite } from '../../src/definition/cases.ts'
 import { type FoldedRun, foldEvents } from '../../src/engine/fold.ts'
@@ -25,7 +24,8 @@ import {
   observed,
   type Timing,
 } from '../helpers/timing.ts'
-import { factoryRunner } from './progress.ts'
+import { factoryFixture } from './fixture.ts'
+import { attemptKey, factoryRunner } from './progress.ts'
 
 const root = resolve(import.meta.dirname, '../../../..')
 const checked = checkSuite(resolve(root, '.nigel'), { root })
@@ -62,7 +62,7 @@ const reviewSteps = Effect.fnUntraced(function* (
   const replies = new Map<string, string>()
   const completed = yield* Queue.unbounded<string>()
   const receipt = ({ run, attempt }: { run: string; attempt: number }) =>
-    Queue.offer(completed, `${run}:${attempt}`)
+    Queue.offer(completed, attemptKey(run, attempt))
   const overrides: Partial<RunnerForm> = {
     end: (input) => Effect.tap(form.end(input), () => receipt(input)),
     confirm: (input) => Effect.tap(form.confirm(input), () => receipt(input)),
@@ -70,7 +70,10 @@ const reviewSteps = Effect.fnUntraced(function* (
       Effect.tap(form.callTool(input), (reply) =>
         Effect.gen(function* () {
           if (input.tool !== 'get_task') return
-          replies.set(`${input.run}:${input.attempt}`, JSON.stringify(reply))
+          replies.set(
+            attemptKey(input.run, input.attempt),
+            JSON.stringify(reply),
+          )
           if (returning?.has(input.run) && input.attempt === 1)
             yield* form.giveBack({
               run: input.run,
@@ -126,7 +129,7 @@ const reviewSteps = Effect.fnUntraced(function* (
       assert.equal(queued.state, 'queued', step)
       assert.equal(queued.stage, state.stage, step)
       assert.equal(queued.entry, state.visits[queued.stage], step)
-      const key = `${run}:${(queued.attempt ?? 0) + 1}`
+      const key = attemptKey(run, (queued.attempt ?? 0) + 1)
       const milestone = `${step} ${queued.stage} entry ${queued.entry} ${key}`
       // Why: each runner claims once at startup. No schedule has to fire
       // between attempts, even while arranging the first review.
@@ -134,6 +137,7 @@ const reviewSteps = Effect.fnUntraced(function* (
         Effect.gen(function* () {
           const runner = yield* factoryRunner(steps, {
             blobs,
+            expected: key,
             provider: (fake) => ({ ...fake, name: 'local' }),
             secrets: [
               ['ANTHROPIC_API_KEY', 'auth-value'],
@@ -284,30 +288,8 @@ it.effect('each first reviewer can write only its own report', () =>
   ),
 )
 
-type Store = Effect.Services<ReturnType<Parameters<typeof withStore>[0]>>
-
-// Why: re-entry needs a real first review. Keep its store and clock in the
-// setup scope until the test ends, without sharing any task between cases.
-function firstReview<A, E>(setup: Effect.Effect<A, E, Store>) {
-  let fixture: A
-  let services: Context.Context<Store>
-  beforeEach(() =>
-    Effect.gen(function* () {
-      const clock = yield* Layer.build(TestClock.layer())
-      yield* withStore(() =>
-        Effect.gen(function* () {
-          services = yield* Effect.context<Store>()
-          fixture = yield* setup
-        }),
-      ).pipe(Effect.provideContext(clock))
-    }),
-  )
-  return <B, F>(test: (value: A) => Effect.Effect<B, F, Store>) =>
-    Effect.provideContext(test(fixture), services)
-}
-
 describe('after a correction request', () => {
-  const reenter = firstReview(correction('replacement'))
+  const reenter = factoryFixture(correction('replacement'))
   it.effect(
     'a replacement attempt gets only its own correction and removal clears both copies',
     () =>
@@ -528,7 +510,7 @@ const pendingSecurity = Effect.gen(function* () {
 })
 
 describe('after a security finding', () => {
-  const reenter = firstReview(pendingSecurity)
+  const reenter = factoryFixture(pendingSecurity)
   it.effect(
     'independent reviews recheck security findings, then skip security after a clean report',
     () =>
