@@ -5,6 +5,7 @@ import {
   type Reporter,
   type TestSpecification,
 } from 'vitest/node'
+import { journeyTags } from './test/e2e/limits.ts'
 import TimingReporter from './test/helpers/timing-reporter.ts'
 
 class StaggerFactory extends BaseSequencer {
@@ -89,7 +90,7 @@ export default defineConfig(({ mode }) => {
       allowOnly: false,
       // Why: a fork waiting on PostgreSQL or a child leaves room for another file.
       maxWorkers: Math.min(4, availableParallelism()),
-      tags: [{ name: 'tied-time' }],
+      tags: [{ name: 'tied-time' }, ...journeyTags],
       projects: [
         { extends: true, test: { name: 'pure', include: pure } },
         {

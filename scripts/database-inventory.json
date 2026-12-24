@@ -2396,7 +2396,8 @@
       "setup/database.test.ts > cleanup after an interrupted run > keeps the folder if the server outlives the shutdown wait",
       "setup/database.test.ts > cleanup after an interrupted run > only removes the directory owned when teardown starts",
       "setup/database.test.ts > cleanup after an interrupted run > removes the folder when the server and group are already gone",
-      "setup/database.test.ts > cleanup after an interrupted run > waits for a live server to exit before removing its folder"
+      "setup/database.test.ts > cleanup after an interrupted run > waits for a live server to exit before removing its folder",
+      "setup/database.test.ts > leaves shared server folders alone when host PIDs are invisible"
     ]
   }
 ]

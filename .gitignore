@@ -4,3 +4,5 @@ node_modules/
 .amp/in/
 .amp/out/
 .amp/portals/
+/.blume/
+/dist/
