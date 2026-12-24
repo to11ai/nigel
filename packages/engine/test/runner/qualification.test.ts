@@ -9,6 +9,7 @@ import { claimRun } from '../../src/runs/claim.ts'
 import type { PayloadOf } from '../../src/store/event-types.ts'
 import { eventsOf, newTask, queuedRun, withProcess } from '../helpers/engine.ts'
 import { awaitTask, runWithFakes } from '../helpers/execution.ts'
+import { runPrompted } from '../helpers/mcp.ts'
 import {
   editEvidence,
   type Presentation,
@@ -185,7 +186,7 @@ for (const { name, request, operations } of policyScenarios) {
         Effect.gen(function* () {
           const { id, overrides, proof } = yield* setup(policy)
           const turns: Presentation[] = []
-          const { sessions } = yield* runWithFakes(
+          const { sessions } = yield* runPrompted(
             (turn, _message, _session, menu) => {
               turns.push({
                 turn,
@@ -238,7 +239,7 @@ it.effect('a two-turn session needs both menu observations', () =>
     Effect.gen(function* () {
       const { id, overrides } = yield* setup('{}')
       const turns: Presentation[] = []
-      const { sessions } = yield* runWithFakes(
+      const { sessions, receipt } = yield* runPrompted(
         (turn, _message, _session, menu) => {
           turns.push({ turn, combination: installed, complete: true, ...menu })
           return turn === 1 ? [] : [submit]
@@ -249,6 +250,7 @@ it.effect('a two-turn session needs both menu observations', () =>
           adapter: (fake) => Object.assign(new Inspection(), fake),
         },
       )
+      yield* receipt(2)
       yield* awaitTask(id, (t) => t.state === 'finished')
       assert.lengthOf(sessions[0]?.messages ?? [], 2)
       assert.strictEqual(
@@ -283,7 +285,7 @@ for (const [fault, expected] of [
         Effect.gen(function* () {
           const { id, overrides } = yield* setup('{}')
           const turns: Presentation[] = []
-          yield* runWithFakes(
+          yield* runPrompted(
             (turn, _message, _session, menu) => {
               if (fault !== 'missing observation')
                 turns.push({
@@ -378,7 +380,7 @@ for (const [mode, expected] of [
               },
             ],
           }) as const
-        const { sandboxes } = yield* runWithFakes(
+        const { sandboxes } = yield* runPrompted(
           [
             ...(mode === 'skip permission'
               ? edit('allowed').steps[0].allow
@@ -442,7 +444,7 @@ for (const [label, source] of [
     withStore(() =>
       Effect.gen(function* () {
         const { id, overrides } = yield* prepare
-        const { sandboxes } = yield* runWithFakes(
+        const { sandboxes } = yield* runPrompted(
           [
             typeof source === 'number'
               ? {
@@ -507,7 +509,7 @@ for (const prohibited of [true, false]) {
             '{ files: read }',
             '\n      artifacts: [{ file: report }]',
           )
-          yield* runWithFakes(
+          yield* runPrompted(
             [
               { type: 'write', path: 'report', text: 'draft' },
               submit,
@@ -639,7 +641,7 @@ it.effect(
     withStore(() =>
       Effect.gen(function* () {
         const { id, overrides } = yield* prepare
-        const { sessions } = yield* runWithFakes([submit], {
+        const { sessions } = yield* runPrompted([submit], {
           overrides,
           harness: { versions: installed.versions },
           adapter: (fake) => Object.assign(new Inspection(), fake),
@@ -704,11 +706,12 @@ it.effect(
     withStore(() =>
       Effect.gen(function* () {
         const { id, run, overrides, proof, workingTools } = yield* prepare
+        const prompt = firstPrompt(run, 2)
         const { sessions, advanceToRetry } = yield* runWithFakes([submit], {
           overrides,
           harness: { versions: installed.versions },
           adapter: (fake) => ({
-            ...fake,
+            ...prompt.adapter(fake),
             inspect: () =>
               Effect.succeed({ ...installed, placement: 'split' as const }),
           }),
@@ -724,6 +727,7 @@ it.effect(
           qualification: 'b'.repeat(32),
         }
         yield* advanceToRetry(id, run)
+        yield* prompt.accepted
         yield* awaitTask(id, (t) => t.state === 'finished')
         assert.lengthOf(sessions, 1)
         const specs = (yield* eventsOf(id)).filter((e) => e.type === 'run.spec')

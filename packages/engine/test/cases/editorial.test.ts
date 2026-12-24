@@ -8,8 +8,9 @@ import { Database } from '../../src/store/database.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { eventsOf, signal } from '../helpers/engine.ts'
-import { awaitTask, runWithFakes } from '../helpers/execution.ts'
+import { awaitTask } from '../helpers/execution.ts'
 import { fixtures } from '../helpers/fixtures.ts'
+import { runPrompted } from '../helpers/mcp.ts'
 import { applyFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
@@ -24,16 +25,21 @@ const edit = Effect.fnUntraced(function* (holdRelease: boolean) {
     project,
     holdRelease ? { ...article, gates: review } : article,
   )
-  const { sandboxes, sessions, claimStage } = yield* runWithFakes(run.script, {
-    blobs: yield* Blobs,
-    overrides: run.form,
-    answer: (_, command) => run.answer(command),
-  })
+  const { sandboxes, sessions, claimStage, nextPrompt } = yield* runPrompted(
+    run.script,
+    {
+      blobs: yield* Blobs,
+      overrides: run.form,
+      answer: (_, command) => run.answer(command),
+    },
+  )
   for (const gate of ['review:1', 'review:2']) {
     yield* awaitTask(run.id, (task) => task.gates[gate] !== undefined)
     yield* run.observe()
-    if (gate === 'review:1') yield* claimStage(run.id, 'write', 2)
-    else yield* claimStage(run.id, 'revise')
+    if (gate === 'review:1') {
+      yield* claimStage(run.id, 'write', 2)
+      yield* nextPrompt
+    } else yield* claimStage(run.id, 'revise')
   }
   const task = yield* awaitTask(
     run.id,

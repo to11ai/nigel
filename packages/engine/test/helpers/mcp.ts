@@ -6,10 +6,12 @@ import {
 import { Effect, Queue } from 'effect'
 import type {
   EngineTools,
+  HarnessAdapter,
   Session,
   SessionSpec,
 } from '../../src/harness/types.ts'
 import type { ToolReply } from '../../src/runs/tool-call.ts'
+import { runWithFakes } from './execution.ts'
 import { awaiting } from './receipts.ts'
 
 export const connect = Effect.fnUntraced(function* (
@@ -90,7 +92,37 @@ export const sessionReceipts = Effect.gen(function* () {
       )
     return { spec, receipt }
   })
-  return { track, next }
+  const nextPrompt = Effect.gen(function* () {
+    const { receipt } = yield* next
+    yield* receipt(1)
+    return receipt
+  })
+  return { track, next, nextPrompt }
+})
+
+// Why: a plain turn can finish even if the harness never answers send.
+// Wrap the fake before the caller installs its own inspection method.
+export const runPrompted = Effect.fnUntraced(function* (
+  steps: Parameters<typeof runWithFakes>[0],
+  options: Pick<
+    NonNullable<Parameters<typeof runWithFakes>[1]>,
+    'adapter' | 'harness' | 'overrides' | 'blobs' | 'answer'
+  > = {},
+) {
+  const { track, nextPrompt } = yield* sessionReceipts
+  const runner = yield* runWithFakes(steps, {
+    ...options,
+    adapter: (fake) => {
+      const tracked: HarnessAdapter = {
+        ...fake,
+        start: (spec) =>
+          Effect.flatMap(fake.start(spec), (session) => track(spec, session)),
+      }
+      return options.adapter?.(tracked) ?? tracked
+    },
+  })
+  const receipt = yield* nextPrompt
+  return { ...runner, receipt, nextPrompt }
 })
 
 export const toolSessions = Effect.fnUntraced(function* (

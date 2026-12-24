@@ -11,7 +11,8 @@ import { defaults } from '../../src/store/defaults.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { newTask, withProcess } from '../helpers/engine.ts'
-import { awaitTask, runWithFakes } from '../helpers/execution.ts'
+import { awaitTask } from '../helpers/execution.ts'
+import { runPrompted } from '../helpers/mcp.ts'
 import { claim, claimed, report, submit } from '../helpers/runner.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
@@ -166,7 +167,7 @@ describe('a value of with', () => {
           )
           const { project } = yield* applyFiles(editorial(selection, permitted))
           const { id } = yield* createTask(newTask(project))
-          const runner = yield* runWithFakes((_, __, session) => [
+          const runner = yield* runPrompted((_, __, session) => [
             {
               type: 'call',
               name: 'submit_result',
@@ -181,7 +182,9 @@ describe('a value of with', () => {
             },
           ])
           yield* runner.claimStage(id, 'decision')
+          yield* runner.nextPrompt
           yield* runner.claimStage(id, 'edit')
+          yield* runner.nextPrompt
           yield* awaitTask(id, (t) => t.state === 'finished')
           const { sessions } = runner
           assert.deepStrictEqual(

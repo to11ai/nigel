@@ -143,12 +143,11 @@ it.effect.each(['call', 'http'] as const)(
           },
         )
         const { sessions, sandboxes, claimStage, tickClaim } = runner
-        yield* (yield* receipts.next).receipt(1)
+        yield* receipts.nextPrompt
         yield* awaitTask(task, (t) => t.stage === 'publish')
         yield* approve(task, 'publish')
         yield* claimStage(task, 'style')
-        const styleSession = yield* receipts.next
-        yield* styleSession.receipt(1)
+        const styleReceipt = yield* receipts.nextPrompt
         const answer = (question: number, text: string) =>
           answerQuestion({
             task,
@@ -163,9 +162,9 @@ it.effect.each(['call', 'http'] as const)(
         if (previous) yield* previous.settled
         yield* answer(1, 'Private style answer')
         yield* TestClock.adjust('1 second')
-        yield* styleSession.receipt(2)
+        yield* styleReceipt(2)
         yield* claimStage(task, 'facts')
-        yield* (yield* receipts.next).receipt(1)
+        yield* receipts.nextPrompt
         yield* Deferred.await(factsIdle)
         const facts = sessions[2]?.env.NIGEL_RUN_ID
         assert.isDefined(facts)
@@ -185,7 +184,7 @@ it.effect.each(['call', 'http'] as const)(
           )
         })
         if (resumed.runs[facts]?.attempt === 1) yield* tickClaim
-        yield* (yield* receipts.next).receipt(1)
+        yield* receipts.nextPrompt
         yield* awaitTask(task, (t) => t.state === 'finished')
         assert.strictEqual(sessions[3]?.env.NIGEL_RUN_ID, facts)
         assert.strictEqual(sessions[3]?.env.NIGEL_ATTEMPT, '2')

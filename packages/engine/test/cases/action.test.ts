@@ -6,6 +6,7 @@ import { startCase } from '../../src/cases/agent.ts'
 import { memoryBlobs } from '../helpers/blobs.ts'
 import { applyProcess, eventsOf } from '../helpers/engine.ts'
 import { awaitTask, runWithFakes } from '../helpers/execution.ts'
+import { runPrompted } from '../helpers/mcp.ts'
 import { withStore } from '../helpers/store.ts'
 
 const process = `process:
@@ -71,7 +72,8 @@ for (const kind of ['agent', 'action'])
             reason: 'file_fault',
           },
         })
-        yield* runWithFakes(run.script, {
+        const start = kind === 'agent' ? runPrompted : runWithFakes
+        yield* start(run.script, {
           answer: (_, command) => run.answer(command),
         })
         yield* awaitTask(

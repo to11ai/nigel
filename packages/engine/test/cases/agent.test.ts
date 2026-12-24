@@ -17,6 +17,7 @@ import {
   withProcess,
 } from '../helpers/engine.ts'
 import { awaitTask, runWithFakes } from '../helpers/execution.ts'
+import { runPrompted } from '../helpers/mcp.ts'
 import { firstPrompt } from '../helpers/receipts.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { withStore } from '../helpers/store.ts'
@@ -66,7 +67,7 @@ it.effect('a scripted timeout ends the agent run without a verdict', () =>
         stages: { check: ['timeout'] },
         expect,
       })
-      yield* runWithFakes(run.script, { overrides: run.form })
+      yield* runPrompted(run.script, { overrides: run.form })
       yield* awaitTask(run.id, (t) => t.state === 'needs_decision')
       assert.deepStrictEqual(yield* run.observe(), {
         expected: expect,
@@ -96,7 +97,7 @@ it.effect(
           },
           expect: { state: 'finished', path: ['review', 'check'] },
         })
-        yield* runWithFakes(run.script)
+        yield* runPrompted(run.script)
         const task = yield* awaitTask(
           run.id,
           (t) => t.state === 'finished' || t.state === 'needs_decision',
@@ -330,8 +331,9 @@ it.effect(
         const { project } = yield* applyProcess(process)
         const run = yield* startCase(project, example)
         assert.isUndefined(yield* run.observe())
-        const { claimStage } = yield* runWithFakes(run.script)
+        const { claimStage, nextPrompt } = yield* runPrompted(run.script)
         yield* claimStage(run.id, 'check', 2)
+        yield* nextPrompt
         const task = yield* awaitTask(run.id, (t) => t.state === 'finished')
         assert.deepStrictEqual(
           Object.values(task.runs).map((r) => r.result),
@@ -385,8 +387,9 @@ it.effect(
         yield* Deferred.await(working)
         yield* runner.stop
         assert.strictEqual(runner.sessions[0]?.interrupts, 1)
-        const replay = yield* runWithFakes(run.script)
+        const replay = yield* runPrompted(run.script)
         yield* replay.claimStage(run.id, 'check', 2)
+        yield* replay.nextPrompt
         const task = yield* awaitTask(run.id, (t) => t.state === 'finished')
         assert.deepStrictEqual(first, [
           {
@@ -471,7 +474,7 @@ it.effect(
           stages: { edit: [{}] },
           expect,
         })
-        yield* runWithFakes(run.script, { harness: { name: 'editor' } })
+        yield* runPrompted(run.script, { harness: { name: 'editor' } })
         yield* awaitTask(run.id, (t) => t.state === 'waiting')
         assert.deepStrictEqual(yield* run.observe(), {
           expected: expect,
@@ -498,8 +501,9 @@ it.effect(
             path: ['review', 'check'],
           },
         })
-        const { claimStage } = yield* runWithFakes(run.script)
+        const { claimStage, nextPrompt } = yield* runPrompted(run.script)
         yield* claimStage(run.id, 'check', 2)
+        yield* nextPrompt
         yield* awaitTask(run.id, (t) => t.state === 'needs_decision')
         const result = yield* run.observe()
         assert.deepStrictEqual(result?.actual, {
@@ -527,8 +531,9 @@ it.effect(
           ...example,
           stages: { check: [{ ready: false }] },
         })
-        const { claimStage } = yield* runWithFakes(run.script)
+        const { claimStage, nextPrompt } = yield* runPrompted(run.script)
         yield* claimStage(run.id, 'check', 2)
+        yield* nextPrompt
         yield* awaitTask(run.id, (t) => t.state === 'needs_decision')
         assert.deepStrictEqual((yield* run.observe())?.problems, [
           { kind: 'state' },
