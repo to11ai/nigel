@@ -15,6 +15,10 @@ function decoded(value: string) {
   }
 }
 
+function mirrorPath(path: string, suffix: string) {
+  return (path === '/' ? '/index' : path) + suffix
+}
+
 export function checkLinks(
   inventory: Inventory,
   pages: ReadonlyMap<string, string>,
@@ -46,8 +50,8 @@ export function checkLinks(
     )
     redirects.set(from, to)
   }
-  // Why: Blume also moves the Markdown mirrors. No other file, pattern or
-  // private path should acquire a redirect just because its target exists.
+  // Why: a move must preserve both mirrors, even when Blume reserves the
+  // homepage mirrors instead of generating redirects for them.
   const unexpected = new Set(redirects.keys())
   const mirrors = new Set<string>()
   for (const from of Object.keys(previous ?? inventory)) {
@@ -59,8 +63,8 @@ export function checkLinks(
     )
     unexpected.delete(from)
     for (const suffix of ['.md', '.mdx']) {
-      const mirror = from + suffix
-      const destination: string = (to === '/' ? '/index' : to) + suffix
+      const mirror = mirrorPath(from, suffix)
+      const destination = mirrorPath(to, suffix)
       assert.equal(
         redirects.get(mirror),
         destination,

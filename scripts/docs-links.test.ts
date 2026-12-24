@@ -36,6 +36,39 @@ test('only saved public pages and their mirrors can redirect to a public page', 
   )
 })
 
+test('explicit redirects from the homepage must move both index mirrors', () => {
+  const inventory = { '/': [], '/guide': [] }
+  const pages = new Map([['/guide', 'Guide']])
+  const rules = `/ /guide 301
+/index.md /guide.md 301
+/index.mdx /guide.mdx 301`
+  assert.deepEqual(
+    checkLinks(inventory, pages, rules),
+    new Set(['/guide.md', '/guide.mdx']),
+  )
+  assert.throws(() => checkLinks(inventory, pages, '/ /guide 301'), /index\.md/)
+  for (const suffix of ['.md', '.mdx']) {
+    const wrong = rules.replace(`/index${suffix} `, `/${suffix} `)
+    assert.throws(() => checkLinks(inventory, pages, wrong), /index\.md/)
+  }
+})
+
+test('redirects to the homepage must target both index mirrors', () => {
+  const inventory = { '/start': [], '/': [] }
+  const pages = new Map([['/', 'Home']])
+  const rules = `/start / 301
+/start.md /index.md 301
+/start.mdx /index.mdx 301`
+  assert.deepEqual(
+    checkLinks(inventory, pages, rules),
+    new Set(['/index.md', '/index.mdx']),
+  )
+  for (const suffix of ['.md', '.mdx']) {
+    const wrong = rules.replace(`/index${suffix} `, `/${suffix} `)
+    assert.throws(() => checkLinks(inventory, pages, wrong), /start\.md/)
+  }
+})
+
 test('a link through a moved page must reach the right repeated heading', () => {
   const inventory = { ...saved, '/learn/intro': [] }
   const pages = new Map([
