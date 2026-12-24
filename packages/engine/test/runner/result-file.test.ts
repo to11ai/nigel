@@ -1,5 +1,6 @@
 import { assert, it } from '@effect/vitest'
 import { Deferred, Effect } from 'effect'
+import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
 import { inProcess } from '../../src/runner/api.ts'
 import type { ReportedOutcome } from '../../src/runs/end.ts'
@@ -12,6 +13,7 @@ import {
   queuedRun,
 } from '../helpers/engine.ts'
 import { awaitTask, runWithFakes } from '../helpers/execution.ts'
+import { awaiting } from '../helpers/receipts.ts'
 import { withStore } from '../helpers/store.ts'
 
 const action = `process:
@@ -91,6 +93,7 @@ it.effect(
         const lost = yield* Deferred.make<void>()
         const interrupted = yield* Deferred.make<void>()
         const read = yield* Deferred.make<Uint8Array>()
+        const appending = yield* Deferred.make<void>()
         const { sandboxes } = yield* runWithFakes([], {
           answer: (command) =>
             command === 'npm test'
@@ -105,10 +108,10 @@ it.effect(
                   batch.events[0]?.type === 'action.output' &&
                   !(yield* Deferred.isDone(lost))
                 ) {
-                  yield* Deferred.await(read)
+                  assert.lengthOf(batch.events, 1)
                   return yield* Effect.onInterrupt(
                     Effect.andThen(
-                      Deferred.succeed(lost, undefined),
+                      Deferred.succeed(appending, undefined),
                       Effect.never,
                     ),
                     () => Deferred.succeed(interrupted, undefined),
@@ -125,7 +128,10 @@ it.effect(
                 readFile: (path, max) =>
                   Effect.tap(sandbox.readFile(path, max), (file) =>
                     path.endsWith('/result.json')
-                      ? Deferred.succeed(read, file)
+                      ? Effect.andThen(
+                          Deferred.succeed(read, file),
+                          Deferred.await(appending),
+                        )
                       : Effect.void,
                   ),
                 ended: Effect.as(Deferred.await(lost), {
@@ -134,11 +140,21 @@ it.effect(
               })),
           }),
         })
+        // Why: the periodic flush must hold the append lock before the runner
+        // learns the result is broken, or the notice can travel with the output.
+        assert.deepStrictEqual(
+          yield* awaiting(`result read ${run}:1`, Deferred.await(read)),
+          bytes('{'),
+        )
+        yield* TestClock.adjust(defaults.runner.batchMs - 1)
+        assert.isFalse(yield* Deferred.isDone(appending))
+        yield* TestClock.adjust(1)
+        assert.isTrue(yield* Deferred.isDone(appending))
+        yield* Deferred.succeed(lost, undefined)
         const task = yield* awaitTask(
           id,
           (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.over === true,
         )
-        assert.deepStrictEqual(yield* Deferred.await(read), bytes('{'))
         assert.isTrue(yield* Deferred.isDone(interrupted))
         assert.isTrue(sandboxes[0]?.ended)
         assert.strictEqual(task.state, 'needs_decision')
