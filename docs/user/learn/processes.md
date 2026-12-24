@@ -27,14 +27,14 @@ A **gate** is a stage that waits for an answer. Once the preview passes creative
 
 A **condition** is a yes-or-no test that nigel applies to recorded facts. For example, you could run an extra check only on revised cuts. You don’t need a custom condition to enforce the release rule. An approval gate passes only when the reviewer approves.
 
-To handle rejection, the project groups editing and review in a **loop**. Each pass through those stages is a **round**. Compare the two choices at the first release review:
+To handle rejection, the project groups editing and review in a **loop**. Each pass through those stages is a **round**. Suppose the preview passes creative review in the first round. At release review in that round, you have two choices:
 
 | Your decision | What you see next |
 | --- | --- |
 | Approve | The loop passes. Delivery copies the approved pair and the task finishes. |
 | Reject | The same task enters another round. A new preview awaits creative review. Nothing goes to delivery. |
 
-The loop allows three rounds. If none passes, the task **needs a decision**. There’s no open gate to answer now. The owner must decide how to proceed.
+Creative review and release review share the same three rounds. A rejection at either gate in the third round means the task **needs a decision**. There’s no open gate to answer now. The owner must decide how to proceed.
 
 ## Results and artifacts
 
