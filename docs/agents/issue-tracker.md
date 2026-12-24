@@ -16,6 +16,12 @@ The repository and its issues are public. An issue holds no secret, no token and
 
 Infer the repo from `git remote -v`; `gh` does this automatically when run inside a clone.
 
+## Find related decisions
+
+Search by the behaviour and its current and earlier names. For example, `gh issue list --state all --search '"redirect" "kept result" in:title,body,comments' --limit 100` includes open and closed issues across milestones and work without a milestone. Split searches that hit the limit. Read matching issues, comments and linked PR discussions. Search GitHub Discussions separately where enabled.
+
+Follow native relationships even when the linked issue uses different words. Read `gh api 'repos/{owner}/{repo}/issues/306/parent'` with the relevant issue number. For lists, run `gh api --paginate 'repos/{owner}/{repo}/issues/306/dependencies/blocked_by'`, also substituting `dependencies/blocking`, `sub_issues` and `comments`. Follow relevant links from the parent too. Resolve missing or incomplete evidence before relying on the search. [Readiness](#ticket-readiness) alone misses closed decisions.
+
 ## Ticket readiness
 
 `pnpm ready` reads open issues in the current repository through `gh`. `pnpm ready --json` prints the same report as one array. **Ready means available for consideration.** The command never approves, claims or starts work. It reads no comments and makes no model calls. Issue-body markers are optional hints for this report. Check the issue and discussion for decisions or stack requirements the report may have missed.
@@ -43,7 +49,7 @@ Run `pnpm --silent context origin/main < facts.json` from the working checkout w
 ```
 
 - Read every `required` source. The command resolves the base to a commit and includes rule paths for every proposed file, even before an edit. Supply repository skill names and explicit lists for decisions and evidence (`[]` when none). Add any applicable guidance outside the repository separately.
-- `relevant` previews up to eight callers and eight tests from the checkout's [affected graph](../design/implementation.md#testing), importing tests first. `broaden` explains uncertainty. `onDemand` links the issue, supplied evidence and the `--full` command for all matches and engine-relative import paths. Check the sources before resolving a conflict. The graph cannot see every file read or determine scope.
+- `relevant` previews up to eight callers and eight tests from the checkout's [affected graph](../operations/test-runs.md#preview-affected-tests), importing tests first. `broaden` explains uncertainty. `onDemand` links the issue, supplied evidence and the `--full` command for all matches and engine-relative import paths. Check the sources before resolving a conflict. The graph cannot see every file read or determine scope.
 - To resume, run `pnpm --silent context origin/main PREVIOUS_ID < facts.json` with the saved `id` and refreshed inputs. A mismatch returns fresh context with `stale: true` and exits 1. The ID covers the base, facts, rule and skill contents and graph result. It cannot detect a decision you did not refresh or a change behind an evidence link. Refresh when scope changes. This command grants no authority and never replaces `pnpm check`.
 
 ## Who needs to act

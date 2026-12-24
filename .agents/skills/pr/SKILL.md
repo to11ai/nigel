@@ -23,7 +23,7 @@ Use this template for writing the PR body:
 
 ## Design
 
-<only when the PR changes `docs/design`: each departure from what the design said, with who confirmed it, and each choice where the design left a case open>
+<choices, confirmed departures or changes to constraints>
 
 ## Merge Danger
 
@@ -38,9 +38,11 @@ Use this template for writing the PR body:
 
 ## Sections
 
-Skip all preambles and keep prose brief. Use the user's domain language from `GLOSSARY.md`.
+Keep prose brief. Use the user's domain language from `GLOSSARY.md`. After opening or updating the PR, [check the published handoff](../../../docs/agents/development.md#check-the-published-pr).
 
 ### Summary
+
+Start with `Closes #<ticket>` and, for a spec ticket, `Part of #<parent>` on separate lines. Identify any prerequisite PR in the stack. If documentation changed, explain what changed and why.
 
 Pick the smallest view that makes the key point clear.
 
@@ -169,7 +171,7 @@ Execution-based evidence is A-tier. Test results, console output. Show the exact
 
 ### Design
 
-Leave this section out when the PR changes nothing under `docs/design`. Otherwise list two kinds of change, one line each. A departure is a place where the design said one thing and the PR makes it say another; name the person who confirmed it. A choice is a case that the design left open and the PR settles.
+Include this section for edits to `docs/design/`, changes to constraints wherever they live, or a new design choice or departure. Otherwise omit it. Link the governing requirement. Say what changed, which open cases the PR settles and who confirmed each departure. Cite public confirmation where available; keep private evidence private.
 
 ### Merge Danger
 

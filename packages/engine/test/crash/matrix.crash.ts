@@ -19,6 +19,7 @@ import { memoryBlobs } from '../helpers/blobs.ts'
 import { destination } from '../helpers/destination.ts'
 import { approve, newTask, signal } from '../helpers/engine.ts'
 import { runWithFakes } from '../helpers/execution.ts'
+import { awaiting } from '../helpers/receipts.ts'
 import { applyFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
 import { guarded, monitor } from './monitor.ts'
@@ -174,13 +175,12 @@ function journey(points: string[], dropAfter?: number) {
                 },
               })
               started = true
-            } else yield* TestClock.adjust(defaults.runner.claimMs)
-            yield* Effect.raceFirst(
-              Queue.take(ended),
-              TestClock.withLive(Effect.sleep(10000)).pipe(
-                Effect.andThen(Effect.die(new Error('No attempt report'))),
-              ),
-            )
+            } else {
+              yield* /* virtual timer: claim the next queued attempt after its predecessor reported */ TestClock.adjust(
+                defaults.runner.claimMs,
+              )
+            }
+            yield* Queue.take(ended)
           }
         }).pipe(Effect.provide(Admission.layer), Effect.scoped)
         const first = yield* monitor(app, dropAfter)
@@ -234,7 +234,7 @@ it.effect(
   ({ task }) =>
     Effect.gen(function* () {
       const baseline: string[] = []
-      yield* journey(baseline)
+      yield* awaiting('crash control', journey(baseline))
       assert.isAbove(baseline.length, 20)
       assert.lengthOf(
         baseline.filter(
@@ -251,7 +251,9 @@ it.effect(
       for (const n of cases) {
         assert.isTrue(Number.isSafeInteger(n) && n > 0 && n <= baseline.length)
         const points: string[] = []
-        const result = yield* Effect.exit(journey(points, n))
+        const result = yield* Effect.exit(
+          awaiting(`crash point ${n}`, journey(points, n)),
+        )
         const label = `commit ${n} (${baseline[n - 1]})`
         if (Exit.isFailure(result))
           failures.push(`${label}: ${Cause.pretty(result.cause)}`)
@@ -264,5 +266,5 @@ it.effect(
       console.info(`Exercised ${cases.length} of ${baseline.length} commits`)
       assert.deepStrictEqual(failures, [])
     }),
-  900_000,
+  { tags: ['crash-matrix'] },
 )

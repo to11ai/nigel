@@ -8,7 +8,7 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
-import { install, launch, notes } from './foreground.ts'
+import { fileReceipt, install, launch, notes } from './foreground.ts'
 
 async function race(
   starts: AsyncDisposableStack,
@@ -34,7 +34,13 @@ async function race(
   return owner
 }
 
-test('one owner preserves a review on restart and holds work across two starts after a crash', async () => {
+test(
+  'one owner preserves a review on restart and holds work across two starts after a crash',
+  { tags: ['installed-acceptance'] },
+  restartAfterCrash,
+)
+
+async function restartAfterCrash() {
   await using home = await mkdtempDisposable(
     join(await realpath(tmpdir()), 'foreground-'),
   )
@@ -73,10 +79,9 @@ test('one owner preserves a review on restart and holds work across two starts a
   const { digest } = restart.task('approval', 'show', id, 'review')
   restart.task('approve', id, 'review', '--digest', digest)
   const published = join(home.path, 'published')
-  await expect
-    .poll(() => readFile(published, 'utf8'), { timeout: 10000 })
-    .toMatch(/^.+\n$/)
+  await fileReceipt(join(home.path, 'ready'), (value) => value === '')
   const receipt = await readFile(published, 'utf8')
+  expect(receipt).toMatch(/^.+\n$/)
   const { run } = restart.task('show', id)
   expect(run).toMatchObject({ stage: 'publish', attempt: 1 })
   const interrupted = restart.history(id)
@@ -137,4 +142,4 @@ test('one owner preserves a review on restart and holds work across two starts a
       'receipt\n',
     )
   }
-}, 120000)
+}
