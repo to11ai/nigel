@@ -1,5 +1,6 @@
 import { writeFileSync } from 'node:fs'
 import { startVitest } from 'vitest/node'
+import { journeyTags } from './limits.ts'
 import { select, verify } from './scenarios.ts'
 
 const uncached = process.argv[2] === '--no-cache'
@@ -12,6 +13,7 @@ const vitest = await startVitest([], {
   ...(uncached && { cache: false, fsModuleCache: false }),
   run: true,
   allowOnly: false,
+  tags: journeyTags,
   include: [...new Set(selected.map(({ file }) => file))],
   testNamePattern: new RegExp(`^(?:${names.join('|')})$`),
   globalSetup: ['test/setup/database.ts'],
