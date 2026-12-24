@@ -28,6 +28,17 @@ test('a shared line names each document once, ignoring fenced and short lines', 
     { line, in: ['a.md:1', 'b.md:1', 'c.md:1'] },
   ])
   expect(copiedLines(docs, 81)).toEqual([])
+  const example = 'Run `nigel  test` before continuing.'
+  expect(
+    copiedLines([
+      { path: 'a.md', text: `${line} ${example}` },
+      {
+        path: 'b.md',
+        text: `\n${line}\t\t${example.replace('before', ' before')}`,
+      },
+      { path: 'c.md', text: `${line} ${example.replace('  ', ' ')}` },
+    ]),
+  ).toEqual([{ line: `${line} ${example}`, in: ['a.md:1', 'b.md:2'] }])
 })
 
 test('each long line has one home', async () => {
@@ -60,6 +71,17 @@ test('documents leave work markers in examples, not instructions', async () => {
     '  ```',
     'TODO: [Missing](gone.md)',
     '- ```example``` [Missing](gone.md)',
+    '- Parent',
+    '  1. Child',
+    '',
+    '    ```md',
+    '    TODO: [Example](example.md)',
+    '    ```',
+    '  TODO: [Parent](parent.md)',
+    '- > ```md',
+    '  > TODO: [Example](example.md)',
+    '  > ```',
+    '  > TODO: [Quoted](quoted.md)',
   ].join('\n')
   expect.soft(staleMarkers([{ path, text }])).toEqual([
     { path, line: 6, marker: 'TODO' },
@@ -67,12 +89,44 @@ test('documents leave work markers in examples, not instructions', async () => {
     { path, line: 11, marker: 'TODO' },
     { path, line: 17, marker: 'TODO' },
     { path, line: 22, marker: 'TODO' },
+    { path, line: 30, marker: 'TODO' },
+    { path, line: 34, marker: 'TODO' },
   ])
   expect(await brokenLinks(broken, [{ path, text }])).toEqual([
     { from: 'docs/guide.mdx:22', link: 'gone.md', reason: 'file' },
     { from: 'docs/guide.mdx:23', link: 'gone.md', reason: 'file' },
+    { from: 'docs/guide.mdx:30', link: 'parent.md', reason: 'file' },
+    { from: 'docs/guide.mdx:34', link: 'quoted.md', reason: 'file' },
   ])
   expect(staleMarkers(await readDocs(repositoryRoot))).toEqual([])
+})
+
+test('inline code hides markers and references only between its delimiters', async () => {
+  const path = 'a.md'
+  const text = [
+    'After \\\\`TODO [Sample][]` check [Real][missing].',
+    'After \\`FIXME [Literal][]\\` check \\[Escaped][].',
+    'After \\\\[Guide][] check the label.',
+    'Avoid `TODO:',
+    '[Example][missing]',
+    '[example]: hidden.md',
+    'example`. FIXME: [Example][]',
+    'Unmatched `TODO: [Check][]',
+    '',
+    'New paragraph `OK`.',
+  ].join('\n')
+  expect.soft(staleMarkers([{ path, text }])).toEqual([
+    { path, line: 2, marker: 'FIXME' },
+    { path, line: 7, marker: 'FIXME' },
+    { path, line: 8, marker: 'TODO' },
+  ])
+  expect(await brokenLinks(broken, [{ path, text }])).toEqual([
+    { from: 'a.md:1', link: '[Real][missing]', reason: 'definition' },
+    { from: 'a.md:2', link: '[Literal][]', reason: 'definition' },
+    { from: 'a.md:3', link: '[Guide][]', reason: 'definition' },
+    { from: 'a.md:7', link: '[Example][]', reason: 'definition' },
+    { from: 'a.md:8', link: '[Check][]', reason: 'definition' },
+  ])
 })
 
 test('missing files and missing headings have distinct reasons', async () => {
@@ -126,6 +180,65 @@ test('reference links report the broken destination at its definition', async ()
     { from: 'a.md:23', link: 'guide.mdx#removed', reason: 'heading' },
     { from: 'a.md:26', link: '[`nigel run`][]', reason: 'definition' },
     { from: 'a.md:26', link: '[`run`][old `run`]', reason: 'definition' },
+  ])
+})
+
+test('reference definitions in lists and quotes keep their destination line', async () => {
+  const text = [
+    '> [Guide][guide] [Read][old]',
+    '>',
+    '> [guide]: https://example.org',
+    '> [old]:',
+    '>   <missing.md> "Old guide"',
+    '',
+    '- [Start][] [More][]',
+    '- [start]: a.md',
+    '- [more]: a.md#gone',
+    '',
+    '[Bad][] [Empty][] [Separate][] [Read][]',
+    '',
+    '> [bad]: a.md extra prose',
+    '>',
+    '> [empty]:',
+    '> This is ordinary prose.',
+    '- [separate]:',
+    '- a.md',
+    '- [read]:',
+    '  a.md (Read first)',
+  ].join('\n')
+  expect(await brokenLinks(broken, [{ path: 'a.md', text }])).toEqual([
+    { from: 'a.md:5', link: 'missing.md', reason: 'file' },
+    { from: 'a.md:9', link: 'a.md#gone', reason: 'heading' },
+    { from: 'a.md:11', link: '[Bad][]', reason: 'definition' },
+    { from: 'a.md:11', link: '[Empty][]', reason: 'definition' },
+    { from: 'a.md:11', link: '[Separate][]', reason: 'definition' },
+  ])
+})
+
+test('reference definitions cannot interrupt a paragraph', async () => {
+  const text = [
+    '> [Guide][guide]',
+    '> [guide]: https://example.org',
+    '',
+    '[Word][word]',
+    '[word]: file.md',
+    '## Links',
+    '[one]: a.md',
+    '[two]:',
+    '  a.md#links',
+    '[three]: missing.md',
+    '[One][] [Two][] [Three][]',
+    'More links',
+    '===',
+    '[four]: a.md',
+    '[Four][] [Five][]',
+    '***',
+    '[five]: a.md',
+  ].join('\n')
+  expect(await brokenLinks(broken, [{ path: 'a.md', text }])).toEqual([
+    { from: 'a.md:1', link: '[Guide][guide]', reason: 'definition' },
+    { from: 'a.md:4', link: '[Word][word]', reason: 'definition' },
+    { from: 'a.md:10', link: 'missing.md', reason: 'file' },
   ])
 })
 

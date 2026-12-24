@@ -78,7 +78,7 @@ const rules: ReadonlyArray<{
       )
         return false
       return (
-        !/^Copyright \d{4} \S/.test(run[0]?.text ?? '') ||
+        !/^Copyright \d{4}(?:[-–]\d{4})? \S/.test(run[0]?.text ?? '') ||
         run
           .slice(1)
           .map(({ text }) => text)
@@ -91,9 +91,12 @@ const rules: ReadonlyArray<{
     fix: 'remove the comment or explain the local constraint',
     check: ([first, second], lines) => {
       if (!first || second) return false
+      let next = first.block?.lastLine ?? first.line
+      let code = first.block?.after ?? ''
+      while (!code.trim() && next < lines.length) code = lines[next++] ?? ''
       const name =
         /^\s*(?:export\s+)?(?:async\s+)?(?:function|const|let|class|interface|type)\s+([\w$]+)/.exec(
-          lines[first.line] ?? '',
+          code,
         )?.[1]
       return name === first.text
     },
@@ -675,10 +678,23 @@ test('a comment cannot just repeat the next declaration', () => {
     'const request = read()',
     '// sendRequest',
     'export async function sendRequest() {}',
+    '/**',
+    ' * readReply',
+    ' */',
+    'function readReply() {}',
+    '// message',
+    '',
+    'const message = readReply()',
+    '/* Result */ export type Result = string',
+    '/* other */ log(message)',
+    'const other = read()',
   ].join('\n')
   const faults = faultsOf('example.ts', text) ?? []
   expect(faults.map((fault) => failureOf('example.ts', fault))).toEqual([
     'example.ts:3: a comment repeats the declaration name: sendRequest Fix: remove the comment or explain the local constraint.',
+    'example.ts:6: a comment repeats the declaration name: readReply Fix: remove the comment or explain the local constraint.',
+    'example.ts:9: a comment repeats the declaration name: message Fix: remove the comment or explain the local constraint.',
+    'example.ts:12: a comment repeats the declaration name: Result Fix: remove the comment or explain the local constraint.',
   ])
 })
 
@@ -724,6 +740,11 @@ test('only the legal notice or directive itself is exempt from length', () => {
   const directive = '@ts-expect-error Invalid field'
   expect.soft(broken(notice)).toEqual([])
   expect.soft(broken(notice.replace('\nUnless', '\n\nUnless'))).toEqual([])
+  const range = notice.replace('2026', '2024-2026')
+  expect.soft(broken(range)).toEqual([])
+  expect(broken(range.replace('Version 2.0', 'Version 1.0'))).toEqual([
+    lengthRule,
+  ])
   expect(broken(`${notice}\nExtra commentary.`)).toEqual([lengthRule])
   expect.soft(broken(`${reason}\n${directive}`)).toEqual([])
   const block = `/*\n${reason}\n// ${directive}\n*/`
