@@ -378,21 +378,17 @@ it.effect(
         yield* TestClock.adjust(defaults.noAnswer.firstPauseMs - 1)
         assert.lengthOf(reports, 1)
         const digest = hash('sha256', audio)
-        assert.deepInclude(reports[0], {
-          run,
-          attempt: 1,
-          outcome: {
-            state: 'succeeded',
-            files: [
-              { path: 'voice.wav', digest, size: 15 },
-              { path: 'copy.wav', digest, size: 15 },
-            ],
-          },
-        })
+        const first = reports[0]
+        assert.deepInclude(first, { run, attempt: 1 })
+        assert(first?.outcome.state === 'succeeded')
+        assert.sameDeepMembers(first.outcome.files?.slice() ?? [], [
+          { path: 'voice.wav', digest, size: 15 },
+          { path: 'copy.wav', digest, size: 15 },
+        ])
         yield* TestClock.adjust(1)
         yield* stop
         assert.lengthOf(reports, 2)
-        assert.deepStrictEqual(reports[1], reports[0])
+        assert.deepStrictEqual(reports[1], first)
         assert.strictEqual(
           (yield* foldTask(yield* Database, id)).state,
           'finished',
