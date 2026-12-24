@@ -128,11 +128,12 @@ test('a replacement parent counts alongside the named rules it hides in either d
   }
 })
 
-test('nested Biome and Vitest configurations count outside inventory roots', (t) => {
+test('check configurations count outside inventory roots', (t) => {
   const { write, commit, run } = repository(t)
   const base = commit()
   const paths = [
     '.ignore',
+    'blume.config.ts',
     'src/.biome.json',
     'src/.biome.jsonc',
     'src/.ignore',
