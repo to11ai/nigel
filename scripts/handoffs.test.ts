@@ -765,6 +765,11 @@ test('compare the approved split with native membership and directed blockers, n
   const split = { ...input, approvedParentBlockers: [9] }
   const parent = { ...input.parent, blockedBy: [native(9)] }
   check({ ...split, parent }, 0)
+  for (const incomplete of [split, { ...input, parent }]) {
+    assert.deepEqual(check(incomplete).findings, [
+      '/to-tickets: supply both approvedParentBlockers and parent.blockedBy',
+    ])
+  }
   assert.deepEqual(
     check({ ...split, parent: { ...parent, blockedBy: [] } }).findings,
     ['/to-tickets: #10 missing native blocker #9'],
