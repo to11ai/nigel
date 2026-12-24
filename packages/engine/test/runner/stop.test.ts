@@ -191,7 +191,7 @@ it.effect(
         const { id, project, run } = yield* plan
         const form = yield* inProcess
         const reply = yield* Deferred.make<void>()
-        const { sessions, sandboxes, stop } = yield* runWithFakes(
+        const { sessions, sandboxes, stop, submitted } = yield* runWithFakes(
           [
             { type: 'call', name: 'submit_result', args: { result: {} } },
             { type: 'hang' },
@@ -208,10 +208,7 @@ it.effect(
           },
         )
         yield* Effect.addFinalizer(() => Deferred.succeed(reply, undefined))
-        yield* awaitTask(
-          id,
-          (task) => task.runs[run]?.attempt === 1 && !!task.runs[run]?.result,
-        )
+        yield* submitted(id, run)
         const next = yield* createTask(newTask(project))
         const second = yield* queuedRun(next.id)
         yield* TestClock.adjust(1000)
@@ -402,17 +399,12 @@ for (const kept of [false, true])
             name: 'submit_result',
             args: { result: {} },
           } as const
-          const { sessions, stop, turn } = yield* runWithFakes([
+          const { sessions, stop, turn, submitted } = yield* runWithFakes([
             ...(kept ? [submit] : []),
             { type: 'stuck' },
           ])
           yield* turn(1)
-          if (kept)
-            yield* awaitTask(
-              id,
-              (task) =>
-                task.runs[run]?.attempt === 1 && !!task.runs[run]?.result,
-            )
+          if (kept) yield* submitted(id, run)
           const stopping = yield* Effect.forkChild(stop, {
             startImmediately: true,
           })

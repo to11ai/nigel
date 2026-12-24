@@ -1,6 +1,6 @@
 import { gunzipSync } from 'node:zlib'
 import { assert, it } from '@effect/vitest'
-import { Deferred, Effect, Metric, Queue, Stream } from 'effect'
+import { Deferred, Effect, Metric, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import { commentTask } from '../../src/engine/comment.ts'
 import { createTask } from '../../src/engine/create.ts'
@@ -214,14 +214,11 @@ it.effect('a limit during a stuck redirect prevents a give-back', () =>
     Effect.gen(function* () {
       const { id, run, end } = yield* plan()
       const control = yield* redirect
-      const { sessions } = yield* runWithFakes(
+      const { sessions, submitted } = yield* runWithFakes(
         [submit('old'), { type: 'stuck' }],
         { adapter: control.adapter },
       )
-      yield* awaitTask(
-        id,
-        (t) => t.runs[run]?.attempt === 1 && !!t.runs[run]?.result,
-      )
+      yield* submitted(id, run)
       yield* redirectTask({
         run,
         task: id,
@@ -255,8 +252,7 @@ it.effect.each([0, 1400])(
         const reported = yield* Deferred.make<void>()
         const question = yield* waitingQuestion(id, run)
         const hold = yield* holdCleanup
-        const replies = yield* Queue.unbounded<string>()
-        const { sessions, turn } = yield* runWithFakes(
+        const { sessions, turn, replied } = yield* runWithFakes(
           (turn) =>
             turn === 1
               ? [
@@ -275,10 +271,6 @@ it.effect.each([0, 1400])(
                 Effect.tap(api.end(input), () =>
                   Deferred.succeed(reported, undefined),
                 ),
-              callTool: (input) =>
-                Effect.tap(api.callTool(input), () =>
-                  Queue.offer(replies, input.tool),
-                ),
               // Deliver the answer without advancing time to poll for steering.
               heartbeat: (beat) =>
                 Effect.andThen(Deferred.await(answered), api.heartbeat(beat)),
@@ -290,7 +282,7 @@ it.effect.each([0, 1400])(
         yield* Effect.addFinalizer(() => hold.release)
         yield* turn(1)
         yield* TestClock.adjust(2000)
-        assert.strictEqual(yield* Queue.take(replies), 'ask')
+        yield* replied('ask')
         yield* question.waiting
         yield* TestClock.adjust(10_000)
         assert.strictEqual(sessions[0]?.interrupts, 0)
@@ -302,7 +294,7 @@ it.effect.each([0, 1400])(
           text: '8080',
         })
         yield* Deferred.succeed(answered, undefined)
-        assert.strictEqual(yield* Queue.take(replies), 'submit_result')
+        yield* replied('submit_result')
         yield* checkDeadline(sessions[0], 2000)
         yield* Deferred.await(hold.closing)
         yield* TestClock.adjust(cleanup)
@@ -331,7 +323,7 @@ it.effect(
     withStore(() =>
       Effect.gen(function* () {
         const { id, run, end } = yield* plan()
-        const { sessions } = yield* runWithFakes(
+        const { sessions, submitted } = yield* runWithFakes(
           [submit('ready'), { type: 'hang' }],
           {
             adapter: (fake) => ({
@@ -352,10 +344,7 @@ it.effect(
             }),
           },
         )
-        yield* awaitTask(
-          id,
-          (t) => t.runs[run]?.attempt === 1 && !!t.runs[run]?.result,
-        )
+        yield* submitted(id, run)
         yield* checkDeadline(sessions[0], 0)
         yield* TestClock.adjust(2000)
         const task = yield* end
@@ -384,7 +373,7 @@ for (const source of ['interrupt', 'stream'] as const)
               message: 'Connection closed.',
               cause: undefined,
             })
-            const { sessions, turn } = yield* runWithFakes(
+            const { sessions, turn, submitted } = yield* runWithFakes(
               [...(kept ? [submit('ready')] : []), { type: 'stuck' }],
               {
                 adapter: (fake) => ({
@@ -415,11 +404,7 @@ for (const source of ['interrupt', 'stream'] as const)
               },
             )
             yield* turn(1)
-            if (kept)
-              yield* awaitTask(
-                id,
-                (t) => t.runs[run]?.attempt === 1 && !!t.runs[run]?.result,
-              )
+            if (kept) yield* submitted(id, run)
             yield* checkDeadline(sessions[0], 0)
             if (source === 'stream') yield* TestClock.adjust(1000)
             const task = yield* end
@@ -924,7 +909,6 @@ for (const idle of [false, true])
                 ],
           )
           yield* checkDeadline(sessions[0], 500, idle ? 0 : 1)
-          assert.strictEqual(sessions[0]?.interrupts, idle ? 0 : 1)
           assert.isTrue(sessions[0]?.ended)
           yield* release
           assert.strictEqual((yield* end).reason, 'run_failed:budget_time')
@@ -971,11 +955,10 @@ it.effect(
       Effect.gen(function* () {
         const { id, run, end } = yield* plan('45m')
         const api = yield* inProcess
-        const replies = yield* Queue.unbounded<boolean>()
         const reported = yield* Deferred.make<void>()
         const transcripts = memoryTranscripts()
         let raw: Buffer | undefined
-        const { sessions } = yield* runWithFakes(
+        const { sessions, replied } = yield* runWithFakes(
           [
             submit('first'),
             { type: 'wait', duration: 60_000 },
@@ -988,10 +971,6 @@ it.effect(
           {
             transcripts,
             overrides: {
-              callTool: (input) =>
-                Effect.tap(api.callTool(input), (reply) =>
-                  Queue.offer(replies, reply.ok),
-                ),
               end: (input) => {
                 raw = transcripts.read(input)
                 return Effect.tap(api.end(input), () =>
@@ -1002,11 +981,11 @@ it.effect(
           },
         )
         // Advance only between replies. Database latency is not scripted work.
-        assert.isTrue(yield* Queue.take(replies))
+        yield* replied('submit_result')
         yield* TestClock.adjust(60_000)
-        assert.isTrue(yield* Queue.take(replies))
+        yield* replied('submit_result')
         yield* TestClock.adjust(60_000)
-        assert.isFalse(yield* Queue.take(replies))
+        yield* replied('submit_result', false)
         yield* TestClock.adjust(539_999)
         assert.strictEqual(sessions[0]?.interrupts, 0)
         yield* TestClock.adjust(1)
@@ -1051,7 +1030,7 @@ it.effect.each([false, true])(
     withStore(() =>
       Effect.gen(function* () {
         const { id, run, end } = yield* plan()
-        const { sessions } = yield* runWithFakes(
+        const { sessions, submitted } = yield* runWithFakes(
           (turn) =>
             turn === 1
               ? []
@@ -1062,10 +1041,7 @@ it.effect.each([false, true])(
                 ],
           { injectMidTurn, ackDelay: 30_000 },
         )
-        yield* awaitTask(
-          id,
-          (task) => task.runs[run]?.attempt === 1 && !!task.runs[run]?.result,
-        )
+        yield* submitted(id, run)
         yield* checkDeadline(sessions[0], 0)
         yield* expireInterrupt(sessions[0])
         yield* end

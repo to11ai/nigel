@@ -1637,7 +1637,7 @@ it.effect('a tool reply refused by the one step restarts silence', () =>
       const { ended } = yield* queued
       let args: unknown = null
       for (let i = 0; i <= canonicalLimits.nesting; i++) args = [args]
-      const { turn } = yield* runWithFakes(
+      const { turn, replied } = yield* runWithFakes(
         [
           { type: 'wait', duration: '4 minutes' },
           { type: 'call', name: 'post_update', args },
@@ -1647,7 +1647,9 @@ it.effect('a tool reply refused by the one step restarts silence', () =>
         { places: 1 },
       )
       yield* turn(1)
-      yield* TestClock.adjust('6 minutes')
+      yield* TestClock.adjust('4 minutes')
+      yield* replied('post_update', false)
+      yield* TestClock.adjust('2 minutes')
       assert.isEmpty(yield* ended('quota'))
     }),
   ),
@@ -1850,9 +1852,7 @@ for (const engine of [true, false])
           const { ended } = yield* queued
           const { append, received } = yield* receipts
           const waiting = yield* Deferred.make<void>()
-          const api = yield* inProcess
-          const replied = yield* Deferred.make<void>()
-          const { sessions, turn } = yield* runWithFakes(
+          const { sessions, turn, replied } = yield* runWithFakes(
             engine
               ? [
                   say,
@@ -1876,13 +1876,7 @@ for (const engine of [true, false])
                 ],
             {
               places: 1,
-              overrides: {
-                append,
-                callTool: (input) =>
-                  Effect.tap(api.callTool(input), () =>
-                    Deferred.succeed(replied, undefined),
-                  ),
-              },
+              overrides: { append },
               replyAfter: Effect.andThen(
                 Deferred.succeed(waiting, undefined),
                 /* virtual timer: tool outlasts the silence limit */ Effect.sleep(
@@ -1899,7 +1893,7 @@ for (const engine of [true, false])
           yield* TestClock.adjust(engine ? 1_860_000 : 1_859_500)
           assert.isFalse(sessions[0]?.ended)
           yield* TestClock.adjust('1 minute')
-          if (engine) yield* Deferred.await(replied)
+          if (engine) yield* replied('post_update')
           yield* TestClock.adjust(500)
           yield* received(event)
           yield* TestClock.adjust(299_500)

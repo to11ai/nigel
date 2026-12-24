@@ -1,6 +1,7 @@
 import { assert } from '@effect/vitest'
 import { Deferred, Effect, Queue, Scope, Stream } from 'effect'
 import type { HarnessAdapter } from '../../src/harness/types.ts'
+import { ToolServer } from '../../src/runner/tools.ts'
 import { awaitTask, runWithFakes as start } from '../helpers/execution.ts'
 import { awaiting } from '../helpers/receipts.ts'
 
@@ -38,12 +39,34 @@ export const runWithFakes = Effect.fnUntraced(function* (
   ...[steps, options]: Parameters<typeof start>
 ) {
   const turns = yield* Queue.unbounded<number>()
+  const replies = yield* Queue.unbounded<{ name: string; ok: boolean }>()
+  // Why observe the harness end: after the database commits, the runner
+  // still has to process the reply before the fake can play its next step.
+  const server = ToolServer.of({
+    open: (call) =>
+      ToolServer.inProcess.open((name, args) =>
+        Effect.map(call(name, args), (reply) => {
+          Queue.offerUnsafe(replies, { name, ok: reply.ok })
+          return reply
+        }),
+      ),
+  })
+  const replied = (name: string, ok = true) =>
+    awaiting(
+      `${name} reply`,
+      Effect.map(Queue.take(replies), (reply) =>
+        assert.deepStrictEqual(reply, { name, ok }),
+      ),
+    )
   const workers = yield* Scope.fork(yield* Effect.scope)
   const runner = yield* Scope.provide(workers)(
-    start((turn, ...rest) => {
-      Queue.offerUnsafe(turns, turn)
-      return typeof steps === 'function' ? steps(turn, ...rest) : steps
-    }, options),
+    start(
+      (turn, ...rest) => {
+        Queue.offerUnsafe(turns, turn)
+        return typeof steps === 'function' ? steps(turn, ...rest) : steps
+      },
+      { server, ...options },
+    ),
   )
   // Why close first: join the runner and its children before checking the
   // fakes, even when the case fails mid-attempt.
@@ -60,6 +83,15 @@ export const runWithFakes = Effect.fnUntraced(function* (
   )
   return {
     ...runner,
+    replied,
+    submitted: (id: string, run: string) =>
+      Effect.andThen(
+        replied('submit_result'),
+        awaitTask(
+          id,
+          (t) => t.runs[run]?.attempt === 1 && !!t.runs[run]?.result,
+        ),
+      ),
     turn: (expected: number) =>
       awaiting(
         `turn ${expected}`,
