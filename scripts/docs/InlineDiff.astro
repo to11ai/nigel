@@ -1,0 +1,12 @@
+---
+import Diff from 'blume/components/content/Diff.astro'
+
+const { old, new: updated, patch, lang, before, after, src } = Astro.props
+if (before !== undefined || after !== undefined || src !== undefined) {
+  throw new Error(
+    'Use inline old and new strings or a patch instead of file paths in Diff',
+  )
+}
+---
+
+<Diff old={old} new={updated} patch={patch} lang={lang} />
