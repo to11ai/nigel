@@ -16,6 +16,12 @@ The repository and its issues are public. An issue holds no secret, no token and
 
 Infer the repo from `git remote -v`; `gh` does this automatically when run inside a clone.
 
+## Find related decisions
+
+Search by the behaviour and its current and earlier names. For example, `gh issue list --state all --search '"redirect" "kept result" in:title,body,comments' --limit 100` includes open and closed issues across milestones and work without a milestone. Split searches that hit the limit. Read matching issues, comments and linked PR discussions. Search GitHub Discussions separately where enabled.
+
+Follow native relationships even when the linked issue uses different words. Read `gh api 'repos/{owner}/{repo}/issues/306/parent'` with the relevant issue number. For lists, run `gh api --paginate 'repos/{owner}/{repo}/issues/306/dependencies/blocked_by'`, also substituting `dependencies/blocking`, `sub_issues` and `comments`. Follow relevant links from the parent too. Resolve missing or incomplete evidence before relying on the search. [Readiness](#ticket-readiness) alone misses closed decisions.
+
 ## Ticket readiness
 
 `pnpm ready` reads open issues in the current repository through `gh`. `pnpm ready --json` prints the same report as one array. **Ready means available for consideration.** The command never approves, claims or starts work. It reads no comments and makes no model calls. Issue-body markers are optional hints for this report. Check the issue and discussion for decisions or stack requirements the report may have missed.

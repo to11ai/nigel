@@ -6,12 +6,12 @@ These rules apply to people and to agents.
 
 Read the [README](README.md) for scope and goals. Work in GitHub issues, one pull request per issue. Read the ticket and its parent spec, if any. A spec links its tickets as sub-issues and records what blocks them.
 
-Before making or reviewing a change, follow **every** applicable route:
+Before making or reviewing a change, follow **every** applicable route, including pointers to moved sections:
 
-- **Code:** read [Overview](docs/design/overview.md) and the [design](docs/design/) document for each affected part. For engine code, tests, schemas or constraints, also follow the [engine rules](packages/engine/AGENTS.md). For defaults, read [Default numbers](docs/design/implementation.md#default-numbers) and change the table and code together.
+- **Code:** read [Overview](docs/design/overview.md) and the documents for each affected part in [design](docs/design/) and, as topics move, `docs/internals/`. For engine code, tests, schemas or constraints, also follow the [engine rules](packages/engine/AGENTS.md). For defaults, read [Default numbers](docs/design/implementation.md#default-numbers) and change the table and code together.
 - **Documentation and examples:** follow [Documents](#documents). Read the current page and the contract you describe. Check instructions against what runs today.
 - **Interfaces:** for commands read [Commands](docs/design/implementation.md#commands-in-01) and [CLI style](docs/design/cli-style.md); for local startup read [The API and data folder](docs/design/implementation.md#the-api-and-the-data-folder-in-01); for HTTP read [HTTP API](docs/design/http-api.md).
-- **Operations:** read the applicable runbook. For setup and packaging read [Libraries](docs/design/implementation.md#libraries); for verification changes read [review verdicts](docs/design/review-verdict.md) and [attestation](docs/design/attestation.md).
+- **Operations:** read the applicable runbook. For setup and packaging read [Libraries](docs/design/implementation.md#libraries); for verification changes read [measurement](docs/operations/measurement.md), [review verdicts](docs/design/review-verdict.md) and [attestation](docs/design/attestation.md).
 - **Releases:** read the target [milestone](docs/roadmap.md#milestones), [Fence](docs/roadmap.md#01-nigel-builds-nigel), [verification and merge authority](docs/roadmap.md#verification-and-merge-authority), [release restrictions](docs/roadmap.md#not-decided-yet) and [upgrades](docs/design/implementation.md#upgrades). Evidence grants no release authority.
 - **Engineering workflows:** follow [Agent skills](#agent-skills) and [Development checks](docs/agents/development.md). For terminology and decisions read [Domain docs](docs/agents/domain.md) and the relevant [ADRs](docs/adr/).
 
@@ -26,7 +26,8 @@ Before making or reviewing a change, follow **every** applicable route:
 - Keep the README self-contained. Do not shorten it or move out what nigel is, status, uses, how it works with one example process, the milestone table or further reading. Keep “Why”, “What nigel must be best at”, “What nigel must also do well” and “What nigel must never become” there alone. Overview links to them.
 - Keep direction and milestones in the [roadmap](docs/roadmap.md). Write a short ADR only for a real trade-off that is hard to reverse and surprising without context. Link to the design rather than repeating it.
 - Keep plans with their issues. Keep plans, proposals, research notes and scratch work out of the tree. The merged PR records the implementation.
-- During migration keep existing pages, links and headings working. Use the current home until its replacement is verified. `docs/design/` still holds definition syntax, interfaces, states and numbers, one topic per document, not in the README. Distinguish what works now from requirements and name the milestone each applies from.
+- For each migration batch update the [documentation inventory](docs/design/implementation.md#testing) and all affected reading routes, callers, references, fixtures, tests, review rules and task cache inputs together. Verify the replacement before switching readers. Keep old pages, links and headings working with temporary pointers. Retain `docs/design/` until independent review reconciles every section and its obligations.
+- Keep definition syntax, interfaces, states and numbers in `docs/design/` until moved, one topic per document, not in the README. Distinguish what works now from requirements and name the milestone each applies from.
 - Follow the design. Update it in the same PR when a decision or described behaviour changes. If it leaves a case open, choose and document the choice there. Get human approval before implementing a departure. List each choice, departure and who confirmed it in the PR.
 
 ## Dependencies
