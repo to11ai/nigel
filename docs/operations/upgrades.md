@@ -41,7 +41,9 @@ pnpm exec biome check --write packages/engine/test/fixtures/threads/0.1
 
 ## Private Postgres
 
-`nigel up` and `nigel test` share the embedded server. It listens only on IPv4 loopback, without a socket file, and uses SCRAM-SHA-256. The library's default password is public. Generate separate random logins and restrict new files during initialization, including the library's temporary password file. This keeps out other local users, **not** a run under the same account. Stopping preserves the data folder. Only the suite removes its temporary folder.
+`nigel up` and `nigel test` start separate embedded Postgres servers. The [control plane](../../packages/engine/src/local/postgres.ts) keeps its data folder after shutdown. The [test suite](../../packages/engine/src/cases/suite.ts) creates a temporary folder and removes it after stopping its server. Passing the suite tells you nothing about the state of a deployment's database.
+
+Each server listens only on IPv4 loopback, without a socket file, and uses SCRAM-SHA-256. The library's default password is public. Generate separate random logins and restrict new files during initialization, including the library's temporary password file. This keeps out other local users, **not** a run under the same account.
 
 - Initialize only in an empty private test directory or after `begin` in an unfinished deployment. Sync `.db-new` (mode `0600`) and rename it to `db.json` before `initdb`. Retry this write only during unfinished setup without `db.json`.
 - Run `initdb` in a fresh `.pg-init-` directory with 16 random hexadecimal digits. Rename it to `pg/` only on success. Sync the parent after each rename. A failure cleans up its own staging directory. After a kill, check leftover trees like database files but never adopt or delete them: `PG_VERSION` can appear early and `initdb` may still be writing.
