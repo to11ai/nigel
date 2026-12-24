@@ -54,12 +54,21 @@ test('documents leave work markers in examples, not instructions', async () => {
     '    TODO: list example',
     '    ~~~',
     'TODO: after the list',
+    '- Another example:',
+    '  ```md',
+    '  > TODO: example',
+    '  ```',
+    'TODO: [Missing](gone.md)',
   ].join('\n')
-  expect(staleMarkers([{ path, text }])).toEqual([
+  expect.soft(staleMarkers([{ path, text }])).toEqual([
     { path, line: 6, marker: 'TODO' },
     { path, line: 7, marker: 'FIXME' },
     { path, line: 11, marker: 'TODO' },
     { path, line: 17, marker: 'TODO' },
+    { path, line: 22, marker: 'TODO' },
+  ])
+  expect(await brokenLinks(broken, [{ path, text }])).toEqual([
+    { from: 'docs/guide.mdx:22', link: 'gone.md', reason: 'file' },
   ])
   expect(staleMarkers(await readDocs(repositoryRoot))).toEqual([])
 })
@@ -89,6 +98,13 @@ test('reference links report the broken destination at its definition', async ()
     '  <guide.mdx#start> "Read first"',
     '[stale]:',
     '  gone.mdx',
+    '',
+    '[Guide][] [Start][] [Read][plain] [More][outdated]',
+    '',
+    '[plain]:',
+    'guide.mdx#start',
+    '[outdated]:',
+    'guide.mdx#removed',
   ].join('\n')
   const docs = [
     { path: 'a.md', text },
@@ -99,6 +115,8 @@ test('reference links report the broken destination at its definition', async ()
     { from: 'a.md:4', link: 'guide.mdx#setup', reason: 'heading' },
     { from: 'a.md:5', link: 'gone.md', reason: 'file' },
     { from: 'a.md:16', link: 'gone.mdx', reason: 'file' },
+    { from: 'a.md:18', link: '[Guide][]', reason: 'definition' },
+    { from: 'a.md:23', link: 'guide.mdx#removed', reason: 'heading' },
   ])
 })
 

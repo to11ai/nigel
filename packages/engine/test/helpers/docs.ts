@@ -44,9 +44,15 @@ function* prose(text: string) {
   let fence: { marker: string; depth: number; indent: number } | undefined
   let listIndent = 0
   for (const [index, line] of text.split(/\r?\n/).entries()) {
-    const quotes = /^(?: {0,3}> ?)+/.exec(line)?.[0] ?? ''
-    const depth = quotes.split('>').length - 1
-    const body = line.slice(quotes.length)
+    // Why: extra quote marks inside a fence belong to the example.
+    let depth = 0
+    let body = line
+    while (!fence || depth < fence.depth) {
+      const quote = /^ {0,3}> ?/.exec(body)
+      if (!quote) break
+      depth++
+      body = body.slice(quote[0].length)
+    }
     const spaces = body.length - body.trimStart().length
     if (fence) {
       // Why: leaving a quote or list ends its example even without a closer.
@@ -55,7 +61,6 @@ function* prose(text: string) {
       } else {
         const close = body.trim()
         if (
-          depth === fence.depth &&
           spaces <= fence.indent + 3 &&
           close.startsWith(fence.marker) &&
           /^(?:`+|~+)$/.test(close)
@@ -202,7 +207,7 @@ export interface BrokenLink {
 
 const labelKey = (label: string) =>
   label.trim().replace(/\s+/g, ' ').toLowerCase()
-const referenceUse = /(?<!\\)\[[^[\]]*\]\[([^[\]]+)\]/g
+const referenceUse = /(?<!\\)\[([^[\]]*)\]\[([^[\]]*)\]/g
 
 async function localTarget(root: string, target: string) {
   if (target === '..' || target.startsWith(`..${sep}`) || isAbsolute(target))
@@ -249,7 +254,7 @@ export async function brokenLinks(
       let location = index
       if (!value) {
         const next = lines[i + 1]
-        if (next?.index !== index + 1 || !/^\s/.test(next.line)) continue
+        if (next?.index !== index + 1) continue
         value = next.line.trimStart()
         location = next.index
       }
@@ -263,7 +268,8 @@ export async function brokenLinks(
     for (const { index, line } of lines) {
       const from = `${doc.path}:${index + 1}`
       const words = line.replace(inlineCode, ' ')
-      for (const [link, label] of words.matchAll(referenceUse)) {
+      for (const [link, text, id] of words.matchAll(referenceUse)) {
+        const label = id || text
         if (label && !labels.has(labelKey(label)))
           broken.push({ from, link, reason: 'definition' })
       }
