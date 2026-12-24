@@ -36,17 +36,21 @@ export function publicInputs(
   const published = new Set(pages)
   const inputs = new Set([...pages, ...includes, ...downloads])
   const digests: Record<string, string> = {}
+  // Why: the checkout itself may have an alias. A link below it could
+  // make a draft appear to be a public download.
+  const checkout = realpathSync(root)
   for (const file of inputs) {
+    const name = relative(root, file)
     const parts = relative(join(root, 'docs/user'), file).split(sep)
     assert(
       !parts.some((part) => part.startsWith('.') || part === 'drafts') &&
         (!/\.mdx?$/i.test(file) || published.has(file)) &&
-        realpathSync(file) === resolve(file),
+        realpathSync(file) === resolve(checkout, name),
       `Non-public source: ${file}`,
     )
     const bytes = readFileSync(file)
     if (/\.mdx$/i.test(file)) assertStaticMdx(file, bytes.toString())
-    digests[relative(root, file)] = hash('sha256', bytes)
+    digests[name] = hash('sha256', bytes)
   }
 
   // Why: the last build's manifest cannot see a new page or a draft

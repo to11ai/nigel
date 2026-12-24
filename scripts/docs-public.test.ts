@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -41,6 +42,23 @@ test('a public page cannot include or distribute unpublished Markdown', (t) => {
   mkdirSync(join(root, 'public/_astro'), { recursive: true })
   writeFileSync(join(root, 'public/_astro/notes.txt'), 'Private notes')
   assert.throws(() => check([], []), /public\//)
+})
+
+test('a checkout alias preserves the inventory but a linked download cannot expose drafts', (t) => {
+  const { root, docs } = site(t)
+  const alias = join(root, 'checkout')
+  symlinkSync(root, alias, 'dir')
+  const page = join(docs, 'index.md')
+  writeFileSync(page, '# Orders')
+  const check = (downloads: string[]) =>
+    publicInputs(alias, [join(alias, 'docs/user/index.md')], [], downloads)
+  assert.deepEqual(check([]), publicInputs(root, [page], [], []))
+  writeFileSync(join(docs, 'drafts/orders.csv'), 'Private orders')
+  symlinkSync('drafts', join(docs, 'downloads'), 'dir')
+  assert.throws(
+    () => check([join(alias, 'docs/user/downloads/orders.csv')]),
+    /Non-public source/,
+  )
 })
 
 test('public MDX supports Blume components but cannot read excluded files through JavaScript', (t) => {
