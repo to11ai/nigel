@@ -21,3 +21,5 @@ You can self-host nigel under [Apache-2.0](https://github.com/to11ai/nigel/blob/
 ## Can you run it today?
 
 The engine is in **pre-release (0.1-alpha)**. Use the local runner only with projects and inputs you trust. Commands run as your operating system user and can access your files and credentials.
+
+[Run your first task](./first-task.md) to try an approval without a model login.

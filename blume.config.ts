@@ -9,7 +9,7 @@ export default defineConfig({
   content: { root: 'docs/user', exclude: ['**/drafts/**'] },
   navigation: {
     sidebar: [
-      { label: 'Get started', items: ['/', '/review-a-video'] },
+      { label: 'Get started', items: ['/', '/review-a-video', '/first-task'] },
       { label: 'Learn', items: ['/learn/processes'] },
     ],
   },
