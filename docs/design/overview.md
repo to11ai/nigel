@@ -12,7 +12,7 @@ The [README](../../README.md) says what nigel is, why it exists, what it must be
 - A process that the engine enforces. Where the sandbox isolates, order, approvals and budgets do not depend on an agent behaving well (see [Control at the edges](runs-and-sandboxes.md#control-at-the-edges)).
 - Swappable harnesses, sandboxes and connectors, each behind a plug-in interface with two real implementations.
 - One durable, ordered history per task. People can watch it live, replay it, and steer the work through Slack.
-- No duplicate work: one signal starts at most one task in a project. After a crash the engine either continues safely or tells a person what needs a decision (see [Runs, runners and workspaces](runs-and-sandboxes.md#runs-runners-and-workspaces)).
+- No duplicate work: one signal starts at most one task in a project. After a crash the engine either continues safely or tells a person what needs a decision (see [When a replacement is safe](../internals/run-lifecycle.md#when-a-replacement-is-safe)).
 - Steps that need no model cost no tokens.
 - One path that works end to end (see [Milestones](../roadmap.md#milestones)).
 
@@ -112,5 +112,5 @@ nigel is an orchestrator. One coordinator decides what happens next, and the age
 
 **Events are how the engine works inside.** Something that happens outside becomes a signal, every step of a task is recorded as an event in its thread, and the engine reacts to the thread in order (see [Tasks and the thread](tasks-and-process.md#tasks-and-the-thread)). The parts do not react to each other, so this is not what "event-driven" usually means.
 
-- Runners claim queued runs with a lease (see [Runs, runners and workspaces](runs-and-sandboxes.md#runs-runners-and-workspaces)). No run is assigned to a runner.
+- Runners claim queued runs with a lease (see [Who may write](../internals/run-lifecycle.md#who-may-write)). No run is assigned to a runner.
 - Time comes from the engine. It notices that a lease or a gate has run out, and it records that as an event.

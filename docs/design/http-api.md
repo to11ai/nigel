@@ -63,7 +63,7 @@ From 0.1-alpha `recovery(id)` returns the stable `task` id and `executions` in s
 
 An ended attempt that still has a holder shows both termination and cleanup pending, even before the runner confirms or its lease expires. A live claim alone is not a recovery obligation.
 
-`acceptRisk(id, { inspection, note })` resolves the run and attempt from that task's event. The [execution decision](runs-and-sandboxes.md#runs-runners-and-workspaces) still checks the latest inspection under lock, even after cancellation. A foreign cursor gives 400 `invalid_cursor`. An inspection that no longer allows acceptance, including an occupied group or a repeat, gives 409 `stale_inspection`. Success returns the `execution.risk_accepted` cursor, head and any masking count. It leaves cleanup and outside effects alone.
+`acceptRisk(id, { inspection, note })` resolves the run and attempt from that task's event. The [execution decision](../internals/run-lifecycle.md#when-a-replacement-is-safe) still checks the latest inspection under lock, even after cancellation. A foreign cursor gives 400 `invalid_cursor`. An inspection that no longer allows acceptance, including an occupied group or a repeat, gives 409 `stale_inspection`. Success returns the `execution.risk_accepted` cursor, head and any masking count. It leaves cleanup and outside effects alone.
 
 ## Requests and compatibility
 

@@ -194,7 +194,7 @@ _Avoid_: run time, duration
 What a run is given when it is claimed: its prompt or its command, its environment, its variables and the names of its secrets.
 
 **Ended**:
-Said of an attempt: the engine refuses what it writes for the run. Its runner can still confirm that it is over, and from 0.2 a late report of its end or of its usage is kept and changes no state (see [Runs, runners and workspaces](docs/design/runs-and-sandboxes.md#runs-runners-and-workspaces)).
+Said of an attempt: the engine refuses what it writes for the run. Its runner can still [confirm that it is over](docs/internals/run-lifecycle.md#interruption-and-confirmation). From 0.2 a [late report](docs/design/runs-and-sandboxes.md#runs-runners-and-workspaces) of its end or of its usage is kept and changes no state.
 _Avoid_: closed, stopped
 
 **Over**:
