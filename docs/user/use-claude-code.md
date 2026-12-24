@@ -102,10 +102,11 @@ nigel task approve notices#1 approval
 
 ```sh
 nigel task wait notices#1
+nigel task result show notices#1 work
 nigel task tail notices#1 --from-start
 ```
 
-Expect `finished`. Before reporting a live success, check the draft and the recorded approval in this task’s [history](./learn/processes.md#history-and-accountability), and confirm the request independently in your provider’s usage records.
+Expect `finished`. Check that `result show` returns the draft you approved and that the task’s [history](./learn/processes.md#history-and-accountability) records your approval. Before reporting a live success, confirm the request independently in your provider’s usage records.
 
 ## Remove the key
 

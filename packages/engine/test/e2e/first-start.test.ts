@@ -250,6 +250,7 @@ async function firstStart() {
   expect(JSON.parse(up.command(step('task', 'wait', ref))).state).toBe(
     'finished',
   )
+  expect(up.task('result', 'show', ref, 'work').value).toEqual(gate.subject)
   const history = up.command(step('task', 'tail', ref, '--from-start'))
   expect(commands).toEqual([])
   const events = history
@@ -265,6 +266,7 @@ async function firstStart() {
     },
     { type: 'task.finished' },
   ])
+  await up.checkFold()
   up.child.kill('SIGTERM')
   expect(await up.exit()).toEqual([0, null])
   async function credentials() {
@@ -329,7 +331,9 @@ process:
       repeatable: true
       artifacts: [{ file: notice.txt }]
 `
-  expect(guide).toContain(`\`\`\`yaml\n${project}\`\`\``)
+  expect(guide.match(/^```yaml\n[\s\S]*?^```$/gm)).toEqual([
+    `\`\`\`yaml\n${project}\`\`\``,
+  ])
   await using home = await mkdtempDisposable(
     join(await realpath(tmpdir()), 'print-'),
   )
@@ -364,6 +368,7 @@ process:
   expect(await readFile(join(home.path, 'notice.txt'), 'utf8')).toBe(
     'Our office opens at nine.\n',
   )
+  await up.checkFold()
 })
 
 test('the installed Claude Code quick start checks the worker and review cases offline', {
@@ -433,6 +438,7 @@ test('the installed Claude Code quick start checks the worker and review cases o
   step('task', 'approval', 'show', 'notices#1', 'approval')
   step('task', 'approve', 'notices#1', 'approval')
   step('task', 'wait', 'notices#1')
+  step('task', 'result', 'show', 'notices#1', 'work')
   step('task', 'tail', 'notices#1', '--from-start')
   expect(run(step('secret', 'remove', key)).status).toBe(0)
   expect(commands).toEqual([])

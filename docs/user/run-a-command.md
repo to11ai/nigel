@@ -5,7 +5,7 @@ description: Generate a standard customer notice with a local shell command, che
 
 Your team needs the same opening-hours notice for every branch. One [action](./learn/processes.md#people-agents-and-actions) can write `notice.txt` without an agent, model credentials or token costs. Nothing gets sent.
 
-Finish [your first task](./first-task.md) and stop nigel. Keep the installation and both interactive terminals, with `CI` unset in each. You need `sh`, `printf` and `cat` on your machine. Start with no `print`, `print-data` or `notice.txt` in `~/notices`. Stop if a command fails.
+Finish [your first task](./first-task.md) and stop nigel. Keep the installation and both interactive terminals, with `CI` unset in each. You need `/bin/sh`, `printf` and `cat` on your machine. Start with no `print`, `print-data` or `notice.txt` in `~/notices`. Stop if a command fails.
 
 ## Define the command
 
@@ -64,7 +64,7 @@ nigel task wait print#1 --timeout 10s
 
 ## Read the notice
 
-Use the number from `create` if it differs. On timeout, repeat only `wait`. For `needs_decision`, run `nigel task tail print#1 --verbose`. Check that `sh` is on the runner’s `PATH` and the command writes the declared file. If you change the definition, validate and apply it again, then create a new task.
+Use the number from `create` if it differs. On timeout, repeat only `wait`. For `needs_decision`, run `nigel task tail print#1 --verbose`. Check that the runner can execute `/bin/sh` and that the command writes the declared file. If you change the definition, validate and apply it again, then create a new task.
 
 Once `wait` reports `finished` (exit 0), download to a new file:
 
