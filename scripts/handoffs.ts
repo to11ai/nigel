@@ -16,7 +16,7 @@ function assertIssueNumber(n: number) {
   assert(Number.isSafeInteger(n) && n > 0, 'use positive issue numbers')
 }
 
-const fenceStart = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/
+export const fenceStart = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/
 const commentStart = /^ {0,3}<!--/
 const quotePrefix = /^(?: {0,3}> ?)+/
 const indented = /^(?: {4}| {0,3}\t)/
@@ -28,7 +28,7 @@ const thematicBreak =
 
 // A backtick run is literal unless another run of its length can close it
 // in the same paragraph. Scan backwards once rather than searching per run.
-function spanOpeners(paragraph: string) {
+export function spanOpeners(paragraph: string) {
   const later = new Set<string>()
   const openers = new Map<number, string>()
   for (const match of Array.from(paragraph.matchAll(/`+/g)).reverse()) {
@@ -96,7 +96,7 @@ function subheadingTitle(line: string) {
   return /^#+$/.test(title) ? '' : title
 }
 
-function closesFence(line: string, fence: string) {
+export function closesFence(line: string, fence: string) {
   const marker = fenceStart.exec(line)?.[1]
   return marker?.startsWith(fence) && line.trim() === marker
 }
@@ -109,7 +109,11 @@ function continuationLine(raw: string, itemIndent: number) {
   return relative <= 3 ? raw.slice(indent) : raw
 }
 
-function listPrefix(raw: string, itemIndent: number, paragraph: boolean) {
+export function listPrefix(
+  raw: string,
+  itemIndent: number,
+  paragraph: boolean,
+) {
   if (itemIndent || thematicBreak.test(raw)) return null
   const item = listItem.exec(raw)
   if (!item || (paragraph && item[1] && item[1] !== '1')) return null
