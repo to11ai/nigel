@@ -14,12 +14,13 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  realpath,
   rm,
   stat,
   statfs,
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { Effect } from 'effect'
 import EmbeddedPostgres from 'embedded-postgres'
 import type { TestProject } from 'vitest/node'
@@ -42,9 +43,13 @@ declare module 'vitest' {
 
 let server: TestServer | undefined
 
-// Why sweep both before measuring: a killed server can itself leave too
-// little space for the next run, even if that run will use disk anyway.
-export async function serverDirectory(directory: string, memory?: string) {
+export async function serverDirectory(directory?: string, memory?: string) {
+  if (directory === undefined) {
+    if (process.env.NIGEL_TEST_PRIVATE_TMPDIR === '1') return privateDirectory()
+    directory = tmpdir()
+    if (process.platform === 'linux') memory = '/dev/shm'
+  }
+  // Why sweep both first: abandoned servers can leave too little free space.
   await removeDeadFolders(directory)
   if (!memory || memory === directory) return directory
   try {
@@ -139,12 +144,7 @@ export interface TestServer {
 export async function startServer(
   options: { directory?: string; port?: number } = {},
 ): Promise<TestServer> {
-  const directory = await serverDirectory(
-    options.directory ?? tmpdir(),
-    options.directory === undefined && process.platform === 'linux'
-      ? '/dev/shm'
-      : undefined,
-  )
+  const directory = await serverDirectory(options.directory)
   const port = options.port ?? (await freePort())
   // Why a random password: the library would start the server with a
   // password that everyone knows.
@@ -383,4 +383,14 @@ function isRunning(pid: number): boolean {
     // EPERM: the process runs and belongs to another user.
     return (error as NodeJS.ErrnoException).code === 'EPERM'
   }
+}
+
+// Why no sweep: inside a PID namespace, live host servers look dead.
+async function privateDirectory() {
+  const path = process.env.TMPDIR
+  const directory = path && isAbsolute(path) ? await realpath(path) : undefined
+  if (!directory || ['/', '/tmp', '/dev/shm'].includes(directory)) {
+    throw new Error('The test server requires a private TMPDIR')
+  }
+  return directory
 }

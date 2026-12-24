@@ -9,6 +9,11 @@
   },
   "scripts": {
     "check": "TURBO_TELEMETRY_DISABLED=1 turbo run typecheck lint test",
+    "docs:dev": "blume dev",
+    "docs:build": "blume build",
+    "docs:preview": "blume preview",
+    "docs:check": "blume validate --strict --json && blume check --strict",
+    "docs:audit": "blume audit",
     "handoffs": "node scripts/handoffs.ts",
     "ready": "node scripts/ready.ts",
     "context": "node scripts/context.ts",
@@ -27,6 +32,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.9",
+    "blume": "^2.3.0",
     "turbo": "^2.11.13"
   }
 }

@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
-import { scenarios, select } from '../packages/engine/test/e2e/scenarios.ts'
+import { caseOutcomes } from '../packages/engine/test/e2e/scenarios.ts'
 
 const { GITHUB_EVENT_NAME: event, SCHEDULE, CREATED, RUNNER_TEMP } = process.env
 if (
@@ -38,16 +38,8 @@ const result =
 const executionMs = result && Math.round(performance.now() - start)
 const raw = existsSync(path) ? readFileSync(path, 'utf8') : ''
 rmSync(dir, { recursive: true })
-const count = select([]).length
-const states =
-  raw.length === count && /^[PF?]+$/.test(raw) ? raw : '?'.repeat(count)
-const outcomes: Record<string, string> = {}
-let offset = 0
-for (const [scenario, [, ...cases]] of scenarios) {
-  outcomes[scenario] = states.slice(offset, offset + cases.length)
-  offset += cases.length
-}
-const passed = result?.status === 0 && states === 'P'.repeat(count)
+const { scenarios, completePass } = caseOutcomes(raw)
+const passed = result?.status === 0 && completePass
 console.log(
   JSON.stringify({
     event,
@@ -55,7 +47,7 @@ console.log(
     attempt: Number(process.env.GITHUB_RUN_ATTEMPT),
     scheduleDelayMs: scheduleDelay(),
     executionMs,
-    scenarios: outcomes,
+    scenarios,
     passed,
   }),
 )

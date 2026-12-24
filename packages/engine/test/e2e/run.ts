@@ -2,12 +2,14 @@ import { writeFileSync } from 'node:fs'
 import { startVitest } from 'vitest/node'
 import { select, verify } from './scenarios.ts'
 
-const selected = select(process.argv.slice(2))
+const uncached = process.argv[2] === '--no-cache'
+const selected = select(process.argv.slice(uncached ? 3 : 2))
 const names = selected.map(({ name }) =>
   name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
 )
 const vitest = await startVitest([], {
   config: false,
+  ...(uncached && { cache: false, fsModuleCache: false }),
   run: true,
   allowOnly: false,
   include: [...new Set(selected.map(({ file }) => file))],
