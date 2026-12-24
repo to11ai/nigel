@@ -7,13 +7,15 @@ import { stageScript, startCase } from '../../src/cases/agent.ts'
 import { checkSuite } from '../../src/definition/cases.ts'
 import { type FoldedRun, foldEvents } from '../../src/engine/fold.ts'
 import { moveTask } from '../../src/engine/move.ts'
+import type { SessionRecord } from '../../src/harness/fake.ts'
 import type { RunnerForm } from '../../src/runner/api.ts'
+import { Blobs } from '../../src/runner/blobs.ts'
+import type { RecordedSandbox } from '../../src/sandbox/fake.ts'
 import { Database } from '../../src/store/database.ts'
 import { defaults } from '../../src/store/defaults.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { approve } from '../helpers/engine.ts'
-import { runWithFakes } from '../helpers/execution.ts'
 import { awaiting } from '../helpers/receipts.ts'
 import { applyFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
@@ -48,19 +50,39 @@ const reviewHistory = Effect.fnUntraced(function* (
   return events
 })
 
-const reviewSteps = Effect.fnUntraced(function* ({
-  id,
-  form,
-}: Effect.Success<ReturnType<typeof startCase>>) {
+const reviewSteps = Effect.fnUntraced(function* (
+  { id, form }: Effect.Success<ReturnType<typeof startCase>>,
+  steps: Parameters<typeof factoryRunner>[0],
+  answer: ReturnType<typeof stageScript>['answer'],
+  returning?: ReadonlySet<string>,
+) {
+  const blobs = yield* Blobs
+  const sessions: SessionRecord[] = []
+  const sandboxes: RecordedSandbox[] = []
+  const replies = new Map<string, string>()
   const completed = yield* Queue.unbounded<string>()
   const receipt = ({ run, attempt }: { run: string; attempt: number }) =>
     Queue.offer(completed, `${run}:${attempt}`)
-  const receipts: Partial<RunnerForm> = {
+  const overrides: Partial<RunnerForm> = {
     end: (input) => Effect.tap(form.end(input), () => receipt(input)),
     confirm: (input) => Effect.tap(form.confirm(input), () => receipt(input)),
+    callTool: (input) =>
+      Effect.tap(form.callTool(input), (reply) =>
+        Effect.gen(function* () {
+          if (input.tool !== 'get_task') return
+          replies.set(`${input.run}:${input.attempt}`, JSON.stringify(reply))
+          if (returning?.has(input.run) && input.attempt === 1)
+            yield* form.giveBack({
+              run: input.run,
+              attempt: input.attempt,
+              activeMs: 0,
+            })
+        }),
+      ),
   }
-  const events = yield* reviewHistory(id)
-  let initial = true
+  const events: Effect.Success<ReturnType<typeof reviewHistory>> = []
+  const phases: Effect.Success<ReturnType<typeof factoryRunner>>['phases'] =
+    new Map()
   const next = Effect.fnUntraced(function* (
     step: Parameters<typeof observed>[0],
     stage:
@@ -70,7 +92,6 @@ const reviewSteps = Effect.fnUntraced(function* ({
       | 'confirm_without_plan'
       | 'review_verdict'
       | 'eligibility',
-    phases?: Parameters<typeof observed>[2],
   ) {
     const stopped = observed(
       step,
@@ -93,34 +114,49 @@ const reviewSteps = Effect.fnUntraced(function* ({
           )
         return true
       },
-      phases,
+      step === 'reviews.entry2Stop' ? phases : undefined,
     )
     while (true) {
-      if (!initial)
-        events.push(...(yield* reviewHistory(id, events.at(-1)?.cursor)))
+      events.push(...(yield* reviewHistory(id, events.at(-1)?.cursor)))
       const state = foldEvents(events)
       if (stopped(state)) return state
       const latest = Object.entries(state.runs).at(-1)
       assert.isDefined(latest)
       const [run, queued] = latest
       assert.equal(queued.state, 'queued', step)
+      assert.equal(queued.stage, state.stage, step)
+      assert.equal(queued.entry, state.visits[queued.stage], step)
       const key = `${run}:${(queued.attempt ?? 0) + 1}`
-      // Why: the runner claims immediately at startup, then on a fixed schedule.
-      if (!initial)
-        yield* /* virtual timer: claim this committed queue entry */ TestClock.adjust(
-          defaults.runner.claimMs,
-        )
-      initial = false
-      assert.equal(
-        yield* awaiting(
-          `${step} ${queued.stage} ${key}`,
-          Queue.take(completed),
-        ),
-        key,
+      const milestone = `${step} ${queued.stage} entry ${queued.entry} ${key}`
+      // Why: each runner claims once at startup. No schedule has to fire
+      // between attempts, even while arranging the first review.
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const runner = yield* factoryRunner(steps, {
+            blobs,
+            provider: (fake) => ({ ...fake, name: 'local' }),
+            secrets: [
+              ['ANTHROPIC_API_KEY', 'auth-value'],
+              ['FACTORY_PUSH_TOKEN', 'push-value'],
+            ],
+            answer: (_, command) => answer(command),
+            overrides,
+          })
+          assert.equal(
+            yield* awaiting(milestone, Queue.take(completed)),
+            key,
+            milestone,
+          )
+          yield* runner.stop
+          sessions.push(...runner.sessions)
+          sandboxes.push(...runner.sandboxes)
+          for (const [attempt, phase] of runner.phases)
+            phases.set(attempt, phase)
+        }),
       )
     }
   })
-  return { receipts, events, next }
+  return { replies, events, next, sessions, sandboxes }
 })
 
 const specialists = ['adversarial', 'ux', 'comment', 'ci_security', 'integrity']
@@ -133,10 +169,9 @@ const correction = Effect.fnUntraced(function* (
   assert.isDefined(example)
   const { project } = yield* applyFiles(suite.files)
   const run = yield* startCase(project, example)
-  const { receipts, events, next } = yield* reviewSteps(run)
-  const replies = new Map<string, string>()
   const returning = new Set<string>()
-  const { sessions, sandboxes } = yield* runWithFakes(
+  const review = yield* reviewSteps(
+    run,
     (turn, message, session) => {
       const steps = run.script(turn, message, session)
       if (session.env.HANDOFF === 'true') {
@@ -185,38 +220,13 @@ const correction = Effect.fnUntraced(function* (
         ]
       return steps
     },
-    {
-      provider: (fake) => ({ ...fake, name: 'local' }),
-      secrets: [
-        ['ANTHROPIC_API_KEY', 'auth-value'],
-        ['FACTORY_PUSH_TOKEN', 'push-value'],
-      ],
-      answer: (_, command) => run.answer(command),
-      overrides: {
-        ...receipts,
-        callTool: (input) =>
-          Effect.tap(run.form.callTool(input), (reply) =>
-            Effect.gen(function* () {
-              if (input.tool !== 'get_task') return
-              replies.set(
-                `${input.run}:${input.attempt}`,
-                JSON.stringify(reply),
-              )
-              if (returning.has(input.run) && input.attempt === 1)
-                yield* run.form.giveBack({
-                  run: input.run,
-                  attempt: input.attempt,
-                  activeMs: 0,
-                })
-            }),
-          ),
-      },
-    },
+    run.answer,
+    returning,
   )
-  yield* next('correction.initialGate', 'no_plan')
+  yield* review.next('correction.initialGate', 'no_plan')
   yield* run.observe()
-  yield* next('correction.correct', 'correct')
-  return { example, run, events, next, replies, sessions, sandboxes }
+  yield* review.next('correction.correct', 'correct')
+  return { example, run, ...review }
 })
 
 it.effect('each first reviewer can write only its own report', () =>
@@ -276,7 +286,7 @@ it.effect('each first reviewer can write only its own report', () =>
 
 type Store = Effect.Services<ReturnType<Parameters<typeof withStore>[0]>>
 
-// Why: re-entry needs a real first review. Keep its runner and clock in the
+// Why: re-entry needs a real first review. Keep its store and clock in the
 // setup scope until the test ends, without sharing any task between cases.
 function firstReview<A, E>(setup: Effect.Effect<A, E, Store>) {
   let fixture: A
@@ -442,10 +452,9 @@ const pendingSecurity = Effect.gen(function* () {
   assert.isDefined(sensitive)
   const { project } = yield* applyFiles(suite.files)
   const run = yield* startCase(project, sensitive)
-  const { receipts, events, next } = yield* reviewSteps(run)
-  const replies = new Map<string, string>()
   let script = { script: run.script, answer: run.answer }
-  const { sessions, sandboxes, phases } = yield* factoryRunner(
+  const review = yield* reviewSteps(
+    run,
     (turn, message, session) => {
       const steps = script.script(turn, message, session)
       const stage = session.env.NIGEL_STAGE
@@ -503,40 +512,15 @@ const pendingSecurity = Effect.gen(function* () {
       }
       return steps
     },
-    {
-      provider: (fake) => ({ ...fake, name: 'local' }),
-      secrets: [
-        ['ANTHROPIC_API_KEY', 'auth-value'],
-        ['FACTORY_PUSH_TOKEN', 'push-value'],
-      ],
-      answer: (_, command) => script.answer(command),
-      overrides: {
-        ...receipts,
-        callTool: (input) =>
-          Effect.tap(run.form.callTool(input), (reply) =>
-            Effect.sync(() => {
-              if (input.tool === 'get_task')
-                replies.set(
-                  `${input.run}:${input.attempt}`,
-                  JSON.stringify(reply),
-                )
-            }),
-          ),
-      },
-    },
+    (command) => script.answer(command),
   )
-  yield* next('reviews.initialGate', 'no_plan')
+  yield* review.next('reviews.initialGate', 'no_plan')
   yield* run.observe()
-  yield* next('reviews.initialStop', 'before_verdict')
+  yield* review.next('reviews.initialStop', 'before_verdict')
   return {
     sensitive,
     run,
-    events,
-    next,
-    replies,
-    sessions,
-    sandboxes,
-    phases,
+    ...review,
     useScript(value: typeof script) {
       script = value
     },
@@ -557,7 +541,6 @@ describe('after a security finding', () => {
           replies,
           sessions,
           sandboxes,
-          phases,
           useScript,
         }) =>
           Effect.gen(function* () {
@@ -633,7 +616,6 @@ describe('after a security finding', () => {
               const stop = yield* next(
                 `reviews.entry${entry}Stop`,
                 entry === 2 ? 'review_verdict' : 'eligibility',
-                entry === 2 ? phases : undefined,
               )
               assert.deepInclude(stop.visits, {
                 build: entry,
