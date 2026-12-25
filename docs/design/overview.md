@@ -14,7 +14,7 @@ The [first version](../roadmap.md#milestones) runs through 0.3. These are goals,
 - A process that the engine enforces. Where the sandbox isolates, order, approvals and budgets do not depend on an agent behaving well (see [Control at the edges](runs-and-sandboxes.md#control-at-the-edges)).
 - Swappable harnesses, sandboxes and connectors, each behind a plug-in interface with two real implementations.
 - One durable, ordered history per task. People can watch it live, replay it, and steer the work through Slack.
-- No duplicate work: one signal starts at most one task in a project. After a crash the engine either continues safely or tells a person what needs a decision (see [Runs, runners and workspaces](runs-and-sandboxes.md#runs-runners-and-workspaces)).
+- No duplicate work: one signal starts at most one task in a project. After a crash the engine either continues safely or tells a person what needs a decision (see [When a replacement is safe](../internals/run-lifecycle.md#when-a-replacement-is-safe)).
 - Steps that need no model cost no tokens.
 - One path that works end to end (see [Milestones](../roadmap.md#milestones)).
 

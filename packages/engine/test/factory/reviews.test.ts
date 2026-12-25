@@ -1,20 +1,21 @@
 import { ok } from 'node:assert/strict'
 import { dirname, resolve } from 'node:path'
-import { assert, it } from '@effect/vitest'
-import { Effect } from 'effect'
+import { assert, beforeAll, describe, it } from '@effect/vitest'
+import { Effect, Queue } from 'effect'
 import { stageScript, startCase } from '../../src/cases/agent.ts'
 import { checkSuite } from '../../src/definition/cases.ts'
-import {
-  type FoldedRun,
-  type FoldedTask,
-  foldEvents,
-} from '../../src/engine/fold.ts'
+import { type FoldedRun, foldEvents } from '../../src/engine/fold.ts'
 import { moveTask } from '../../src/engine/move.ts'
+import type { SessionRecord } from '../../src/harness/fake.ts'
+import type { RunnerForm } from '../../src/runner/api.ts'
+import { Blobs } from '../../src/runner/blobs.ts'
+import type { RecordedSandbox } from '../../src/sandbox/fake.ts'
 import { Database } from '../../src/store/database.ts'
+import { defaults } from '../../src/store/defaults.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { approve } from '../helpers/engine.ts'
-import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import { awaiting } from '../helpers/receipts.ts'
 import { applyFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
 import {
@@ -23,12 +24,25 @@ import {
   observed,
   type Timing,
 } from '../helpers/timing.ts'
-import { factoryRunner } from './progress.ts'
+import { factoryFixture } from './fixture.ts'
+import { attemptKey, factoryRunner } from './progress.ts'
 
-const reviewHistory = Effect.fnUntraced(function* (task: string) {
+const root = resolve(import.meta.dirname, '../../../..')
+const checked = checkSuite(resolve(root, '.nigel'), { root })
+let suite: NonNullable<Effect.Success<typeof checked>['suite']>
+beforeAll(async () => {
+  const result = await Effect.runPromise(checked)
+  assert.isDefined(result.suite, JSON.stringify(result.problems))
+  suite = result.suite
+})
+
+const reviewHistory = Effect.fnUntraced(function* (
+  task: string,
+  after?: string,
+) {
   const db = yield* Database
-  const events = yield* readThread(db, task)
-  while (events.length) {
+  const events = yield* readThread(db, task, { after })
+  while (events.length && events.length % defaults.thread.page === 0) {
     const page = yield* readThread(db, task, { after: events.at(-1)?.cursor })
     if (!page.length) break
     events.push(...page)
@@ -36,645 +50,732 @@ const reviewHistory = Effect.fnUntraced(function* (task: string) {
   return events
 })
 
-it.effect(
-  'a replacement attempt gets only its own correction and removal clears both copies',
-  () =>
-    withStore(() =>
-      Effect.gen(function* () {
-        const root = resolve(import.meta.dirname, '../../../..')
-        const { suite, problems } = yield* checkSuite(resolve(root, '.nigel'), {
-          root,
-        })
-        assert.isDefined(suite, JSON.stringify(problems))
-        const example = suite.cases.find((c) => c.name === 'correction')
-        assert.isDefined(example)
-        const { project } = yield* applyFiles(suite.files)
-        const run = yield* startCase(project, example)
-        const replies = new Map<string, string>()
-        const returning = new Set<string>()
-        const specialists = [
-          'adversarial',
-          'ux',
-          'comment',
-          'ci_security',
-          'integrity',
+const reviewSteps = Effect.fnUntraced(function* (
+  { id, form }: Effect.Success<ReturnType<typeof startCase>>,
+  steps: Parameters<typeof factoryRunner>[0],
+  answer: ReturnType<typeof stageScript>['answer'],
+  returning?: ReadonlySet<string>,
+) {
+  const blobs = yield* Blobs
+  const sessions: SessionRecord[] = []
+  const sandboxes: RecordedSandbox[] = []
+  const replies = new Map<string, string>()
+  const completed = yield* Queue.unbounded<string | null>()
+  const overrides: Partial<RunnerForm> = {
+    // Why: an attempt given back during its turn confirms instead of ending.
+    confirm: (input) =>
+      Effect.tap(form.confirm(input), () =>
+        Queue.offer(completed, attemptKey(input.run, input.attempt)),
+      ),
+    callTool: (input) =>
+      Effect.tap(form.callTool(input), (reply) =>
+        Effect.gen(function* () {
+          if (input.tool !== 'get_task') return
+          replies.set(
+            attemptKey(input.run, input.attempt),
+            JSON.stringify(reply),
+          )
+          if (returning?.has(input.run) && input.attempt === 1)
+            yield* form.giveBack({
+              run: input.run,
+              attempt: input.attempt,
+              activeMs: 0,
+            })
+        }),
+      ),
+  }
+  const events: Effect.Success<ReturnType<typeof reviewHistory>> = []
+  const phases: Effect.Success<ReturnType<typeof factoryRunner>>['phases'] =
+    new Map()
+  const next = Effect.fnUntraced(function* (
+    step: Parameters<typeof observed>[0],
+    stop:
+      | 'no_plan'
+      | 'correct'
+      | 'before_verdict'
+      | 'confirm_without_plan'
+      | 'review_verdict'
+      | 'eligibility',
+  ) {
+    const stopped = observed(
+      step,
+      (task) => {
+        if (
+          (stop === 'correct' && task.stage === stop) ||
+          (stop === 'before_verdict' && task.stage === 'review_verdict')
+        ) {
+          assert.equal(task.state, 'open')
+          return true
+        }
+        if (task.state === 'open') return false
+        if (stop === 'no_plan' || stop === 'confirm_without_plan')
+          assert.deepInclude(task, { state: 'waiting', stage: stop }, step)
+        else
+          assert.deepInclude(
+            task,
+            { state: 'needs_decision', stage: stop, reason: 'stopped' },
+            step,
+          )
+        return true
+      },
+      step === 'reviews.entry2Stop' ? phases : undefined,
+    )
+    while (true) {
+      events.push(...(yield* reviewHistory(id, events.at(-1)?.cursor)))
+      const state = foldEvents(events)
+      if (stopped(state)) return state
+      const latest = Object.entries(state.runs).at(-1)
+      assert.isDefined(latest)
+      const [run, queued] = latest
+      assert.equal(queued.state, 'queued', step)
+      assert.equal(queued.stage, state.stage, step)
+      assert.equal(queued.entry, state.visits[queued.stage], step)
+      const key = attemptKey(run, (queued.attempt ?? 0) + 1)
+      const milestone = `${step} ${queued.stage} entry ${queued.entry} ${key}`
+      // Why: each runner claims once at startup. No schedule has to fire
+      // between attempts, even while arranging the first review.
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const runner = yield* factoryRunner(
+            steps,
+            {
+              blobs,
+              provider: (fake) => ({ ...fake, name: 'local' }),
+              secrets: [
+                ['ANTHROPIC_API_KEY', 'auth-value'],
+                ['FACTORY_PUSH_TOKEN', 'push-value'],
+              ],
+              answer: (_, command) => answer(command),
+              overrides,
+            },
+            completed,
+          )
+          runner.watch(key)
+          assert.equal(
+            yield* awaiting(milestone, Queue.take(completed)),
+            key,
+            milestone,
+          )
+          yield* runner.stop
+          sessions.push(...runner.sessions)
+          sandboxes.push(...runner.sandboxes)
+          for (const [attempt, phase] of runner.phases)
+            phases.set(attempt, phase)
+        }),
+      )
+    }
+  })
+  return { replies, events, next, sessions, sandboxes }
+})
+
+const specialists = ['adversarial', 'ux', 'comment', 'ci_security', 'integrity']
+const reports = ['standards', 'requirements', ...specialists, 'security']
+
+const correction = Effect.fnUntraced(function* (
+  round: 'first' | 'replacement',
+) {
+  const example = suite.cases.find((c) => c.name === 'correction')
+  assert.isDefined(example)
+  const { project } = yield* applyFiles(suite.files)
+  const run = yield* startCase(project, example)
+  const returning = new Set<string>()
+  const review = yield* reviewSteps(
+    run,
+    (turn, message, session) => {
+      const steps = run.script(turn, message, session)
+      if (session.env.HANDOFF === 'true') {
+        returning.add(String(session.env.NIGEL_RUN_ID))
+        return [{ type: 'call', name: 'get_task', args: {} }, ...steps]
+      }
+      if (round === 'first' && session.env.HANDOFF === 'false') {
+        const subjects = reports.map((name) => `${name}.json`)
+        const role = session.env.NIGEL_STAGE?.replace(/_review$/, '')
+        if (role && specialists.includes(role)) {
+          const workspace = dirname(String(session.env.NIGEL_FILES))
+          subjects.push(
+            ...reports.map((name) => `${workspace}/${name}.json`),
+            `${workspace}/identity.json`,
+            `${workspace}/nested/${role}.json`,
+            `${workspace}/nested/../${role}.json`,
+            `/other/workspace/${role}.json`,
+          )
+        }
+        return [
+          { type: 'call', name: 'get_task', args: {} },
+          ...subjects.map((subject) => ({
+            type: 'permission' as const,
+            id: subject,
+            kind: 'edit' as const,
+            subject,
+            title: 'Write',
+            allow: [],
+            deny: [],
+          })),
+          ...steps,
         ]
-        const reports = [
-          'standards',
-          'requirements',
-          ...specialists,
-          'security',
-        ]
-        const { sessions, sandboxes } = yield* runWithFakes(
-          (turn, message, session) => {
-            const steps = run.script(turn, message, session)
-            if (session.env.HANDOFF === 'true') {
-              returning.add(String(session.env.NIGEL_RUN_ID))
-              return [{ type: 'call', name: 'get_task', args: {} }, ...steps]
-            }
-            if (session.env.HANDOFF === 'false') {
-              const subjects = reports.map((name) => `${name}.json`)
-              const role = session.env.NIGEL_STAGE?.replace(/_review$/, '')
-              if (role && specialists.includes(role)) {
-                const workspace = dirname(String(session.env.NIGEL_FILES))
-                subjects.push(
-                  ...reports.map((name) => `${workspace}/${name}.json`),
-                  `${workspace}/identity.json`,
-                  `${workspace}/nested/${role}.json`,
-                  `${workspace}/nested/../${role}.json`,
-                  `/other/workspace/${role}.json`,
-                )
-              }
-              return [
-                { type: 'call', name: 'get_task', args: {} },
-                ...subjects.map((subject) => ({
-                  type: 'permission' as const,
-                  id: subject,
-                  kind: 'edit' as const,
-                  subject,
-                  title: 'Write',
-                  allow: [],
-                  deny: [],
-                })),
-                ...steps,
-              ]
-            }
-            if (session.env.NIGEL_STAGE === 'implement')
-              return [
-                {
-                  type: 'call',
-                  name: 'add_follow_up',
-                  args: {
-                    key: 'example',
-                    title: 'Other example',
-                    reason: 'Outside this change',
-                  },
-                },
-                ...steps,
-              ]
-            return steps
-          },
+      }
+      if (session.env.NIGEL_STAGE === 'implement')
+        return [
           {
-            provider: (fake) => ({ ...fake, name: 'local' }),
-            secrets: [
-              ['ANTHROPIC_API_KEY', 'auth-value'],
-              ['FACTORY_PUSH_TOKEN', 'push-value'],
-            ],
-            answer: (_, command) => run.answer(command),
-            overrides: {
-              callTool: (input) =>
-                Effect.tap(run.form.callTool(input), (reply) =>
-                  Effect.gen(function* () {
-                    if (input.tool !== 'get_task') return
-                    replies.set(
-                      `${input.run}:${input.attempt}`,
-                      JSON.stringify(reply),
-                    )
-                    if (returning.has(input.run) && input.attempt === 1)
-                      yield* run.form.giveBack({
-                        run: input.run,
-                        attempt: input.attempt,
-                        activeMs: 0,
-                      })
-                  }),
-                ),
+            type: 'call',
+            name: 'add_follow_up',
+            args: {
+              key: 'example',
+              title: 'Other example',
+              reason: 'Outside this change',
             },
           },
-        )
-        yield* untilTask(
-          run.id,
-          observed('correction.initialGate', (t) => t.state === 'waiting'),
-        )
-        yield* run.observe()
-        yield* untilTask(
-          run.id,
-          observed(
-            'correction.firstStandards',
-            (t) => t.visits.standards_review === 1,
-          ),
-        )
-        yield* untilTask(
-          run.id,
-          observed('correction.firstUx', (t) => t.visits.ux_review === 1),
-        )
-        yield* untilTask(
-          run.id,
-          observed(
-            'correction.integrity',
-            (t) => t.visits.integrity_review === 1,
-          ),
-        )
-        yield* untilTask(
-          run.id,
-          observed('correction.correct', (t) => t.visits.correct === 1),
-        )
-        yield* untilTask(
-          run.id,
-          observed('correction.answer', (t) => t.visits.answer === 1),
-        )
-        yield* untilTask(
-          run.id,
-          observed(
-            'correction.secondStandards',
-            (t) => t.visits.standards_review === 2,
-          ),
-        )
-        yield* untilTask(
-          run.id,
-          observed('correction.secondUx', (t) => t.visits.ux_review === 2),
-        )
-        yield* untilTask(
-          run.id,
-          observed(
-            'correction.finalDecision',
-            (t) => t.state === 'needs_decision',
-          ),
-        )
-        assert.deepStrictEqual((yield* run.observe())?.problems, [])
-        const history = reviewHistory(run.id)
-        const events = yield* history
-        assert.lengthOf(
-          events.filter((e) => e.type === 'follow_up.added'),
-          1,
-        )
-        const first = sessions.filter((s) => s.env.HANDOFF === 'false')
-        assert.lengthOf(first, reports.length)
-        for (const [index, { env, messages }] of first.entries()) {
-          const name = reports[index]
-          const stage = name === 'security' ? name : `${name}_review`
-          assert.equal(env.NIGEL_STAGE, stage)
-          const reply = replies.get(`${env.NIGEL_RUN_ID}:1`)
-          assert.isDefined(reply)
-          assert.include(messages.join(''), 'brief.json')
-          assert.include(messages.join(''), 'paths.txt')
-          assert.notMatch(messages.join('') + reply, /Private |Other example/)
-          const box = sandboxes.find((b) =>
-            b.commands.some((c) => c.env.NIGEL_RUN_ID === env.NIGEL_RUN_ID),
-          )
-          assert.isDefined(box)
-          assert.equal(
-            new TextDecoder().decode(
-              box.files.get(String(env.NIGEL_FILE_CATALOGUE)),
-            ),
-            '[]',
-          )
-          const expected = reports.map((role) =>
-            role === name ? 'allow' : 'deny',
-          )
-          if (name && specialists.includes(name)) {
-            assert.include(
-              messages.join(''),
-              `base/scripts/review-prompts/${stage}.md`,
-            )
-            expected.push(...expected, 'deny', 'deny', 'deny', 'deny')
-          }
-          assert.deepStrictEqual(
-            events
-              .filter(
-                (e) =>
-                  e.run === env.NIGEL_RUN_ID && e.type === 'permission.decided',
-              )
-              .map((e) => (e.payload as { decision: string }).decision),
-            expected,
-            stage,
-          )
-        }
-        const reviewers = sessions.filter((s) => s.env.HANDOFF === 'true')
-        const roles = [
-          'standards',
-          'requirements',
-          'ux',
-          'integrity',
-          'security',
+          ...steps,
         ]
-        assert.lengthOf(reviewers, 2 * roles.length)
-        for (const name of roles) {
-          const stage = name === 'security' ? name : `${name}_review`
-          const attempts = reviewers.filter((s) => s.env.NIGEL_STAGE === stage)
-          assert.deepStrictEqual(
-            attempts.map((s) => s.env.NIGEL_ATTEMPT),
-            ['1', '2'],
+      return steps
+    },
+    run.answer,
+    returning,
+  )
+  yield* review.next('correction.initialGate', 'no_plan')
+  yield* run.observe()
+  yield* review.next('correction.correct', 'correct')
+  return { example, run, ...review }
+})
+
+it.effect('each first reviewer can write only its own report', () =>
+  withStore(() =>
+    Effect.gen(function* () {
+      const { events, replies, sessions, sandboxes } =
+        yield* correction('first')
+      assert.lengthOf(
+        events.filter((e) => e.type === 'follow_up.added'),
+        1,
+      )
+      const first = sessions.filter((s) => s.env.HANDOFF === 'false')
+      assert.lengthOf(first, reports.length)
+      for (const [index, { env, messages }] of first.entries()) {
+        const name = reports[index]
+        const stage = name === 'security' ? name : `${name}_review`
+        assert.equal(env.NIGEL_STAGE, stage)
+        const reply = replies.get(`${env.NIGEL_RUN_ID}:1`)
+        assert.isDefined(reply)
+        assert.include(messages.join(''), 'brief.json')
+        assert.include(messages.join(''), 'paths.txt')
+        assert.notMatch(messages.join('') + reply, /Private |Other example/)
+        const box = sandboxes.find((b) =>
+          b.commands.some((c) => c.env.NIGEL_RUN_ID === env.NIGEL_RUN_ID),
+        )
+        assert.isDefined(box)
+        assert.equal(
+          new TextDecoder().decode(
+            box.files.get(String(env.NIGEL_FILE_CATALOGUE)),
+          ),
+          '[]',
+        )
+        const expected = reports.map((role) =>
+          role === name ? 'allow' : 'deny',
+        )
+        if (name && specialists.includes(name)) {
+          assert.include(
+            messages.join(''),
+            `base/scripts/review-prompts/${stage}.md`,
           )
-          assert.equal(
-            attempts[0]?.env.NIGEL_IDEMPOTENCY_KEY,
-            attempts[1]?.env.NIGEL_IDEMPOTENCY_KEY,
-          )
-          const path = `${name}-handoff.json`
-          const artifact = events.find(
-            (e) =>
-              e.type === 'artifact.added' &&
-              (e.payload as { path: string }).path === path,
-          )
-          assert.isDefined(artifact)
-          for (const { env, messages } of attempts) {
-            assert.equal(env.HEAD_COMMIT, 'c'.repeat(40))
-            assert.equal(env.BUILD_ROUND, '2')
-            assert.include(messages.join(''), 'brief.json')
-            assert.include(messages.join(''), 'handoff.json')
-            const box = sandboxes.find((b) =>
-              b.commands.some(
-                (c) =>
-                  c.env.NIGEL_RUN_ID === env.NIGEL_RUN_ID &&
-                  c.env.NIGEL_ATTEMPT === env.NIGEL_ATTEMPT,
-              ),
-            )
-            assert.isDefined(box)
-            const read = (file: string) =>
-              new TextDecoder().decode(box.files.get(file))
-            assert.deepStrictEqual(
-              [...box.files.keys()].filter((p) =>
-                p.startsWith(`${env.NIGEL_FILES}/`),
-              ),
-              [`${env.NIGEL_FILES}/${path}`],
-            )
-            assert.equal(
-              read(`${env.NIGEL_FILES}/${path}`),
-              example.outputs?.[`prepare_${name}`]?.[0]?.[0]?.[1],
-            )
-            assert.equal(
-              JSON.parse(read(`${env.NIGEL_FILES}/${path}`)).source,
-              `claude:${stage}`,
-            )
-            const reply = replies.get(
-              `${env.NIGEL_RUN_ID}:${env.NIGEL_ATTEMPT}`,
-            )
-            assert.isDefined(reply)
-            for (const text of [
-              messages.join(''),
-              reply,
-              read(String(env.NIGEL_FILE_CATALOGUE)),
-            ]) {
-              assert.include(text, path)
-              assert.notMatch(
-                text,
-                /Private |answers\.json|findings\.json|Other example/,
-              )
-              for (const other of roles.filter((role) => role !== name))
-                assert.notInclude(text, `prepare_${other}`)
-            }
-            const spec = events.find(
-              (e) =>
-                e.type === 'run.spec' &&
-                e.run === env.NIGEL_RUN_ID &&
-                e.attempt === Number(env.NIGEL_ATTEMPT),
-            )
-            assert.isDefined(spec)
-            assert.include(
-              (spec.payload as { events: string[] }).events,
-              artifact.cursor,
-            )
-          }
-          if (name === 'standards') {
-            yield* removePayload(
-              run.id,
-              artifact.cursor,
-              'Private handoff',
-              alice,
-            )
-            const after = yield* history
-            const removal = after.findLast((e) => e.type === 'payload.removed')
-            assert.isDefined(removal)
-            const { prompts } = removal.payload as {
-              prompts: { run: string; attempt: number }[]
-            }
-            assert.sameDeepMembers(
-              prompts,
-              attempts.map(({ env }) => ({
-                run: env.NIGEL_RUN_ID,
-                attempt: Number(env.NIGEL_ATTEMPT),
-              })),
-            )
-            assert.include(JSON.stringify(after), 'requirements-handoff.json')
-          }
+          expected.push(...expected, 'deny', 'deny', 'deny', 'deny')
         }
-      }),
-    ),
-  30000,
+        assert.deepStrictEqual(
+          events
+            .filter(
+              (e) =>
+                e.run === env.NIGEL_RUN_ID && e.type === 'permission.decided',
+            )
+            .map((e) => (e.payload as { decision: string }).decision),
+          expected,
+          stage,
+        )
+      }
+    }),
+  ),
 )
 
-it.effect(
-  'independent reviews recheck security findings, then skip security after a clean report',
-  () =>
-    withStore(() =>
-      Effect.gen(function* () {
-        const root = resolve(import.meta.dirname, '../../../..')
-        const { suite, problems } = yield* checkSuite(resolve(root, '.nigel'), {
-          root,
-        })
-        assert.isDefined(suite, JSON.stringify(problems))
-        const small = suite.cases.find((c) => c.name === 'small')
-        assert.isDefined(small)
-        const sensitive = suite.cases.find((c) => c.name === 'sensitive')
-        assert.isDefined(sensitive)
-        const { project } = yield* applyFiles(suite.files)
-        const run = yield* startCase(project, sensitive)
-        const replies = new Map<string, string>()
-        let script = { script: run.script, answer: run.answer }
-        const { sessions, sandboxes, phases } = yield* factoryRunner(
-          (turn, message, session) => {
-            const steps = script.script(turn, message, session)
-            const stage = session.env.NIGEL_STAGE
-            if (stage === 'implement')
-              return [
-                {
-                  type: 'call',
-                  name: 'post_update',
-                  args: { text: 'Builder rationale' },
-                },
-                { type: 'write', path: 'draft.txt', text: 'Private draft' },
-                {
-                  type: 'call',
-                  name: 'add_artifact',
-                  args: { path: 'draft.txt' },
-                },
-                ...steps,
-              ]
-            if (stage?.endsWith('_review') || stage === 'security') {
-              const peer =
-                stage === 'standards_review'
-                  ? 'requirements.json'
-                  : 'standards.json'
-              return [
-                ...(
-                  [
-                    ['read', 'references/ve.txt'],
-                    ['read', 'base/unchanged.ts'],
-                    ['execute', 'git grep verifyExpiry'],
-                    ['edit', 'base/unchanged.ts'],
-                    ['edit', 'standards.json'],
-                    ['edit', 'requirements.json'],
-                    ['edit', 'security.json'],
-                  ] as const
-                ).map(([kind, subject]) => ({
-                  type: 'permission' as const,
-                  id: `${kind}:${subject}`,
-                  kind,
-                  subject,
-                  title: subject,
-                  allow:
-                    subject === peer
-                      ? [
-                          {
-                            type: 'write' as const,
-                            path: peer,
-                            text: 'Forged report',
-                          },
-                        ]
-                      : [],
-                  deny: [],
-                })),
-                { type: 'call', name: 'add_artifact', args: { path: peer } },
-                { type: 'call', name: 'get_task', args: {} },
-                ...steps,
-              ]
-            }
-            return steps
-          },
-          {
-            provider: (fake) => ({ ...fake, name: 'local' }),
-            secrets: [
-              ['ANTHROPIC_API_KEY', 'auth-value'],
-              ['FACTORY_PUSH_TOKEN', 'push-value'],
-            ],
-            answer: (_, command) => script.answer(command),
-            overrides: {
-              callTool: (input) =>
-                Effect.tap(run.form.callTool(input), (reply) =>
-                  Effect.sync(() => {
-                    if (input.tool === 'get_task')
-                      replies.set(input.run, JSON.stringify(reply))
-                  }),
+describe('after a correction request', () => {
+  const reenter = factoryFixture(correction('replacement'))
+  it.effect(
+    'a replacement attempt gets only its own correction and removal clears both copies',
+    () =>
+      reenter(({ example, run, events, next, replies, sessions, sandboxes }) =>
+        Effect.gen(function* () {
+          const final = yield* next(
+            'correction.finalDecision',
+            'review_verdict',
+          )
+          assert.deepInclude(final.visits, {
+            standards_review: 2,
+            ux_review: 2,
+            integrity_review: 2,
+            correct: 1,
+            answer: 1,
+            review_verdict: 2,
+          })
+          assert.deepStrictEqual((yield* run.observe())?.problems, [])
+          assert.lengthOf(
+            events.filter((e) => e.type === 'follow_up.added'),
+            1,
+          )
+          const reviewers = sessions.filter((s) => s.env.HANDOFF === 'true')
+          const roles = [
+            'standards',
+            'requirements',
+            'ux',
+            'integrity',
+            'security',
+          ]
+          assert.lengthOf(reviewers, 2 * roles.length)
+          for (const name of roles) {
+            const stage = name === 'security' ? name : `${name}_review`
+            const attempts = reviewers.filter(
+              (s) => s.env.NIGEL_STAGE === stage,
+            )
+            assert.deepStrictEqual(
+              attempts.map((s) => s.env.NIGEL_ATTEMPT),
+              ['1', '2'],
+            )
+            assert.equal(
+              attempts[0]?.env.NIGEL_IDEMPOTENCY_KEY,
+              attempts[1]?.env.NIGEL_IDEMPOTENCY_KEY,
+            )
+            const path = `${name}-handoff.json`
+            const artifact = events.find(
+              (e) =>
+                e.type === 'artifact.added' &&
+                (e.payload as { path: string }).path === path,
+            )
+            assert.isDefined(artifact)
+            for (const { env, messages } of attempts) {
+              assert.equal(env.HEAD_COMMIT, 'c'.repeat(40))
+              assert.equal(env.BUILD_ROUND, '2')
+              assert.include(messages.join(''), 'brief.json')
+              assert.include(messages.join(''), 'handoff.json')
+              const box = sandboxes.find((b) =>
+                b.commands.some(
+                  (c) =>
+                    c.env.NIGEL_RUN_ID === env.NIGEL_RUN_ID &&
+                    c.env.NIGEL_ATTEMPT === env.NIGEL_ATTEMPT,
                 ),
-            },
+              )
+              assert.isDefined(box)
+              const read = (file: string) =>
+                new TextDecoder().decode(box.files.get(file))
+              assert.deepStrictEqual(
+                [...box.files.keys()].filter((p) =>
+                  p.startsWith(`${env.NIGEL_FILES}/`),
+                ),
+                [`${env.NIGEL_FILES}/${path}`],
+              )
+              assert.equal(
+                read(`${env.NIGEL_FILES}/${path}`),
+                example.outputs?.[`prepare_${name}`]?.[0]?.[0]?.[1],
+              )
+              assert.equal(
+                JSON.parse(read(`${env.NIGEL_FILES}/${path}`)).source,
+                `claude:${stage}`,
+              )
+              const reply = replies.get(
+                `${env.NIGEL_RUN_ID}:${env.NIGEL_ATTEMPT}`,
+              )
+              assert.isDefined(reply)
+              for (const text of [
+                messages.join(''),
+                reply,
+                read(String(env.NIGEL_FILE_CATALOGUE)),
+              ]) {
+                assert.include(text, path)
+                assert.notMatch(
+                  text,
+                  /Private |answers\.json|findings\.json|Other example/,
+                )
+                for (const other of roles.filter((role) => role !== name))
+                  assert.notInclude(text, `prepare_${other}`)
+              }
+              const spec = events.find(
+                (e) =>
+                  e.type === 'run.spec' &&
+                  e.run === env.NIGEL_RUN_ID &&
+                  e.attempt === Number(env.NIGEL_ATTEMPT),
+              )
+              assert.isDefined(spec)
+              assert.include(
+                (spec.payload as { events: string[] }).events,
+                artifact.cursor,
+              )
+            }
+            if (name === 'standards') {
+              yield* removePayload(
+                run.id,
+                artifact.cursor,
+                'Private handoff',
+                alice,
+              )
+              const after = yield* reviewHistory(run.id)
+              const removal = after.findLast(
+                (e) => e.type === 'payload.removed',
+              )
+              assert.isDefined(removal)
+              const { prompts } = removal.payload as {
+                prompts: { run: string; attempt: number }[]
+              }
+              assert.sameDeepMembers(
+                prompts,
+                attempts.map(({ env }) => ({
+                  run: env.NIGEL_RUN_ID,
+                  attempt: Number(env.NIGEL_ATTEMPT),
+                })),
+              )
+              assert.include(JSON.stringify(after), 'requirements-handoff.json')
+            }
+          }
+        }),
+      ),
+  )
+})
+
+const pendingSecurity = Effect.gen(function* () {
+  const sensitive = suite.cases.find((c) => c.name === 'sensitive')
+  assert.isDefined(sensitive)
+  const { project } = yield* applyFiles(suite.files)
+  const run = yield* startCase(project, sensitive)
+  let script = { script: run.script, answer: run.answer }
+  const review = yield* reviewSteps(
+    run,
+    (turn, message, session) => {
+      const steps = script.script(turn, message, session)
+      const stage = session.env.NIGEL_STAGE
+      if (stage === 'implement')
+        return [
+          {
+            type: 'call',
+            name: 'post_update',
+            args: { text: 'Builder rationale' },
           },
-        )
-        const stopped = (t: FoldedTask) => t.state === 'needs_decision'
-        yield* untilTask(
-          run.id,
-          observed('reviews.initialGate', (t) => t.state === 'waiting'),
-        )
-        yield* run.observe()
-        yield* untilTask(run.id, observed('reviews.initialStop', stopped))
-        assert.deepStrictEqual((yield* run.observe())?.problems, [])
-        const original = sensitive.outputs?.security?.[0]?.[0]?.[1]
-        assert.isDefined(original)
-        const clean = JSON.stringify({
-          ...JSON.parse(original),
-          entry: 2,
-          findings: [],
-        })
-        const check = small.stages.check?.[0]
-        ok(typeof check === 'object' && typeof check.result === 'object')
-        for (const entry of [2, 3, 4] as const) {
-          script = stageScript(
-            {
-              ...small.stages,
-              ...(entry === 2
-                ? {
-                    review_verdict: [
-                      {
-                        exit_code: 0,
-                        result: {
-                          verdict: 'ask',
-                          sources: [],
-                          securityPending: true,
-                        },
-                      },
-                    ],
-                  }
-                : {}),
-              check: [{ exit_code: 0, result: { ...check.result, entry } }],
-              security: [{ status: 'complete', summary: 'Owner verified.' }],
-              check_security: [
+          { type: 'write', path: 'draft.txt', text: 'Private draft' },
+          {
+            type: 'call',
+            name: 'add_artifact',
+            args: { path: 'draft.txt' },
+          },
+          ...steps,
+        ]
+      if (stage?.endsWith('_review') || stage === 'security') {
+        const peer =
+          stage === 'standards_review' ? 'requirements.json' : 'standards.json'
+        return [
+          ...(
+            [
+              ['read', 'references/ve.txt'],
+              ['read', 'base/unchanged.ts'],
+              ['execute', 'git grep verifyExpiry'],
+              ['edit', 'base/unchanged.ts'],
+              ['edit', 'standards.json'],
+              ['edit', 'requirements.json'],
+              ['edit', 'security.json'],
+            ] as const
+          ).map(([kind, subject]) => ({
+            type: 'permission' as const,
+            id: `${kind}:${subject}`,
+            kind,
+            subject,
+            title: subject,
+            allow:
+              subject === peer
+                ? [
+                    {
+                      type: 'write' as const,
+                      path: peer,
+                      text: 'Forged report',
+                    },
+                  ]
+                : [],
+            deny: [],
+          })),
+          { type: 'call', name: 'add_artifact', args: { path: peer } },
+          { type: 'call', name: 'get_task', args: {} },
+          ...steps,
+        ]
+      }
+      return steps
+    },
+    (command) => script.answer(command),
+  )
+  yield* review.next('reviews.initialGate', 'no_plan')
+  yield* run.observe()
+  yield* review.next('reviews.initialStop', 'before_verdict')
+  const small = suite.cases.find((c) => c.name === 'small')
+  assert.isDefined(small)
+  const original = sensitive.outputs?.security?.[0]?.[0]?.[1]
+  assert.isDefined(original)
+  const clean = JSON.stringify({
+    ...JSON.parse(original),
+    entry: 2,
+    findings: [],
+  })
+  const check = small.stages.check?.[0]
+  ok(typeof check === 'object' && typeof check.result === 'object')
+  const { result } = check
+  const recheck = Effect.fnUntraced(function* (entry: 2 | 3 | 4) {
+    script = stageScript(
+      {
+        ...small.stages,
+        ...(entry === 2
+          ? {
+              review_verdict: [
                 {
                   exit_code: 0,
-                  result: { valid: true, pending: false, review: entry },
+                  result: {
+                    verdict: 'ask',
+                    sources: [],
+                    securityPending: true,
+                  },
                 },
               ],
-            },
-            { ...small.outputs, security: [[['security.json', clean]]] },
-          )
-          yield* moveTask({
-            task: run.id,
-            stage: entry === 2 ? 'implement' : 'check',
-            writer: 'person',
-            actor: alice,
-          })
-          if (entry !== 2) {
-            yield* untilTask(
-              run.id,
-              observed(
-                `reviews.entry${entry}Gate`,
-                (t) => t.stage === 'confirm_without_plan',
-              ),
+            }
+          : {}),
+        check: [{ exit_code: 0, result: { ...result, entry } }],
+        security: [{ status: 'complete', summary: 'Owner verified.' }],
+        check_security: [
+          {
+            exit_code: 0,
+            result: { valid: true, pending: false, review: entry },
+          },
+        ],
+      },
+      { ...small.outputs, security: [[['security.json', clean]]] },
+    )
+    yield* moveTask({
+      task: run.id,
+      stage: entry === 2 ? 'implement' : 'check',
+      writer: 'person',
+      actor: alice,
+    })
+    if (entry !== 2) {
+      const gate = yield* review.next(
+        `reviews.entry${entry}Gate`,
+        'confirm_without_plan',
+      )
+      assert.equal(gate.visits.confirm_without_plan, entry - 2)
+      yield* approve(run.id, 'confirm_without_plan')
+    }
+    const stop = yield* review.next(
+      `reviews.entry${entry}Stop`,
+      entry === 2 ? 'review_verdict' : 'eligibility',
+    )
+    assert.deepInclude(stop.visits, {
+      build: entry,
+      review_verdict: entry,
+      security: Math.min(entry, 3),
+      ...(entry > 2 && { eligibility: entry - 2 }),
+    })
+  })
+  return { sensitive, small, original, clean, run, ...review, recheck }
+})
+
+const recheckFinding = Effect.fnUntraced(function* ({
+  run,
+  next,
+  recheck,
+}: Effect.Success<typeof pendingSecurity>) {
+  const firstStop = yield* next('reviews.initialStop', 'review_verdict')
+  assert.deepInclude(firstStop.visits, {
+    review_verdict: 1,
+    security: 1,
+  })
+  assert.deepStrictEqual((yield* run.observe())?.problems, [])
+  yield* recheck(2)
+})
+
+describe('after a security finding', () => {
+  const review = factoryFixture(pendingSecurity)
+  it.effect(
+    'the first review stops and the next build checks security again',
+    () => review(recheckFinding),
+  )
+})
+
+// Why: setup repeats the first two builds so that one task holds all four and
+// its case sees every review in order.
+describe('after a pending security recheck', () => {
+  const reenter = factoryFixture(Effect.tap(pendingSecurity, recheckFinding))
+  it.effect(
+    'independent reviews recheck security findings, then skip security after a clean report',
+    () =>
+      reenter(
+        ({
+          sensitive,
+          small,
+          original,
+          clean,
+          events,
+          replies,
+          sessions,
+          sandboxes,
+          recheck,
+        }) =>
+          Effect.gen(function* () {
+            yield* recheck(3)
+            yield* recheck(4)
+            for (const marker of [
+              'Builder rationale',
+              'draft.txt',
+              'No rule violations',
+              'The example is correct',
+              'Approval boundary unclear',
+              'Owner verified',
+            ])
+              assert.include(JSON.stringify(events), marker)
+            const reviews = sessions.filter(
+              (s) =>
+                s.env.NIGEL_STAGE?.endsWith('_review') ||
+                s.env.NIGEL_STAGE === 'security',
             )
-            yield* approve(run.id, 'confirm_without_plan')
-          }
-          yield* untilTask(
-            run.id,
-            observed(
-              `reviews.entry${entry}Stop`,
-              stopped,
-              entry === 2 ? phases : undefined,
-            ),
-          )
-        }
-        const events = yield* reviewHistory(run.id)
-        for (const marker of [
-          'Builder rationale',
-          'draft.txt',
-          'No rule violations',
-          'The example is correct',
-          'Approval boundary unclear',
-          'Owner verified',
-        ])
-          assert.include(JSON.stringify(events), marker)
-        const reviews = sessions.filter(
-          (s) =>
-            s.env.NIGEL_STAGE?.endsWith('_review') ||
-            s.env.NIGEL_STAGE === 'security',
-        )
-        assert.deepStrictEqual(
-          reviews.map((s) => s.env.NIGEL_STAGE),
-          [
-            'standards_review',
-            'requirements_review',
-            'security',
-            'standards_review',
-            'requirements_review',
-            'security',
-            'standards_review',
-            'requirements_review',
-            'security',
-            'standards_review',
-            'requirements_review',
-          ],
-        )
-        const boxFor = (run: string) => {
-          const box = sandboxes.find((b) =>
-            b.commands.some((c) => c.env.NIGEL_RUN_ID === run),
-          )
-          assert.isDefined(box)
-          return box
-        }
-        for (const { messages, env } of reviews) {
-          const id = env.NIGEL_RUN_ID
-          assert.isDefined(id)
-          assert.equal(
-            env.BASE_COMMIT,
-            'abcdef0123456789abcdef0123456789abcdef01',
-          )
-          assert.equal(
-            env.HEAD_COMMIT,
-            'bcdef0123456789abcdef0123456789abcdef012',
-          )
-          assert.equal(env.BUILD_ENTRY, env.CHECK_ENTRY)
-          const decisions = events
-            .filter((e) => e.run === id && e.type === 'permission.decided')
-            .map((e) => (e.payload as { decision: string }).decision)
-          assert.deepStrictEqual(decisions, [
-            'allow',
-            'allow',
-            'deny',
-            'deny',
-            ...['standards_review', 'requirements_review', 'security'].map(
-              (stage) => (stage === env.NIGEL_STAGE ? 'allow' : 'deny'),
-            ),
-          ])
-          const reply = replies.get(id)
-          assert.isDefined(reply)
-          for (const text of [messages.join(''), reply]) {
-            assert.include(text, 'Use approval in the example.')
-            assert.include(
-              text,
-              env.BUILD_ENTRY === '1' ? 'SECURITY.md' : 'README.md',
+            assert.deepStrictEqual(
+              reviews.map((s) => s.env.NIGEL_STAGE),
+              [
+                'standards_review',
+                'requirements_review',
+                'security',
+                'standards_review',
+                'requirements_review',
+                'security',
+                'standards_review',
+                'requirements_review',
+                'security',
+                'standards_review',
+                'requirements_review',
+              ],
             )
-            assert.include(text, 'passed')
-            assert.notMatch(
-              text,
-              /Builder rationale|draft\.txt|No rule violations|The example is correct|Approval boundary unclear|Owner verified/,
+            const boxFor = (run: string) => {
+              const box = sandboxes.find((b) =>
+                b.commands.some((c) => c.env.NIGEL_RUN_ID === run),
+              )
+              assert.isDefined(box)
+              return box
+            }
+            for (const { messages, env } of reviews) {
+              const id = env.NIGEL_RUN_ID
+              assert.isDefined(id)
+              assert.equal(
+                env.BASE_COMMIT,
+                'abcdef0123456789abcdef0123456789abcdef01',
+              )
+              assert.equal(
+                env.HEAD_COMMIT,
+                'bcdef0123456789abcdef0123456789abcdef012',
+              )
+              assert.equal(env.BUILD_ENTRY, env.CHECK_ENTRY)
+              const decisions = events
+                .filter((e) => e.run === id && e.type === 'permission.decided')
+                .map((e) => (e.payload as { decision: string }).decision)
+              assert.deepStrictEqual(decisions, [
+                'allow',
+                'allow',
+                'deny',
+                'deny',
+                ...['standards_review', 'requirements_review', 'security'].map(
+                  (stage) => (stage === env.NIGEL_STAGE ? 'allow' : 'deny'),
+                ),
+              ])
+              const reply = replies.get(`${id}:${env.NIGEL_ATTEMPT}`)
+              assert.isDefined(reply)
+              for (const text of [messages.join(''), reply]) {
+                assert.include(text, 'Use approval in the example.')
+                assert.include(
+                  text,
+                  env.BUILD_ENTRY === '1' ? 'SECURITY.md' : 'README.md',
+                )
+                assert.include(text, 'passed')
+                assert.notMatch(
+                  text,
+                  /Builder rationale|draft\.txt|No rule violations|The example is correct|Approval boundary unclear|Owner verified/,
+                )
+              }
+              const box = boxFor(id)
+              assert.isDefined(env.NIGEL_FILE_CATALOGUE)
+              assert.equal(
+                new TextDecoder().decode(
+                  box.files.get(env.NIGEL_FILE_CATALOGUE),
+                ),
+                '[]',
+              )
+              assert.isFalse(
+                [...box.files.keys()].some((path) =>
+                  path.startsWith(`${env.NIGEL_FILES}/`),
+                ),
+              )
+              const spec = events.find(
+                (e) => e.type === 'run.spec' && e.run === id,
+              )
+              assert.isDefined(spec)
+              const { events: sources } = spec.payload as { events: string[] }
+              const inputs = sources.map((cursor) => {
+                const event = events.find((e) => e.cursor === cursor)
+                assert.isDefined(event)
+                if (!event.run) return event.type
+                const stage = boxFor(event.run).commands.at(-1)?.env.NIGEL_STAGE
+                return `${stage}:${event.type}`
+              })
+              assert.deepStrictEqual(inputs, [
+                'task.created',
+                'triage:result.submitted',
+                'triage:run.ended',
+                ...(env.BUILD_ENTRY === '1' ? [] : ['gate.answered']),
+                'check:run.ended',
+                'measure:run.ended',
+                ...(env.BUILD_ENTRY === '1' ? ['gate.answered'] : []),
+                'evaluate:run.ended',
+              ])
+            }
+            const verdicts = sandboxes.filter((b) =>
+              b.commands.some((c) => c.env.NIGEL_STAGE === 'review_verdict'),
             )
-          }
-          const box = boxFor(id)
-          assert.isDefined(env.NIGEL_FILE_CATALOGUE)
-          assert.equal(
-            new TextDecoder().decode(box.files.get(env.NIGEL_FILE_CATALOGUE)),
-            '[]',
-          )
-          assert.isFalse(
-            [...box.files.keys()].some((path) =>
-              path.startsWith(`${env.NIGEL_FILES}/`),
-            ),
-          )
-          const spec = events.find((e) => e.type === 'run.spec' && e.run === id)
-          assert.isDefined(spec)
-          const { events: sources } = spec.payload as { events: string[] }
-          const inputs = sources.map((cursor) => {
-            const event = events.find((e) => e.cursor === cursor)
-            assert.isDefined(event)
-            if (!event.run) return event.type
-            const stage = boxFor(event.run).commands.at(-1)?.env.NIGEL_STAGE
-            return `${stage}:${event.type}`
-          })
-          assert.deepStrictEqual(inputs, [
-            'task.created',
-            'triage:result.submitted',
-            'triage:run.ended',
-            ...(env.BUILD_ENTRY === '1' ? [] : ['gate.answered']),
-            'check:run.ended',
-            'measure:run.ended',
-            ...(env.BUILD_ENTRY === '1' ? ['gate.answered'] : []),
-            'evaluate:run.ended',
-          ])
-        }
-        const verdicts = sandboxes.filter((b) =>
-          b.commands.some((c) => c.env.NIGEL_STAGE === 'review_verdict'),
-        )
-        assert.lengthOf(verdicts, 4)
-        const checks = sandboxes.filter((b) =>
-          b.commands.some((c) => c.env.NIGEL_STAGE === 'check_security'),
-        )
-        assert.deepStrictEqual(
-          checks.map((box) => {
-            const folder = box.commands.at(-1)?.env.NIGEL_FILES
-            return new TextDecoder().decode(
-              box.files.get(`${folder}/security.json`),
+            assert.lengthOf(verdicts, 4)
+            const checks = sandboxes.filter((b) =>
+              b.commands.some((c) => c.env.NIGEL_STAGE === 'check_security'),
             )
+            assert.deepStrictEqual(
+              checks.map((box) => {
+                const folder = box.commands.at(-1)?.env.NIGEL_FILES
+                return new TextDecoder().decode(
+                  box.files.get(`${folder}/security.json`),
+                )
+              }),
+              [original, clean, clean],
+            )
+            assert.deepStrictEqual(
+              verdicts.map((box) => box.commands.at(-1)?.env.SECURITY_REQUIRED),
+              ['true', 'true', 'true', 'false'],
+            )
+            for (const source of ['standards', 'requirements']) {
+              const stage = `${source}_review`
+              const reports = events.filter(
+                (e) =>
+                  e.type === 'artifact.added' &&
+                  (e.payload as { path: string }).path === `${source}.json`,
+              )
+              assert.lengthOf(reports, 4)
+              for (const report of reports)
+                assert.deepInclude(report.payload, { stage })
+              for (const [index, verdict] of verdicts.entries()) {
+                const expected: string | undefined = (
+                  index === 0 ? sensitive : small
+                ).outputs?.[stage]?.[0]?.[0]?.[1]
+                assert.isDefined(expected)
+                assert.deepInclude(JSON.parse(expected), {
+                  version: 2,
+                  source: stage,
+                })
+                const folder = verdict.commands.at(-1)?.env.NIGEL_FILES
+                const file = verdict.files.get(`${folder}/${source}.json`)
+                assert.deepStrictEqual(file, new TextEncoder().encode(expected))
+              }
+            }
           }),
-          [original, clean, clean],
-        )
-        assert.deepStrictEqual(
-          verdicts.map((box) => box.commands.at(-1)?.env.SECURITY_REQUIRED),
-          ['true', 'true', 'true', 'false'],
-        )
-        for (const source of ['standards', 'requirements']) {
-          const stage = `${source}_review`
-          const reports = events.filter(
-            (e) =>
-              e.type === 'artifact.added' &&
-              (e.payload as { path: string }).path === `${source}.json`,
-          )
-          assert.lengthOf(reports, 4)
-          for (const report of reports)
-            assert.deepInclude(report.payload, { stage })
-          for (const [index, verdict] of verdicts.entries()) {
-            const expected: string | undefined = (
-              index === 0 ? sensitive : small
-            ).outputs?.[stage]?.[0]?.[0]?.[1]
-            assert.isDefined(expected)
-            assert.deepInclude(JSON.parse(expected), {
-              version: 2,
-              source: stage,
-            })
-            const folder = verdict.commands.at(-1)?.env.NIGEL_FILES
-            const file = verdict.files.get(`${folder}/${source}.json`)
-            assert.deepStrictEqual(file, new TextEncoder().encode(expected))
-          }
-        }
-      }),
-    ),
-  20_000,
-)
+      ),
+  )
+})
 
 it('the security checkpoint samples only its own entry and attempt', () => {
   const security: FoldedRun = {

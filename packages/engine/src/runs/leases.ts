@@ -1,7 +1,7 @@
 // Only the engine ends an attempt for time: the check of the leases ends
 // each attempt whose deadline has passed, after a late check has given it a
-// grace, and the attempts of a runner that is gone end at once (see Leases
-// in docs/design/runs-and-sandboxes.md#runs-runners-and-workspaces).
+// grace, and the attempts of a runner that is gone end at once (see
+// docs/internals/run-lifecycle.md#a-deadline-is-not-an-end).
 
 import { DateTime, Effect, Schema } from 'effect'
 import { endAtTaskLimit, recordEnd, taskTimeUsedUp } from '../engine/end-run.ts'

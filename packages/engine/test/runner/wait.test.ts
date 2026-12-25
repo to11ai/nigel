@@ -80,6 +80,8 @@ const turns = Effect.fnUntraced(function* (
 ) {
   const prompt = yield* Deferred.make<void>()
   const second = yield* Deferred.make<void>()
+  const submitted = yield* Deferred.make<void>()
+  const resultEnd = yield* Deferred.make<void>()
   const idle = yield* Queue.unbounded<string>()
   const idleFor = (target: string) =>
     Effect.map(Queue.take(idle), (key) =>
@@ -87,8 +89,16 @@ const turns = Effect.fnUntraced(function* (
     )
   const adapter = (fake: HarnessAdapter): HarnessAdapter => ({
     ...fake,
-    start: (spec) =>
-      Effect.map(fake.start(spec), (session) => {
+    start: (spec) => {
+      // Why at the harness: the result commits before the runner handles its reply.
+      const call: EngineTools['call'] = (name, args) =>
+        Effect.tap(spec.tools.call(name, args), () =>
+          name === submit.name
+            ? Deferred.succeed(submitted, undefined)
+            : Effect.void,
+        )
+      const tools = { ...spec.tools, call }
+      return Effect.map(fake.start({ ...spec, tools }), (session) => {
         let first: string | undefined
         return {
           ...session,
@@ -101,24 +111,30 @@ const turns = Effect.fnUntraced(function* (
               if (key === `${run}:1:message:2`)
                 return Effect.flatMap(
                   Deferred.succeed(second, undefined),
-                  (first) => (first ? afterSecond : Effect.void),
+                  (fresh) => (fresh ? afterSecond : Effect.void),
                 )
               return Effect.void
             })
           },
-          // Why: the next pull proves the runner handled the end, including its flush.
-          events: Stream.flatMap(session.events, (event) =>
-            first && event.type === 'turn_end'
-              ? Stream.onEnd(Stream.succeed(event), Queue.offer(idle, first))
-              : Stream.succeed(event),
-          ),
+          events: Stream.flatMap(session.events, (event) => {
+            if (!first || event.type !== 'turn_end')
+              return Stream.succeed(event)
+            // Why not idle: this end can keep the runner waiting for a receipt.
+            if (Deferred.isDoneUnsafe(submitted))
+              Deferred.doneUnsafe(resultEnd, Effect.void)
+            // Why: the next pull proves the runner handled the end, including its flush.
+            return Stream.onEnd(Stream.succeed(event), Queue.offer(idle, first))
+          }),
         }
-      }),
+      })
+    },
   })
   return {
     adapter,
     prompt: Deferred.await(prompt),
     second: Deferred.await(second),
+    submitted: Deferred.await(submitted),
+    resultEnd: Deferred.await(resultEnd),
     idle: idleFor(run),
     idleFor,
   }
@@ -155,6 +171,11 @@ const claimOnRequeue = Effect.fnUntraced(function* (id: string, run: string) {
   )
   return { claim, release }
 })
+
+const beating = (
+  beats: readonly { attempts: readonly { run: string; attempt: number }[] }[],
+  run: string,
+) => beats.at(-1)?.attempts.some((x) => x.run === run && x.attempt === 1)
 
 const answerOffers = Effect.fnUntraced(function* (run: string) {
   const form = yield* inProcess
@@ -298,7 +319,7 @@ it.effect('a pending pause report blocks only its own place', () =>
       const report = yield* Deferred.make<void>()
       const reporting = yield* Deferred.make<void>()
       const turn = yield* turns(a.run)
-      const { sessions } = yield* runWithFakes(
+      const { sessions, beats } = yield* runWithFakes(
         (turn) => (turn === 1 ? [ask] : [submit]),
         {
           places: 2,
@@ -323,6 +344,7 @@ it.effect('a pending pause report blocks only its own place', () =>
       yield* TestClock.adjust(1000)
       yield* Deferred.await(reporting)
       assert.isTrue(sessions[0]?.ended)
+      yield* beats.at(-1)?.settled ?? Effect.void
       yield* b.answer
       yield* TestClock.adjust(1000)
       yield* finished(b.id, b.run)
@@ -2951,8 +2973,11 @@ it.effect(
         yield* turn.second
         yield* TestClock.adjust(1600)
         yield* turn.idle
-        yield* Deferred.succeed(receipt, undefined)
         yield* TestClock.adjust(100)
+        yield* turn.resultEnd
+        // Why advance: the runner takes the end before the clock moves.
+        yield* TestClock.adjust(1000)
+        yield* Deferred.succeed(receipt, undefined)
         yield* finished(id, run)
         assert.lengthOf(sessions[0]?.joined ?? [], 1)
         const samples = (yield* Metric.snapshot).filter(
@@ -3230,6 +3255,7 @@ it.effect('an unanswered question releases the only place at warm expiry', () =>
       const form = yield* inProcess
       const reply = yield* Deferred.make<void>()
       const reported = yield* Deferred.make<void>()
+      const noticed = yield* Deferred.make<void>()
       let started = 0
       const { sessions, full } = yield* runWithFakes(
         () =>
@@ -3245,6 +3271,12 @@ it.effect('an unanswered question releases the only place at warm expiry', () =>
           places: 1,
           adapter: turn.adapter,
           overrides: {
+            append: (batch) =>
+              Effect.tap(form.append(batch), () =>
+                batch.events.some((e) => e.type === 'harness.notice')
+                  ? Deferred.succeed(noticed, undefined)
+                  : Effect.void,
+              ),
             pause: (input) =>
               Effect.tap(form.pause(input), () =>
                 Effect.andThen(
@@ -3257,7 +3289,10 @@ it.effect('an unanswered question releases the only place at warm expiry', () =>
       )
       yield* first.asked
       yield* turn.idle
-      yield* TestClock.adjust(2999)
+      yield* TestClock.adjust(2000)
+      // Why: a batch still in flight would keep an expired session open.
+      yield* Deferred.await(noticed)
+      yield* TestClock.adjust(999)
       assert.isFalse(sessions[0]?.ended)
       yield* TestClock.adjust(1)
       yield* paused(first.id, first.run)
@@ -3308,8 +3343,9 @@ it.effect(
         const turn = yield* turns(a.run)
         const queued = yield* Deferred.make<void>()
         const claiming = yield* Deferred.make<void>()
+        const replacement = yield* Deferred.make<void>()
         let claims = 0
-        yield* runWithFakes(
+        const { beats } = yield* runWithFakes(
           [
             ask,
             { type: 'idle', background: ['build'], after: 2000 },
@@ -3335,7 +3371,9 @@ it.effect(
                   ? Effect.gen(function* () {
                       yield* Deferred.succeed(claiming, undefined)
                       yield* Deferred.await(queued)
-                      return yield* form.claim(input)
+                      return yield* Effect.tap(form.claim(input), () =>
+                        Deferred.succeed(replacement, undefined),
+                      )
                     })
                   : form.claim(input),
               append,
@@ -3350,11 +3388,12 @@ it.effect(
         yield* TestClock.adjust(1500)
         yield* writing
         yield* TestClock.adjust(500)
-        yield* awaitTask(
-          b.id,
-          (t) =>
-            t.runs[b.run]?.attempt === 1 && t.runs[b.run]?.state === 'running',
-        )
+        // The claim commits before the runner gets its reply. A heartbeat
+        // for the replacement shows the runner has taken the place.
+        yield* Deferred.await(replacement)
+        yield* beats.at(-1)?.settled ?? Effect.void
+        yield* TestClock.adjust(1000)
+        assert.isTrue(beating(beats, b.run))
         yield* flush
         yield* b.asked
         const done = yield* awaitTask(
@@ -3465,13 +3504,7 @@ it.effect.each(['pause', 'result'])(
         yield* Deferred.await(replacement)
         yield* beats.at(-1)?.settled ?? Effect.void
         yield* TestClock.adjust(500)
-        assert.isTrue(
-          beats
-            .at(-1)
-            ?.attempts.some(
-              ({ run, attempt }) => run === b.run && attempt === 1,
-            ),
-        )
+        assert.isTrue(beating(beats, b.run))
         yield* Deferred.succeed(handoff, undefined)
         yield* Deferred.await(attempted)
         yield* flush
@@ -3573,11 +3606,7 @@ it.effect.each(['early', 'late'])(
           yield* Deferred.await(claimedAgain)
           yield* beats.at(-1)?.settled ?? Effect.void
           yield* TestClock.adjust(900)
-          assert.isTrue(
-            beats
-              .at(-1)
-              ?.attempts.some((x) => x.run === b.run && x.attempt === 1),
-          )
+          assert.isTrue(beating(beats, b.run))
           yield* Deferred.succeed(handoff, undefined)
         }
         yield* Deferred.await(cleaning)
@@ -3674,7 +3703,7 @@ it.effect(
         const turn = yield* turns(run)
         const next = yield* claimOnRequeue(id, run)
         let started = 0
-        const { sessions } = yield* runWithFakes(
+        const { sessions, beats } = yield* runWithFakes(
           () => (++started === 1 ? [ask] : [submit]),
           {
             places: 2,
@@ -3689,7 +3718,11 @@ it.effect(
           (e) => e.type === 'question.answered',
         )
         yield* removePayload(id, event?.cursor ?? '', 'Removed answer.', alice)
-        yield* TestClock.adjust(3000)
+        yield* TestClock.adjust(1000)
+        assert.isDefined(beats[0])
+        yield* beats[0].settled
+        assert.isEmpty(beats[0].steering)
+        yield* TestClock.adjust(2000)
         yield* next.release
         const done = yield* finished(id, run, 2)
         const events = yield* eventsOf(id)
@@ -3853,28 +3886,17 @@ it.effect('warm expiry waits for the final batch of the asking turn', () =>
   withStore(() =>
     Effect.gen(function* () {
       const { id, run } = yield* asking('1s')
-      const form = yield* inProcess
-      const writing = yield* Deferred.make<void>()
-      const flush = yield* Deferred.make<void>()
+      const { writing, flush, append } = yield* blockedMessage()
       const { sessions } = yield* runWithFakes(
         [ask, { type: 'say', text: 'Waiting.' }],
         {
-          overrides: {
-            append: (batch) =>
-              batch.events.some((e) => e.type === 'agent.message')
-                ? Effect.gen(function* () {
-                    yield* Deferred.succeed(writing, undefined)
-                    yield* Deferred.await(flush)
-                    return yield* form.append(batch)
-                  })
-                : form.append(batch),
-          },
+          overrides: { append },
         },
       )
-      yield* Deferred.await(writing)
+      yield* writing
       yield* TestClock.adjust(2000)
       assert.isFalse(sessions[0]?.ended)
-      yield* Deferred.succeed(flush, undefined)
+      yield* flush
       yield* paused(id, run)
       assert.include(
         (yield* eventsOf(id)).map((e) => e.type),
@@ -3890,6 +3912,7 @@ it.effect(
     withStore(() =>
       Effect.gen(function* () {
         const { id, run, asked, answer } = yield* asking()
+        const idle = yield* Deferred.make<void>()
         let sends = 0
         yield* runWithFakes(
           (turn) => (turn === 1 ? [] : turn === 2 ? [ask] : [submit]),
@@ -3906,7 +3929,10 @@ it.effect(
                     ),
                   events: Stream.flatMap(session.events, (event) =>
                     event.type === 'turn_end' && event.delivered === 2
-                      ? Stream.make({ ...event, delivered: 1 }, event)
+                      ? Stream.onEnd(
+                          Stream.make({ ...event, delivered: 1 }, event),
+                          Deferred.succeed(idle, undefined),
+                        )
                       : Stream.succeed(event),
                   ),
                 })),
@@ -3914,6 +3940,8 @@ it.effect(
           },
         )
         yield* asked
+        // Why: an answer that arrives before this end wakes the pending reminder.
+        yield* Deferred.await(idle)
         yield* answer
         yield* TestClock.adjust(1000)
         yield* finished(id, run)
@@ -3936,7 +3964,7 @@ it.effect.each(['answer', 'reminder', 'injectable reminder'])(
           run,
           /* virtual timer: receipt crosses warm expiry */ Effect.sleep(4000),
         )
-        const { sessions } = yield* runWithFakes(
+        const { sessions, beats } = yield* runWithFakes(
           (turn) =>
             kind !== 'answer'
               ? []
@@ -3955,16 +3983,20 @@ it.effect.each(['answer', 'reminder', 'injectable reminder'])(
           yield* turn.idle
           yield* answer
           yield* TestClock.adjust(1000)
-        }
-        yield* turn.second
-        yield* TestClock.adjust(4000)
-        if (kind === 'answer') yield* finished(id, run)
-        else
+          yield* turn.second
+          yield* TestClock.adjust(1000)
+          // Why: a heartbeat must not queue the answer again before its receipt.
+          yield* beats.at(-1)?.settled ?? Effect.void
+          yield* TestClock.adjust(3000)
+          yield* finished(id, run)
+        } else {
+          yield* turn.second
           yield* awaitTask(
             id,
             (t) =>
               t.runs[run]?.attempt === 1 && t.runs[run]?.state === 'failed',
           )
+        }
         const count = kind === 'answer' ? 3 : 2
         assert.lengthOf(sessions[0]?.messages ?? [], count)
         if (kind === 'injectable reminder') {
@@ -4017,11 +4049,7 @@ it.effect.each(['submit', 'fail'])(
         yield* turn.second
         yield* turn.idle
         yield* TestClock.adjust(100)
-        if (outcome === 'submit')
-          yield* awaitTask(
-            id,
-            (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.result != null,
-          )
+        if (outcome === 'submit') yield* turn.resultEnd
         yield* TestClock.adjust(1900)
         if (outcome === 'submit') yield* finished(id, run)
         else
@@ -4224,15 +4252,15 @@ it.effect.each(['submit', 'ask'])(
         yield* answer
         yield* TestClock.adjust(1000)
         yield* turn.second
-        yield* awaitTask(
-          id,
-          (t) =>
-            t.runs[run]?.attempt === 1 &&
-            (outcome === 'submit'
-              ? t.runs[run]?.result != null
-              : t.questions[2]?.state === 'open'),
-        )
-        if (outcome === 'ask') yield* turn.idle
+        if (outcome === 'submit') yield* turn.resultEnd
+        else {
+          yield* awaitTask(
+            id,
+            (t) =>
+              t.runs[run]?.attempt === 1 && t.questions[2]?.state === 'open',
+          )
+          yield* turn.idle
+        }
         yield* TestClock.adjust(1000)
         yield* Deferred.succeed(receipt, undefined)
         if (outcome === 'submit') yield* finished(id, run)
@@ -4446,7 +4474,7 @@ it.effect(
             }),
           }),
         )
-        // Why: reading the thread before a failure would change the race.
+        // Why only after a failure: an extra read would change the race.
         const stalled = (phase: 'initial' | 'completion') =>
           Effect.onExit((exit) =>
             Effect.gen(function* () {
@@ -4617,10 +4645,17 @@ it.effect(
     withStore(() =>
       Effect.gen(function* () {
         const { id, run, asked } = yield* asking()
-        const { sessions, sandboxes, beats } = yield* delayedAsk([ask])
+        const { sessions, sandboxes, beats, nextBeat } = yield* delayedAsk([
+          ask,
+        ])
         yield* asked
-        yield* TestClock.adjust(5000)
-        yield* beats.at(-1)?.settled ?? Effect.void
+        yield* nextBeat
+        for (const ms of [500, 1000, 1000, 1000, 1000]) {
+          yield* /* virtual timer: sample each idle heartbeat */ TestClock.adjust(
+            ms,
+          )
+          yield* nextBeat
+        }
         assert.isFalse(sessions[0]?.ended)
         yield* cancelTask({ task: id, writer: 'person', actor: alice })
         yield* TestClock.adjust(1000)
@@ -5326,7 +5361,7 @@ it.effect(
     withStore(() =>
       Effect.gen(function* () {
         const { id, run } = yield* asking('3s')
-        const { sessions, beats, nextBeat } = yield* delayedAsk([
+        const { sessions, beats, nextBeat, appended } = yield* delayedAsk([
           ask,
           { type: 'idle', background: ['build'], after: 2000 },
           { type: 'say', text: 'Build finished.' },
@@ -5338,8 +5373,11 @@ it.effect(
         yield* nextBeat
         yield* TestClock.adjust(500)
         yield* nextBeat
+        yield* TestClock.adjust(3500)
+        // Why: the renewed wait starts only once its turn's batch is stored.
+        yield* appended
         // Stop at submission so database latency adds no active time.
-        yield* TestClock.adjust(5500)
+        yield* TestClock.adjust(2000)
         const done = yield* finished(id, run)
         assert.strictEqual(done.runs[run]?.state, 'succeeded')
         assert.strictEqual(beats[1]?.attempts[0]?.activeMs, 1500)
@@ -5361,7 +5399,6 @@ it.effect(
       Effect.gen(function* () {
         const { id, run, asked, answer } = yield* asking()
         const turn = yield* turns(run)
-        const submitted = yield* Deferred.make<void>()
         const { sessions, beats } = yield* runWithFakes(
           (turn) =>
             turn === 1
@@ -5375,24 +5412,7 @@ it.effect(
                   submit,
                   { type: 'wait', duration: 1500 },
                 ],
-          {
-            adapter: (fake) => ({
-              ...fake,
-              start: (spec) =>
-                turn.adapter(fake).start({
-                  ...spec,
-                  tools: {
-                    ...spec.tools,
-                    call: (name, args) =>
-                      Effect.tap(spec.tools.call(name, args), () =>
-                        name === 'submit_result'
-                          ? Deferred.succeed(submitted, undefined)
-                          : Effect.void,
-                      ),
-                  },
-                }),
-            }),
-          },
+          { adapter: turn.adapter },
         )
         yield* turn.prompt
         yield* TestClock.adjust(1500)
@@ -5414,11 +5434,7 @@ it.effect(
         yield* TestClock.adjust(1000)
         yield* turn.second
         yield* TestClock.adjust(1000)
-        yield* Deferred.await(submitted)
-        yield* awaitTask(
-          id,
-          (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.result != null,
-        )
+        yield* turn.submitted
         yield* TestClock.adjust(1500)
         const done = yield* finished(id, run)
         assert.strictEqual(done.runs[run]?.state, 'succeeded')
