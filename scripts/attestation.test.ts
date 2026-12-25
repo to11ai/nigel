@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { readAttestation } from './attestation.ts'
 
-const example = readFileSync('docs/design/attestation.example.json', 'utf8')
+const example = readFileSync('docs/operations/attestation.example.json', 'utf8')
 
 function run(input: string) {
   const { status, stdout, stderr, error } =
