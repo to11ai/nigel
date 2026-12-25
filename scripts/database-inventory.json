@@ -33,6 +33,15 @@
     ]
   },
   {
+    "tier": "mandatory",
+    "reason": "The installed quick starts run a local command and simulate the Claude Code review cases against embedded PostgreSQL.",
+    "fault": "The command produces no downloadable notice or the worker cannot pass the review cases without credentials.",
+    "cases": [
+      "e2e/first-start.test.ts > the installed command quick start produces the notice without an agent",
+      "e2e/first-start.test.ts > the installed Claude Code quick start checks the worker and review cases offline"
+    ]
+  },
+  {
     "tier": "affected",
     "reason": "The secret commands use a temporary data directory and simulate a running deployment with folder markers. No server starts.",
     "fault": "A competing write replaces a secret before publication or a linked directory discloses it.",

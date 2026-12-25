@@ -20,11 +20,8 @@ test(
   firstStart,
 )
 
-async function firstStart() {
-  const guide = await readFile(
-    join(repositoryRoot, 'docs/user/first-task.md'),
-    'utf8',
-  )
+async function quickStart(page: string) {
+  const guide = await readFile(join(repositoryRoot, 'docs/user', page), 'utf8')
   const commands = Array.from(
     guide.matchAll(/^```sh\r?\n[\s\S]*?^```$/gm),
     ([block]) => block.split(/\r?\n/).slice(1, -1),
@@ -36,21 +33,45 @@ async function firstStart() {
     expect(commands.shift()).toBe(`nigel ${words.join(' ')}`)
     return args
   }
+  return { guide, commands, step }
+}
+
+async function installed(home: string, folder: string) {
+  await install(home)
+  const bin = 'node_modules/.bin'
+  const env = {
+    HOME: home,
+    PATH: `${home}/${bin}:${dirname(process.execPath)}:/usr/bin:/bin`,
+    NIGEL_DATA: join(home, folder),
+  }
+  function run(args: string[], options = {}, json = true, input?: string) {
+    return /* external deadline: kill a stalled installed command */ spawnSync(
+      'nigel',
+      json ? [...args, '--json'] : args,
+      {
+        cwd: home,
+        env: { ...env, ...options },
+        input,
+        timeout: 15000,
+        killSignal: 'SIGKILL',
+        encoding: 'utf8',
+      },
+    )
+  }
+  return { run, env, bin }
+}
+
+async function firstStart() {
+  const { commands, step } = await quickStart('first-task.md')
   await using root = await mkdtempDisposable(
     join(await realpath(tmpdir()), 'first-'),
   )
   const project = 'notices'
   const home = join(root.path, project)
   await mkdir(home)
-  await install(home)
-  const engine = await realpath(join(home, 'node_modules/@nigel/engine'))
-  const bin = 'node_modules/.bin'
   const folder = 'data'
-  const env = {
-    HOME: home,
-    PATH: `${home}/${bin}:${dirname(process.execPath)}:/usr/bin:/bin`,
-    NIGEL_DATA: join(home, folder),
-  }
+  const { run, bin, env } = await installed(home, folder)
+  const engine = await realpath(join(home, 'node_modules/@nigel/engine'))
   const enter = `cd "$HOME/${project}"`
   const environment = [
     `export PATH="$PWD/${bin}:$PATH"`,
@@ -70,19 +91,6 @@ async function firstStart() {
   expect(
     commands.splice(commands.indexOf('nigel up') + 1, client.length),
   ).toEqual(client)
-  function run(args: string[], options = {}, json = true) {
-    return /* external deadline: kill a stalled installed command */ spawnSync(
-      'nigel',
-      json ? [...args, '--json'] : args,
-      {
-        cwd: home,
-        env: { ...env, ...options },
-        timeout: 15000,
-        killSignal: 'SIGKILL',
-        encoding: 'utf8',
-      },
-    )
-  }
   const init = run(step('init'))
   expect(init.status, init.stderr).toBe(0)
   const { dir, name, files } = JSON.parse(init.stdout)
@@ -290,3 +298,142 @@ async function firstStart() {
   expect(health.status).toBe(401)
   expect(await contents()).toEqual(before)
 }
+
+test('the installed command quick start produces the notice without an agent', {
+  tags: ['cli-journey'],
+}, async () => {
+  const { guide, commands, step } = await quickStart('run-a-command.md')
+  const setup = [
+    'cd "$HOME/notices"',
+    'export PATH="$PWD/node_modules/.bin:$PATH"',
+    'export NIGEL_DATA="$PWD/print-data"',
+  ]
+  expect(commands.splice(0, setup.length)).toEqual(setup)
+  expect(commands.shift()).toBe(
+    'mkdir -m 700 print && mkdir print/environments &&',
+  )
+  expect(commands.shift()).toBe(
+    `  printf '%s\\n' 'sandbox: local' > print/environments/local.yaml`,
+  )
+  // Why pin the whole definition: the local runner must never run arbitrary
+  // commands from a documentation edit.
+  const project = `schema: v1
+name: print
+process:
+  start: draft
+  stages:
+    draft:
+      environment: local
+      run: |
+        printf '%s\\n' 'Our office opens at nine.' > notice.txt
+      repeatable: true
+      artifacts: [{ file: notice.txt }]
+`
+  expect(guide).toContain(`\`\`\`yaml\n${project}\`\`\``)
+  await using home = await mkdtempDisposable(
+    join(await realpath(tmpdir()), 'print-'),
+  )
+  const { run } = await installed(home.path, 'print-data')
+  const dir = join(home.path, 'print')
+  await mkdir(join(dir, 'environments'), { recursive: true })
+  await writeFile(join(dir, 'environments/local.yaml'), 'sandbox: local\n')
+  await writeFile(join(dir, 'project.yaml'), project)
+  const validate = run(step('validate', 'print'))
+  expect(validate.status, validate.stdout).toBe(0)
+  expect(JSON.parse(validate.stdout)).toMatchObject({
+    counts: { agents: 0, actions: 1 },
+    problems: [{ code: 'command_unchecked' }],
+  })
+  step('up')
+  await using up = await launch(home.path, {
+    folder: 'print-data',
+    grantConsent: true,
+  })
+  expect(await up.snapshot()).toMatchObject({ status: 'ready' })
+  expect(commands.splice(0, setup.length)).toEqual(setup)
+  up.command(step('apply', 'print'))
+  up.command(
+    step('task', 'create', '--project', 'print', '--title', 'Draft a notice'),
+  )
+  const wait = step('task', 'wait', 'print#1', '--timeout', '10s')
+  expect(JSON.parse(up.command(wait)).state).toBe('finished')
+  up.command(
+    step('task', 'download', 'print#1', 'notice.txt', '-o', 'notice.txt'),
+  )
+  expect(commands).toEqual(['cat notice.txt'])
+  expect(await readFile(join(home.path, 'notice.txt'), 'utf8')).toBe(
+    'Our office opens at nine.\n',
+  )
+})
+
+test('the installed Claude Code quick start checks the worker and review cases offline', {
+  tags: ['cli-journey'],
+}, async () => {
+  const { guide, commands, step } = await quickStart('use-claude-code.md')
+  const setup = [
+    'cd "$HOME/notices"',
+    'export PATH="$PWD/node_modules/.bin:$PATH"',
+    'export NIGEL_DATA="$PWD/claude-data"',
+  ]
+  expect(commands.splice(0, setup.length)).toEqual(setup)
+  expect(commands.shift()).toBe('unset ANTHROPIC_API_KEY')
+  await using root = await mkdtempDisposable(
+    join(await realpath(tmpdir()), 'agent-'),
+  )
+  const home = join(root.path, 'notices')
+  await mkdir(home)
+  const { run } = await installed(home, 'claude-data')
+  const doctor = run(step('doctor'))
+  const harness = JSON.parse(doctor.stdout).checks.at(-1)
+  expect(harness.name).toBe('harness claude-code')
+  expect(doctor.status).toBe(harness.ok ? 0 : 1)
+  const init = run(step('init', 'claude'))
+  expect(init.status, init.stdout).toBe(0)
+  expect(JSON.parse(init.stdout).name).toBe('notices')
+  const worker = join(home, 'claude/agents/worker.md')
+  const replacement = /^```yaml\r?\n(.+)\r?\n```$/m.exec(guide)?.[1]
+  expect(replacement).toBe(
+    'harness: { type: claude-code, auth: ANTHROPIC_API_KEY }',
+  )
+  const starter = await readFile(worker, 'utf8')
+  await writeFile(
+    worker,
+    starter.replace('harness: { type: fake }', String(replacement)),
+  )
+  const missing = run(step('validate', 'claude', '--strict'))
+  expect(missing.status, missing.stdout).toBe(1)
+  expect(JSON.parse(missing.stdout)).toMatchObject({
+    harnesses: ['claude-code'],
+    problems: [{ code: 'secret_not_stored', path: '/harness/auth' }],
+  })
+  const cases = run(step('test', 'claude'))
+  expect(cases.status, cases.stdout).toBe(0)
+  expect(JSON.parse(cases.stdout).passed).toBe(3)
+  // Why stop before startup: only the name check needs a stored value.
+  // Never give a model session even a dummy credential.
+  const key = 'ANTHROPIC_API_KEY'
+  expect(commands.shift()).toBe(`nigel secret set ${key} < "$HOME/notice-key"`)
+  const stored = run(['secret', 'set', key], {}, true, 'offline-placeholder')
+  expect(stored.status, stored.stdout).toBe(0)
+  const valid = run(step('validate', 'claude', '--strict'))
+  expect(valid.status, valid.stdout).toBe(0)
+  expect(JSON.parse(valid.stdout).problems).toEqual([])
+  step('up')
+  expect(commands.splice(0, setup.length)).toEqual(setup)
+  step('apply', 'claude')
+  step(
+    'task',
+    'create',
+    '--project',
+    'notices',
+    '--title',
+    'Draft a one-sentence notice that we open at nine. Put it in summary.',
+  )
+  step('task', 'wait', 'notices#1', '--timeout', '1m')
+  step('task', 'approval', 'show', 'notices#1', 'approval')
+  step('task', 'approve', 'notices#1', 'approval')
+  step('task', 'wait', 'notices#1')
+  step('task', 'tail', 'notices#1', '--from-start')
+  expect(run(step('secret', 'remove', key)).status).toBe(0)
+  expect(commands).toEqual([])
+})
