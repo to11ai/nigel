@@ -26,5 +26,6 @@ Apply the [repository rules](../../AGENTS.md) too. Paths here start at `packages
 ## Execution and access
 
 - For execution read [harness startup](../../docs/internals/run-lifecycle.md#starting-a-harness) and [interruption](../../docs/internals/run-lifecycle.md#interruption-and-confirmation). Read [Runs and sandboxes](../../docs/design/runs-and-sandboxes.md) for the detailed execution, permissions and storage contracts. Only `src/sandbox/process-guard.mjs` imports `node:child_process`. Pass `startProcess` an explicit environment, never the runner's.
+- For tools, permissions or secrets, read [Agent access on a trusted machine](../../docs/internals/agent-access.md). For transcript or task file cleanup, read [when a transcript can go](../../docs/internals/agent-access.md#when-a-transcript-can-go).
 - Follow [Plug-ins](../../docs/design/plug-ins.md) and [the plug-in decision](../../docs/adr/0003-plug-ins-live-in-the-repository.md). Keep plug-ins in this repository. Write `src/harness/types.ts` and `src/sandbox/types.ts` with Effect. Expose no outside protocol types or library types except Effect's.
 - For identity, roles and steering read [People and boards](../../docs/design/people-and-boards.md). For writes outside nigel read [External effects](../../docs/design/external-effects.md) before deciding whether a repeat is safe.

@@ -11,7 +11,7 @@ Before making or reviewing a change, follow **every** applicable route, includin
 - **Code:** read [Overview](docs/design/overview.md) and the documents for each affected part in [design](docs/design/) and, as topics move, `docs/internals/`. For engine code, tests, schemas or constraints, also follow the [engine rules](packages/engine/AGENTS.md). For defaults, read [Default numbers](docs/design/implementation.md#default-numbers) and change the table and code together.
 - **Documentation and examples:** follow [Documents](#documents). Read the current page and the contract you describe. Check instructions against what runs today.
 - **Interfaces:** for commands read [Commands](docs/design/implementation.md#commands-in-01) and [CLI style](docs/design/cli-style.md); for local startup read [The API and data folder](docs/design/implementation.md#the-api-and-the-data-folder-in-01); for HTTP read [HTTP API](docs/design/http-api.md).
-- **Operations:** read the applicable runbook. For setup and packaging read [Libraries](docs/design/implementation.md#libraries); for verification changes read [measurement](docs/operations/measurement.md), [review verdicts](docs/design/review-verdict.md) and [attestation](docs/design/attestation.md).
+- **Operations:** read the applicable runbook. For setup and packaging read [Libraries](docs/design/implementation.md#libraries). For CI failures and release evidence use [CI checks](docs/operations/ci.md). For verification changes read [measurement](docs/operations/measurement.md), [review verdicts](docs/design/review-verdict.md) and [attestation](docs/operations/attestation.md).
 - **Releases:** read the target [milestone](docs/roadmap.md#milestones), [Fence](docs/roadmap.md#01-nigel-builds-nigel), [verification and merge authority](docs/roadmap.md#verification-and-merge-authority), [release restrictions](docs/roadmap.md#not-decided-yet) and [upgrades](docs/design/implementation.md#upgrades). Evidence grants no release authority.
 - **Engineering workflows:** follow [Agent skills](#agent-skills) and [Development checks](docs/agents/development.md). For terminology and decisions read [Domain docs](docs/agents/domain.md) and the relevant [ADRs](docs/adr/).
 
@@ -60,8 +60,8 @@ The engine lies in `packages/engine/`. The paths in these rules (`src/...`, `tes
 
 - Before writing code or reviewing a change, follow the [testing guide](docs/agents/testing.md). It governs failing proof, which cases to keep, how to wait and what evidence to review.
 - `pnpm check` runs the type check, the lint and the tests. It passes before every commit.
-- Tests use the fake harness and the fake sandbox. Only tests under `test/live` may need a model or a login. They run with `pnpm test:live` and not in `pnpm check`. The other test groups are in [Testing](docs/design/implementation.md#testing).
-- Fixtures and examples use neutral names such as `acme/api` and `alice`.
+- Use the fake harness and the fake sandbox. Only `test/live` may need a model or login. Follow [live authorization](docs/operations/test-runs.md#qualify-a-live-harness) before `pnpm test:live`, outside `pnpm check`. For other groups see [test selection](docs/operations/test-runs.md).
+- Follow the [fixture constraints](docs/internals/test-fixtures.md) when changing fixtures. Use neutral names such as `acme/api` and `alice` in fixtures and examples.
 
 ## Commits and pull requests
 

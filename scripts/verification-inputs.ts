@@ -97,7 +97,15 @@ export function inventory(paths: Set<string>) {
   for (const root of roots) include(root)
   include('docs/design/implementation.md')
   include('docs/design/review-verdict.md')
+  include('docs/internals/agent-access.md')
+  include('docs/internals/run-lifecycle.md')
+  include('docs/internals/test-fixtures.md')
+  include('docs/operations/attestation.example.json')
+  include('docs/operations/attestation.md')
+  include('docs/operations/ci.md')
+  include('docs/operations/local-restart.md')
   include('docs/operations/measurement.md')
+  include('docs/operations/test-runs.md')
   for (const path of paths) {
     if (
       names.has(basename(path)) ||
