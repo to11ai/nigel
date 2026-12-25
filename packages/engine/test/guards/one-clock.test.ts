@@ -3,7 +3,7 @@ import { filesUnder, linesOf } from './source.ts'
 
 // Why: the time of a decision comes from the database, read on the connection
 // of the transaction after the lock is taken, through the one service for it
-// (see "Time" in "How the code uses Effect" in docs/design/implementation.md).
+// (see docs/internals/transactions.md#time).
 // Any other clock can differ from it, or give the time before a wait.
 
 const folders = ['src/store', 'src/engine', 'src/runs']

@@ -1372,7 +1372,7 @@ function report(
 }
 
 test('Actions checks synthetic attestations without trusting a PR record', () => {
-  const claim = readFileSync('docs/design/attestation.example.json', 'utf8')
+  const claim = readFileSync('docs/operations/attestation.example.json', 'utf8')
   const { result, summary } = report(page({ body: claim }))
   assert.equal(result.attestation, 'unverified')
   assert.equal(result.status, report(page()).result.status)
@@ -1403,8 +1403,8 @@ test('fixture failures do not change live trust or eligibility', (t) => {
   const root = mkdtempSync(resolve('.amp/in/orb-backup/fixtures-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   cpSync('scripts', `${root}/scripts`, { recursive: true })
-  mkdirSync(`${root}/docs/design`, { recursive: true })
-  const file = 'docs/design/attestation.example.json'
+  mkdirSync(`${root}/docs/operations`, { recursive: true })
+  const file = 'docs/operations/attestation.example.json'
   const example = JSON.parse(readFileSync(file, 'utf8'))
   example.record.repository = 'acme/other'
   for (const status of ['incomplete', 'mismatch']) {

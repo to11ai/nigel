@@ -13,7 +13,7 @@
         ".agents/skills/tdd/**",
         ".agents/skills/to-spec/**",
         ".agents/skills/to-tickets/**",
-        "docs/design/attestation.example.json",
+        "docs/operations/attestation.example.json",
         "evaluations/redirect/**",
         "evaluations/review/costs.json",
         "evaluations/review/score.ts",

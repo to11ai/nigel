@@ -20,7 +20,7 @@ export const alice: Actor = { kind: 'user', id: 'alice', name: 'alice' }
 /** The people whom a question can name in a test: `alice` and `bob`. */
 export const testPeople = AskablePeople.layer(['alice', 'bob'])
 
-/** The ids of the examples in docs/design/implementation.md#identifiers. */
+/** The example project in docs/internals/transactions.md#identifiers. */
 export const ids = {
   project: 'prj_01m8xj3jm0ebsacsd61g9d528r',
 } as const

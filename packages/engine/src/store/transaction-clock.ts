@@ -1,8 +1,5 @@
-// The time for a decision. It is read inside the transaction that uses it,
-// after the lock is taken, on the connection of that transaction. This is the
-// one file of the store, the process engine and the runs that reads a clock; a
-// guard test holds every other file to that. "Time" in "How the code uses
-// Effect" in docs/design/implementation.md says how the time reaches the code.
+// Why one clock: a decision must reflect the wait for the task lock, on the
+// same connection as the change. See docs/internals/transactions.md#time.
 
 import { Context, DateTime, Effect, Layer } from 'effect'
 import type { DatabaseError, NoAnswerError, Statements } from './database.ts'

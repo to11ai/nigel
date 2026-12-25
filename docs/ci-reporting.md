@@ -62,7 +62,7 @@ December 19 was present and empty. Four days of the week and all 30 preceding da
 
 ## Controlled replay: match an investigation and measure recovery
 
-Run `node --test scripts/ci-{baseline,history,progress,recommendations,trials,verdict}.test.ts` in Bash. These are synthetic controls, not Actions observations.
+[Replay the CI reports offline](operations/ci.md#compare-ci-performance). These are synthetic controls, not Actions observations.
 
 - The [history fixture](../scripts/ci-history.test.ts) supplies 100 integrations per period. From the previous 30 days to the week ending February 7, median / p95 verdict rose from 100 / 100 to 200 / 400 seconds. Work per integration rose from 100 to 220 seconds. Replaying that week twice yields one occurrence per trigger. Only the median increase matches fixture issue 12 and owner 81. The two budget breaches and work increase stay separate. An overlapping week and a week with gaps show no recovery. The complete February 8–14 week shows 80 / 180 seconds and 90 seconds of work. Nothing closes the issue.
 - Other controls keep a 140-second first failure after a 60-second successful retry, reject stale refreshes and retain masked totals after diagnostic expiry. Private branch, runner, job, log and token markers stay out of history. The [case fixtures](../scripts/ci-recommendations.test.ts) route timing and scheduled correctness separately to #1056 and #1021. A pass of a different case or a retry cannot repair either.
