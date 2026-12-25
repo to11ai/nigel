@@ -8,8 +8,9 @@ import { Database } from '../../src/store/database.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { eventsOf, signal } from '../helpers/engine.ts'
-import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import { awaitTask } from '../helpers/execution.ts'
 import { fixtures } from '../helpers/fixtures.ts'
+import { runPrompted } from '../helpers/mcp.ts'
 import { applyFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
@@ -24,16 +25,23 @@ const edit = Effect.fnUntraced(function* (holdRelease: boolean) {
     project,
     holdRelease ? { ...article, gates: review } : article,
   )
-  const { sandboxes, sessions } = yield* runWithFakes(run.script, {
-    blobs: yield* Blobs,
-    overrides: run.form,
-    answer: (_, command) => run.answer(command),
-  })
+  const { sandboxes, sessions, claimStage, nextPrompt } = yield* runPrompted(
+    run.script,
+    {
+      blobs: yield* Blobs,
+      overrides: run.form,
+      answer: (_, command) => run.answer(command),
+    },
+  )
   for (const gate of ['review:1', 'review:2']) {
-    yield* untilTask(run.id, (task) => task.gates[gate] !== undefined)
+    yield* awaitTask(run.id, (task) => task.gates[gate] !== undefined)
     yield* run.observe()
+    if (gate === 'review:1') {
+      yield* claimStage(run.id, 'write', 2)
+      yield* nextPrompt
+    } else yield* claimStage(run.id, 'revise')
   }
-  const task = yield* untilTask(
+  const task = yield* awaitTask(
     run.id,
     (task) => task.gates['release:1'] !== undefined,
   )
@@ -79,7 +87,7 @@ const edit = Effect.fnUntraced(function* (holdRelease: boolean) {
     sandboxes.find((sandbox) =>
       sandbox.commands.some(({ env }) => env.NIGEL_STAGE === 'publish'),
     )
-  return { run, article, publisher, approved }
+  return { run, article, publisher, approved, claimStage }
 })
 
 it.effect(
@@ -87,9 +95,10 @@ it.effect(
   () =>
     withStore(() =>
       Effect.gen(function* () {
-        const { run, article, publisher } = yield* edit(false)
+        const { run, article, publisher, claimStage } = yield* edit(false)
         yield* run.observe()
-        yield* untilTask(run.id, (task) => task.state === 'finished')
+        yield* claimStage(run.id, 'publish')
+        yield* awaitTask(run.id, (task) => task.state === 'finished')
         assert.deepStrictEqual(yield* run.observe(), {
           expected: article.expect,
           actual: article.expect,
@@ -115,7 +124,7 @@ it.effect(
   () =>
     withStore(() =>
       Effect.gen(function* () {
-        const { run, approved, publisher } = yield* edit(true)
+        const { run, approved, publisher, claimStage } = yield* edit(true)
         yield* removePayload(
           run.id,
           approved.cursor,
@@ -123,7 +132,8 @@ it.effect(
           alice,
         )
         yield* signal(run.id, 'release', {})
-        const task = yield* untilTask(
+        yield* claimStage(run.id, 'publish')
+        const task = yield* awaitTask(
           run.id,
           (task) =>
             task.state === 'needs_decision' || task.state === 'finished',

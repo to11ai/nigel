@@ -97,14 +97,14 @@ export const runWithFakes = Effect.fnUntraced(function* (
     ...(options.sandboxCleanup && { cleanup: options.sandboxCleanup }),
     answer: (request) => answer?.(request.command[2] ?? '', request) ?? {},
   })
-  const form = { ...(yield* inProcess), ...overrides }
+  const { form, claims } = trackClaims({ ...(yield* inProcess), ...overrides })
   const batches: (Batch & { at: number; sent: number })[] = []
   const beats: (Heartbeat & {
     at: number
     steering: SteeringMessage[]
     settled: Effect.Effect<void>
   })[] = []
-  const { stop, full } = yield* startRunner(
+  const runner = yield* startRunner(
     'runner-1',
     { PATH: options.path ?? '/bin', LANG: 'C', TERM: 'dumb' },
     places,
@@ -199,8 +199,8 @@ export const runWithFakes = Effect.fnUntraced(function* (
     ),
   )
   return {
-    stop,
-    full,
+    ...runner,
+    ...claims,
     sessions: adapter.record,
     sandboxes: provider.record,
     batches,
@@ -254,3 +254,53 @@ export const awaitTask = Effect.fnUntraced(function* (
     }),
   )
 })
+
+function trackClaims(api: RunnerForm) {
+  // Why: the runner schedules its next claim only after the previous reply,
+  // even when that claim found no work before the run was queued.
+  const settled = Latch.makeUnsafe(true)
+  const claim: RunnerForm['claim'] = (input) =>
+    Effect.andThen(settled.close, api.claim(input)).pipe(
+      Effect.ensuring(settled.open),
+    )
+  const tickClaim = Effect.andThen(settled.await, TestClock.adjust('1 second'))
+  const claimStage = Effect.fnUntraced(function* (
+    task: string,
+    stage: string,
+    entry = 1,
+  ) {
+    const run = (t: FoldedTask) =>
+      Object.values(t.runs).find((r) => r.stage === stage && r.entry === entry)
+    const ready = yield* awaitTask(task, (t) => {
+      const r = run(t)
+      return r?.state === 'queued' ? r.attempt === null : r?.attempt === 1
+    })
+    if (run(ready)?.attempt === null) yield* tickClaim
+  })
+  const advanceToRetry = Effect.fnUntraced(function* (
+    task: string,
+    run: string,
+  ) {
+    const db = yield* Database
+    yield* TestClock.adjust(9999)
+    const before = (yield* foldTask(db, task)).runs[run]
+    const due = new Date((yield* Clock.currentTimeMillis) + 1).toISOString()
+    if (
+      before?.attempt !== 1 ||
+      before.state !== 'queued' ||
+      before.nextTry !== due
+    )
+      return yield* Effect.die(
+        new Error(`Expected ${run}:1 to retry at ${due}`),
+      )
+    yield* TestClock.adjust(1)
+    // Why: an empty claim from before the deadline can finish exactly at it.
+    // In that case the runner cannot claim attempt 2 until its next tick.
+    yield* settled.await
+    if ((yield* foldTask(db, task)).runs[run]?.attempt === 1) yield* tickClaim
+  })
+  return {
+    form: { ...api, claim },
+    claims: { tickClaim, claimStage, advanceToRetry },
+  }
+}

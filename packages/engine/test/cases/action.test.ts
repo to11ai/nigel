@@ -1,11 +1,12 @@
 import { hash } from 'node:crypto'
 import { assert, it } from '@effect/vitest'
-import { Effect, Fiber } from 'effect'
+import { Deferred, Effect, Fiber } from 'effect'
 import { TestClock } from 'effect/testing'
 import { startCase } from '../../src/cases/agent.ts'
 import { memoryBlobs } from '../helpers/blobs.ts'
 import { applyProcess, eventsOf } from '../helpers/engine.ts'
-import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import { awaitTask, runWithFakes } from '../helpers/execution.ts'
+import { runPrompted } from '../helpers/mcp.ts'
 import { withStore } from '../helpers/store.ts'
 
 const process = `process:
@@ -71,10 +72,11 @@ for (const kind of ['agent', 'action'])
             reason: 'file_fault',
           },
         })
-        yield* runWithFakes(run.script, {
+        const start = kind === 'agent' ? runPrompted : runWithFakes
+        yield* start(run.script, {
           answer: (_, command) => run.answer(command),
         })
-        yield* untilTask(
+        yield* awaitTask(
           run.id,
           (t) => t.state === 'needs_decision' || t.state === 'finished',
         )
@@ -133,11 +135,12 @@ it.effect.each([
         stages: { check },
         expect,
       })
-      yield* runWithFakes(run.script, {
+      const { claimStage } = yield* runWithFakes(run.script, {
         answer: (_, command) => run.answer(command),
         overrides: run.form,
       })
-      yield* untilTask(run.id, (t) => t.state === 'needs_decision')
+      if (check.length === 2) yield* claimStage(run.id, 'check', 2)
+      yield* awaitTask(run.id, (t) => t.state === 'needs_decision')
       assert.deepStrictEqual(yield* run.observe(), {
         expected: expect,
         actual: { state: 'needs_decision', path, stage, reason },
@@ -167,7 +170,7 @@ it.effect(
         yield* runWithFakes(run.script, {
           answer: (_, command) => run.answer(command),
         })
-        yield* untilTask(
+        yield* awaitTask(
           run.id,
           (t) => t.state === 'needs_decision' || t.state === 'finished',
         )
@@ -198,27 +201,48 @@ it.effect(
             ],
           },
         })
-        let first: unknown
+        const scripted = yield* Deferred.make<ReturnType<typeof run.answer>>()
+        const closed = yield* Deferred.make<void>()
         const runner = yield* runWithFakes(run.script, {
           blobs,
+          provider: (fake) => ({
+            ...fake,
+            create: (spec) =>
+              Effect.map(fake.create(spec), (sandbox) => ({
+                ...sandbox,
+                spawn: Effect.fnUntraced(function* (command, options) {
+                  const child = yield* sandbox.spawn(command, options)
+                  // Why: setup also runs npm ci, but only the action takes a script entry.
+                  if (Deferred.isDoneUnsafe(scripted))
+                    yield* Effect.addFinalizer(() =>
+                      Deferred.succeed(closed, undefined),
+                    )
+                  return child
+                }),
+              })),
+          }),
           answer: (_, command) => {
             const answer = run.answer(command)
             if (!answer.end) return answer
-            first = answer
+            Deferred.doneUnsafe(scripted, Effect.succeed(answer))
             return { ...answer, takes: '1 minute' }
           },
         })
-        yield* untilTask(run.id, () => first !== undefined)
+        const first = yield* Deferred.await(scripted)
         const stopping = yield* Effect.forkChild(runner.stop, {
           startImmediately: true,
         })
-        yield* TestClock.adjust(16000)
+        yield* TestClock.adjust(14999)
+        assert.isFalse(yield* Deferred.isDone(closed))
+        yield* TestClock.adjust(1)
+        assert.isTrue(yield* Deferred.isDone(closed))
         yield* Fiber.join(stopping)
         const replay = yield* runWithFakes(run.script, {
           blobs,
           answer: (_, command) => run.answer(command),
         })
-        const task = yield* untilTask(
+        yield* replay.claimStage(run.id, 'check', 2)
+        const task = yield* awaitTask(
           run.id,
           (t) => t.state === 'finished' || t.state === 'needs_decision',
         )
@@ -263,10 +287,11 @@ it.effect('a missing action stops the run and names the unscripted entry', () =>
         ...example,
         stages: { check: [{ exit_code: 1 }] },
       })
-      yield* runWithFakes(run.script, {
+      const { claimStage } = yield* runWithFakes(run.script, {
         answer: (_, command) => run.answer(command),
       })
-      yield* untilTask(run.id, (t) => t.state === 'needs_decision')
+      yield* claimStage(run.id, 'check', 2)
+      yield* awaitTask(run.id, (t) => t.state === 'needs_decision')
       assert.deepStrictEqual((yield* run.observe())?.problems, [
         { kind: 'state' },
         { kind: 'missing', stage: 'check', entry: 2 },

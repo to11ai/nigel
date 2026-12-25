@@ -1,5 +1,5 @@
 import { assert, describe, it } from '@effect/vitest'
-import { Effect, Fiber, Queue, Stream } from 'effect'
+import { Deferred, Effect, Fiber, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import { commentTask } from '../../src/engine/comment.ts'
 import { createTask } from '../../src/engine/create.ts'
@@ -9,7 +9,6 @@ import { promptLimits } from '../../src/engine/prompt.ts'
 import { answerQuestion } from '../../src/engine/questions.ts'
 import { redirectTask } from '../../src/engine/redirect.ts'
 import type { TaskView } from '../../src/engine/tools.ts'
-import type { SessionSpec } from '../../src/harness/types.ts'
 import { inProcess, losing } from '../../src/runner/api.ts'
 import { ToolServer } from '../../src/runner/tools.ts'
 import { type ClaimOptions, claimRun } from '../../src/runs/claim.ts'
@@ -27,8 +26,8 @@ import {
   newTask,
   queuedRun,
 } from '../helpers/engine.ts'
-import { runWithFakes, untilTask } from '../helpers/execution.ts'
-import { marks, toolCaller } from '../helpers/mcp.ts'
+import { awaitTask, runWithFakes } from '../helpers/execution.ts'
+import { marks, type toolCaller, toolSessions } from '../helpers/mcp.ts'
 import { call, claimed, report, submit } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
@@ -51,24 +50,25 @@ for (const path of ['call', 'http'] as const) {
       options: Parameters<typeof runWithFakes>[1] = {},
       steps: Parameters<typeof runWithFakes>[0] = [{ type: 'hang' }],
     ) {
-      const handles = yield* Queue.unbounded<SessionSpec>()
-      const { sessions } = yield* runWithFakes(steps, {
+      const handles = yield* toolSessions(path)
+      const { sessions, advanceToRetry } = yield* runWithFakes(steps, {
         ...options,
         server: path === 'http' ? yield* ToolServer.http : ToolServer.inProcess,
         adapter: (fake) => ({
           ...fake,
           engineTools: path,
           start: (spec) =>
-            Effect.tap(fake.start(spec), () => Queue.offer(handles, spec)),
+            Effect.flatMap(fake.start(spec), (session) =>
+              handles.track(spec, session),
+            ),
         }),
       })
       const next = Effect.gen(function* () {
-        const { tools, sandbox } = yield* Queue.take(handles)
-        const invoke = yield* toolCaller(path, tools)
-        yield* untilTask(task, () => !!sessions.at(-1)?.messages.length)
+        const { call: invoke, sandbox, env } = yield* handles.next
+        assert.strictEqual(env.NIGEL_TASK_ID, task)
         return { invoke, sandbox }
       })
-      return { ...(yield* next), sessions, next }
+      return { ...(yield* next), sessions, next, advanceToRetry }
     })
 
     it.effect(
@@ -79,7 +79,8 @@ for (const path of ['call', 'http'] as const) {
             const { task } = yield* createProjectAndTask
             const api = yield* inProcess
             const ids: string[] = []
-            const overrides = yield* losing(
+            const lost = yield* Deferred.make<void>()
+            const unreliable = yield* losing(
               {
                 ...api,
                 callTool: (input) =>
@@ -90,6 +91,15 @@ for (const path of ['call', 'http'] as const) {
               },
               [{ call: 'callTool', when: 'after' }],
             )
+            const overrides = {
+              ...unreliable,
+              callTool: (input: Parameters<typeof api.callTool>[0]) =>
+                Effect.tapErrorTag(
+                  unreliable.callTool(input),
+                  'NoAnswerError',
+                  () => Deferred.succeed(lost, undefined),
+                ),
+            }
             const { invoke } = yield* start(task, { overrides }, [
               { type: 'say', text: 'First.' },
               { type: 'hang' },
@@ -97,7 +107,10 @@ for (const path of ['call', 'http'] as const) {
             const pending = yield* Effect.forkChild(
               invoke('post_update', { text: 'setup-value and auth-value' }),
             )
-            yield* untilTask(task, () => ids.length === 2)
+            yield* Deferred.await(lost)
+            yield* TestClock.adjust(999)
+            assert.lengthOf(ids, 1)
+            yield* TestClock.adjust(1)
             assert.deepStrictEqual(yield* Fiber.join(pending), {
               ok: true,
               message: 'The update is posted.',
@@ -129,7 +142,7 @@ for (const path of ['call', 'http'] as const) {
             const run = yield* queuedRun(task)
             const api = yield* inProcess
             const updates: string[] = []
-            const { invoke, next, sessions } = yield* start(
+            const { invoke, next, sessions, advanceToRetry } = yield* start(
               task,
               {
                 overrides: {
@@ -183,9 +196,12 @@ for (const path of ['call', 'http'] as const) {
                 (yield* invoke('remember', { key: 'port', text })).ok,
               )
             yield* TestClock.adjust(3000)
-            yield* untilTask(task, (t) => t.runs[run]?.state === 'queued')
-            yield* TestClock.adjust('11 seconds')
-            yield* untilTask(task, () => sessions.length === 2)
+            yield* awaitTask(
+              task,
+              (t) =>
+                t.runs[run]?.attempt === 1 && t.runs[run]?.state === 'queued',
+            )
+            yield* advanceToRetry(task, run)
             const { invoke: retry } = yield* next
             const prompt = sessions[1]?.messages[0] ?? ''
             assert.include(prompt, 'new port')
@@ -239,7 +255,6 @@ for (const path of ['call', 'http'] as const) {
             )
           }),
         ),
-      30000,
     )
 
     const claimWith = Effect.fnUntraced(function* (options: ClaimOptions) {

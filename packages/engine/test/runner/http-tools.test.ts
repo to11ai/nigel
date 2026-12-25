@@ -27,8 +27,9 @@ import {
   newTask,
   queuedRun,
 } from '../helpers/engine.ts'
-import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import { awaitTask, runWithFakes } from '../helpers/execution.ts'
 import { connect } from '../helpers/mcp.ts'
+import { firstPrompt } from '../helpers/receipts.ts'
 import { withStore } from '../helpers/store.ts'
 
 const headers = (token: string) => ({
@@ -534,6 +535,7 @@ it.effect(
       prompt: Write a plan.
 `)
         const { id } = yield* createTask(newTask(project))
+        const prompt = firstPrompt(yield* queuedRun(id), 1)
         const started = yield* Deferred.make<EngineTools>()
         const api = yield* inProcess
         const calls: string[] = []
@@ -545,7 +547,7 @@ it.effect(
               ...fake,
               engineTools: 'http',
               start: (spec) =>
-                Effect.tap(fake.start(spec), () =>
+                Effect.tap(prompt.adapter(fake).start(spec), () =>
                   Deferred.succeed(started, spec.tools),
                 ),
             }),
@@ -638,7 +640,8 @@ it.effect(
         assert.deepStrictEqual(sessions[0]?.messages, [])
         const listed = yield* Effect.promise(() => client.listTools())
         assert.deepStrictEqual(listed.tools, catalogue())
-        yield* untilTask(id, (t) => t.state === 'finished')
+        yield* prompt.accepted
+        yield* awaitTask(id, (t) => t.state === 'finished')
         assert.include(sessions[0]?.messages[0] ?? '', 'Write a plan.')
         assert.strictEqual(
           (yield* list(`Bearer ${token}`, undefined)).status,

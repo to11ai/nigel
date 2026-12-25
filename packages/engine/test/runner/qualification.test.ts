@@ -1,5 +1,6 @@
 import { assert, it } from '@effect/vitest'
 import { Effect, Stream } from 'effect'
+import { TestClock } from 'effect/testing'
 import { validateDefinition } from '../../src/definition/validate.ts'
 import type { QualifiedTools } from '../../src/definition/working-tools.ts'
 import { createTask } from '../../src/engine/create.ts'
@@ -7,7 +8,8 @@ import { redirectTask } from '../../src/engine/redirect.ts'
 import { claimRun } from '../../src/runs/claim.ts'
 import type { PayloadOf } from '../../src/store/event-types.ts'
 import { eventsOf, newTask, queuedRun, withProcess } from '../helpers/engine.ts'
-import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import { awaitTask, runWithFakes } from '../helpers/execution.ts'
+import { runPrompted } from '../helpers/mcp.ts'
 import {
   editEvidence,
   type Presentation,
@@ -15,6 +17,7 @@ import {
   rootTools,
   visibility,
 } from '../helpers/policy.ts'
+import { firstPrompt } from '../helpers/receipts.ts'
 import { applyFiles, fixtureFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
@@ -134,7 +137,7 @@ for (const [change, delta] of [
                 }
               : fake,
         })
-        yield* untilTask(
+        yield* awaitTask(
           id,
           (t) =>
             t.state === 'finished' ||
@@ -183,7 +186,7 @@ for (const { name, request, operations } of policyScenarios) {
         Effect.gen(function* () {
           const { id, overrides, proof } = yield* setup(policy)
           const turns: Presentation[] = []
-          const { sessions } = yield* runWithFakes(
+          const { sessions } = yield* runPrompted(
             (turn, _message, _session, menu) => {
               turns.push({
                 turn,
@@ -199,7 +202,7 @@ for (const { name, request, operations } of policyScenarios) {
               adapter: (fake) => Object.assign(new Inspection(), fake),
             },
           )
-          yield* untilTask(id, (t) => t.state === 'finished')
+          yield* awaitTask(id, (t) => t.state === 'finished')
           assert.strictEqual(visibility(installed, slots, turns, 1), 'verified')
           assert.isFalse(sessions[0]?.delegation)
           assert.deepStrictEqual(sessions[0]?.inventory, {
@@ -236,7 +239,7 @@ it.effect('a two-turn session needs both menu observations', () =>
     Effect.gen(function* () {
       const { id, overrides } = yield* setup('{}')
       const turns: Presentation[] = []
-      const { sessions } = yield* runWithFakes(
+      const { sessions, receipt } = yield* runPrompted(
         (turn, _message, _session, menu) => {
           turns.push({ turn, combination: installed, complete: true, ...menu })
           return turn === 1 ? [] : [submit]
@@ -247,7 +250,8 @@ it.effect('a two-turn session needs both menu observations', () =>
           adapter: (fake) => Object.assign(new Inspection(), fake),
         },
       )
-      yield* untilTask(id, (t) => t.state === 'finished')
+      yield* receipt(2)
+      yield* awaitTask(id, (t) => t.state === 'finished')
       assert.lengthOf(sessions[0]?.messages ?? [], 2)
       assert.strictEqual(
         visibility(installed, [], turns.slice(0, 1), 2),
@@ -281,7 +285,7 @@ for (const [fault, expected] of [
         Effect.gen(function* () {
           const { id, overrides } = yield* setup('{}')
           const turns: Presentation[] = []
-          yield* runWithFakes(
+          yield* runPrompted(
             (turn, _message, _session, menu) => {
               if (fault !== 'missing observation')
                 turns.push({
@@ -323,7 +327,7 @@ for (const [fault, expected] of [
               }),
             },
           )
-          yield* untilTask(id, (t) => t.state === 'finished')
+          yield* awaitTask(id, (t) => t.state === 'finished')
           assert.strictEqual(visibility(installed, [], turns, 1), expected)
         }),
       ),
@@ -376,7 +380,7 @@ for (const [mode, expected] of [
               },
             ],
           }) as const
-        const { sandboxes } = yield* runWithFakes(
+        const { sandboxes } = yield* runPrompted(
           [
             ...(mode === 'skip permission'
               ? edit('allowed').steps[0].allow
@@ -396,7 +400,7 @@ for (const [mode, expected] of [
             adapter: (fake) => Object.assign(new Inspection(), fake),
           },
         )
-        yield* untilTask(id, (t) => t.state === 'finished')
+        yield* awaitTask(id, (t) => t.state === 'finished')
         const events = yield* eventsOf(id)
         const decisions = events
           .filter((e) => e.type === 'permission.decided')
@@ -440,7 +444,7 @@ for (const [label, source] of [
     withStore(() =>
       Effect.gen(function* () {
         const { id, overrides } = yield* prepare
-        const { sandboxes } = yield* runWithFakes(
+        const { sandboxes } = yield* runPrompted(
           [
             typeof source === 'number'
               ? {
@@ -464,7 +468,7 @@ for (const [label, source] of [
             adapter: (fake) => Object.assign(new Inspection(), fake),
           },
         )
-        const task = yield* untilTask(
+        const task = yield* awaitTask(
           id,
           (t) => t.state === 'needs_decision' || t.state === 'finished',
         )
@@ -505,7 +509,7 @@ for (const prohibited of [true, false]) {
             '{ files: read }',
             '\n      artifacts: [{ file: report }]',
           )
-          yield* runWithFakes(
+          yield* runPrompted(
             [
               { type: 'write', path: 'report', text: 'draft' },
               submit,
@@ -525,7 +529,7 @@ for (const prohibited of [true, false]) {
               adapter: (fake) => Object.assign(new Inspection(), fake),
             },
           )
-          const task = yield* untilTask(
+          const task = yield* awaitTask(
             id,
             (t) => t.state === 'needs_decision' || t.state === 'finished',
           )
@@ -557,14 +561,15 @@ it.effect(
     withStore(() =>
       Effect.gen(function* () {
         const { id, overrides, run } = yield* prepare
-        const { sessions } = yield* runWithFakes([{ type: 'hang' }], {
+        const prompt = firstPrompt(run, 1)
+        yield* runWithFakes([{ type: 'hang' }], {
           overrides,
           harness: { versions: installed.versions },
           adapter: (fake) => ({
             ...fake,
             inspect: () => Effect.succeed(installed),
             start: (spec) =>
-              Effect.map(fake.start(spec), (session) => ({
+              Effect.map(prompt.adapter(fake).start(spec), (session) => ({
                 ...session,
                 events: Stream.map(session.events, (event) =>
                   event.type === 'turn_end' && event.reason === 'cancelled'
@@ -581,7 +586,7 @@ it.effect(
               })),
           }),
         })
-        yield* untilTask(id, () => sessions[0]?.messages.length === 1)
+        yield* prompt.accepted
         yield* redirectTask({
           run,
           task: id,
@@ -589,9 +594,12 @@ it.effect(
           actor: alice,
           text: 'Change direction.',
         })
-        const task = yield* untilTask(
+        yield* TestClock.adjust('1 second')
+        const task = yield* awaitTask(
           id,
-          (t) => t.state === 'needs_decision' || t.runs[run]?.giveBacks === 1,
+          (t) =>
+            t.runs[run]?.attempt === 1 &&
+            (t.state === 'needs_decision' || t.runs[run]?.giveBacks === 1),
         )
         assert.strictEqual(task.runs[run]?.giveBacks, 0)
         assert.strictEqual(task.reason, 'run_failed:harness_protocol')
@@ -616,7 +624,7 @@ it.effect('sends no prompt when the adapter exposes an extra tool', () =>
             }),
         }),
       })
-      yield* untilTask(
+      yield* awaitTask(
         id,
         (t) =>
           t.state === 'finished' ||
@@ -633,12 +641,12 @@ it.effect(
     withStore(() =>
       Effect.gen(function* () {
         const { id, overrides } = yield* prepare
-        const { sessions } = yield* runWithFakes([submit], {
+        const { sessions } = yield* runPrompted([submit], {
           overrides,
           harness: { versions: installed.versions },
           adapter: (fake) => Object.assign(new Inspection(), fake),
         })
-        yield* untilTask(id, (t) => t.state === 'finished')
+        yield* awaitTask(id, (t) => t.state === 'finished')
         assert.lengthOf(sessions, 1)
         assert.include(sessions[0]?.messages[0] ?? '', 'Private prompt.')
         assert.isTrue(
@@ -673,7 +681,7 @@ it.effect(
               }),
           }),
         })
-        yield* untilTask(
+        yield* awaitTask(
           id,
           (t) =>
             t.state === 'needs_decision' ||
@@ -698,16 +706,17 @@ it.effect(
     withStore(() =>
       Effect.gen(function* () {
         const { id, run, overrides, proof, workingTools } = yield* prepare
-        const { sessions } = yield* runWithFakes([submit], {
+        const prompt = firstPrompt(run, 2)
+        const { sessions, advanceToRetry } = yield* runWithFakes([submit], {
           overrides,
           harness: { versions: installed.versions },
           adapter: (fake) => ({
-            ...fake,
+            ...prompt.adapter(fake),
             inspect: () =>
               Effect.succeed({ ...installed, placement: 'split' as const }),
           }),
         })
-        yield* untilTask(
+        yield* awaitTask(
           id,
           (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state === 'queued',
         )
@@ -717,7 +726,9 @@ it.effect(
           placement: 'split',
           qualification: 'b'.repeat(32),
         }
-        yield* untilTask(id, (t) => t.state === 'finished')
+        yield* advanceToRetry(id, run)
+        yield* prompt.accepted
+        yield* awaitTask(id, (t) => t.state === 'finished')
         assert.lengthOf(sessions, 1)
         const specs = (yield* eventsOf(id)).filter((e) => e.type === 'run.spec')
         assert.lengthOf(specs, 2)

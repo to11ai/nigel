@@ -1,5 +1,6 @@
 import { assert, it } from '@effect/vitest'
 import { Deferred, Effect, Fiber, Stream } from 'effect'
+import { TestClock } from 'effect/testing'
 import { commentTask } from '../../src/engine/comment.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { cancelTask } from '../../src/engine/move.ts'
@@ -23,7 +24,8 @@ import {
   createProjectAndTask,
   newTask,
 } from '../helpers/engine.ts'
-import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import { awaitTask, runWithFakes } from '../helpers/execution.ts'
+import { firstPrompt } from '../helpers/receipts.ts'
 import { call, claimed, report, runner, submit } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
@@ -119,14 +121,12 @@ it.effect(
           authorized: true,
           versions: ['1.2.3'],
         }))
+        const prompt = firstPrompt(attempt.run, attempt.attempt + 1)
         const { sessions, sandboxes } = yield* runWithFakes(
           [{ type: 'hang' }],
-          { blobs, overrides },
+          { blobs, overrides, adapter: prompt.adapter },
         )
-        yield* untilTask(
-          task,
-          (t) => !!sessions[0]?.messages.length || t.state === 'needs_decision',
-        )
+        yield* prompt.accepted
         const session = sessions[0]
         assert.isDefined(session)
         assert.strictEqual(
@@ -295,10 +295,7 @@ it.effect(
                 ),
           },
         })
-        yield* untilTask(
-          task,
-          (t) => sessions.length > 0 || t.state === 'needs_decision',
-        )
+        yield* awaitTask(task, (t) => t.state === 'needs_decision')
         assert.isEmpty(sessions)
       }),
     ),
@@ -319,44 +316,58 @@ it.effect.each([false, true])(
           authorized,
           versions: ['1.2.3'],
         }))
-        const { sessions, sandboxes, beats } = yield* runWithFakes(
-          [{ type: 'hang' }],
-          {
-            overrides,
-            blobs,
-            answer: () => ({ takes: steering ? 3000 : 0 }),
-            adapter: (base) => ({
-              ...base,
-              capabilities: {
-                ...base.capabilities,
-                // The runner prepares interrupt handling after opening the session.
-                get interrupt() {
-                  if (started) authorized = false
-                  return base.capabilities.interrupt
-                },
-              },
-              start: (spec) =>
-                Effect.tap(base.start(spec), () =>
-                  Effect.sync(() => {
-                    started = true
-                  }),
-                ),
-            }),
+        const opening = yield* Deferred.make<void>()
+        const offered = yield* Deferred.make<void>()
+        const { sessions, beats } = yield* runWithFakes([{ type: 'hang' }], {
+          overrides: {
+            ...overrides,
+            heartbeat: (beat) =>
+              Effect.tap(overrides.heartbeat(beat), (replies) => {
+                if (
+                  replies.some(
+                    (r) =>
+                      r.alive &&
+                      r.run === attempt.run &&
+                      r.attempt === attempt.attempt + 1 &&
+                      r.steering.some((m) => m.kind === 'comment'),
+                  )
+                )
+                  return Deferred.succeed(offered, undefined)
+                return Effect.void
+              }),
           },
-        )
+          blobs,
+          adapter: (base) => ({
+            ...base,
+            capabilities: {
+              ...base.capabilities,
+              // The runner prepares interrupt handling after opening the session.
+              get interrupt() {
+                if (started) authorized = false
+                return base.capabilities.interrupt
+              },
+            },
+            start: (spec) =>
+              Effect.gen(function* () {
+                yield* Deferred.succeed(opening, undefined)
+                if (steering) yield* Deferred.await(offered)
+                const session = yield* base.start(spec)
+                started = true
+                return session
+              }),
+          }),
+        })
         if (steering) {
-          yield* untilTask(task, () => sandboxes.length > 0)
+          yield* Deferred.await(opening)
           yield* commentTask({
             task,
             actor: alice,
             writer: 'person',
             text: 'Check spacing.',
           })
+          yield* TestClock.adjust('1 second')
         }
-        yield* untilTask(
-          task,
-          (t) => !!sessions[0]?.messages.length || t.state === 'needs_decision',
-        )
+        yield* awaitTask(task, (t) => t.state === 'needs_decision')
         assert.isFalse(authorized)
         if (steering)
           assert.isTrue(beats.some((beat) => beat.steering.length > 0))

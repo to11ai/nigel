@@ -1,13 +1,13 @@
 import { assert, describe, it } from '@effect/vitest'
-import { Deferred, Effect, Fiber, Queue, Stream } from 'effect'
+import { Deferred, Effect, Fiber, Queue } from 'effect'
 import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
 import { cancelTask } from '../../src/engine/move.ts'
 import { answerQuestion } from '../../src/engine/questions.ts'
 import { redirectTask } from '../../src/engine/redirect.ts'
-import type { EngineTools } from '../../src/harness/types.ts'
 import { inProcess, type RunnerForm } from '../../src/runner/api.ts'
 import { ToolServer } from '../../src/runner/tools.ts'
+import type { Liveness } from '../../src/runs/heartbeat.ts'
 import { NoAnswerError } from '../../src/store/database.ts'
 import {
   applyProcess,
@@ -15,8 +15,9 @@ import {
   newTask,
   queuedRun,
 } from '../helpers/engine.ts'
-import { runWithFakes, untilTask } from '../helpers/execution.ts'
-import { marks, toolCaller } from '../helpers/mcp.ts'
+import { awaitTask, runWithFakes } from '../helpers/execution.ts'
+import { marks, toolSessions } from '../helpers/mcp.ts'
+import { afterIdle } from '../helpers/receipts.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
 const by = { writer: 'person', actor: alice } as const
@@ -34,13 +35,7 @@ for (const path of ['call', 'http'] as const) {
       overrides: Partial<RunnerForm>,
       duration = 1000,
       beforeInterrupt: Effect.Effect<void> | false = Effect.void,
-      {
-        redirectReceipt,
-        readPastIdle,
-      }: {
-        redirectReceipt?: Deferred.Deferred<void>
-        readPastIdle?: Deferred.Deferred<void>
-      } = {},
+      redirectReceipt?: Deferred.Deferred<void>,
     ) {
       const { project } = yield* applyProcess(`process:
   start: plan
@@ -56,13 +51,23 @@ for (const path of ['call', 'http'] as const) {
 `)
       const { id: task } = yield* createTask(newTask(project))
       const run = yield* queuedRun(task)
-      const started = yield* Queue.unbounded<EngineTools>()
+      const { track, next } = yield* toolSessions(path)
+      const readPastIdle = yield* Deferred.make<void>()
+      const redirected = yield* Deferred.make<void>()
       const accepted = yield* Queue.unbounded<void>()
       const server =
         path === 'http' ? yield* ToolServer.http : ToolServer.inProcess
       // Keep each turn open until the test advances the clock.
-      const { sessions, beats } = yield* runWithFakes(
-        [{ type: 'wait', duration }],
+      const { sessions, beats, tickClaim } = yield* runWithFakes(
+        (turn, text, session) => {
+          if (
+            session.env.NIGEL_RUN_ID === run &&
+            turn === 2 &&
+            text.startsWith('Redirect from')
+          )
+            Deferred.doneUnsafe(redirected, Effect.void)
+          return [{ type: 'wait', duration }]
+        },
         {
           overrides,
           harness: {
@@ -89,38 +94,24 @@ for (const path of ['call', 'http'] as const) {
             engineTools: path,
             start: (spec) =>
               Effect.gen(function* () {
-                const session = yield* fake.start(spec)
-                yield* Queue.offer(started, spec.tools)
-                if (!beforeInterrupt && readPastIdle)
-                  return {
-                    ...session,
-                    events: Stream.flatMap(session.events, (event) =>
-                      Stream.concat(
-                        Stream.succeed(event),
-                        event.type === 'turn_end'
-                          ? Stream.fromEffectDrain(
-                              Deferred.succeed(readPastIdle, undefined),
-                            )
-                          : Stream.empty,
-                      ),
-                    ),
-                  }
-                if (!beforeInterrupt) return session
+                const session = yield* track(spec, yield* fake.start(spec))
+                if (
+                  spec.env.NIGEL_RUN_ID !== run ||
+                  spec.env.NIGEL_ATTEMPT !== '1'
+                )
+                  return session
                 return {
                   ...session,
-                  interrupt: () =>
-                    Effect.andThen(beforeInterrupt, session.interrupt()),
+                  events: afterIdle(session.events, readPastIdle),
+                  interrupt: beforeInterrupt
+                    ? () => Effect.andThen(beforeInterrupt, session.interrupt())
+                    : session.interrupt,
                 }
               }),
           }),
         },
       )
-      const next = Effect.gen(function* () {
-        const tools = yield* Queue.take(started)
-        return { tools, call: yield* toolCaller(path, tools) }
-      })
-      const { tools, call } = yield* next
-      yield* untilTask(task, () => sessions[0]?.messages.length === 1)
+      const { tools, call, receipt } = yield* next
       const submit = Effect.fnUntraced(function* (
         name: string,
         args: Record<string, unknown>,
@@ -129,7 +120,30 @@ for (const path of ['call', 'http'] as const) {
         yield* Queue.take(accepted)
         return reply
       })
-      return { task, run, sessions, beats, call, submit, tools, project, next }
+      const firstBeat = Effect.gen(function* () {
+        const [first] = beats
+        assert.isDefined(first)
+        assert.isTrue(
+          first.attempts.some((a) => a.run === run && a.attempt === 1),
+        )
+        yield* first.settled
+      })
+      return {
+        task,
+        run,
+        sessions,
+        beats,
+        firstBeat,
+        tickClaim,
+        call,
+        submit,
+        tools,
+        project,
+        next,
+        receipt,
+        readPastIdle,
+        redirected,
+      }
     })
     const start = setup({})
 
@@ -142,37 +156,61 @@ for (const path of ['call', 'http'] as const) {
             const release = yield* Deferred.make<void>()
             const stopping = yield* Deferred.make<void>()
             const stop = yield* Deferred.make<void>()
-            const receipt = yield* Deferred.make<void>()
+            const releaseReceipt = yield* Deferred.make<void>()
+            const confirmed = yield* Deferred.make<void>()
             const calls: string[] = []
-            const { task, run, sessions, beats, call, submit, project, next } =
-              yield* setup(
-                {
-                  callTool: Effect.fnUntraced(function* (input) {
-                    calls.push(input.tool)
-                    if (calls.length === 1) yield* Deferred.await(release)
-                    return yield* api.callTool(input)
-                  }),
-                },
-                60000,
-                Effect.andThen(
-                  Deferred.succeed(stopping, undefined),
-                  Deferred.await(stop),
-                ),
-                { redirectReceipt: receipt },
-              )
+            const {
+              task,
+              run,
+              sessions,
+              call,
+              submit,
+              project,
+              next,
+              receipt,
+              readPastIdle,
+              redirected,
+            } = yield* setup(
+              {
+                heartbeat: (beat) =>
+                  Effect.tap(
+                    api.heartbeat(beat),
+                    (): Effect.Effect<void> =>
+                      beat.attempts.some(
+                        (a) =>
+                          a.run === run &&
+                          a.attempt === 1 &&
+                          a.confirmed?.some(
+                            (c) => c.id === 1 && c.way === 'next_turn',
+                          ),
+                      )
+                        ? Deferred.succeed(confirmed, undefined)
+                        : Effect.void,
+                  ),
+                callTool: Effect.fnUntraced(function* (input) {
+                  calls.push(input.tool)
+                  if (calls.length === 1) yield* Deferred.await(release)
+                  return yield* api.callTool(input)
+                }),
+              },
+              60000,
+              Effect.andThen(
+                Deferred.succeed(stopping, undefined),
+                Deferred.await(stop),
+              ),
+              releaseReceipt,
+            )
             const active = yield* submit('post_update', { text: 'Accepted' })
             const queued = yield* submit('get_task', {})
             yield* createTask(newTask(project))
             yield* redirectTask({ task, run, ...by, text: 'Use HTTPS.' })
-            yield* untilTask(
-              task,
-              () => Deferred.isDoneUnsafe(stopping) && sessions.length === 2,
-            )
+            yield* TestClock.adjust(1000)
+            yield* Deferred.await(stopping)
             const other = yield* next
             const idle = Effect.gen(function* () {
               yield* Deferred.succeed(stop, undefined)
-              yield* untilTask(task, () => sessions[0]?.interrupts === 1)
-              yield* TestClock.adjust(100)
+              yield* Deferred.await(readPastIdle)
+              assert.strictEqual(sessions[0]?.interrupts, 1)
             })
             const reply = Effect.gen(function* () {
               yield* Deferred.succeed(release, undefined)
@@ -195,7 +233,7 @@ for (const path of ['call', 'http'] as const) {
               (yield* other.call('post_update', { text: 'Other' })).ok,
             )
             yield* first === 'idle' ? reply : idle
-            yield* untilTask(task, () => sessions[0]?.messages.length === 2)
+            yield* Deferred.await(redirected)
             assert.include(sessions[0]?.messages[1] ?? '', 'Use HTTPS.')
             assert.isTrue((yield* call('post_update', { text: 'New' })).ok)
             assert.deepInclude(
@@ -207,14 +245,10 @@ for (const path of ['call', 'http'] as const) {
               pending,
             )
             assert.deepStrictEqual(calls.slice(-2), ['ask', 'submit_result'])
-            yield* Deferred.succeed(receipt, undefined)
-            yield* untilTask(task, () =>
-              beats
-                .slice(0, -1)
-                .some((beat) =>
-                  beat.attempts.some((attempt) => attempt.confirmed?.length),
-                ),
-            )
+            yield* Deferred.succeed(releaseReceipt, undefined)
+            yield* receipt(2)
+            yield* TestClock.adjust(1000)
+            yield* Deferred.await(confirmed)
             assert.isTrue(
               (yield* call('submit_result', { result: { plan: 'New' } })).ok,
             )
@@ -227,27 +261,33 @@ for (const path of ['call', 'http'] as const) {
         Effect.gen(function* () {
           const api = yield* inProcess
           const release = yield* Deferred.make<void>()
-          const readPastIdle = yield* Deferred.make<void>()
-          const { task, run, sessions, beats, submit, call } = yield* setup(
+          const {
+            task,
+            run,
+            sessions,
+            beats,
+            firstBeat,
+            submit,
+            call,
+            receipt,
+            readPastIdle,
+          } = yield* setup(
             {
               callTool: (input) =>
                 Effect.andThen(Deferred.await(release), api.callTool(input)),
             },
             1000,
             false,
-            { readPastIdle },
           )
           const active = yield* submit('get_task', {})
-          yield* TestClock.adjust(1500)
+          yield* TestClock.adjust(1000)
+          yield* firstBeat
           yield* redirectTask({ task, run, ...by, text: 'Use HTTPS.' })
           // While the first call is held, the reader can move past turn_end
           // only once the redirect has paused new calls.
-          yield* untilTask(
-            task,
-            () =>
-              beats.some((beat) => beat.steering.length === 1) &&
-              Deferred.isDoneUnsafe(readPastIdle),
-          )
+          yield* TestClock.adjust(1000)
+          yield* Deferred.await(readPastIdle)
+          assert.isTrue(beats.some((beat) => beat.steering.length === 1))
           assert.isFalse(sessions[0]?.ended)
           assert.lengthOf(sessions[0]?.messages ?? [], 1)
           assert.deepInclude(yield* call('get_task', {}), {
@@ -255,7 +295,7 @@ for (const path of ['call', 'http'] as const) {
           })
           yield* Deferred.succeed(release, undefined)
           assert.isTrue((yield* Fiber.join(active)).ok)
-          yield* untilTask(task, () => sessions[0]?.messages.length === 2)
+          yield* receipt(2)
           assert.strictEqual(sessions[0]?.interrupts, 0)
           assert.isTrue((yield* call('get_task', {})).ok)
         }),
@@ -273,7 +313,7 @@ for (const path of ['call', 'http'] as const) {
             const entered = yield* Deferred.make<void>()
             const stopped = yield* Deferred.make<void>()
             const interrupt = delay !== 'unsupported'
-            const { task, run, sessions, tools, next } = yield* setup(
+            const scenario = yield* setup(
               {
                 heartbeat: Effect.fnUntraced(function* (beat) {
                   const replies = yield* api.heartbeat(beat)
@@ -298,31 +338,37 @@ for (const path of ['call', 'http'] as const) {
                   )
                 }),
             )
+            const { task, run, sessions, tools, next, tickClaim } = scenario
             yield* redirectTask({ task, run, ...by, text: 'Use HTTPS.' })
+            yield* TestClock.adjust(1000)
             if (interrupt) {
-              yield* untilTask(task, () => Deferred.isDoneUnsafe(ready))
+              yield* Deferred.await(ready)
               yield* TestClock.adjust(delay)
               // The runner sets the deadline before the adapter enters interrupt.
               yield* Deferred.succeed(deliver, undefined)
-              yield* untilTask(
-                task,
-                () => Deferred.isDoneUnsafe(entered),
-                'hold',
-              )
+              yield* Deferred.await(entered)
               yield* TestClock.adjust(14999)
               assert.isFalse(yield* Deferred.isDone(stopped))
               assert.isFalse(sessions[0]?.ended)
               assert.lengthOf(sessions, 1)
               yield* TestClock.adjust(1)
+              yield* Deferred.await(stopped)
             }
-            yield* untilTask(
-              task,
-              () => sessions[0]?.ended === true,
-              interrupt ? 'hold' : 'advance',
-            )
-            yield* untilTask(task, () => sessions.length === 2)
+            // Why: a claim in flight can take the run before the first fold.
+            const returned = yield* awaitTask(task, (t) => {
+              const current = t.runs[run]
+              return (
+                current?.giveBacks === 1 &&
+                (current.attempt === 2 ||
+                  (current.attempt === 1 && current.state === 'queued'))
+              )
+            })
+            assert.isTrue(sessions[0]?.ended)
+            if (returned.runs[run]?.attempt === 1) yield* tickClaim
             const replacement = yield* next
-            yield* untilTask(task, () => sessions[1]?.messages.length === 1)
+            assert.strictEqual(replacement.env.NIGEL_RUN_ID, run)
+            assert.strictEqual(replacement.env.NIGEL_ATTEMPT, '2')
+            assert.lengthOf(sessions[1]?.messages ?? [], 1)
             assert.include(sessions[1]?.messages[0] ?? '', 'Use HTTPS.')
             assert.lengthOf(sessions[0]?.messages ?? [], 1)
             if (path === 'http') {
@@ -352,7 +398,7 @@ for (const path of ['call', 'http'] as const) {
             const entered = yield* Deferred.make<void>()
             const interrupted = yield* Deferred.make<void>()
             const calls: string[] = []
-            const { task, run, submit, project, next } = yield* setup(
+            const scenario = yield* setup(
               {
                 callTool: Effect.fnUntraced(function* (input) {
                   if (input.tool === 'post_update')
@@ -366,6 +412,7 @@ for (const path of ['call', 'http'] as const) {
               },
               60000,
             )
+            const { task, run, submit, project, next, firstBeat } = scenario
             const active = yield* submit('ask', { questions: [port] })
             yield* Deferred.await(entered)
             const queued = yield* submit('submit_result', {
@@ -376,8 +423,13 @@ for (const path of ['call', 'http'] as const) {
             const { call } = yield* next
             assert.isTrue((yield* call('post_update', { text: 'Before' })).ok)
             assert.deepStrictEqual(calls, ['ask'])
+            yield* firstBeat
             yield* cancelTask({ task, ...by })
-            yield* untilTask(task, (t) => t.runs[run]?.over === true)
+            yield* TestClock.adjust(1000)
+            yield* awaitTask(
+              task,
+              (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.over === true,
+            )
             assert.isTrue(yield* Deferred.isDone(interrupted))
             for (const fiber of [active, queued])
               assert.strictEqual((yield* Fiber.await(fiber))._tag, 'Failure')
@@ -400,7 +452,7 @@ for (const path of ['call', 'http'] as const) {
             const committed = yield* Deferred.make<void>()
             const release = yield* Deferred.make<void>()
             const ids: string[] = []
-            const { task, tools, call, sessions } = yield* setup({
+            const { task, tools, call, sessions, receipt } = yield* setup({
               callTool: Effect.fnUntraced(function* (input) {
                 ids.push(input.id)
                 const reply = yield* api.callTool(input)
@@ -443,7 +495,8 @@ for (const path of ['call', 'http'] as const) {
             yield* Fiber.interrupt(first)
             yield* Deferred.succeed(release, undefined)
             yield* answerQuestion({ task, ...by, question: 1, text: '8080' })
-            yield* untilTask(task, () => sessions[0]?.messages.length === 2)
+            yield* TestClock.adjust(1000)
+            yield* receipt(2)
             assert.include(sessions[0]?.messages[1] ?? '', '8080')
             assert.deepInclude(yield* call('ask', args), { questions: [2] })
             assert.lengthOf(ids, 3)
@@ -466,7 +519,7 @@ for (const path of ['call', 'http'] as const) {
             const release = yield* Deferred.make<void>()
             const entered = yield* Deferred.make<void>()
             const calls: string[] = []
-            const { task, run, sessions, submit } = yield* setup({
+            const { task, run, sessions, submit, receipt } = yield* setup({
               callTool: Effect.fnUntraced(function* (input) {
                 calls.push(input.tool)
                 yield* Deferred.succeed(entered, undefined)
@@ -476,7 +529,8 @@ for (const path of ['call', 'http'] as const) {
             })
             // Leave the first turn empty to exercise the reminder turn too.
             if (turn === 2) {
-              yield* untilTask(task, () => sessions[0]?.messages.length === 2)
+              yield* TestClock.adjust(1000)
+              yield* receipt(2)
               assert.include(sessions[0]?.messages[1] ?? '', 'submit_result')
             }
             const first = yield* submit('submit_result', {
@@ -501,7 +555,7 @@ for (const path of ['call', 'http'] as const) {
               'submit_result',
               'ask',
             ])
-            const done = yield* untilTask(task, (t) => t.state === 'finished')
+            const done = yield* awaitTask(task, (t) => t.state === 'finished')
             assert.deepStrictEqual(done.runs[run]?.result, result)
             assert.lengthOf(sessions[0]?.messages ?? [], turn)
             assert.deepStrictEqual(
@@ -520,7 +574,14 @@ for (const path of ['call', 'http'] as const) {
     it.effect('asks in order and receives both answers in the next turn', () =>
       withStore(() =>
         Effect.gen(function* () {
-          const { task, run, sessions, call } = yield* start
+          const api = yield* inProcess
+          const partial = yield* Deferred.make<readonly Liveness[]>()
+          const { task, run, sessions, call, receipt } = yield* setup({
+            heartbeat: (beat) =>
+              Effect.tap(api.heartbeat(beat), (replies) =>
+                Deferred.succeed(partial, replies),
+              ),
+          })
           assert.deepStrictEqual(
             yield* call('ask', { questions: [host, port] }),
             {
@@ -530,14 +591,17 @@ for (const path of ['call', 'http'] as const) {
                 'Asked as questions 1 and 2. End your turn now. The answers come in your next turn.',
             },
           )
-          const waiting = yield* untilTask(task, (t) => t.state === 'waiting')
+          const waiting = yield* awaitTask(task, (t) => t.state === 'waiting')
           assert.strictEqual(waiting.runs[run]?.state, 'waiting')
           assert.deepStrictEqual(yield* payloads(task, 'question.asked'), [
             { number: 1, ...host },
             { number: 2, ...port },
           ])
           yield* answerQuestion({ task, ...by, question: 2, text: '8080' })
-          yield* TestClock.adjust('2 seconds')
+          yield* TestClock.adjust(1000)
+          assert.deepStrictEqual(yield* Deferred.await(partial), [
+            { run, attempt: 1, alive: true, steering: [] },
+          ])
           assert.strictEqual(sessions[0]?.messages.length, 1)
           yield* answerQuestion({
             task,
@@ -545,7 +609,8 @@ for (const path of ['call', 'http'] as const) {
             question: 1,
             text: 'api.example.org',
           })
-          yield* untilTask(task, () => sessions[0]?.messages.length === 2)
+          yield* TestClock.adjust(1000)
+          yield* receipt(2)
           assert.match(
             sessions[0]?.messages[1] ?? '',
             /api\.example\.org[\s\S]+8080/,
@@ -650,7 +715,8 @@ for (const path of ['call', 'http'] as const) {
               ok: false,
               fault: 'result_kept',
             })
-            const done = yield* untilTask(task, (t) => t.state === 'finished')
+            yield* TestClock.adjust(1000)
+            const done = yield* awaitTask(task, (t) => t.state === 'finished')
             assert.strictEqual(sessions[0]?.messages.length, 1)
             assert.deepStrictEqual(done.runs[run]?.result, result)
             assert.strictEqual(done.questions[1]?.state, 'skipped')
