@@ -1,17 +1,12 @@
 # Dependency and dead-code checks
 
-**Run the two import guards and Biome after changing imports.** Neither reports a lost caller. The optional Knip trial catches that case in the engine. It adds no workspace dependency, fix step or CI gate. Keep `pnpm check` before committing.
+The optional Knip trial caught a lost caller in the engine. It adds no workspace dependency, fix step or CI gate. Keep `pnpm check` before committing.
 
 ## Read the result while editing
 
-From the root of a provisioned checkout, run these independently before editing, after saving and after repair. Read both outputs even if one fails. The guards name the import site and forbidden package. Biome needs the whole project: inspect `diagnostics` even on exit 0.
+For a change today, [run the import guards and Biome](operations/ci.md#check-an-import-change).
 
-```sh
-packages/engine/node_modules/.bin/vitest run --root packages/engine test/guards/one-module-per-library test/guards/no-undeclared-import
-node_modules/.bin/biome lint --only=suspicious/noImportCycles --only=correctness/noPrivateImports --reporter=json --max-diagnostics=none .
-```
-
-For the isolated trial, use a trusted checkout. From its root, provision once in a fresh temporary directory outside the checkout. Keep the printed path for later shells. Only the tool version is pinned here. Keep the temporary lockfile to repeat the same resolution.
+To reproduce the isolated trial only, use a trusted checkout. The next command downloads an external tool. From the checkout root, provision once in a fresh temporary directory outside the checkout. Keep the printed path for later shells. Only the tool version is pinned here. Keep the temporary lockfile to repeat the same resolution.
 
 ```sh
 trial=$(mktemp -d) &&
@@ -21,7 +16,7 @@ trial=$(mktemp -d) &&
   printf '%s\n' "$trial"
 ```
 
-After setup succeeds, run this **in the foreground** at each of the same three points. Set `trial` to the printed path if the shell changed. No model or further install is needed. Compare `issues` by file, category and name, not line number. Read the declaration and callers before acting. A missing report, failed command or malformed JSON leaves the result unknown.
+After setup succeeds, run this **in the foreground** before editing, after saving and after repair. Set `trial` to the printed path if the shell changed. No model or further install is needed. Compare `issues` by file, category and name, not line number. Read the declaration and callers before acting. A missing report, failed command or malformed JSON leaves the result unknown.
 
 ```sh
 "$trial/node_modules/.bin/knip" -c "$trial/knip.json" -W packages/engine --include files,exports,dependencies,cycles --reporter json --no-exit-code
@@ -98,6 +93,6 @@ These are pinned source and Actions observations. Peer job times do not estimate
 
 For an edit today, read the removed binding from the diff and run the search before pushing. Check re-exports, aliases and dynamic callers by hand. A text hit can be a different symbol. This costs one search per suspect name and requires the agent to notice the deletion. Biome's local `explain` and typed configuration cover cycles and visibility without another install, but the author must maintain the tags. Skip Turbo boundaries for this single-package problem. It would add output parsing without catching either forbidden import.
 
-The engine maintainers own [adapter isolation](../packages/engine/test/guards/one-module-per-library.test.ts), [production dependencies](../packages/engine/test/guards/no-undeclared-import.test.ts) and [ways in](../packages/engine/test/guards/ways-in.ts). An uncalled operation can be intentional under the [input contract](design/implementation.md#how-the-code-uses-effect). Simplify import parsing only if a replacement passes the existing form tests and rejects both seeded violations with locations. Keep [test setup](../packages/engine/vitest.config.ts), root scripts and CLI roots explicit. Separate test-only use from production reachability.
+The engine maintainers own [adapter isolation](../packages/engine/test/guards/one-module-per-library.test.ts), [production dependencies](../packages/engine/test/guards/no-undeclared-import.test.ts) and [ways in](../packages/engine/test/guards/ways-in.ts). An uncalled operation can be intentional under the [input contract](internals/effect.md#inputs). Simplify import parsing only if a replacement passes the existing form tests and rejects both seeded violations with locations. Keep [test setup](../packages/engine/vitest.config.ts), root scripts and CLI roots explicit. Separate test-only use from production reachability.
 
 Two peer users, [agent guidance](https://github.com/webpro-nl/knip/blob/dd6d422b129063fe8e16f176addc0744d7579987/packages/docs/src/content/docs/blog/for-editors-and-agents.mdx), [typed JSON](https://github.com/webpro-nl/knip/blob/dd6d422b129063fe8e16f176addc0744d7579987/packages/knip/src/reporters/json.ts), [watch updates](https://github.com/webpro-nl/knip/blob/dd6d422b129063fe8e16f176addc0744d7579987/packages/knip/src/util/watch.ts) and [analysis of files, exports and runtime cycles](https://github.com/webpro-nl/knip/blob/dd6d422b129063fe8e16f176addc0744d7579987/packages/knip/src/graph/analyze.ts) justified the Knip trial. Defer adoption until a real batch shows whether the saved searches outweigh setup and review costs. Keep justified roots separate from historical findings keyed by rule, path and symbol. Never delete on a verdict alone.

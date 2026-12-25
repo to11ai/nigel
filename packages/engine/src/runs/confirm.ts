@@ -1,6 +1,5 @@
-// A runner confirms that an attempt which a change ended is over (see The
-// runner confirms the end in
-// docs/design/runs-and-sandboxes.md#runs-runners-and-workspaces).
+// A runner confirms that an attempt which a change ended is over (see
+// docs/internals/run-lifecycle.md#interruption-and-confirmation).
 
 import { Effect } from 'effect'
 import { readState } from '../engine/state.ts'

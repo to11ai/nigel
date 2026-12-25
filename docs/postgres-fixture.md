@@ -1,6 +1,8 @@
 # PostgreSQL fixture measurements
 
-Keep the [migrated-template fixture](../packages/engine/test/helpers/database.ts). Reusing the admin pool cut the time spent asking PostgreSQL to disconnect clients by 70% across two pairs. The first database run took 3.15 seconds longer with reuse and the second took 5.58 seconds less. Neither pair measures the cost of a hosted verdict.
+For current work, follow the [PostgreSQL fixture rules](internals/test-fixtures.md#postgresql-databases) and [test server precautions](operations/test-runs.md#use-a-test-server). The measurements below describe a historical trial, not a change to the fixture.
+
+Reusing the admin pool cut the time spent asking PostgreSQL to disconnect clients by 70% across two pairs. The first database run took 3.15 seconds longer with reuse and the second took 5.58 seconds less. Neither pair measures the cost of a hosted verdict.
 
 ## A copy can reuse its admin pool
 
@@ -44,7 +46,7 @@ Contention matters when reading these numbers. In run order 722, 701, 734 and 70
 
 ## Both fixtures detected the same faults
 
-- Before timing, collect the [database inventory](design/implementation.md#testing) at runtime. Compare every file and full case name with the actual Vitest results at run end and compare case IDs across runs. All four matched: 130 files, 1,663 mandatory, 333 affected and five scheduled cases. No missing, repeated, unexpected or skipped cases. The bounded timing sample alone omits 1,985 cases.
+- Before timing, collect the [database inventory](operations/test-runs.md#check-the-database-inventory) at runtime. Compare every file and full case name with the actual Vitest results at run end and compare case IDs across runs. All four matched: 130 files, 1,663 mandatory, 333 affected and five scheduled cases. No missing, repeated, unexpected or skipped cases. The bounded timing sample alone omits 1,985 cases.
 - Outside the timing runs, change rollback to commit on transaction failure. On both sides `that fails leaves nothing behind` found `left_behind`. Separately point the second owner's connection at the first database. `is separate from another test database` found `only_in_a` on both sides. Each focused run exited 1 at the intended assertion in [the store tests](../packages/engine/test/store/database.test.ts). These were four targeted runs, not full faulted workflows.
 - On each side run two copies of that file together. Check distinct live ports and data directories, then send SIGTERM to one Vitest process after a clone opens. Both interrupted runs exited 143. Each peer passed all 29 cases. Both ports closed and both directories disappeared in each pair. The [setup tests](../packages/engine/test/setup/database.test.ts) also passed interruption and next-run cleanup after SIGKILL in all four database runs.
 
