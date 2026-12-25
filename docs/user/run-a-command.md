@@ -35,7 +35,7 @@ process:
       artifacts: [{ file: notice.txt }]
 ```
 
-The command writes only to the run’s workspace, so repeating it is safe. Listing the file as an [artifact](./learn/processes.md#results-and-artifacts) lets you download it after the run.
+nigel runs the command in a folder it creates for each run. The command writes only there, so repeating it is safe. Listing the file as an [artifact](./learn/processes.md#results-and-artifacts) lets you download it after the run.
 
 ```sh
 nigel validate print

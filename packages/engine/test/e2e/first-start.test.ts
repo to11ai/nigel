@@ -27,7 +27,7 @@ async function quickStart(page: string) {
     ([block]) => block.split(/\r?\n/).slice(1, -1),
   ).flat()
   // Why match arguments: exercise the published sequence without running
-  // a shell from Markdown. The test supplies consent and the reviewed digest.
+  // a shell from Markdown.
   function step(...args: string[]) {
     const words = args.map((arg) => (arg.includes(' ') ? `"${arg}"` : arg))
     expect(commands.shift()).toBe(`nigel ${words.join(' ')}`)
@@ -389,9 +389,11 @@ test('the installed Claude Code quick start checks the worker and review cases o
   await mkdir(home)
   const { run } = await installed(home, 'claude-data')
   const doctor = run(step('doctor'))
-  const harness = JSON.parse(doctor.stdout).checks.at(-1)
-  expect(harness.name).toBe('harness claude-code')
-  expect(doctor.status).toBe(harness.ok ? 0 : 1)
+  expect(doctor.status, doctor.stdout).toBe(0)
+  expect(JSON.parse(doctor.stdout).checks.at(-1)).toMatchObject({
+    name: 'harness claude-code',
+    ok: true,
+  })
   const init = run(step('init', 'claude'))
   expect(init.status, init.stdout).toBe(0)
   expect(JSON.parse(init.stdout).name).toBe('notices')
@@ -417,7 +419,11 @@ test('the installed Claude Code quick start checks the worker and review cases o
   // Why stop before startup: only the name check needs a stored value.
   // Never give a model session even a dummy credential.
   const key = 'ANTHROPIC_API_KEY'
-  expect(commands.shift()).toBe(`nigel secret set ${key} < "$HOME/notice-key"`)
+  expect(commands.splice(0, setup.length)).toEqual(setup)
+  expect(commands.shift()).toBe(`unset ${key}`)
+  expect(commands.shift()).toBe(
+    `(key=; while [ -z "\${key//[[:space:]]}" ]; do printf 'API key: ' >&2; IFS= read -rs key || exit; done; printf %s "$key" | nigel secret set ${key})`,
+  )
   const stored = run(['secret', 'set', key], {}, true, 'offline-placeholder')
   expect(stored.status, stored.stdout).toBe(0)
   const valid = run(step('validate', 'claude', '--strict'))
@@ -441,5 +447,7 @@ test('the installed Claude Code quick start checks the worker and review cases o
   step('task', 'result', 'show', 'notices#1', 'work')
   step('task', 'tail', 'notices#1', '--from-start')
   expect(run(step('secret', 'remove', key)).status).toBe(0)
+  const left = run(step('secret', 'list'))
+  expect(JSON.parse(left.stdout)).toEqual({ secrets: [] })
   expect(commands).toEqual([])
 })

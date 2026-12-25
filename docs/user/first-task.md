@@ -11,7 +11,7 @@ The starter models this rule as a loop called `review`. In each round, the `work
 
 Use a non-root account on a trusted Linux or macOS machine. You need Git, Node.js 24.12 or later, pnpm 11.29.0, two interactive terminals and port 4646 free. Start with no `NIGEL_*` variables set and no `~/notices` folder. PostgreSQL comes with the installation.
 
-Run `unset CI` in **both interactive terminals**. Even `CI=false` disables prompts, including local consent in the first terminal and approval in the second.
+Run `unset CI` in **both interactive terminals**. Even `CI=false` disables the questions nigel asks you later, before it runs commands and before you approve a result.
 
 In the first terminal, install from the pre-release source. The local `nigel` command links to this checkout, so keep it in place. Stop if any command fails.
 
