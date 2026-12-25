@@ -23,7 +23,7 @@ Read `brief.txt` and `catalogue.json` and play `preview.mp4` in `review-1`. The 
 
 To try a revision, run `nigel task reject "$id" creative --digest CREATIVE_DIGEST --note 'Try a fade'`. Repeat the inspection with a new digest and directory. The edits are preset: a straight cut, then a fade in, then fades at both ends. The project does not interpret the note.
 
-Both reviews [share three rounds](user/learn/processes.md#conditions-and-exceptions). A rejection in the first two rounds starts a new edit with the retained sources. A rejection in the third leaves the task needing a decision. If the preview matches the brief, approve it and inspect the release:
+The creative and release reviews [share three rounds](user/learn/processes.md#conditions-and-exceptions). A technical check that doesn’t pass uses up a round too. If the first or second round doesn’t pass, a new edit starts with the retained sources. If the third doesn’t, the task needs a decision and `wait` exits with 3. When a technical check is the reason, find the cause with `nigel task tail "$id" --verbose`. Then create a new task to try again. If the preview matches the brief, approve it and inspect the release:
 
 ```sh
 nigel task approve "$id" creative --digest CURRENT_CREATIVE_DIGEST
@@ -32,7 +32,7 @@ nigel task approval show "$id" release
 nigel task download "$id" --approval release --digest RELEASE_DIGEST -o candidate
 ```
 
-Play both files in `candidate`. If you reject `release` and another round starts, repeat both reviews with fresh digests and directories. Use the directory for the release you approve in both comparisons below. To accept and compare the delivered copies:
+Play both files in `candidate`. To reject them, run `nigel task reject "$id" release --digest RELEASE_DIGEST --note 'Try again'`. If another round starts, repeat both reviews with fresh digests and directories. Use the directory for the release you approve in both comparisons below. To accept and compare the delivered copies:
 
 ```sh
 nigel task approve "$id" release --digest RELEASE_DIGEST

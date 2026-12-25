@@ -1,6 +1,7 @@
-// The fence of an attempt: every call that names an attempt goes through it,
-// in one change to the task of the run (see Every write names its attempt in
-// docs/design/runs-and-sandboxes.md#runs-runners-and-workspaces).
+// The fence of an attempt: every runner call that names an attempt goes
+// through it, in one change to the task of the run, except a confirmation and
+// a repeated tool call with a kept reply (see
+// docs/internals/run-lifecycle.md#who-may-write).
 
 import { Effect } from 'effect'
 import { byStage, readState } from '../engine/state.ts'

@@ -1,6 +1,6 @@
 # Security
 
-nigel is [in development](README.md#nigel). Report vulnerabilities in the code and gaps in the design’s promises about what an agent, a harness or an outsider can do.
+nigel is [in development](README.md#nigel). Report vulnerabilities in the code and gaps in the design’s promises about what an agent, a harness or an outsider can and cannot do.
 
 ## How to report
 

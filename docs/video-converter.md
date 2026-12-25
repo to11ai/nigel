@@ -4,7 +4,7 @@ The [video-converter project](../examples/video-converter/project.yaml) takes on
 
 Use the [workspace versions of Node and pnpm](operations/dependencies.md) and run `pnpm install --frozen-lockfile` from the root of a trusted checkout. For the example and `pnpm check`, put `ffmpeg` and `ffprobe` on `PATH`. The Debian and Ubuntu `ffmpeg` package includes both. Use a build with libx264, AAC and MP4 support, plus lavfi, raw video and PCM for the content project and tests. See the [tool comparison](https://github.com/to11ai/nigel/issues/341#issuecomment-7779584039).
 
-Start the [local API and runner](design/implementation.md#the-api-and-the-data-folder-in-01) from the repository root as a non-root user. Leave port 4646 free and choose a fresh data directory. **`--trusted-local` lets every project in that directory run commands as your OS user**, with access to your files and credentials. Consent can persist across restarts. Use only trusted projects and media. Press Ctrl+C here after downloading to stop.
+Start the [local API and runner](design/implementation.md#the-api-and-the-data-folder-in-01) from the repository root as a non-root user. Leave port 4646 free and choose a fresh data directory. If the one below already exists, use another path in both terminals. To return to an earlier task, use its directory again. **`--trusted-local` lets every project that uses that data directory run commands as your OS user**, with access to your files and credentials. Consent can persist across restarts. Use only trusted projects and media. Press Ctrl+C here after downloading to stop.
 
 ```sh
 export NIGEL_DATA="$HOME/.nigel-video-converter"
