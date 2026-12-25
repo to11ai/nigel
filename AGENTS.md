@@ -8,11 +8,11 @@ Read the [README](README.md) for scope and goals. Work in GitHub issues, one pul
 
 Before making or reviewing a change, follow **every** applicable route, including pointers to moved sections:
 
-- **Code:** read [Overview](docs/design/overview.md) and the documents for each affected part in [design](docs/design/) and, as topics move, `docs/internals/`. For engine code, tests, schemas or constraints, also follow the [engine rules](packages/engine/AGENTS.md). For defaults, read [Default numbers](docs/design/implementation.md#default-numbers) and change the table and code together.
+- **Code:** read [Architecture](docs/internals/architecture.md) and the documents for each affected part in [design](docs/design/) and, as topics move, [internals](docs/internals/). For engine code, tests, schemas or constraints, also follow the [engine rules](packages/engine/AGENTS.md). For defaults, read [Default numbers](docs/design/implementation.md#default-numbers) and change the table and code together.
 - **Documentation and examples:** follow [Documents](#documents). Read the current page and the contract you describe. Check instructions against what runs today.
-- **Interfaces:** for commands read [Commands](docs/design/implementation.md#commands-in-01) and [CLI style](docs/design/cli-style.md); for local startup read [The API and data folder](docs/design/implementation.md#the-api-and-the-data-folder-in-01); for HTTP read [HTTP API](docs/design/http-api.md).
-- **Operations:** read the applicable runbook. For setup and packaging read [Libraries](docs/design/implementation.md#libraries). For CI failures and release evidence use [CI checks](docs/operations/ci.md). For verification changes read [measurement](docs/operations/measurement.md), [review verdicts](docs/design/review-verdict.md) and [attestation](docs/operations/attestation.md).
-- **Releases:** read the target [milestone](docs/roadmap.md#milestones), [Fence](docs/roadmap.md#01-nigel-builds-nigel), [verification and merge authority](docs/roadmap.md#verification-and-merge-authority), [release restrictions](docs/roadmap.md#not-decided-yet) and [upgrades](docs/design/implementation.md#upgrades). Evidence grants no release authority.
+- **Interfaces:** for commands read [Commands](docs/design/implementation.md#commands-in-01) and [CLI style](docs/design/cli-style.md); for local startup read [private Postgres](docs/operations/upgrades.md#private-postgres) and [The API and data folder](docs/design/implementation.md#the-api-and-the-data-folder-in-01); for HTTP read [HTTP API](docs/design/http-api.md).
+- **Operations:** read the applicable runbook. For setup and packaging read [Workspace and dependencies](docs/operations/dependencies.md). For CI failures and release evidence use [CI checks](docs/operations/ci.md). For verification changes read [measurement](docs/operations/measurement.md), [review verdicts](docs/design/review-verdict.md) and [attestation](docs/operations/attestation.md).
+- **Releases:** read the target [milestone](docs/roadmap.md#milestones), [Fence](docs/roadmap.md#01-nigel-builds-nigel), [verification and merge authority](docs/roadmap.md#verification-and-merge-authority), [release restrictions](docs/roadmap.md#not-decided-yet) and [upgrades](docs/operations/upgrades.md). Evidence grants no release authority.
 - **Engineering workflows:** follow [Agent skills](#agent-skills) and [Development checks](docs/agents/development.md). For terminology and decisions read [Domain docs](docs/agents/domain.md) and the relevant [ADRs](docs/adr/).
 
 ## Documents
@@ -33,7 +33,7 @@ Before making or reviewing a change, follow **every** applicable route, includin
 ## Dependencies
 
 - Before adding a tool or dependency, compare options with data in its issue and have a person choose. Judge documentation for agents, clear machine-readable output and errors, adoption wide enough for models to know it and types that catch mistakes before runtime.
-- Follow [Libraries](docs/design/implementation.md#libraries) for versions and installs. Use the pnpm version pinned by `packageManager` in the root `package.json`. Run `pnpm install`, `pnpm check` (see [Tests](#tests)) and `pnpm lint --write` (safe Biome fixes) from the root.
+- Follow [Workspace and dependencies](docs/operations/dependencies.md) for versions and installs. Use the pnpm version pinned by `packageManager` in the root `package.json`. Run `pnpm install`, `pnpm check` (see [Tests](#tests)) and `pnpm lint --write` (safe Biome fixes) from the root.
 
 ## Code
 
@@ -53,7 +53,7 @@ The engine lies in `packages/engine/`. The paths in these rules (`src/...`, `tes
 ## Effect
 
 - Write nigel with [Effect 4](docs/adr/0001-effect-as-the-programming-model.md). Before writing Effect code read `packages/engine/node_modules/effect/AGENTS.md` and the examples under `packages/engine/node_modules/effect/ai-docs/src/` for the installed version. Never copy Effect source or guidance into the repository.
-- Follow [How the code uses Effect](docs/design/implementation.md#how-the-code-uses-effect) for services, errors, transactions, time and tests.
+- Follow [How the code uses Effect](docs/internals/effect.md) for services, errors, [transactions and time](docs/internals/transactions.md), inputs, tests and plug-in lifetimes.
 - In 0.1 import only Effect core modules marked `@stability stable` in `src/`. No unstable or experimental modules. Never import `effect/ai`, including its MCP modules. Use `Schema` from `effect`, not modules under `effect/schema`.
 
 ## Tests

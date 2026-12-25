@@ -3,7 +3,7 @@ import { filesUnder } from './source.ts'
 
 // Why: no id comes from a counter of the database, so a wiped data folder
 // never gives an old id to a new task (see Identifiers in
-// docs/design/implementation.md).
+// docs/internals/transactions.md).
 
 const rule =
   'a migration holds a sequence, a serial column, an identity column or nextval'
