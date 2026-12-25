@@ -1,6 +1,6 @@
-// The fence of an attempt: every call that names an attempt goes through it,
-// in one change to the task of the run, except a confirmation and a repeated
-// tool call with a kept reply (see
+// The fence of an attempt: every runner call that names an attempt goes
+// through it, in one change to the task of the run, except a confirmation and
+// a repeated tool call with a kept reply (see
 // docs/internals/run-lifecycle.md#who-may-write).
 
 import { Effect } from 'effect'
