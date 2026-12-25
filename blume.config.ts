@@ -21,6 +21,7 @@ export default defineConfig({
           '/guides/handle-rejection',
         ],
       },
+      { label: 'Reference', items: ['/reference/cli'] },
     ],
   },
   ai: { openInChat: false },
