@@ -208,7 +208,7 @@ function attestationFixtures() {
   const cases: Record<string, string> = {}
   try {
     const raw = readFileSync(
-      new URL('../docs/design/attestation.example.json', import.meta.url),
+      new URL('../docs/operations/attestation.example.json', import.meta.url),
       'utf8',
     )
     const { record, expected } = JSON.parse(raw)

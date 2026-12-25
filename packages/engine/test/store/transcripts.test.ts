@@ -135,7 +135,7 @@ describe('the raw transcripts that are not wanted', () => {
           const events = (yield* readThread(yield* Database, task)).length
           const locked = yield* Deferred.make<void>()
           const release = yield* Deferred.make<void>()
-          const holder = yield* Effect.forkChild(
+          const holder = yield* Effect.forkScoped(
             withTask(task, () =>
               Effect.andThen(
                 Deferred.succeed(locked, undefined),

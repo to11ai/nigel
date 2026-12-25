@@ -1,10 +1,31 @@
 import { once } from 'node:events'
+import { createServer } from 'node:net'
 import { Effect, Stream } from 'effect'
 import EmbeddedPostgres from 'embedded-postgres'
-import { assert, vi } from 'vitest'
+import { assert, onTestFinished, vi } from 'vitest'
 import type { PostgresReason } from '../../../../scripts/checkpoint.ts'
 import type { apiClient } from '../../src/api/client.ts'
+import { freePort } from '../../src/local/postgres.ts'
 import { currentTiming } from '../helpers/timing.ts'
+
+let nextPort = 20_000
+
+// Why: the system hands ports above 32767 to any listener that asks for none,
+// so one from freePort can go before the API binds it or between restarts.
+// Holding the neighbour keeps other test processes from choosing the same port.
+export async function reservePort(): Promise<number> {
+  const port = nextPort
+  nextPort += 2
+  const neighbour = createServer()
+  try {
+    await once(neighbour.listen(port + 1, '127.0.0.1'), 'listening')
+    onTestFinished(() => neighbour[Symbol.asyncDispose]())
+    return await freePort(port)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error
+    return reservePort()
+  }
+}
 
 export async function stopChild(
   instance: unknown,

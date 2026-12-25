@@ -1,8 +1,8 @@
 # CI and cache measurements
 
-The [reporting cycle and trial results](ci-reporting.md) compare the historical measurements with the full check on 21 December 2026.
+For a current failure, [investigate the CI result](operations/ci.md). The [reporting cycle and trial results](ci-reporting.md) compare the historical measurements with the full check on 21 December 2026. Reproduce fault injections only in disposable checkouts at the named revisions, without credentials.
 
-Keep the [single job](https://github.com/to11ai/nigel/blob/2dd674b301e4de6e272723034dacdbbb7919019e/.github/workflows/check.yml), fresh embedded PostgreSQL and local-only Turbo cache. The hosted job missed the [provisional three-minute objective](https://github.com/to11ai/nigel/issues/390), but installation alone took six seconds. Sharing test results would also share trust across different runtimes. The strongest case for changing anything is to report independent failures together.
+The original trial favoured keeping the [single job](https://github.com/to11ai/nigel/blob/2dd674b301e4de6e272723034dacdbbb7919019e/.github/workflows/check.yml), fresh embedded PostgreSQL and local-only Turbo cache. The hosted job missed the [provisional three-minute objective](https://github.com/to11ai/nigel/issues/390), but installation alone took six seconds. Sharing test results would also share trust across different runtimes. The strongest case for changing anything was to report independent failures together.
 
 ## Faster root replays did not shorten the check
 
@@ -77,7 +77,7 @@ In this separate probe the frozen seed install including pnpm bootstrap took 17.
 
 Each rejection started a fresh frozen install with 177 downloads and zero reuse. `pnpm --filter @nigel/engine test test/api/health.test.ts` ran all 21 cases each time, including on the allowed restore. Only `checks Host and Origin before credentials on every route` failed, with the expected 401 versus 403 diagnostic.
 
-After the timing pairs, run the full check with the same fault once cold and once with a verified restore. Both ran all 4,756 cases and exited 1. Both caught exactly the same two failures: the Host and Origin case and the authenticated reads case in `test/local/api.test.ts`. No failure disappeared. The [failure classifier](design/implementation.md#testing) was inconclusive on the edited checkouts. The comparison uses the actual case results and diagnostics, not a classification of clean commits.
+After the timing pairs, run the full check with the same fault once cold and once with a verified restore. Both ran all 4,756 cases and exited 1. Both caught exactly the same two failures: the Host and Origin case and the authenticated reads case in `test/local/api.test.ts`. No failure disappeared. The [failure classifier](operations/test-runs.md#compare-clean-revisions) was inconclusive on the edited checkouts. The comparison uses the actual case results and diagnostics, not a classification of clean commits.
 
 ## The 62-second setup delay came from media resolution
 
@@ -100,7 +100,7 @@ The database job ran for **384 seconds** (08:26:35 to 08:32:59 UTC). Its steps s
 
 ## The parallel jobs gave early feedback but disagreed with check
 
-Keep `check` running the full `pnpm check`. On two of the three [#1052](https://github.com/to11ai/nigel/pull/1052) revisions the database job failed while `check` passed. An earlier main run disagreed in the other direction. These are differences in observed failures. Neither a coverage omission nor a common cause is established. The [comparison](design/implementation.md#testing) remains advisory. No change to protection or merge authority follows from these results.
+At these revisions `check` ran the full `pnpm check` itself. On two of the three [#1052](https://github.com/to11ai/nigel/pull/1052) revisions the database job failed while `check` passed. An earlier main run disagreed in the other direction. These are differences in observed failures. Neither a coverage omission nor a common cause is established. The [comparison](design/implementation.md#testing) remains advisory. No change to protection or merge authority follows from these results.
 
 ### All three PR runs and the landing on 17 December 2026
 
@@ -211,7 +211,7 @@ The kept server even got its 0.66 s startup free. It migrates each database, can
 
 **Reject this partition.** A fault in the PostgreSQL thread reader failed the video conversion case in the full run. The proposed schedule omitted it despite a direct import of the changed file. Three other cases caught the same injection, so comparing only the two failing exits would have hidden the miss. Keep the complete PR check, including all five media journeys, the affected candidates and every mandatory case. Any coverage change needs separate human approval.
 
-These historical comparisons used `f200ca24` with the [database shadow command](design/implementation.md#testing) added. They cannot verify a later integration. Each row ran all 219 engine files, then the candidate on the same input, with Node 26.15.1, Vitest 5.1.2, four workers, no Vitest cache and fresh embedded PostgreSQL on one Linux x64 orb. The full run had 4,309 cases: 2,308 pure and 2,001 database (1,663 mandatory, 333 affected, five scheduled). Times in seconds include setup and teardown. Work sums both sequential runs.
+These historical comparisons used `f200ca24` with the [database shadow command](operations/test-runs.md#compare-database-selections) added. They cannot verify a later integration. Each row ran all 219 engine files, then the candidate on the same input, with Node 26.15.1, Vitest 5.1.2, four workers, no Vitest cache and fresh embedded PostgreSQL on one Linux x64 orb. The full run had 4,309 cases: 2,308 pure and 2,001 database (1,663 mandatory, 333 affected, five scheduled). Times in seconds include setup and teardown. Work sums both sequential runs.
 
 | Input | Candidate cases | Full | Candidate | Full minus candidate | Work | Failures full / candidate |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -254,4 +254,4 @@ Treat untrusted jobs as separate writers with no access to trusted storage. Sepa
 
 Keep the current job. The existing [agent rules](../AGENTS.md#tests), typed Vitest configuration and [Turbo JSON dry run](https://github.com/vercel/turborepo/blob/c5ec6b7daecd18283bd3a931ff297f4dafcf3b71/apps/docs/content/docs/reference/run.mdx#L202-L212) work locally. The peers demonstrate adoption, not comparable savings. Workflow matrices add host-specific setup and aggregation that TypeScript cannot check. A kept service adds lifecycle and isolation work. A dependency cache still needs frozen installation. Shared results add key maintenance, writer isolation, integrity checks and fresh comparisons. None of these commands needs model tokens. Extra diagnosis, review tokens and billing are unknown.
 
-When independent failures cause repeated pushes, maintainers can use local `pnpm check --continue` for diagnosis. Drop the flag if waiting for the remaining tasks costs more than a second diagnosis saves. Keep the ordinary check. Revisit splitting only with repeated isolated hosted measurements that preserve coverage and reduce time through a correct result after queues, setup and retries. Revisit dependency reuse if installation dominates. Remote reuse needs separate approval and evidence that untrusted writes, changed runtimes and failed restores cannot produce a false pass. [Integration strategies](integration-strategies.md) cover repetition across revisions.
+For independent failures, use [local diagnosis](operations/ci.md#reproduce-a-failure-locally). Revisit splitting only with repeated isolated hosted measurements that preserve coverage and reduce time through a correct result after queues, setup and retries. Revisit dependency reuse if installation dominates. Remote reuse needs separate approval and evidence that untrusted writes, changed runtimes and failed restores cannot produce a false pass. [Integration strategies](integration-strategies.md) cover repetition across revisions.

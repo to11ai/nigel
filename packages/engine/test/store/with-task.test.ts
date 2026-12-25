@@ -391,7 +391,7 @@ describe('the time of a change', () => {
         const { task } = yield* createProjectAndTask
         const locked = yield* Deferred.make<void>()
         const release = yield* Deferred.make<void>()
-        const holder = yield* Effect.forkChild(
+        const holder = yield* Effect.forkScoped(
           withTask(task, () =>
             Effect.andThen(
               Deferred.succeed(locked, undefined),
@@ -424,7 +424,7 @@ describe('the time of a change', () => {
             const { task } = yield* createProjectAndTask
             const locked = yield* Deferred.make<void>()
             const release = yield* Deferred.make<void>()
-            const holder = yield* Effect.forkChild(
+            const holder = yield* Effect.forkScoped(
               withTask(task, () =>
                 Effect.andThen(
                   Deferred.succeed(locked, undefined),

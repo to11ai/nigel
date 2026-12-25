@@ -17,13 +17,12 @@ import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { assert, expect, it } from '@effect/vitest'
 import { Context, Effect } from 'effect'
-import { beforeEach, vi } from 'vitest'
+import { beforeEach, test, vi } from 'vitest'
 import { apiClient } from '../../src/api/client.ts'
 import * as server from '../../src/api/server.ts'
 import { parse } from '../../src/cli/commands.ts'
 import { AskablePeople } from '../../src/engine/people.ts'
 import { withLocalApi } from '../../src/local/api.ts'
-import * as control from '../../src/local/control.ts'
 import { freePort } from '../../src/local/postgres.ts'
 import * as blobs from '../../src/runner/blobs.ts'
 import * as transcripts from '../../src/runner/transcripts.ts'
@@ -37,7 +36,7 @@ import { queuedRun, succeed } from '../helpers/engine.ts'
 import { call, claimed } from '../helpers/runner.ts'
 import { fixtureFiles, named } from '../helpers/snapshots.ts'
 import { alice } from '../helpers/store.ts'
-import { observeEvent, observeStartup } from './startup.ts'
+import { observeEvent, observeStartup, reservePort } from './startup.ts'
 
 const quiet = { stdout: () => {}, stderr: () => {} }
 
@@ -50,34 +49,54 @@ beforeEach(() => {
   }
 })
 
-it('serves authenticated inspection on the default port with one private token across starts', async () => {
-  using _startup = observeStartup()
-  await using data = await mkdtempDisposable(join(tmpdir(), 'nigel-api-'))
-  const up = parse(['up', '--data', data.path, '--trusted-local'])
-  const file = join(data.path, 'token')
-  const token = await withLocalApi(up, quiet, async () => {
-    const value = await readFile(file, 'utf8')
-    expect((await stat(file)).mode & 0o777).toBe(0o600)
-    expect(value).toMatch(/^[a-f0-9]{64}$/)
-    expect(await Effect.runPromise(apiClient(4646, value).health)).toEqual({
-      ok: true,
+// Why a stopped deployment: the restart must authenticate with the token
+// generated on first launch, without another initdb or a shared data folder.
+const restart = test.extend(
+  'deployment',
+  async ({ signal, onTestFinished }) => {
+    const startup = observeStartup()
+    onTestFinished(() => startup.dispose())
+    const data = await mkdtempDisposable(join(tmpdir(), 'nigel-api-'))
+    onTestFinished(() => data.remove())
+    const up = parse(['up', '--data', data.path, '--trusted-local'])
+    const file = join(data.path, 'token')
+    const io = { ...quiet, signal }
+    return await withLocalApi(up, io, async () => {
+      const token = await readFile(file, 'utf8')
+      const mode = (await stat(file)).mode & 0o777
+      const api = apiClient(4646, token)
+      const health = await Effect.runPromise(api.health, { signal })
+      return { up, io, file, token, mode, api, health }
     })
-    return value
-  })
-  await withLocalApi(up, quiet, async () => {
-    expect(await Effect.runPromise(apiClient(4646, token).listTasks())).toEqual(
-      { tasks: [] },
-    )
-  })
-  const retry = () => withLocalApi(up, quiet, async () => {})
-  await chmod(file, 0)
-  await expect(retry()).rejects.toThrow(/token/)
-  await chmod(file, 0o600)
-  await writeFile(file, 'z'.repeat(64))
-  await expect(retry()).rejects.toThrow(/Malformed.*token/)
-  await unlink(file)
-  await expect(retry()).rejects.toThrow(/Missing token/)
-})
+  },
+)
+
+// Why beforeEach: an automatic fixture runs before the timing context exists
+// and can fail before Vitest enters the scope that runs onTestFinished.
+restart.beforeEach(({ deployment: _deployment }) => {})
+
+restart(
+  'serves authenticated inspection on the default port with one private token across starts',
+  async ({ deployment, signal }) => {
+    const { up, io, file, token, mode, api, health } = deployment
+    expect(mode).toBe(0o600)
+    expect(token).toMatch(/^[a-f0-9]{64}$/)
+    expect(health).toEqual({ ok: true })
+    await withLocalApi(up, io, async () => {
+      expect(await Effect.runPromise(api.listTasks(), { signal })).toEqual({
+        tasks: [],
+      })
+    })
+    const retry = () => withLocalApi(up, io, async () => {})
+    await chmod(file, 0)
+    await expect(retry()).rejects.toThrow(/token/)
+    await chmod(file, 0o600)
+    await writeFile(file, 'z'.repeat(64))
+    await expect(retry()).rejects.toThrow(/Malformed.*token/)
+    await unlink(file)
+    await expect(retry()).rejects.toThrow(/Missing token/)
+  },
+)
 
 const start = (data: string, port: number) =>
   parse(['up', '--data', data, '--port', String(port), '--trusted-local'])
@@ -91,9 +110,27 @@ it('settles a cancelled dependency without a separate worker only while ready', 
   onTestFinished(() => {
     Object.assign(defaults.lease, { checkMs })
   })
-  using started = vi.spyOn(control, 'startControl')
+  // Why statements: any worker, however it starts, must look for due actions.
+  const statements: string[] = []
+  const connect = Database.connect
+  using _connect = vi.spyOn(Database, 'connect').mockImplementation((address) =>
+    Effect.map(connect(address), (pool) =>
+      Database.of({
+        ...pool,
+        transaction: (body) =>
+          pool.transaction((tx) =>
+            body({
+              query: (text, parameters) => {
+                statements.push(text)
+                return tx.query(text, parameters)
+              },
+            }),
+          ),
+      }),
+    ),
+  )
   await using data = await mkdtempDisposable(join(tmpdir(), 'nigel-api-'))
-  const port = await freePort()
+  const port = await reservePort()
   const up = start(data.path, port)
   const { api, held, blocked } = await withLocalApi(
     up,
@@ -124,7 +161,6 @@ it('settles a cancelled dependency without a separate worker only while ready', 
         type: 'task.needs_decision',
         payload: { reason: 'needed_task_cancelled' },
       })
-      expect(started).toHaveBeenCalledOnce()
       const held = await Effect.runPromise(
         api.createTask({ project, title: 'Review' }),
       )
@@ -135,6 +171,9 @@ it('settles a cancelled dependency without a separate worker only while ready', 
       return { api, held, blocked }
     },
   )
+  const due = expect.stringContaining('from background')
+  expect(statements).toContainEqual(due)
+  statements.length = 0
   await withLocalApi(up, quiet, async (boot) => {
     expect(boot.status).toBe('recovery_required')
     const sent = vi.fn()
@@ -154,20 +193,21 @@ it('settles a cancelled dependency without a separate worker only while ready', 
     ).toMatchObject({ status: 503 })
     expect(sent).not.toHaveBeenCalled()
     await Effect.runPromise(api.cancel(held.id))
-    expect(started).toHaveBeenCalledOnce()
     expect(
       (await Effect.runPromise(api.events(blocked.id))).events.map(
         (event) => event.type,
       ),
     ).toEqual(['task.created', 'task.blocked'])
   })
+  expect(statements).not.toHaveLength(0)
+  expect(statements).not.toContainEqual(due)
 })
 
 it('authenticates reads, streams and downloads and queues work as the OS user without dispatch', async ({
   signal,
 }) => {
   await using data = await mkdtempDisposable(join(tmpdir(), 'nigel-api-'))
-  const port = await freePort()
+  const port = await reservePort()
   const up = start(data.path, port)
   const id = await withLocalApi(up, quiet, async (start) => {
     expect(start.status).toBe('ready')
@@ -281,7 +321,7 @@ it('finishes a missing object on restart and removes its late copy only', async 
   signal,
 }) => {
   await using data = await mkdtempDisposable(join(tmpdir(), 'nigel-api-'))
-  const port = await freePort()
+  const port = await reservePort()
   const up = start(data.path, port)
   const root = join(data.path, 'transcripts')
   const { address, wanted } = await withLocalApi(up, quiet, async (boot) => {
@@ -361,7 +401,7 @@ it.each(['held', 'cancelled', 'termination', 'cleanup'] as const)(
   'preserves a %s attempt across two local restarts',
   async (state) => {
     await using data = await mkdtempDisposable(join(tmpdir(), 'nigel-api-'))
-    const port = await freePort()
+    const port = await reservePort()
     const up = start(data.path, port)
     const { api, task, run, attempt, other } = await withLocalApi(
       up,
@@ -510,7 +550,7 @@ it.each(['held', 'cancelled', 'termination', 'cleanup'] as const)(
 
 it('keeps PostgreSQL off the requested API port on first start and restart', async () => {
   await using data = await mkdtempDisposable(join(tmpdir(), 'nigel-api-'))
-  const port = await freePort()
+  const port = await reservePort()
   const up = start(data.path, port)
   const listen = Server.prototype.listen
   for (const _ of ['first', 'restart']) {
@@ -548,14 +588,14 @@ it('refuses an occupied port and immediately starts a separate deployment on ano
   await using home = await mkdtempDisposable(join(tmpdir(), 'nigel-api-'))
   const a = join(home.path, 'a')
   const b = join(home.path, 'b')
-  const port = await freePort()
+  const port = await reservePort()
   await withLocalApi(start(a, port), quiet, async () => {
     const ready = vi.fn(async () => {})
     await expect(withLocalApi(start(b, port), quiet, ready)).rejects.toThrow(
       /--port.*NIGEL_URL/,
     )
     expect(ready).not.toHaveBeenCalled()
-    const other = await freePort()
+    const other = await reservePort()
     await withLocalApi(start(b, other), quiet, async () => {
       const first = await readFile(join(a, 'token'), 'utf8')
       const second = await readFile(join(b, 'token'), 'utf8')
@@ -570,7 +610,7 @@ it('refuses an occupied port and immediately starts a separate deployment on ano
 
 it('refuses writes during partial startup, preserves both faults and releases the port and folder', async () => {
   await using data = await mkdtempDisposable(join(tmpdir(), 'nigel-api-'))
-  const port = await freePort()
+  const port = await reservePort()
   const up = start(data.path, port)
   const listen = server.listenForApi
   let status: number | undefined

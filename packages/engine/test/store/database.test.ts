@@ -514,7 +514,7 @@ describe('a transaction', () => {
       const { owner } = yield* testDatabase
       yield* owner.query('create table held (x int)')
       const locked = yield* Deferred.make<void>()
-      const holder = yield* Effect.forkChild(
+      const holder = yield* Effect.forkScoped(
         owner.transaction((tx) =>
           Effect.gen(function* () {
             yield* tx.query('lock table held')
@@ -634,7 +634,7 @@ describe('a transaction', () => {
       const { name, owner } = yield* testDatabase
       yield* owner.query('create table held (x int)')
       const locked = yield* Deferred.make<void>()
-      const holder = yield* Effect.forkChild(
+      const holder = yield* Effect.forkScoped(
         owner.transaction((tx) =>
           Effect.gen(function* () {
             yield* tx.query('lock table held')

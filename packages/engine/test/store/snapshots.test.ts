@@ -617,7 +617,7 @@ describe('an apply with a target', () => {
           // The other apply: it has written the name and has not committed.
           const written = yield* Deferred.make<void>()
           const release = yield* Deferred.make<void>()
-          const other = yield* Effect.forkChild(
+          const other = yield* Effect.forkScoped(
             owner.transaction((tx) =>
               Effect.gen(function* () {
                 yield* tx.query(

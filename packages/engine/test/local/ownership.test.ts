@@ -306,19 +306,33 @@ it('waits for a slow shutdown checkpoint before starting the replacement', async
       )
       const pid = Number(worker?.pid)
       assert.isTrue(Number.isInteger(pid) && pid > 1)
-      // Why the second recheck: the server must still own its folder after a
-      // long checkpoint, even though it has disconnected the ownership session.
+      // Why every deadline runs on virtual time: recovery must outlast a long
+      // checkpoint, whether a limit counts rechecks, reads a clock or sets a timer.
       const rechecked = Promise.withResolvers<void>()
       const resume = Promise.withResolvers<void>()
       vi.useFakeTimers({ toFake: ['Date', 'performance'] })
+      let elapsed = 0
+      const deadlines: { at: number; controller: AbortController }[] = []
+      using _deadlines = vi
+        .spyOn(AbortSignal, 'timeout')
+        .mockImplementation((ms) => {
+          const controller = new AbortController()
+          deadlines.push({ at: elapsed + ms, controller })
+          return controller.signal
+        })
       const delays = vi
         .spyOn(timers, 'setTimeout')
-        .mockImplementationOnce(async () => {
-          vi.advanceTimersByTime(6500)
-        })
-        .mockImplementationOnce(() => {
-          rechecked.resolve()
-          return resume.promise
+        .mockImplementation(async (ms = 1, _value, options) => {
+          if (elapsed >= 6500) {
+            rechecked.resolve()
+            await resume.promise
+          } else {
+            vi.advanceTimersByTime(ms)
+            elapsed += ms
+          }
+          for (const { at, controller } of deadlines)
+            if (elapsed >= at) controller.abort()
+          options?.signal?.throwIfAborted()
         })
       syncBuiltinESMExports()
       using start = vi.spyOn(EmbeddedPostgres.prototype, 'start')

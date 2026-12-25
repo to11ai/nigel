@@ -123,6 +123,8 @@ export class TestDatabase extends Context.Service<
   TestDatabaseService
 >()('@nigel/engine/test/TestDatabase') {}
 
+// Why callers fork the lock holder with forkScoped: a failed wait must release
+// the lock before closing the database, or cleanup hangs and hides the failure.
 export const blockedSessions = <E>(
   query: Effect.Effect<readonly unknown[], E>,
   count = 1,

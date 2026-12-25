@@ -388,7 +388,7 @@ describe('the chains of a thread', () => {
         const start = yield* started(of, 1)
         const locked = yield* Deferred.make<void>()
         const release = yield* Deferred.make<void>()
-        const holder = yield* Effect.forkChild(
+        const holder = yield* Effect.forkScoped(
           owner.transaction((tx) =>
             tx
               .query('select 1 from runs where id = $1 for update', [of.run])

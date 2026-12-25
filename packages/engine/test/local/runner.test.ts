@@ -18,7 +18,7 @@ import type { EngineTools } from '../../src/harness/types.ts'
 import { withLocalApi } from '../../src/local/api.ts'
 import { withFolder } from '../../src/local/folder.ts'
 import * as postgres from '../../src/local/postgres.ts'
-import { freePort, startDatabase } from '../../src/local/postgres.ts'
+import { startDatabase } from '../../src/local/postgres.ts'
 import { RunnerApi } from '../../src/runner/api.ts'
 import { ToolListenerError } from '../../src/runner/http-tools.ts'
 import * as runner from '../../src/runner/runner.ts'
@@ -35,7 +35,7 @@ import {
   currentTiming,
   type Timing,
 } from '../helpers/timing.ts'
-import { observeEvent, observeStartup } from './startup.ts'
+import { observeEvent, observeStartup, reservePort } from './startup.ts'
 
 const quiet = { stdout: () => {}, stderr: () => {} }
 
@@ -143,7 +143,7 @@ it('shares one place across projects, authenticates tools separately and reaches
   data,
   signal,
 }) => {
-  const port = await freePort()
+  const port = await reservePort()
   const up = startOptions(data.path, port, '--runs', '1')
   const { username } = userInfo()
   const sessions: EngineTools[] = []
@@ -235,7 +235,7 @@ it('unwinds tool and runner failures without dispatching queued work', async ({
   data,
   signal,
 }) => {
-  const port = await freePort()
+  const port = await reservePort()
   const up = startOptions(data.path, port)
   const ready = vi.fn(async () => {})
   const start = runner.startRunner
@@ -312,7 +312,7 @@ it('unwinds tool and runner failures without dispatching queued work', async ({
 it.for([true, false])(
   'reports pending work without cutting off a slow stop (terminal: %s)',
   async (errorTty, { data, signal }) => {
-    const port = await freePort()
+    const port = await reservePort()
     const up = startOptions(data.path, port)
     const lines: string[] = []
     const io = {
@@ -377,7 +377,7 @@ it('cancels a blocked migration, releases PostgreSQL and starts again immediatel
   data,
   signal,
 }) => {
-  const up = startOptions(data.path, await freePort())
+  const up = startOptions(data.path, await reservePort())
   const controller = new AbortController()
   using _migration = vi.spyOn(migrations, 'migrate').mockReturnValueOnce(
     Effect.gen(function* () {
@@ -421,7 +421,7 @@ it.for([
   'next claim with a live attempt',
   'heartbeat on ownership loss',
 ])('cancels a blocked read: %s', async (phase, { data, signal }) => {
-  const port = await freePort()
+  const port = await reservePort()
   const up = startOptions(data.path, port)
   const controller = new AbortController()
   const startup = phase === 'restart snapshot'
@@ -547,13 +547,17 @@ it.for([
           tx.query(
             `select 1 from pg_stat_activity where wait_event_type = 'Lock'
                 and pg_backend_pid() = any(pg_blocking_pids(pid))
-                and query like $1`,
+                and query like any ($1)`,
             [
+              // Why two: the lock can land after a heartbeat read its runs.
               heartbeat
-                ? 'select id, task, attempt from runs where id = any%'
+                ? [
+                    'select id, task, attempt from runs where id = any%',
+                    'select state, stage, entry%from runs%for update',
+                  ]
                 : phase === 'unwanted transcripts'
-                  ? '%from transcripts t join runs%'
-                  : '%from unresolved_executions%',
+                  ? ['%from transcripts t join runs%']
+                  : ['%from unresolved_executions%'],
             ],
           ),
         ),
@@ -601,7 +605,7 @@ const terminateOwner = (app: Statements) =>
 it.for(['service', 'give-back'])(
   'stops execution and leaves uncertainty after lock loss during %s',
   async (phase, { data, signal }) => {
-    const port = await freePort()
+    const port = await reservePort()
     const up = startOptions(data.path, port)
     const controller = new AbortController()
     const health = `http://127.0.0.1:${port}/health`
@@ -707,7 +711,7 @@ it('reports lock loss even after the last runner report', async ({
   data,
   signal,
 }) => {
-  const up = startOptions(data.path, await freePort())
+  const up = startOptions(data.path, await reservePort())
   const open = postgres.startDatabase
   using _db = vi
     .spyOn(postgres, 'startDatabase')
@@ -739,7 +743,7 @@ it('keeps four default places available after a missing setup tool', async ({
   signal,
 }) => {
   using _startup = observeStartup()
-  const port = await freePort()
+  const port = await reservePort()
   const up = startOptions(data.path, port)
   using _adapter = vi.spyOn(claude, 'claudeCodeAdapter').mockReturnValue(
     fakeHarnessAdapter({

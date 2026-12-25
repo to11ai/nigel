@@ -451,7 +451,7 @@ describe('a new reference and the delete step', () => {
           const database = yield* Database
           const stepped = yield* Deferred.make<void>()
           const release = yield* Deferred.make<void>()
-          const stepping = yield* Effect.forkChild(
+          const stepping = yield* Effect.forkScoped(
             withTask(task, ({ tx }) =>
               Effect.gen(function* () {
                 const deleted = yield* deleteUnreferenced(tx, task, [digest])
@@ -487,7 +487,7 @@ describe('a new reference and the delete step', () => {
           const database = yield* Database
           const appended = yield* Deferred.make<void>()
           const release = yield* Deferred.make<void>()
-          const writer = yield* Effect.forkChild(
+          const writer = yield* Effect.forkScoped(
             withTask(task, (context) =>
               Effect.gen(function* () {
                 yield* artifacts(context, [text])

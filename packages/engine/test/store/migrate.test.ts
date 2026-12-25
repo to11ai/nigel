@@ -1,7 +1,7 @@
 import { readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { assert, describe, it } from '@effect/vitest'
-import { Deferred, Effect, Fiber } from 'effect'
+import { Deferred, Effect, Fiber, type Scope } from 'effect'
 import { Database, DatabaseError } from '../../src/store/database.ts'
 import {
   type Migration,
@@ -24,7 +24,7 @@ const second: Migration = {
 }
 
 // Each migration runs with the owner connection of a test database.
-const asOwner = <A, E>(effect: Effect.Effect<A, E, Database>) =>
+const asOwner = <A, E>(effect: Effect.Effect<A, E, Database | Scope.Scope>) =>
   Effect.flatMap(testDatabase, ({ owner }) =>
     Effect.provideService(effect, Database, owner),
   )
@@ -78,7 +78,7 @@ describe('migrations', () => {
       Effect.gen(function* () {
         const database = yield* Database
         const held = yield* Deferred.make<void>()
-        const holder = yield* Effect.forkChild(
+        const holder = yield* Effect.forkScoped(
           database.transaction((tx) =>
             Effect.gen(function* () {
               yield* tx.query('select pg_advisory_xact_lock(42)')

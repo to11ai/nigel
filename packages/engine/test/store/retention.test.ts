@@ -1,5 +1,13 @@
 import { assert, describe, it } from '@effect/vitest'
-import { Cause, DateTime, Deferred, Effect, Exit, Fiber } from 'effect'
+import {
+  Cause,
+  DateTime,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  type Scope,
+} from 'effect'
 import { TestClock } from 'effect/testing'
 import type { DefinitionFiles } from '../../src/definition/parse.ts'
 import { createTask } from '../../src/engine/create.ts'
@@ -51,7 +59,11 @@ const withRetention = (files: DefinitionFiles, stream: string | undefined) => ({
 const withDatabase = <A, E>(
   test: (
     database: TestDatabaseService,
-  ) => Effect.Effect<A, E, Database | TransactionClock | Admission>,
+  ) => Effect.Effect<
+    A,
+    E,
+    Database | TransactionClock | Admission | Scope.Scope
+  >,
 ) =>
   Effect.gen(function* () {
     const database = yield* testDatabase
@@ -515,7 +527,7 @@ describe('retention', () => {
           // Two rounds find the task and wait behind a holder of its lock.
           const locked = yield* Deferred.make<void>()
           const release = yield* Deferred.make<void>()
-          const holder = yield* Effect.forkChild(
+          const holder = yield* Effect.forkScoped(
             database.owner.transaction((tx) =>
               tx
                 .query('select 1 from tasks where id = $1 for update', [task])
@@ -556,7 +568,7 @@ describe('retention', () => {
           const release = yield* Deferred.make<void>()
           // Nothing opens a task again in 0.1, so the change does it by hand.
           yield* byHand(database.owner, task, 'the task is opened by hand')
-          const reopen = yield* Effect.forkChild(
+          const reopen = yield* Effect.forkScoped(
             withTask(task, ({ append, save }) =>
               Effect.gen(function* () {
                 yield* save({ state: 'open' })
@@ -594,7 +606,7 @@ describe('retention', () => {
           yield* TestClock.adjust(90 * day)
           const locked = yield* Deferred.make<void>()
           const release = yield* Deferred.make<void>()
-          const holding = yield* Effect.forkChild(
+          const holding = yield* Effect.forkScoped(
             withTask(task, () =>
               Effect.gen(function* () {
                 yield* Deferred.succeed(locked, undefined)
