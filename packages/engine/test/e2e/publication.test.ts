@@ -6,6 +6,7 @@ import { createTask } from '../../src/engine/create.ts'
 import { foldTask } from '../../src/engine/fold.ts'
 import { inProcess } from '../../src/runner/api.ts'
 import { Admission } from '../../src/runs/admission.ts'
+import type { AttemptEnd } from '../../src/runs/end.ts'
 import { runnerGone } from '../../src/runs/leases.ts'
 import {
   acceptExecutionRisk,
@@ -30,7 +31,6 @@ import { runWithFakes } from '../helpers/execution.ts'
 import { awaiting } from '../helpers/receipts.ts'
 import { applyFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
-import { journeyReports, nextClaim } from './reports.ts'
 
 function replay(task: string, gate: string, digest: string) {
   return decideGate({
@@ -62,30 +62,65 @@ for (const history of ['complete', 'unknown'] as const) {
             adapter: () => fakes.harness,
             secrets: fakes.secrets,
           }
-          const reports = yield* journeyReports(id)
-          const runner = yield* runWithFakes([], {
-            ...options,
-            overrides: { end: reports.end },
+          const start = Effect.gen(function* () {
+            const api = yield* inProcess
+            const claims =
+              yield* Queue.unbounded<
+                Effect.Success<ReturnType<typeof api.claim>>
+              >()
+            const ended = yield* Queue.unbounded<AttemptEnd>()
+            const { stop } = yield* runWithFakes([], {
+              ...options,
+              overrides: {
+                claim: (input) =>
+                  Effect.tap(api.claim(input), (reply) =>
+                    Queue.offer(claims, reply),
+                  ),
+                end: (input) =>
+                  Effect.tap(api.end(input), () => Queue.offer(ended, input)),
+              },
+            })
+            const claim = awaiting(
+              `${history} publication claim`,
+              Queue.take(claims),
+            )
+            const advance = Effect.gen(function* () {
+              while (true) {
+                const next = yield* claim
+                assert.isDefined(next)
+                assert.strictEqual(next.task, id)
+                const { run, attempt } = next
+                const report = yield* awaiting(
+                  `${history} report ${run}:${attempt}`,
+                  Queue.take(ended),
+                )
+                assert.deepInclude(report, { run, attempt })
+                const [task] = yield* app.query(
+                  'select state from tasks where id = $1',
+                  [id],
+                )
+                if (task?.state !== 'open') return yield* foldTask(app, id)
+                yield* /* virtual timer: claim the successor committed by this report */ TestClock.adjust(
+                  defaults.runner.claimMs,
+                )
+              }
+            })
+            return { stop, claim, advance }
           })
-          assert.equal(
-            (yield* reports.through('initialPlanApproval')).stage,
-            'plan_approval',
-          )
+          const runner = yield* start
+          assert.equal((yield* runner.advance).stage, 'plan_approval')
           const first = yield* readOpenGate(id, 'plan_approval')
           yield* reject(id, 'plan_approval', 'Name HTTP 410')
-          yield* nextClaim
-          assert.equal(
-            (yield* reports.through('revisedPlanApproval')).stage,
-            'plan_approval',
-          )
+          yield* TestClock.adjust(defaults.runner.claimMs)
+          assert.equal((yield* runner.advance).stage, 'plan_approval')
           assert.deepInclude(yield* replay(id, 'plan_approval', first.digest), {
             refused: 'digest_mismatch',
           })
           yield* approve(id, 'plan_approval')
-          yield* nextClaim
-          const built = yield* reports.through('deviationsPause')
-          assert.equal(built.visits.correct, 1)
-          assert.equal(built.stage, 'deviations')
+          yield* TestClock.adjust(defaults.runner.claimMs)
+          const deviations = yield* runner.advance
+          assert.equal(deviations.visits.correct, 1)
+          assert.equal(deviations.stage, 'deviations')
           yield* runner.stop
           const gate = yield* readOpenGate(id, 'deviations')
           assert.deepInclude((gate.subject as { result: object }).result, {
@@ -100,24 +135,42 @@ for (const history of ['complete', 'unknown'] as const) {
           })
           assert.isEmpty(writes)
           // Lose the runner after the command returns, before its report reaches Postgres.
-          const dropped = yield* Deferred.make<{
-            run: string
-            attempt: number
-          }>()
+          const dropped = yield* Deferred.make<AttemptEnd>()
           const publisher = yield* runWithFakes([], {
             ...options,
             overrides: {
-              end: ({ run, attempt }) =>
+              end: (input) =>
                 Effect.andThen(
-                  Deferred.succeed(dropped, { run, attempt }),
+                  Deferred.succeed(dropped, input),
                   Effect.interrupt,
                 ),
             },
           }).pipe(Effect.provide(Admission.layer))
-          assert.deepStrictEqual(
-            yield* awaiting('droppedPublisherEnd', Deferred.await(dropped)),
-            { run, attempt: 1 },
+          const lost = yield* awaiting(
+            `publisher report ${run}:1`,
+            Deferred.await(dropped),
           )
+          assert.deepInclude(lost, { run, attempt: 1 })
+          assert(lost.outcome.state === 'succeeded')
+          const publication = {
+            status: 'open',
+            repository: 'acme/api',
+            url: `https://github.com/acme/api/pull/${merged.number}`,
+            number: merged.number,
+            target: merged.target,
+            head: merged.head,
+            base: 'a'.repeat(40),
+            tree: 'e'.repeat(40),
+            entry: 1,
+            round: 3,
+            ticket: 2,
+            parent: 1,
+          }
+          assert.deepStrictEqual(lost.outcome.result, {
+            ok: true,
+            exit_code: 0,
+            file: publication,
+          })
           yield* publisher.stop
           resetDestinationReads(history)
           assert.deepStrictEqual(writes, ['create'])
@@ -132,29 +185,13 @@ for (const history of ['complete', 'unknown'] as const) {
             attempt: 1,
             evidence: 'unknown',
           })
-          const delay = defaults.local.killDelayMs
-          assert.deepStrictEqual(yield* inspect, { retryAfterMs: delay })
-          yield* TestClock.adjust(delay - 1)
+          assert.deepStrictEqual(yield* inspect, {
+            retryAfterMs: defaults.local.killDelayMs,
+          })
+          yield* TestClock.adjust(defaults.local.killDelayMs - 1)
+          const replacement = yield* start.pipe(Effect.provide(Admission.layer))
+          assert.isUndefined(yield* replacement.claim)
           assert.deepStrictEqual(yield* inspect, { retryAfterMs: 1 })
-          const claims = yield* Queue.unbounded<boolean>()
-          const recovery = yield* Effect.gen(function* () {
-            const api = yield* inProcess
-            const reports = yield* journeyReports(id)
-            yield* runWithFakes([], {
-              ...options,
-              overrides: {
-                end: reports.end,
-                claim: (input) =>
-                  Effect.tap(api.claim(input), (reply) =>
-                    Queue.offer(claims, !!reply),
-                  ),
-              },
-            })
-            return reports
-          }).pipe(Effect.provide(Admission.layer))
-          assert.isFalse(
-            yield* awaiting('claim during inspection', Queue.take(claims)),
-          )
           yield* TestClock.adjust(1)
           const { cursor } = yield* inspect
           if (!cursor) return assert.fail('Expected an execution hold')
@@ -178,19 +215,26 @@ for (const history of ['complete', 'unknown'] as const) {
           assert.deepInclude(yield* replay(id, 'deviations', gate.digest), {
             refused: 'not_open',
           })
-          yield* nextClaim
-          assert.isFalse(
-            yield* awaiting('claim during hold', Queue.take(claims)),
-          )
+          yield* TestClock.adjust(defaults.runner.claimMs)
+          assert.isUndefined(yield* replacement.claim)
           assert.lengthOf(keys, 1)
           assert.deepInclude((yield* foldTask(app, id)).runs[run], {
             state: 'queued',
             attempt: 1,
           })
           yield* release.pipe(Effect.provideService(RecoveryOwner, alice))
-          yield* nextClaim
-          const recovered = yield* recovery.through('recoveryAfterRelease')
+          yield* TestClock.adjust(defaults.runner.claimMs)
+          const recovered = yield* replacement.advance
           assert.equal(recovered.runs[run]?.attempt, 2)
+          assert.deepStrictEqual(
+            sandbox.record
+              .filter((box) => box.id.startsWith(`${run}-`))
+              .map((box) => [box.id, box.ended]),
+            [
+              [`${run}-1`, true],
+              [`${run}-2`, true],
+            ],
+          )
           assert.include(reads, history)
           assert.isString(keys[0])
           assert.deepStrictEqual(keys, [keys[0], keys[0]])
@@ -202,22 +246,31 @@ for (const history of ['complete', 'unknown'] as const) {
             number: merged.number,
           })
           if (history === 'unknown') {
+            assert.deepStrictEqual(recovered.runs[run]?.result, {
+              ok: false,
+              exit_code: 1,
+              status: 'needs_decision',
+              reason: 'Incomplete pull request history',
+            })
             assert.deepInclude(recovered, {
               stage: 'pull_request',
               state: 'needs_decision',
             })
             assert.isUndefined(recovered.visits.eligibility)
+            yield* replacement.stop
             assert.isTrue((yield* verifyThread(app, id)).fits)
             return
           }
           assert.equal(recovered.stage, 'merged')
-          assert.deepInclude(recovered.results.pull_request, {
-            number: merged.number,
-            head: merged.head,
+          assert.deepStrictEqual(recovered.results.pull_request, {
+            ...publication,
+            ok: true,
+            exit_code: 0,
           })
           yield* signal(id, 'merged', merged)
-          yield* nextClaim
-          const end = yield* recovery.through('terminalAfterMerge')
+          yield* TestClock.adjust(defaults.runner.claimMs)
+          const end = yield* replacement.advance
+          yield* replacement.stop
           assert.equal(end.state, 'finished')
           assert.deepInclude(end.results.outcome, {
             verdict: 'met',

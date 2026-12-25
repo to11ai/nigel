@@ -1,5 +1,6 @@
 import { assert, it } from '@effect/vitest'
-import { Effect } from 'effect'
+import { Deferred, Effect } from 'effect'
+import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
 import { inProcess } from '../../src/runner/api.ts'
 import type { ReportedOutcome } from '../../src/runs/end.ts'
@@ -11,7 +12,8 @@ import {
   newTask,
   queuedRun,
 } from '../helpers/engine.ts'
-import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import { awaitTask, runWithFakes } from '../helpers/execution.ts'
+import { awaiting } from '../helpers/receipts.ts'
 import { withStore } from '../helpers/store.ts'
 
 const action = `process:
@@ -44,7 +46,10 @@ const execute = Effect.fnUntraced(function* (
         ? { ...answer, end: { kind: 'exited', code } }
         : {},
   })
-  const task = yield* untilTask(id, (t) => t.runs[run]?.over === true)
+  const task = yield* awaitTask(
+    id,
+    (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.over === true,
+  )
   assert.isTrue(sandboxes[0]?.ended)
   assert.strictEqual(sandboxes[0]?.commands.at(-1)?.command[2], 'npm test')
   const events = yield* eventsOf(id)
@@ -85,14 +90,35 @@ it.effect(
         const { id } = yield* createTask(newTask(project))
         const run = yield* queuedRun(id)
         const form = yield* inProcess
-        const tick = defaults.runner.batchMs
+        const lost = yield* Deferred.make<void>()
+        const interrupted = yield* Deferred.make<void>()
+        const read = yield* Deferred.make<Uint8Array>()
+        const appending = yield* Deferred.make<void>()
         const { sandboxes } = yield* runWithFakes([], {
           answer: (command) =>
             command === 'npm test'
               ? { stdout: 'checking', file: bytes('{') }
               : {},
           overrides: {
-            append: (batch) => Effect.delay(form.append(batch), 4 * tick),
+            append: (batch) =>
+              Effect.gen(function* () {
+                if (
+                  batch.run === run &&
+                  batch.attempt === 1 &&
+                  batch.events[0]?.type === 'action.output' &&
+                  !(yield* Deferred.isDone(lost))
+                ) {
+                  assert.lengthOf(batch.events, 1)
+                  return yield* Effect.onInterrupt(
+                    Effect.andThen(
+                      Deferred.succeed(appending, undefined),
+                      Effect.never,
+                    ),
+                    () => Deferred.succeed(interrupted, undefined),
+                  )
+                }
+                return yield* form.append(batch)
+              }),
           },
           provider: (fake) => ({
             ...fake,
@@ -100,14 +126,36 @@ it.effect(
               Effect.map(fake.create(spec), (sandbox) => ({
                 ...sandbox,
                 readFile: (path, max) =>
-                  Effect.delay(sandbox.readFile(path, max), 2 * tick),
-                ended: Effect.as(Effect.sleep(3 * tick), {
+                  Effect.tap(sandbox.readFile(path, max), (file) =>
+                    path.endsWith('/result.json')
+                      ? Effect.andThen(
+                          Deferred.succeed(read, file),
+                          Deferred.await(appending),
+                        )
+                      : Effect.void,
+                  ),
+                ended: Effect.as(Deferred.await(lost), {
                   reason: 'killed' as const,
                 }),
               })),
           }),
         })
-        const task = yield* untilTask(id, (t) => t.runs[run]?.over === true)
+        // Why: the periodic flush must hold the append lock before the runner
+        // learns the result is broken, or the notice can travel with the output.
+        assert.deepStrictEqual(
+          yield* awaiting(`result read ${run}:1`, Deferred.await(read)),
+          bytes('{'),
+        )
+        yield* TestClock.adjust(defaults.runner.batchMs - 1)
+        assert.isFalse(yield* Deferred.isDone(appending))
+        yield* TestClock.adjust(1)
+        assert.isTrue(yield* Deferred.isDone(appending))
+        yield* Deferred.succeed(lost, undefined)
+        const task = yield* awaitTask(
+          id,
+          (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.over === true,
+        )
+        assert.isTrue(yield* Deferred.isDone(interrupted))
         assert.isTrue(sandboxes[0]?.ended)
         assert.strictEqual(task.state, 'needs_decision')
         assert.strictEqual(task.runs[run]?.reason, 'result_invalid')

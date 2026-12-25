@@ -1,13 +1,16 @@
 import { assert, it } from '@effect/vitest'
 import { Deferred, Effect, Stream } from 'effect'
+import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
 import { engine } from '../../src/engine/enter.ts'
 import { cancelTask, moveTask } from '../../src/engine/move.ts'
+import type { HarnessAdapter } from '../../src/harness/types.ts'
 import { inProcess } from '../../src/runner/api.ts'
 import { type Claim, claimRun } from '../../src/runs/claim.ts'
 import { SandboxError } from '../../src/sandbox/types.ts'
 import { readContent } from '../../src/store/content.ts'
 import { Database } from '../../src/store/database.ts'
+import { defaults } from '../../src/store/defaults.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { withTask } from '../../src/store/with-task.ts'
@@ -20,7 +23,13 @@ import {
   queuedRun,
   reject,
 } from '../helpers/engine.ts'
-import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import {
+  advanceToSuccessor,
+  awaitAttemptState,
+  awaitTask,
+  runWithFakes,
+} from '../helpers/execution.ts'
+import { awaiting } from '../helpers/receipts.ts'
 import {
   call,
   claim,
@@ -66,6 +75,30 @@ const retain = (process: string) =>
   })
 const retained = retain(recording)
 
+function reviewPrompt() {
+  const accepted = Deferred.makeUnsafe<string>()
+  return {
+    adapter: (fake: HarnessAdapter): HarnessAdapter => ({
+      ...fake,
+      start: (spec) =>
+        Effect.map(fake.start(spec), (session) => ({
+          ...session,
+          send: (text, key) =>
+            Effect.tap(session.send(text, key), (answer) =>
+              answer === 'next_turn'
+                ? Deferred.succeed(accepted, key)
+                : Effect.void,
+            ),
+        })),
+    }),
+    check: (run: string, attempt: number) =>
+      Effect.map(
+        awaiting(`review prompt ${run}:${attempt}`, Deferred.await(accepted)),
+        (key) => assert.strictEqual(key, `${run}:${attempt}:message:1`),
+      ),
+  }
+}
+
 const gated = (selectors: string, subject = '**') =>
   retain(
     recording
@@ -102,7 +135,7 @@ it.effect(
   () =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, blobs, check } = yield* replaceApproved(
+        const { blobs, check } = yield* replaceApproved(
           '{ approved_by: sign }, copy, { approved_by: sign }',
         )
         const first = yield* claimed
@@ -121,11 +154,12 @@ it.effect(
           })),
         )
         yield* passing('1 minute')
+        const prompt = reviewPrompt()
         const { sandboxes, sessions } = yield* runWithFakes(
           [{ type: 'hang' }],
-          { blobs },
+          { blobs, adapter: prompt.adapter },
         )
-        yield* untilTask(id, () => sessions.length > 0)
+        yield* prompt.check(first.run, 2)
         const folder = sessions[0]?.env.NIGEL_FILES
         for (const name of [path, 'copy'])
           assert.deepStrictEqual(
@@ -168,10 +202,7 @@ it.effect(
   () =>
     withStore(() =>
       Effect.gen(function* () {
-        const { id, blobs, check } = yield* replaceApproved(
-          approvedSelector,
-          path,
-        )
+        const { blobs, check } = yield* replaceApproved(approvedSelector, path)
         const first = yield* claimRun(runner, visible)
         assert.isDefined(first)
         assert.deepStrictEqual(
@@ -186,14 +217,16 @@ it.effect(
           check.spec.files.filter((file) => file.path === path),
         )
         yield* passing('1 minute')
+        const prompt = reviewPrompt()
         const { sandboxes, sessions } = yield* runWithFakes(
           [{ type: 'hang' }],
           {
             blobs,
+            adapter: prompt.adapter,
             overrides: { claim: yield* selectedClaim(visible.reads) },
           },
         )
-        yield* untilTask(id, () => sessions.length > 0)
+        yield* prompt.check(first.run, 2)
         const folder = sessions[0]?.env.NIGEL_FILES
         assert.deepStrictEqual(
           sandboxes[0]?.files.get(`${folder}/${path}`),
@@ -225,14 +258,12 @@ it.effect('a visible replacement cannot stand in for a hidden approval', () =>
   withStore(() =>
     Effect.gen(function* () {
       const { id, blobs } = yield* replaceApproved(approvedSelector, path)
+      const run = yield* queuedRun(id)
       const { sandboxes, sessions } = yield* runWithFakes([{ type: 'hang' }], {
         blobs,
         overrides: { claim: yield* selectedClaim(['check', 'sign']) },
       })
-      yield* untilTask(
-        id,
-        (t) => t.state === 'needs_decision' || sandboxes.length > 0,
-      )
+      yield* awaitAttemptState(id, run, null, 'needs_decision')
       assert.lengthOf(sandboxes, 0)
       assert.lengthOf(sessions, 0)
       const events = yield* eventsOf(id)
@@ -402,7 +433,9 @@ it.effect('a wildcard copies only files from selected producers', () =>
         `files: ['clips/*.bin', '**/*.bin', { path: ${hidden}, optional: true }]`,
       )
       const reads: string[] = []
+      const prompt = reviewPrompt()
       const { sandboxes, sessions } = yield* runWithFakes([{ type: 'hang' }], {
+        adapter: prompt.adapter,
         overrides: { claim: yield* selectedClaim(['record']) },
         blobs: {
           ...blobs,
@@ -412,7 +445,7 @@ it.effect('a wildcard copies only files from selected producers', () =>
           },
         },
       })
-      yield* untilTask(id, () => sessions.length > 0)
+      yield* prompt.check(yield* queuedRun(id), 1)
       const box = sandboxes[0]
       const env = sessions[0]?.env
       assert.isDefined(box)
@@ -578,9 +611,12 @@ it.effect(
           }),
         )
         const reads: string[] = []
+        const check = yield* queuedRun(id)
+        const review = reviewPrompt()
         const { sandboxes, sessions } = yield* runWithFakes(
           [{ type: 'hang' }],
           {
+            adapter: review.adapter,
             blobs: {
               ...blobs,
               read: (task, digest) => {
@@ -590,7 +626,7 @@ it.effect(
             },
           },
         )
-        yield* untilTask(id, () => sessions.length > 0)
+        yield* review.check(yield* advanceToSuccessor(id, check), 1)
         assert.lengthOf(reads, 1)
         assert.notInclude(reads, 'b'.repeat(64))
         assert.lengthOf(sandboxes, 2)
@@ -674,11 +710,9 @@ it.effect('two selected versions at a path stop before sandbox creation', () =>
           payload: { stage: 'record', path, digest: 'b'.repeat(64), size: 1 },
         }),
       )
+      const run = yield* queuedRun(id)
       const { sandboxes } = yield* runWithFakes([], { blobs })
-      yield* untilTask(
-        id,
-        (t) => t.state === 'needs_decision' || sandboxes.length > 0,
-      )
+      yield* awaitAttemptState(id, run, 1, 'needs_decision')
       assert.isEmpty(sandboxes)
       assert.include(
         JSON.stringify(
@@ -785,6 +819,7 @@ for (const [first, second] of [
             )
           }
           let reads = 0
+          const run = yield* queuedRun(id)
           const { sandboxes } = yield* runWithFakes([], {
             blobs: {
               ...blobs,
@@ -794,10 +829,7 @@ for (const [first, second] of [
               },
             },
           })
-          const task = yield* untilTask(
-            id,
-            (t) => reads > 0 || t.state === 'needs_decision',
-          )
+          const task = yield* awaitAttemptState(id, run, 1, 'needs_decision')
           assert.strictEqual(reads, 0)
           assert.isEmpty(sandboxes)
           assert.strictEqual(task.reason, 'run_failed:setup_failed')
@@ -844,14 +876,12 @@ for (const [first, second] of [
               })),
           }),
         })
-        const task = yield* untilTask(
+        const task = yield* awaitTask(
           id,
-          (t) =>
-            t.state === 'needs_decision' ||
-            (t.runs[run]?.attempt === 1 && t.runs[run]?.state === 'queued') ||
-            (sandboxes[0]?.commands.length ?? 0) > 2,
+          (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state !== 'running',
         )
         assert.strictEqual(task.reason, 'run_failed:setup_failed')
+        assert.isTrue(sandboxes[0]?.ended)
         assert.lengthOf(sandboxes[0]?.commands ?? [], 2)
       }),
     ),
@@ -863,6 +893,7 @@ it.effect('start, the action and the next agent see the retained binary', () =>
     Effect.gen(function* () {
       const { project } = yield* applyProcess(recording)
       const { id } = yield* createTask(newTask(project))
+      const record = yield* queuedRun(id)
       const inputs: Uint8Array[] = []
       const { sandboxes, sessions } = yield* runWithFakes(
         [{ type: 'call', name: 'submit_result', args: { result: {} } }],
@@ -890,10 +921,14 @@ it.effect('start, the action and the next agent see the retained binary', () =>
           }),
         },
       )
-      yield* untilTask(id, (task) => task.state === 'finished')
+      const check = yield* advanceToSuccessor(id, record)
+      const review = yield* advanceToSuccessor(id, check)
+      yield* awaitAttemptState(id, review, 1, 'finished')
       assert.deepStrictEqual(inputs, [bytes, bytes, bytes, bytes, bytes])
-      assert.isTrue(sandboxes[0]?.ended)
-      assert.isTrue(sandboxes[1]?.ended)
+      assert.deepStrictEqual(
+        sandboxes.map((box) => box.ended),
+        [true, true, true],
+      )
       const folder = sessions[0]?.env.NIGEL_FILES
       assert.deepStrictEqual(
         sandboxes[2]?.files.get(`${folder}/${path}`),
@@ -909,12 +944,22 @@ it.effect(
     withStore(() =>
       Effect.gen(function* () {
         const { id, blobs } = yield* retained
+        const check = yield* queuedRun(id)
+        const fetching = yield* Deferred.make<void>()
         const first = yield* runWithFakes([], {
           blobs,
-          answer: (command) =>
-            command === 'git fetch origin' ? { takes: 30000 } : {},
+          answer: (command, { env }) => {
+            if (
+              command !== 'git fetch origin' ||
+              env.NIGEL_RUN_ID !== check ||
+              env.NIGEL_ATTEMPT !== '1'
+            )
+              return {}
+            Deferred.doneUnsafe(fetching, Effect.void)
+            return { takes: 30000 }
+          },
         })
-        yield* untilTask(id, () => first.sandboxes[0]?.commands.length === 3)
+        yield* awaiting(`fetch ${check}:1`, Deferred.await(fetching))
         yield* first.stop
         assert.isTrue(first.sandboxes[0]?.ended)
         const digest = yield* blobs.put(id, Stream.succeed(Uint8Array.of(9)))
@@ -937,8 +982,12 @@ it.effect(
           }),
         )
         yield* removePayload(id, added.cursor, 'Removed.', alice)
-        const next = yield* runWithFakes([{ type: 'hang' }], { blobs })
-        yield* untilTask(id, () => next.sessions.length > 0)
+        const prompt = reviewPrompt()
+        const next = yield* runWithFakes([{ type: 'hang' }], {
+          blobs,
+          adapter: prompt.adapter,
+        })
+        yield* prompt.check(yield* advanceToSuccessor(id, check, 2), 1)
         const box = next.sandboxes[0]
         const env = box?.commands.at(-1)?.env
         assert.strictEqual(env?.NIGEL_ATTEMPT, '2')
@@ -1021,7 +1070,7 @@ for (const [fault, detail] of [
               })),
           }),
         })
-        yield* untilTask(
+        yield* awaitTask(
           id,
           (task) =>
             task.runs[run]?.attempt === 1 && task.runs[run]?.state === 'queued',
@@ -1054,38 +1103,41 @@ for (const end of ['cancel', 'lease', 'deadline'] as const) {
         const run = yield* queuedRun(id)
         const api = yield* inProcess
         const online = yield* Deferred.make<void>()
-        let reading = false
+        const reading = yield* Deferred.make<void>()
+        const confirmed = yield* Deferred.make<void>()
         let closed = false
-        const { sandboxes, sessions, beats } = yield* runWithFakes([], {
+        const { sandboxes, sessions, beats, stop } = yield* runWithFakes([], {
           places: 2,
           blobs: {
             ...blobs,
             read: () =>
               Effect.acquireRelease(
-                Effect.sync(() => {
-                  reading = true
-                  return Stream.never
-                }),
+                Effect.as(Deferred.succeed(reading, undefined), Stream.never),
                 () =>
                   Effect.sync(() => {
                     closed = true
                   }),
               ),
           },
-          overrides:
-            end === 'lease'
-              ? {
-                  heartbeat: (input) =>
-                    Effect.andThen(
-                      Deferred.await(online),
-                      api.heartbeat(input),
-                    ),
-                  claim: (input) =>
-                    reading ? Effect.undefined : api.claim(input),
-                }
-              : {},
+          overrides: {
+            heartbeat: (input) =>
+              end === 'lease'
+                ? Effect.andThen(Deferred.await(online), api.heartbeat(input))
+                : api.heartbeat(input),
+            claim: (input) =>
+              end === 'lease' && Deferred.isDoneUnsafe(reading)
+                ? Effect.undefined
+                : api.claim(input),
+            confirm: (input) =>
+              Effect.tap(api.confirm(input), () =>
+                input.run === run && input.attempt === 1
+                  ? Deferred.succeed(confirmed, undefined)
+                  : Effect.void,
+              ),
+          },
         })
-        yield* untilTask(id, () => reading)
+        yield* awaiting(`restore ${run}:1`, Deferred.await(reading))
+        assert.strictEqual(sandboxes[0]?.id, `${run}-1`)
         if (end === 'cancel') {
           const { project } = yield* applyProcess(`process:
   start: other
@@ -1095,13 +1147,19 @@ for (const end of ['cancel', 'lease', 'deadline'] as const) {
       environment: docker-node
 `)
           const other = yield* createTask(newTask(project))
-          yield* untilTask(other.id, (task) => task.state === 'finished')
-          yield* untilTask(id, () =>
+          const otherRun = yield* queuedRun(other.id)
+          yield* TestClock.adjust(defaults.runner.claimMs)
+          yield* awaitAttemptState(other.id, otherRun, 1, 'finished')
+          yield* beats.at(-1)?.settled ?? Effect.void
+          assert.isTrue(
             beats.some((b) =>
-              b.attempts.some((a) => a.run === run && a.activeMs > 0),
+              b.attempts.some(
+                (a) => a.run === run && a.attempt === 1 && a.activeMs > 0,
+              ),
             ),
           )
           yield* cancelTask({ task: id, writer: 'person', actor: alice })
+          yield* TestClock.adjust(defaults.runner.heartbeatMs)
         } else if (end === 'lease') {
           yield* passing('65 seconds')
           assert.strictEqual(
@@ -1110,9 +1168,20 @@ for (const end of ['cancel', 'lease', 'deadline'] as const) {
           )
           yield* Deferred.succeed(online, undefined)
         } else {
-          yield* untilTask(id, (task) => task.reason === 'run_failed:timeout')
+          yield* TestClock.adjust(9999)
+          assert.isFalse(closed)
+          yield* TestClock.adjust(1)
+          yield* awaitTask(
+            id,
+            (task) =>
+              task.runs[run]?.attempt === 1 &&
+              task.reason === 'run_failed:timeout',
+          )
         }
-        yield* untilTask(id, () => sandboxes[0]?.ended === true)
+        if (end !== 'deadline')
+          yield* awaiting(`confirmation ${run}:1`, Deferred.await(confirmed))
+        yield* stop
+        assert.isTrue(sandboxes[0]?.ended)
         assert.isTrue(closed)
         assert.lengthOf(sandboxes[0]?.commands ?? [], 2)
         assert.isEmpty(sessions)
