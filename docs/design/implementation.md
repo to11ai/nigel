@@ -1,6 +1,6 @@
 # Implementation
 
-For the choices that govern 0.1, start with [Architecture](../internals/architecture.md#before-changing-the-engine) and the [repository rules](../../AGENTS.md). Change a design decision here first, then in the code.
+For the choices that govern 0.1, start with [Architecture](../internals/architecture.md#before-changing-the-engine) and the [repository rules](../../AGENTS.md). Change a design decision in the document that owns it first, then in the code.
 
 ## API and CLI
 
