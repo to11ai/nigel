@@ -12,7 +12,7 @@ A shared board alone would leave enforcement to the workers. A lead agent would 
 
 Today `nigel up` runs one local control plane and runner. Given the same process, recorded state and inputs, the engine makes the same decision. It acts on events in order, not on messages passed between agents. It can wait, check a gate, replay history and enforce limits without calling a model. The engine, not a runner's clock, decides and records when gates and leases expire.
 
-The runner claims a queued run with a lease. A command needs no model. The control plane starts no agent loop and constructs no model requests. For an agent stage the harness drives the agent loop with the assigned goal, tools and budget. The agent returns a typed result; later stages get information through results and the thread. Agents neither coordinate other stages nor talk directly to each other.
+The runner claims a queued run with a [lease](run-lifecycle.md#who-may-write). A command needs no model. The control plane starts no agent loop and constructs no model requests. For an agent stage the harness drives the agent loop with the assigned goal, tools and budget. The agent returns a typed result; later stages get information through results and the thread. Agents neither coordinate other stages nor talk directly to each other.
 
 An agent can record a [follow-up](../design/tasks-and-process.md#what-an-agent-can-do) in the thread. That does not create a task. A person decides whether to open one. The 0.2 design lets a stage explicitly enable `create_task`. The engine limits how many tasks the agent can create and coordinates each one.
 
@@ -21,5 +21,6 @@ The local runner **does not isolate work**. It runs as the user who started it. 
 ## Before changing the engine
 
 - For a task change, trace an [approval transaction](transactions.md) and the [Effect boundaries](effect.md) around it.
+- For a run, lease or recovery change, follow the [run lifecycle](run-lifecycle.md).
 - For a schema change, check [upgrades](../operations/upgrades.md) before changing what the engine writes.
 - For workspace layout, runtime or library changes, follow the [dependency rules](../operations/dependencies.md).

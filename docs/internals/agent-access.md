@@ -16,7 +16,7 @@ For an exact edit, put `{ kind: edit, match: 'breakdown.json', workspace: true, 
 
 ## Who gets a secret
 
-Suppose an environment names `INSTALL_TOKEN` for `setup`. Trace the name from [harness startup](../design/implementation.md#starting-a-harness-in-01) to the [local store](../../packages/engine/src/local/secrets.ts). If the token is missing or comes from an unexpected source, check the [file, fallback and failure rules](../design/implementation.md#the-api-and-the-data-folder-in-01) before changing the definition.
+Suppose an environment names `INSTALL_TOKEN` for `setup`. Trace the name from [harness startup](run-lifecycle.md#starting-a-harness) to the [local store](../../packages/engine/src/local/secrets.ts). If the token is missing or comes from an unexpected source, check the [file, fallback and failure rules](../design/implementation.md#the-api-and-the-data-folder-in-01) before changing the definition.
 
 Give the value only to the process whose definition names it. Environment secrets go to `setup`, none to `start`, action secrets to the action command, and agent secrets and `harness.auth` to the harness. Keep the [environment order](../design/runs-and-sandboxes.md#what-an-agent-can-reach) even when a definition sets `PATH` or tries to set `HOME`. This limits what the runner passes, not what a local process can obtain.
 
@@ -26,7 +26,7 @@ After rotation, the running attempt can still hold the old token while the [API 
 
 ## When a transcript can go
 
-A raw transcript can still be on disk after [removal](../../packages/engine/src/store/removal.ts) or [retention](../../packages/engine/src/store/retention.ts). Follow the [transcript row and locking rules](../design/tasks-and-process.md#tasks-and-the-thread) to find the `unwanted` attempt. The [runner](../../packages/engine/src/runner/runner.ts) can still be writing: it stores the masked transcript before reporting the end and deletes it if confirmation says not to keep it.
+A raw transcript can still be on disk after [removal](../../packages/engine/src/store/removal.ts) or [retention](../../packages/engine/src/store/retention.ts). Follow the [transcript row and locking rules](../design/tasks-and-process.md#tasks-and-the-thread) to find the `unwanted` attempt. The [runner](../../packages/engine/src/runner/runner.ts) can still be writing. See [interruption and confirmation](run-lifecycle.md#interruption-and-confirmation) for when it stores or deletes the object itself.
 
 The [local control loop](../../packages/engine/src/local/control.ts) checks outstanding executions **after** reading unwanted rows. Releasing a holder can leave termination pending. Protect both held attempts and attempts awaiting termination, even during the startup sweep for late objects. Pending workspace cleanup alone does not protect a transcript. **Why.** Recovery cannot depend on a transcript the runner may already have deleted.
 
