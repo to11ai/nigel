@@ -6,7 +6,7 @@ import { repositoryRoot } from './source.ts'
 
 // Continuous integration installs exactly what the lock file names, adds or
 // updates no package, and takes actions pinned to full commit hashes: see
-// "Installs" in docs/design/implementation.md.
+// "Installs" in docs/operations/dependencies.md.
 
 interface Line {
   readonly number: number

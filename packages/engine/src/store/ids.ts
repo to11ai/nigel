@@ -1,6 +1,5 @@
-// The ids that the control plane makes for a project, a task and a run (see
-// Identifiers in docs/design/implementation.md). No id comes from a counter of
-// the database.
+// Why not a database counter: external ids outlive a restore.
+// See docs/internals/transactions.md#identifiers.
 
 import { randomBytes } from 'node:crypto'
 import { DateTime, Effect } from 'effect'

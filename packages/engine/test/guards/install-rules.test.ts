@@ -4,7 +4,7 @@ import { describe, expect, test } from 'vitest'
 import { repositoryRoot } from './source.ts'
 
 // The settings of the workspace hold the rules for installs: see "Installs"
-// in docs/design/implementation.md. This guard reads pnpm-workspace.yaml as
+// in docs/operations/dependencies.md. This guard reads pnpm-workspace.yaml as
 // text and refuses a change that weakens them.
 
 // A value as written (`raw`, so that `true` and `'true'` differ) and as read.
@@ -127,7 +127,7 @@ const scalarOf = (
 }
 
 // An exception names one package at one exact version: no pattern, no range,
-// no `||` list, no bare name (see "Installs" in the design).
+// no `||` list, no bare name (see docs/operations/dependencies.md).
 const exactVersionOfOnePackage =
   /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*@(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?$/
 

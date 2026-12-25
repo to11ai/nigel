@@ -2,7 +2,7 @@
 
 The [video-converter project](../examples/video-converter/project.yaml) takes one trusted recording and produces `converted.mp4` in one action. It needs no agent, model login or external service. Use a short recording: both input and output must fit the [task file limits](design/implementation.md#default-numbers).
 
-Use the [workspace versions of Node and pnpm](design/implementation.md#libraries) and run `pnpm install --frozen-lockfile` from the root of a trusted checkout. For the example and `pnpm check`, put `ffmpeg` and `ffprobe` on `PATH`. The Debian and Ubuntu `ffmpeg` package includes both. Use a build with libx264, AAC and MP4 support, plus lavfi, raw video and PCM for the content project and tests. See the [tool comparison](https://github.com/to11ai/nigel/issues/341#issuecomment-7779584039).
+Use the [workspace versions of Node and pnpm](operations/dependencies.md) and run `pnpm install --frozen-lockfile` from the root of a trusted checkout. For the example and `pnpm check`, put `ffmpeg` and `ffprobe` on `PATH`. The Debian and Ubuntu `ffmpeg` package includes both. Use a build with libx264, AAC and MP4 support, plus lavfi, raw video and PCM for the content project and tests. See the [tool comparison](https://github.com/to11ai/nigel/issues/341#issuecomment-7779584039).
 
 Start the [local API and runner](design/implementation.md#the-api-and-the-data-folder-in-01) from the repository root as a non-root user. Leave port 4646 free and choose a fresh data directory. **`--trusted-local` lets every project in that directory run commands as your OS user**, with access to your files and credentials. Consent can persist across restarts. Use only trusted projects and media. Press Ctrl+C here after downloading to stop.
 
