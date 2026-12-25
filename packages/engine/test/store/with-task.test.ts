@@ -10,6 +10,7 @@ import { NotFoundError } from '../../src/store/not-found.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { TransactionClock } from '../../src/store/transaction-clock.ts'
 import { withTask } from '../../src/store/with-task.ts'
+import { blockedOnLock } from '../helpers/database.ts'
 import { createProjectAndTask, newTask, queuedRun } from '../helpers/engine.ts'
 import { alice, comment, withStore } from '../helpers/store.ts'
 
@@ -26,20 +27,6 @@ const defectOf = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       return 'the effect did not die'
     }
     return String((Cause.squash(exit.cause) as Error).message)
-  })
-
-// The number of sessions of this database that wait for a lock.
-const waitingForLock = (owner: Database['Service']) =>
-  owner
-    .query(
-      `select count(*)::int as n from pg_locks l join pg_stat_activity a using (pid)
-        where not l.granted and a.datname = current_database()`,
-    )
-    .pipe(Effect.map(([row]) => Number(row?.n)))
-
-const untilWaitingForLock = (owner: Database['Service']) =>
-  Effect.gen(function* () {
-    while ((yield* waitingForLock(owner)) === 0) yield* Effect.yieldNow
   })
 
 describe('a change to a task', () => {
@@ -404,7 +391,7 @@ describe('the time of a change', () => {
         const { task } = yield* createProjectAndTask
         const locked = yield* Deferred.make<void>()
         const release = yield* Deferred.make<void>()
-        const holder = yield* Effect.forkChild(
+        const holder = yield* Effect.forkScoped(
           withTask(task, () =>
             Effect.andThen(
               Deferred.succeed(locked, undefined),
@@ -416,7 +403,7 @@ describe('the time of a change', () => {
         const waiter = yield* Effect.forkChild(
           withTask(task, ({ at }) => Effect.succeed(at)),
         )
-        yield* untilWaitingForLock(owner)
+        yield* blockedOnLock(owner)
         yield* TestClock.adjust('5 seconds')
         yield* Deferred.succeed(release, undefined)
         yield* Fiber.join(holder)
@@ -428,7 +415,6 @@ describe('the time of a change', () => {
     ),
   )
 
-  // Live time: the holder sleeps for real, which the test clock does not move.
   it.live(
     'in production is later than the begin of the transaction that waited',
     () =>
@@ -438,7 +424,7 @@ describe('the time of a change', () => {
             const { task } = yield* createProjectAndTask
             const locked = yield* Deferred.make<void>()
             const release = yield* Deferred.make<void>()
-            const holder = yield* Effect.forkChild(
+            const holder = yield* Effect.forkScoped(
               withTask(task, () =>
                 Effect.andThen(
                   Deferred.succeed(locked, undefined),
@@ -448,22 +434,19 @@ describe('the time of a change', () => {
             )
             yield* Deferred.await(locked)
             const waiter = yield* Effect.forkChild(
-              withTask(task, ({ tx, at }) =>
-                tx.query('select now() as begun').pipe(
-                  Effect.map(([row]) => ({
-                    at: DateTime.toEpochMillis(at),
-                    begun:
-                      (row?.begun as Date | undefined)?.getTime() ?? Number.NaN,
-                  })),
-                ),
+              withTask(task, ({ at }) =>
+                Effect.succeed(DateTime.toEpochMillis(at)),
               ),
             )
-            yield* untilWaitingForLock(owner)
-            yield* Effect.sleep('200 millis')
+            yield* blockedOnLock(owner)
+            const [beforeRelease] = yield* owner.query(
+              'select clock_timestamp() as at',
+            )
             yield* Deferred.succeed(release, undefined)
             yield* Fiber.join(holder)
-            const { at, begun } = yield* Fiber.join(waiter)
-            assert.isAtLeast(at - begun, 200)
+            const at = yield* Fiber.join(waiter)
+            assert.instanceOf(beforeRelease?.at, Date)
+            assert.isAtLeast(at, beforeRelease.at.getTime())
           }),
         TransactionClock.layer,
       ),

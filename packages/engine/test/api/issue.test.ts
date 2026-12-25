@@ -1,6 +1,5 @@
 import { assert, it } from '@effect/vitest'
 import { Effect, Stream } from 'effect'
-import { TestClock } from 'effect/testing'
 import { apiClient } from '../../src/api/client.ts'
 import { ContentCheck } from '../../src/api/content.ts'
 import { apiRoutes, listenForApi } from '../../src/api/server.ts'
@@ -8,7 +7,8 @@ import type { Step } from '../../src/harness/fake.ts'
 import { Admission } from '../../src/runs/admission.ts'
 import { TransactionClock } from '../../src/store/transaction-clock.ts'
 import { memoryBlobs } from '../helpers/blobs.ts'
-import { runWithFakes } from '../helpers/execution.ts'
+import { runnerTicks } from '../helpers/clock.ts'
+import { awaitTask, runWithFakes } from '../helpers/execution.ts'
 import { fixtureFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
@@ -94,27 +94,25 @@ it.effect(
           ],
           [submit({ pr_url: pr })],
         ]
+        const { provide, tick } = yield* runnerTicks
         const { sessions } = yield* runWithFakes(() => turns.shift() ?? [], {
           blobs,
           harness: { failStart: { start: 1, reason: 'protocol' } },
-        })
+        }).pipe(provide)
 
         const observe = Effect.fnUntraced(function* (
           state: 'waiting' | 'needs_decision',
         ) {
-          for (let step = 0; step < 200; step++) {
-            const view = yield* api.task(id)
-            if (view.state === state) return view
-            // Give the runner and Postgres real time before advancing the fake clock.
-            yield* TestClock.withLive(Effect.sleep(5))
-            yield* TestClock.adjust(100)
-          }
-          return assert.fail(`Task did not reach ${state}`)
+          yield* awaitTask(id, (task) => task.state === state)
+          const view = yield* api.task(id)
+          assert.equal(view.state, state)
+          return view
         })
         const failed = yield* observe('needs_decision')
         assert.equal(failed.used.unknown, 1)
         assert.isDefined(failed.failure)
         yield* api.retry(id, { failure: failed.failure })
+        yield* tick
         const waiting = yield* observe('waiting')
         const [question] = waiting.questions
         assert.isDefined(question)
@@ -134,6 +132,7 @@ it.effect(
           )).some((e) => e.type === 'steering.delivered'),
         )
         yield* api.answer(id, question.number, { text: '/health' })
+        yield* tick
         yield* observe('waiting')
         assert.match(
           sessions[0]?.messages[1] ?? '',
@@ -146,6 +145,7 @@ it.effect(
           digest: original.digest,
           note: 'Only /health.',
         })
+        yield* tick
         const revised = yield* observe('waiting')
         const [file] = revised.files
         assert.isDefined(file)
@@ -171,6 +171,13 @@ it.effect(
           decision: 'approved',
           digest: current.digest,
         })
+        yield* tick
+        yield* awaitTask(id, (task) =>
+          Object.values(task.runs).some(
+            (run) => run.stage === 'check' && run.state === 'queued',
+          ),
+        )
+        yield* tick
         yield* observe('waiting')
         assert.deepEqual((yield* api.result(id, 'implement')).value, {
           pr_url: pr,

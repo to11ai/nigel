@@ -67,64 +67,61 @@ for (const [path, limit] of [
   ['/tasks/id/gates/name/signal', 1024 * 1024],
   [verify, 512 * 1024],
 ] as const) {
-  it.effect(
-    `counts declared and chunked bytes before parsing ${path}`,
-    () =>
-      Effect.gen(function* () {
-        const port = yield* listenForApi(token, unused)
-        for (const declared of [true, false])
-          for (const over of [false, true]) {
-            const response = yield* Effect.promise(
-              (signal) =>
-                new Promise<{ status: number | undefined; code: string }>(
-                  (resolve, reject) => {
-                    const req = request(
-                      {
-                        hostname: '127.0.0.1',
-                        port,
-                        path,
-                        method: 'POST',
-                        agent: false,
-                        signal,
-                        headers: {
-                          ...headers,
-                          host: `127.0.0.1:${port}`,
-                          ...(declared && {
-                            'content-length': limit + Number(over),
-                          }),
-                        },
+  it.effect(`counts declared and chunked bytes before parsing ${path}`, () =>
+    Effect.gen(function* () {
+      const port = yield* listenForApi(token, unused)
+      for (const declared of [true, false])
+        for (const over of [false, true]) {
+          const response = yield* Effect.promise(
+            (signal) =>
+              new Promise<{ status: number | undefined; code: string }>(
+                (resolve, reject) => {
+                  const req = request(
+                    {
+                      hostname: '127.0.0.1',
+                      port,
+                      path,
+                      method: 'POST',
+                      agent: false,
+                      signal,
+                      headers: {
+                        ...headers,
+                        host: `127.0.0.1:${port}`,
+                        ...(declared && {
+                          'content-length': limit + Number(over),
+                        }),
                       },
-                      (res) => {
-                        let body = ''
-                        res.on('data', (chunk) => {
-                          body += chunk
-                        })
-                        res.on('end', () =>
-                          resolve({
-                            status: res.statusCode,
-                            code: JSON.parse(body).error.code,
-                          }),
-                        )
-                      },
-                    ).on('error', reject)
-                    // Why no EOF on overflow: the server must answer without waiting for it.
-                    if (declared && over) return req.flushHeaders()
-                    req.write(Buffer.alloc(limit - 2, 32))
-                    req.write('é')
-                    if (over) req.write(' ')
-                    else req.end()
-                  },
-                ),
-            )
-            assert.deepEqual(
-              response,
-              over
-                ? { status: 413, code: 'body_too_large' }
-                : { status: 400, code: 'invalid_json' },
-            )
-          }
-      }),
-    20000,
+                    },
+                    (res) => {
+                      let body = ''
+                      res.on('data', (chunk) => {
+                        body += chunk
+                      })
+                      res.on('end', () =>
+                        resolve({
+                          status: res.statusCode,
+                          code: JSON.parse(body).error.code,
+                        }),
+                      )
+                    },
+                  ).on('error', reject)
+                  // Why no EOF on overflow: the server must answer without waiting for it.
+                  if (declared && over) return req.flushHeaders()
+                  req.write(Buffer.alloc(limit - 2, 32))
+                  req.write('é')
+                  if (over) req.write(' ')
+                  else req.end()
+                },
+              ),
+          )
+          assert.deepEqual(
+            response,
+            over
+              ? { status: 413, code: 'body_too_large' }
+              : { status: 400, code: 'invalid_json' },
+          )
+        }
+    }),
   )
 }
 

@@ -1672,7 +1672,15 @@ describe('a removal of artifact.added with a file', () => {
             Effect.die(new Error('private path')),
           )
           for (let i = 0; i < 8; i++) {
-            if (i > 0) yield* TestClock.adjust(5000 * 2 ** (i - 1))
+            if (i > 0) {
+              yield* /* virtual timer: just before the next deletion retry */ TestClock.adjust(
+                5000 * 2 ** (i - 1) - 1,
+              )
+              assert.isFalse(yield* fail)
+              yield* /* virtual timer: reach the retry deadline */ TestClock.adjust(
+                1,
+              )
+            }
             assert.isTrue(yield* fail)
             assert.isFalse(yield* fail)
           }

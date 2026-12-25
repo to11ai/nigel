@@ -12,8 +12,9 @@ import { localContent, localSecrets } from '../../src/local/secrets.ts'
 import { Admission } from '../../src/runs/admission.ts'
 import { TransactionClock } from '../../src/store/transaction-clock.ts'
 import { memoryBlobs } from '../helpers/blobs.ts'
+import { runnerTicks } from '../helpers/clock.ts'
 import { eventsOf, newTask, queuedRun, withProcess } from '../helpers/engine.ts'
-import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import { awaitTask, runWithFakes } from '../helpers/execution.ts'
 import { applyFiles, fixtureFiles, named } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
@@ -273,8 +274,12 @@ it.effect(
           GITHUB_TOKEN: 'fallback',
           ANTHROPIC_API_KEY: 'other-value',
         })
-        const { sandboxes } = yield* runWithFakes([], { secrets })
-        const task = yield* untilTask(id, (t) => t.runs[run]?.over === true)
+        const { provide, tick } = yield* runnerTicks
+        const { sandboxes } = yield* runWithFakes([], { secrets }).pipe(provide)
+        const task = yield* awaitTask(
+          id,
+          (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.over === true,
+        )
         assert.equal(task.runs[run]?.reason, 'secret_missing')
         assert.deepEqual(
           (yield* eventsOf(id)).find((e) => e.type === 'harness.notice')
@@ -299,10 +304,14 @@ it.effect(
           'environments/docker-node.yaml': 'sandbox: docker',
         })
         const next = yield* createTask(newTask(other.project))
-        yield* untilTask(
+        const action = yield* queuedRun(next.id)
+        yield* tick
+        yield* awaitTask(
           next.id,
-          () => sandboxes.length === 1 && sandboxes[0]?.commands.length === 1,
+          (t) => t.runs[action]?.attempt === 1 && t.runs[action]?.over === true,
         )
+        assert.lengthOf(sandboxes, 1)
+        assert.lengthOf(sandboxes[0]?.commands ?? [], 1)
         assert.equal(sandboxes[0]?.commands[0]?.command[2], 'check')
       }),
     ),
@@ -338,6 +347,7 @@ setup: [prepare]`,
         },
         OTHER: 'unrelated',
       }
+      const { provide, tick } = yield* runnerTicks
       const { sandboxes } = yield* runWithFakes([], {
         secrets: localSecrets(data, environment),
         provider: (fake) => ({
@@ -353,11 +363,16 @@ setup: [prepare]`,
               fake.create(spec),
             ),
         }),
-      })
+      }).pipe(provide)
       for (const value of ['from-startup', 'replacement-0', 'replacement-1']) {
         const { id } = yield* createTask(newTask(project))
         const run = yield* queuedRun(id)
-        yield* untilTask(id, (task) => task.runs[run]?.over === true)
+        yield* tick
+        yield* awaitTask(
+          id,
+          (task) =>
+            task.runs[run]?.attempt === 1 && task.runs[run]?.over === true,
+        )
         const commands = sandboxes.at(-1)?.commands
         assert.deepEqual(
           commands?.map((c) => c.env.ACCESS),
