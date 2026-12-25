@@ -10,10 +10,10 @@
   "scripts": {
     "check": "TURBO_TELEMETRY_DISABLED=1 turbo run typecheck lint test",
     "docs:dev": "blume dev",
-    "docs:build": "blume build",
+    "docs:build": "blume build && node scripts/docs-output.ts",
     "docs:preview": "blume preview",
     "docs:check": "blume validate --strict --json && blume check --strict",
-    "docs:audit": "blume audit",
+    "docs:audit": "node scripts/docs-output.ts && blume audit",
     "handoffs": "node scripts/handoffs.ts",
     "ready": "node scripts/ready.ts",
     "context": "node scripts/context.ts",
