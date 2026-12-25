@@ -16,6 +16,12 @@ The repository and its issues are public. An issue holds no secret, no token and
 
 Infer the repo from `git remote -v`; `gh` does this automatically when run inside a clone.
 
+## Find related decisions
+
+Search by the behaviour and its current and earlier names. For example, `gh issue list --state all --search '"redirect" "kept result" in:title,body,comments' --limit 100` includes open and closed issues across milestones and work without a milestone. Split searches that hit the limit. Read matching issues, comments and linked PR discussions. Search GitHub Discussions separately where enabled.
+
+Follow native relationships even when the linked issue uses different words. Read `gh api 'repos/{owner}/{repo}/issues/306/parent'` with the relevant issue number. For lists, run `gh api --paginate 'repos/{owner}/{repo}/issues/306/dependencies/blocked_by'`, also substituting `dependencies/blocking`, `sub_issues` and `comments`. Follow relevant links from the parent too. Resolve missing or incomplete evidence before relying on the search. [Readiness](#ticket-readiness) alone misses closed decisions.
+
 ## Ticket readiness
 
 `pnpm ready` reads open issues in the current repository through `gh`. `pnpm ready --json` prints the same report as one array. **Ready means available for consideration.** The command never approves, claims or starts work. It reads no comments and makes no model calls. Issue-body markers are optional hints for this report. Check the issue and discussion for decisions or stack requirements the report may have missed.
@@ -43,7 +49,7 @@ Run `pnpm --silent context origin/main < facts.json` from the working checkout w
 ```
 
 - Read every `required` source. The command resolves the base to a commit and includes rule paths for every proposed file, even before an edit. Supply repository skill names and explicit lists for decisions and evidence (`[]` when none). Add any applicable guidance outside the repository separately.
-- `relevant` previews up to eight callers and eight tests from the checkout's [affected graph](../design/implementation.md#testing), importing tests first. `broaden` explains uncertainty. `onDemand` links the issue, supplied evidence and the `--full` command for all matches and engine-relative import paths. Check the sources before resolving a conflict. The graph cannot see every file read or determine scope.
+- `relevant` previews up to eight callers and eight tests from the checkout's [affected graph](../operations/test-runs.md#preview-affected-tests), importing tests first. `broaden` explains uncertainty. `onDemand` links the issue, supplied evidence and the `--full` command for all matches and engine-relative import paths. Check the sources before resolving a conflict. The graph cannot see every file read or determine scope.
 - To resume, run `pnpm --silent context origin/main PREVIOUS_ID < facts.json` with the saved `id` and refreshed inputs. A mismatch returns fresh context with `stale: true` and exits 1. The ID covers the base, facts, rule and skill contents and graph result. It cannot detect a decision you did not refresh or a change behind an evidence link. Refresh when scope changes. This command grants no authority and never replaces `pnpm check`.
 
 ## Who needs to act
@@ -72,7 +78,7 @@ A `hold` label in any letter case blocks eligibility. A missing or incomplete li
 
 The report checks the default branch, the head and base against the proposed merge's parents, the merge commit and tree, required checks on the head, native blockers of closing issues, review requests, change requests and unresolved threads. Pending checks and incomplete review history give `unknown` unless GitHub independently reports a blocker, such as a failed check or a current request for changes. An incomplete query, including a connection truncated at 100 entries, cannot establish eligibility. Both `blocked` and `unknown` exit 1.
 
-A green head does not identify the [integration result that ran](../integration-strategies.md). Eligibility requires complete suite history even when the rollup is green. The report retains earlier failures of required jobs across suites. A skipped or neutral required check does not prove success. GitHub's `BLOCKED` while a check is pending does not by itself prove a failure. The query checks native dependencies on closing issues and their parents. Deeper ancestry gives `unknown`.
+A green head does not identify the [integration result that ran](../operations/ci.md#identify-the-checked-revision). Eligibility requires complete suite history even when the rollup is green. The report retains earlier failures of required jobs across suites. A skipped or neutral required check does not prove success. GitHub's `BLOCKED` while a check is pending does not by itself prove a failure. The query checks native dependencies on closing issues and their parents. Deeper ancestry gives `unknown`.
 
 If `test:extended` changes during verification, the older run can fail its [required verdict](../design/implementation.md#testing) even after the newer run passes. Preserve both runs and compare their merge parents, selections, label history and job results. Investigate every failure. Once the labels settle, verify the next genuine integration, such as a reviewed change or an update to a newer base. Do not cancel the older run, retry blindly, push an empty commit or relax the gate to clear its result.
 

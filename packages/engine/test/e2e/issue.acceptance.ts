@@ -102,6 +102,7 @@ async function journey(
 
 test.each(['success', 'failure'])(
   'installed issue journey cleans up on %s',
+  { tags: ['installed-acceptance'] },
   async (scenario) => {
     const home = await mkdtempDisposable(
       join(await realpath(tmpdir()), 'issue-'),
@@ -138,5 +139,4 @@ test.each(['success', 'failure'])(
     }
     expect(existsSync(home.path)).toBe(false)
   },
-  600000,
 )

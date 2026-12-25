@@ -5,6 +5,7 @@ import {
   type Reporter,
   type TestSpecification,
 } from 'vitest/node'
+import { journeyTags } from './test/e2e/limits.ts'
 import TimingReporter from './test/helpers/timing-reporter.ts'
 
 class StaggerFactory extends BaseSequencer {
@@ -13,16 +14,18 @@ class StaggerFactory extends BaseSequencer {
     const count = ordered.filter(
       (file) => file.project.name === 'database',
     ).length
-    for (const [name, fraction] of [
-      ['reviews', 0.5],
-      ['planning', 0.75],
+    for (const [name, position] of [
+      ['reviews', Math.floor(count * 0.5)],
+      ['planning', Math.floor(count * 0.75)],
+      // Why last: the four-round comparison competes with every busy worker.
+      ['conformance', ordered.length],
     ] as const) {
       const index = ordered.findIndex((file) =>
         file.moduleId.endsWith(`/test/factory/${name}.test.ts`),
       )
       if (index < 0) continue
       const moved = ordered.splice(index, 1)
-      ordered.splice(Math.floor(count * fraction), 0, ...moved)
+      ordered.splice(position, 0, ...moved)
     }
     return ordered
   }
@@ -89,7 +92,7 @@ export default defineConfig(({ mode }) => {
       allowOnly: false,
       // Why: a fork waiting on PostgreSQL or a child leaves room for another file.
       maxWorkers: Math.min(4, availableParallelism()),
-      tags: [{ name: 'tied-time' }],
+      tags: [{ name: 'tied-time' }, ...journeyTags],
       projects: [
         { extends: true, test: { name: 'pure', include: pure } },
         {

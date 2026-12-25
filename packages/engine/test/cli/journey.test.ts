@@ -7,22 +7,26 @@ import { join } from 'node:path'
 import { text } from 'node:stream/consumers'
 import { fileURLToPath } from 'node:url'
 import { assert, expect, it } from '@effect/vitest'
-import { Clock, Effect } from 'effect'
+import { Clock, Deferred, Effect } from 'effect'
+import { TestClock } from 'effect/testing'
 import { apiClient } from '../../src/api/client.ts'
 import { ContentCheck } from '../../src/api/content.ts'
 import { listenForApi } from '../../src/api/server.ts'
 import { createTask } from '../../src/engine/create.ts'
 import type { Step } from '../../src/harness/fake.ts'
+import { inProcess } from '../../src/runner/api.ts'
 import { localBlobs } from '../../src/runner/blobs.ts'
 import { Admission } from '../../src/runs/admission.ts'
 import { localSandboxProvider } from '../../src/sandbox/local.ts'
+import { defaults } from '../../src/store/defaults.ts'
 import { TaskState } from '../../src/store/task.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { TransactionClock } from '../../src/store/transaction-clock.ts'
 import { memoryBlobs } from '../helpers/blobs.ts'
-import { applyProcess, newTask } from '../helpers/engine.ts'
-import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import { applyProcess, newTask, queuedRun } from '../helpers/engine.ts'
+import { awaitTask, runWithFakes } from '../helpers/execution.ts'
 import { fixtures } from '../helpers/fixtures.ts'
+import { awaiting } from '../helpers/receipts.ts'
 import { claimed, report } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
 import { local } from './task.ts'
@@ -37,12 +41,16 @@ async function command(
   output?: string,
 ) {
   await using file = output ? await open(output, 'wx') : undefined
-  const child = spawn(process.execPath, [bin, ...args], {
-    env: { NIGEL_URL: url, NIGEL_TOKEN: token, CI: '1' },
-    stdio: ['ignore', file?.fd ?? 'pipe', 'pipe'],
-    timeout: 15000,
-    killSignal: 'SIGKILL',
-  })
+  const child = /* external deadline: kill a stalled CLI command */ spawn(
+    process.execPath,
+    [bin, ...args],
+    {
+      env: { NIGEL_URL: url, NIGEL_TOKEN: token, CI: '1' },
+      stdio: ['ignore', file?.fd ?? 'pipe', 'pipe'],
+      timeout: 15000,
+      killSignal: 'SIGKILL',
+    },
+  )
   assert.isNotNull(child.stderr)
   const [[code], stdout, stderr] = await Promise.all([
     once(child, 'close'),
@@ -143,7 +151,7 @@ it.effect(
         }
       }),
     ),
-  30000,
+  { tags: ['journey'] },
 )
 
 function draft(greeting: string): Step[] {
@@ -176,6 +184,10 @@ async function disconnect(
     const write = req.method === 'POST'
     if (write) writes.push(req.url ?? '')
     const reply = await fetch(`${url}${req.url}`, {
+      signal:
+        /* external deadline: abort a stalled upstream reply */ AbortSignal.timeout(
+          15000,
+        ),
       method: req.method,
       headers: {
         Authorization: `Bearer ${token}`,
@@ -257,18 +269,30 @@ it.effect(
           draft('Hello!\n'),
           draft(greeting),
         ]
+        const initial = yield* queuedRun(id)
+        const runnerApi = yield* inProcess
+        const emptyClaim = yield* Deferred.make<void>()
         const { sessions, beats } = yield* runWithFakes(
           () => turns.shift() ?? [],
-          { blobs },
+          {
+            blobs,
+            overrides: {
+              claim: (input) =>
+                Effect.tap(runnerApi.claim(input), (reply) =>
+                  reply ? Effect.void : Deferred.succeed(emptyClaim, undefined),
+                ),
+            },
+          },
         )
         const waiting = (
           checkpoint: 'question' | 'first review' | 'revised review',
+          run: string,
         ) => {
-          let polls = 0
+          let observations = 0
           let state = 'unobserved'
           let stage = 'unobserved'
-          return untilTask(id, (task) => {
-            polls++
+          return awaitTask(id, (task) => {
+            observations++
             state = TaskState.literals.includes(task.state)
               ? task.state
               : 'unknown'
@@ -276,9 +300,22 @@ it.effect(
               ['editing', 'draft', 'review', 'published'].find(
                 (name) => name === task.stage,
               ) ?? (task.stage === null ? 'none' : 'unknown')
-            return task.state === 'waiting'
+            const draft = task.runs[run]
+            if (task.state !== 'waiting' || draft?.attempt !== 1) return false
+            if (checkpoint === 'question')
+              return (
+                task.stage === 'draft' &&
+                Object.values(task.questions).some(
+                  (q) => q.run === run && q.state === 'open',
+                )
+              )
+            return (
+              draft.state === 'succeeded' &&
+              task.stage === 'review' &&
+              task.visits.review === (checkpoint === 'first review' ? 1 : 2)
+            )
           }).pipe(
-            Effect.tapCause(() =>
+            Effect.onError(() =>
               Effect.gen(function* () {
                 const clockMs = yield* Clock.currentTimeMillis
                 const messages = sessions.reduce(
@@ -291,31 +328,41 @@ it.effect(
                 )
                 // Why stderr: the smoke reporters do not show the test logger.
                 console.error(
-                  `Waiting for ${checkpoint}: state=${state}, stage=${stage}, polls=${polls}, clockMs=${clockMs}, sessions=${sessions.length}, messages=${messages}, heartbeats=${beats.length}, steering=${steering}`,
+                  `Waiting for ${checkpoint}: state=${state}, stage=${stage}, observations=${observations}, clockMs=${clockMs}, sessions=${sessions.length}, messages=${messages}, heartbeats=${beats.length}, steering=${steering}`,
                 )
               }),
             ),
           )
         }
-        yield* waiting('question')
+        yield* waiting('question', initial)
         const [question] = (yield* json('show', id)).questions
         assert.equal(question.text, 'Who should I greet?')
         assert.include(
           yield* run('task', 'answer', id, String(question.number), 'Alice'),
           'Answered',
         )
-        yield* waiting('first review')
+        yield* TestClock.adjust(defaults.runner.heartbeatMs)
+        yield* waiting('first review', initial)
         assert.include(sessions[0]?.messages[1] ?? '', 'Alice')
         const inspect = ['approval', 'show', id, 'review']
         const first = yield* json(...inspect)
         assert.deepEqual(first.subject, { greeting: 'Hello!\n' })
         const [original] = (yield* json('show', id)).files
+        // Why before rejection: the heartbeat also starts a claim. A late
+        // empty reply can schedule its next tick after the revision's tick.
+        yield* awaiting(
+          'claim at the answer heartbeat',
+          Deferred.await(emptyClaim),
+        )
         const lost = yield* Effect.promise(() =>
           disconnect(url, id, 'reject', first.digest),
         )
         assert.include(lost.stderr, 'outcome_unknown')
         assert.equal(lost.stdout, '')
-        yield* waiting('revised review')
+        const revised = yield* queuedRun(id)
+        assert.notEqual(revised, initial)
+        yield* TestClock.adjust(defaults.runner.claimMs)
+        yield* waiting('revised review', revised)
         const current = yield* json(...inspect)
         assert.notEqual(current.digest, first.digest)
         assert.deepEqual(current.subject, { greeting })
@@ -417,5 +464,5 @@ it.effect(
         assert.equal((yield* api.task(id)).head.cursor, head.cursor)
       }),
     ),
-  90000,
+  { tags: ['cli-journey'] },
 )

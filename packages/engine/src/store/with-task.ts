@@ -1,6 +1,6 @@
 // A change to a task. It happens under the lock of the task, and the change
 // and its events commit in one transaction. The rules are in AGENTS.md and in
-// docs/design/implementation.md: no input or output under the lock,
+// docs/internals/transactions.md: no input or output under the lock,
 // every change appends an event, and the time is read once after the lock.
 
 import { DateTime, Effect, Exit, Schema } from 'effect'
