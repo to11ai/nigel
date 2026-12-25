@@ -1,17 +1,12 @@
 # Dependency and dead-code checks
 
-**Run the two import guards and Biome after changing imports.** Neither reports a lost caller. The optional Knip trial catches that case in the engine. It adds no workspace dependency, fix step or CI gate. Keep `pnpm check` before committing.
+The optional Knip trial caught a lost caller in the engine. It adds no workspace dependency, fix step or CI gate. Keep `pnpm check` before committing.
 
 ## Read the result while editing
 
-From the root of a provisioned checkout, run these independently before editing, after saving and after repair. Read both outputs even if one fails. The guards name the import site and forbidden package. Biome needs the whole project: inspect `diagnostics` even on exit 0.
+For a change today, [run the import guards and Biome](operations/ci.md#check-an-import-change).
 
-```sh
-packages/engine/node_modules/.bin/vitest run --root packages/engine test/guards/one-module-per-library test/guards/no-undeclared-import
-node_modules/.bin/biome lint --only=suspicious/noImportCycles --only=correctness/noPrivateImports --reporter=json --max-diagnostics=none .
-```
-
-For the isolated trial, use a trusted checkout. From its root, provision once in a fresh temporary directory outside the checkout. Keep the printed path for later shells. Only the tool version is pinned here. Keep the temporary lockfile to repeat the same resolution.
+To reproduce the isolated trial only, use a trusted checkout. The next command downloads an external tool. From the checkout root, provision once in a fresh temporary directory outside the checkout. Keep the printed path for later shells. Only the tool version is pinned here. Keep the temporary lockfile to repeat the same resolution.
 
 ```sh
 trial=$(mktemp -d) &&
@@ -21,7 +16,7 @@ trial=$(mktemp -d) &&
   printf '%s\n' "$trial"
 ```
 
-After setup succeeds, run this **in the foreground** at each of the same three points. Set `trial` to the printed path if the shell changed. No model or further install is needed. Compare `issues` by file, category and name, not line number. Read the declaration and callers before acting. A missing report, failed command or malformed JSON leaves the result unknown.
+After setup succeeds, run this **in the foreground** before editing, after saving and after repair. Set `trial` to the printed path if the shell changed. No model or further install is needed. Compare `issues` by file, category and name, not line number. Read the declaration and callers before acting. A missing report, failed command or malformed JSON leaves the result unknown.
 
 ```sh
 "$trial/node_modules/.bin/knip" -c "$trial/knip.json" -W packages/engine --include files,exports,dependencies,cycles --reporter json --no-exit-code

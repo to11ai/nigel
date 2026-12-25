@@ -598,9 +598,13 @@ test('risk follows moved and deleted inputs under the base rules', (t) => {
   const paths = [
     'CODEOWNERS',
     'docs/design/implementation.md',
+    'docs/internals/agent-access.md',
     'docs/internals/effect.md',
     'docs/internals/test-fixtures.md',
     'docs/internals/transactions.md',
+    'docs/operations/attestation.example.json',
+    'docs/operations/attestation.md',
+    'docs/operations/ci.md',
     'docs/operations/dependencies.md',
     'docs/operations/measurement.md',
     'docs/operations/test-runs.md',
