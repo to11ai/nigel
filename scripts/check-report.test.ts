@@ -754,7 +754,7 @@ test('Actions keeps only the step for failed late heartbeat checks', (t) => {
   )
 })
 
-test('Actions keeps only the nine fixed replacement correction waits', (t) => {
+test('Actions keeps only the three fixed replacement correction waits', (t) => {
   const { cwd, run } = checkout(t)
   const path = join(cwd, 'package.json')
   const manifest = JSON.parse(readFileSync(path, 'utf8'))
@@ -762,18 +762,12 @@ test('Actions keeps only the nine fixed replacement correction waits', (t) => {
   writeFileSync(path, JSON.stringify(manifest))
   const steps = [
     'correction.initialGate',
-    'correction.firstStandards',
-    'correction.firstUx',
-    'correction.integrity',
     'correction.correct',
-    'correction.answer',
-    'correction.secondStandards',
-    'correction.secondUx',
     'correction.finalDecision',
   ]
   writeFileSync(
     join(cwd, 'lint.js'),
-    `for (const step of [...${JSON.stringify(steps)}, 'correction.thirdUx', 'correction.firstUx.fake-secret']) {
+    `for (const step of [...${JSON.stringify(steps)}, 'correction.thirdUx', 'correction.correct.fake-secret']) {
       console.log('@nigel/engine:test: nigel-timing', JSON.stringify({id:'-1_2', state:'failed', checkpoint:{step, stage:'requirements_review', run:'queued', attempt:2, payload:'fake-secret'}}))
     }`,
   )
