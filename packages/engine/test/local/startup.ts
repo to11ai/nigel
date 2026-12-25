@@ -6,6 +6,7 @@ import { assert, onTestFinished, vi } from 'vitest'
 import type { PostgresReason } from '../../../../scripts/checkpoint.ts'
 import type { apiClient } from '../../src/api/client.ts'
 import { freePort } from '../../src/local/postgres.ts'
+import { Database, type Statements } from '../../src/store/database.ts'
 import { currentTiming } from '../helpers/timing.ts'
 
 let nextPort = 20_000
@@ -39,6 +40,37 @@ export async function stopChild(
   const exited = once(child, 'exit')
   child.kill(signal)
   await exited
+}
+
+// Why a connection of its own: a lock held by the cancelled work would go with
+// its rollback and free the blocked statement even if cancellation did nothing.
+export async function holdLock(
+  address: string,
+  statement: string,
+  signal: AbortSignal,
+) {
+  const held = Promise.withResolvers<Statements>()
+  const release = new AbortController()
+  const holding = Effect.runPromise(
+    Effect.gen(function* () {
+      const db = yield* Database.connect(address)
+      return yield* db.transaction((tx) =>
+        Effect.gen(function* () {
+          yield* tx.query(statement)
+          held.resolve(tx)
+          return yield* Effect.never
+        }),
+      )
+    }).pipe(Effect.scoped),
+    { signal: AbortSignal.any([signal, release.signal]) },
+  ).catch(held.reject)
+  return {
+    tx: await held.promise,
+    async [Symbol.asyncDispose]() {
+      release.abort()
+      await holding
+    },
+  }
 }
 
 export async function observeEvent(

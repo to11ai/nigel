@@ -35,7 +35,12 @@ import {
   currentTiming,
   type Timing,
 } from '../helpers/timing.ts'
-import { observeEvent, observeStartup, reservePort } from './startup.ts'
+import {
+  holdLock,
+  observeEvent,
+  observeStartup,
+  reservePort,
+} from './startup.ts'
 
 const quiet = { stdout: () => {}, stderr: () => {} }
 
@@ -379,22 +384,27 @@ it('cancels a blocked migration, releases PostgreSQL and starts again immediatel
 }) => {
   const up = startOptions(data.path, await reservePort())
   const controller = new AbortController()
+  const statement = 'select pg_advisory_xact_lock(42)'
+  await using holders = new AsyncDisposableStack()
+  using layer = vi.spyOn(Database, 'layer')
   using _migration = vi.spyOn(migrations, 'migrate').mockReturnValueOnce(
     Effect.gen(function* () {
       const db = yield* Database
-      return yield* db.transaction((tx) =>
-        Effect.gen(function* () {
-          yield* tx.query('select pg_advisory_xact_lock(42)')
-          yield* Effect.forkChild(
-            db.transaction((waiting) =>
-              waiting.query('select pg_advisory_xact_lock(42)'),
-            ),
-          )
-          yield* blockedOnLock(db)
-          controller.abort('SIGTERM')
-          return yield* Effect.never
-        }),
+      const [address = ''] = layer.mock.calls[0] ?? []
+      holders.use(
+        yield* Effect.promise(() => holdLock(address, statement, signal)),
       )
+      yield* Effect.all(
+        [
+          db.transaction((tx) => tx.query(statement)),
+          Effect.andThen(
+            blockedOnLock(db),
+            Effect.sync(() => controller.abort('SIGTERM')),
+          ),
+        ],
+        { concurrency: 2 },
+      )
+      return []
     }),
   )
   const ready = vi.fn(async () => {})
@@ -434,7 +444,6 @@ it.for([
       : 'unresolved_executions'
   // Why the migration role: the application cannot lock transcripts exclusively.
   using migration = vi.spyOn(Database, 'layer')
-  const release = new AbortController()
   const checkpoint: NonNullable<Timing['checkpoint']> = {
     step: 'blocked.startup',
     stage: null,
@@ -444,32 +453,18 @@ it.for([
   const timing = currentTiming.getStore()
   if (timing) timing.checkpoint = checkpoint
   const locked = Promise.withResolvers<Statements>()
-  let holding: Promise<void> | undefined
+  let holder: Awaited<ReturnType<typeof holdLock>> | undefined
   const lock = async () => {
     checkpoint.step = 'blocked.lock'
     const [address] = migration.mock.calls[0] ?? []
     if (!address) throw new Error('Missing migration connection')
-    const acquired = Promise.withResolvers<void>()
-    holding = Effect.runPromise(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const db = yield* Database.connect(address)
-          return yield* db.transaction((tx) =>
-            Effect.gen(function* () {
-              yield* tx.query(`lock table ${table} in access exclusive mode`)
-              locked.resolve(tx)
-              checkpoint.step = 'blocked.query'
-              acquired.resolve()
-              return yield* Effect.never
-            }),
-          )
-        }),
-      ),
-      { signal: AbortSignal.any([signal, release.signal]) },
-    ).catch((error) => {
-      if (!release.signal.aborted) acquired.reject(error)
-    })
-    await acquired.promise
+    holder = await holdLock(
+      address,
+      `lock table ${table} in access exclusive mode`,
+      signal,
+    )
+    checkpoint.step = 'blocked.query'
+    locked.resolve(holder.tx)
   }
   const open = postgres.startDatabase
   using _db = vi
@@ -579,8 +574,7 @@ it.for([
     expect(ready).toHaveBeenCalledTimes(startup ? 0 : 1)
   } finally {
     controller.abort()
-    release.abort()
-    await holding
+    await holder?.[Symbol.asyncDispose]()
     await starting
   }
   if (live) {

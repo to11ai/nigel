@@ -14,7 +14,7 @@ import {
 import { get } from 'node:http'
 import { Server } from 'node:net'
 import { tmpdir, userInfo } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { assert, expect, it } from '@effect/vitest'
 import { Context, Effect } from 'effect'
 import { beforeEach, test, vi } from 'vitest'
@@ -110,7 +110,7 @@ it('settles a cancelled dependency without a separate worker only while ready', 
   onTestFinished(() => {
     Object.assign(defaults.lease, { checkMs })
   })
-  // Why statements: any worker, however it starts, must look for due actions.
+  // Why statements: a worker started by any path must look for due actions.
   const statements: string[] = []
   const connect = Database.connect
   using _connect = vi.spyOn(Database, 'connect').mockImplementation((address) =>
@@ -174,6 +174,8 @@ it('settles a cancelled dependency without a separate worker only while ready', 
   const due = expect.stringContaining('from background')
   expect(statements).toContainEqual(due)
   statements.length = 0
+  // Why shorter: work that waits one interval must also show before the hold ends.
+  Object.assign(defaults.lease, { checkMs: 1 })
   await withLocalApi(up, quiet, async (boot) => {
     expect(boot.status).toBe('recovery_required')
     const sent = vi.fn()
@@ -584,29 +586,32 @@ it('keeps PostgreSQL off the requested API port on first start and restart', asy
   }
 })
 
-it('refuses an occupied port and immediately starts a separate deployment on another port', async () => {
-  await using home = await mkdtempDisposable(join(tmpdir(), 'nigel-api-'))
-  const a = join(home.path, 'a')
-  const b = join(home.path, 'b')
-  const port = await reservePort()
-  await withLocalApi(start(a, port), quiet, async () => {
-    const ready = vi.fn(async () => {})
-    await expect(withLocalApi(start(b, port), quiet, ready)).rejects.toThrow(
-      /--port.*NIGEL_URL/,
-    )
-    expect(ready).not.toHaveBeenCalled()
-    const other = await reservePort()
-    await withLocalApi(start(b, other), quiet, async () => {
-      const first = await readFile(join(a, 'token'), 'utf8')
-      const second = await readFile(join(b, 'token'), 'utf8')
-      await Effect.runPromise(apiClient(port, first).health)
-      await Effect.runPromise(apiClient(other, second).health)
-      expect(
-        await Effect.runPromise(Effect.flip(apiClient(other, first).health)),
-      ).toMatchObject({ status: 401 })
+restart(
+  'refuses an occupied port and immediately starts a separate deployment on another port',
+  async ({ deployment }) => {
+    await using home = await mkdtempDisposable(join(tmpdir(), 'nigel-api-'))
+    const a = dirname(deployment.file)
+    const b = home.path
+    const port = await reservePort()
+    await withLocalApi(start(a, port), quiet, async () => {
+      const ready = vi.fn(async () => {})
+      await expect(withLocalApi(start(b, port), quiet, ready)).rejects.toThrow(
+        /--port.*NIGEL_URL/,
+      )
+      expect(ready).not.toHaveBeenCalled()
+      const other = await reservePort()
+      await withLocalApi(start(b, other), quiet, async () => {
+        const first = await readFile(join(a, 'token'), 'utf8')
+        const second = await readFile(join(b, 'token'), 'utf8')
+        await Effect.runPromise(apiClient(port, first).health)
+        await Effect.runPromise(apiClient(other, second).health)
+        expect(
+          await Effect.runPromise(Effect.flip(apiClient(other, first).health)),
+        ).toMatchObject({ status: 401 })
+      })
     })
-  })
-})
+  },
+)
 
 it('refuses writes during partial startup, preserves both faults and releases the port and folder', async () => {
   await using data = await mkdtempDisposable(join(tmpdir(), 'nigel-api-'))

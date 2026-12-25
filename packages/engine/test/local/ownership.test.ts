@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import timers from 'node:timers/promises'
 import { assert, expect, it } from '@effect/vitest'
-import { Effect, Fiber } from 'effect'
+import { Effect } from 'effect'
 import EmbeddedPostgres from 'embedded-postgres'
 import { vi } from 'vitest'
 import { type Folder, withFolder } from '../../src/local/folder.ts'
@@ -13,6 +13,7 @@ import { Database } from '../../src/store/database.ts'
 import * as migrations from '../../src/store/migrate.ts'
 import { blockedOnLock } from '../helpers/database.ts'
 import { insertProject } from '../helpers/store.ts'
+import { holdLock } from './startup.ts'
 
 async function deployment(
   test: (folder: Folder) => Promise<void>,
@@ -128,29 +129,43 @@ it('keeps committed migrations and reports every unreadable task before retry', 
   })
 })
 
-it('stops PostgreSQL when the ownership session drops during a blocked migration read', async () => {
+it('stops PostgreSQL when the ownership session drops during a blocked migration read', async ({
+  signal,
+}) => {
   await deployment(async (folder) => {
     const file = join(folder.path, 'pg', 'postmaster.pid')
     const migrate = migrations.migrate
+    await using holders = new AsyncDisposableStack()
+    using layer = vi.spyOn(Database, 'layer')
     using _migration = vi
       .spyOn(migrations, 'migrate')
       .mockImplementationOnce((files) =>
         Effect.gen(function* () {
           const db = yield* Database
           yield* db.query('create table migrations (name text, sha256 text)')
-          return yield* db.transaction((tx) =>
-            Effect.gen(function* () {
-              yield* tx.query('lock table migrations in access exclusive mode')
-              const reading = yield* Effect.forkChild(
-                migrate(files).pipe(Effect.provideService(Database, db)),
-              )
-              yield* blockedOnLock(db)
-              yield* tx.query(
-                `select pg_terminate_backend(pid) from pg_locks where locktype = 'advisory' and granted`,
-              )
-              return yield* Fiber.join(reading)
-            }),
+          const [address = ''] = layer.mock.calls[0] ?? []
+          holders.use(
+            yield* Effect.promise(() =>
+              holdLock(
+                address,
+                'lock table migrations in access exclusive mode',
+                signal,
+              ),
+            ),
           )
+          const [applied] = yield* Effect.all(
+            [
+              migrate(files),
+              Effect.andThen(
+                blockedOnLock(db),
+                db.query(
+                  `select pg_terminate_backend(pid) from pg_locks where locktype = 'advisory' and granted`,
+                ),
+              ),
+            ],
+            { concurrency: 2 },
+          )
+          return applied
         }),
       )
     await expect(tryStart(folder)).rejects.toThrow(
@@ -310,7 +325,9 @@ it('waits for a slow shutdown checkpoint before starting the replacement', async
       // checkpoint, whether a limit counts rechecks, reads a clock or sets a timer.
       const rechecked = Promise.withResolvers<void>()
       const resume = Promise.withResolvers<void>()
-      vi.useFakeTimers({ toFake: ['Date', 'performance'] })
+      vi.useFakeTimers({
+        toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'],
+      })
       let elapsed = 0
       const deadlines: { at: number; controller: AbortController }[] = []
       using _deadlines = vi
@@ -347,6 +364,7 @@ it('waits for a slow shutdown checkpoint before starting the replacement', async
           await stat(join(folder.path, 'pg', 'postmaster.pid'))
         } finally {
           process.kill(pid, 'SIGCONT')
+          vi.useRealTimers()
           resume.resolve()
           await replacing
         }
@@ -355,7 +373,6 @@ it('waits for a slow shutdown checkpoint before starting the replacement', async
         signal.removeEventListener('abort', cancel)
         delays.mockRestore()
         syncBuiltinESMExports()
-        vi.useRealTimers()
       }
     } finally {
       await pg.stop()

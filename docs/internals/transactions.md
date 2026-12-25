@@ -10,7 +10,7 @@ Use [`database.transaction`](../../packages/engine/src/store/database.ts) with a
 
 ## Time
 
-Read [`TransactionClock`](../../packages/engine/src/store/transaction-clock.ts) once on `tx` after acquiring the lock. `clock_timestamp()` measures the call; transaction start can precede a long lock wait. The [task lock test](../../packages/engine/test/store/with-task.test.ts) samples the database clock before releasing the lock and checks that the waiting task uses no earlier time. A lease check alone reads time at the start and saves that time in a separate transaction **after** its changes. Otherwise a crash halfway through could make the next check look timely. Follow the [clock restrictions](../../packages/engine/AGENTS.md#tasks-writes-and-time) and use the [test clock](effect.md#tests) in tests.
+Read [`TransactionClock`](../../packages/engine/src/store/transaction-clock.ts) once on `tx` after acquiring the lock. `clock_timestamp()` measures the call; transaction start can precede a long lock wait. A lease check alone reads time at the start and saves that time in a separate transaction **after** its changes. Otherwise a crash halfway through could make the next check look timely. Follow the [clock restrictions](../../packages/engine/AGENTS.md#tasks-writes-and-time) and use the [test clock](effect.md#tests) in tests.
 
 ## Ownership
 
