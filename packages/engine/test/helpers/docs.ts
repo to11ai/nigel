@@ -38,7 +38,7 @@ export async function readDocs(root: string): Promise<Doc[]> {
   )
 }
 
-function* prose(text: string) {
+export function* prose(text: string) {
   let fence: string | undefined
   for (const [index, line] of text.split(/\r?\n/).entries()) {
     const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1]
@@ -46,6 +46,21 @@ function* prose(text: string) {
       if (marker?.startsWith(fence) && line.trim() === marker) fence = undefined
     } else if (marker) fence = marker
     else yield { index, line }
+  }
+}
+
+export function referenceDrift(inventory: string[], entries: string[]) {
+  const expected = new Set(inventory)
+  const documented = new Set<string>()
+  const repeated: string[] = []
+  for (const entry of entries) {
+    if (documented.has(entry)) repeated.push(entry)
+    documented.add(entry)
+  }
+  return {
+    missing: inventory.filter((item) => !documented.has(item)),
+    stale: entries.filter((entry) => !expected.has(entry)),
+    repeated,
   }
 }
 

@@ -48,8 +48,8 @@ The task’s **thread** is its history in order. Each **event** records what hap
 nigel task tail "$id" --from-start --json
 ```
 
-1. Find a `gate.answered` event where `payload.gate` is `release`. Read `actor.name` for the account and `payload.state` for `approved` or `rejected`.
-2. Find the `gate.opened` event with the same `payload.digest`. This value identifies the exact request, even if the gate opened several times.
-3. Match each value in `payload.files` to the `cursor` of an earlier `artifact.added` event. Its `payload.path` gives the filename. The cursor identifies the version.
+1. Find a [`gate.answered`](../reference/events.md#gates-and-questions) event where `payload.gate` is `release`. Read `actor.name` for the account and `payload.state` for `approved` or `rejected`.
+2. Find the [`gate.opened`](../reference/events.md#gates-and-questions) event with the same `payload.digest`. This value identifies the exact request, even if the gate opened several times.
+3. Match each value in `payload.files` to the `cursor` of an earlier [`artifact.added`](../reference/events.md#runs-and-results) event. Its `payload.path` gives the filename. The cursor identifies the version.
 
-On a local machine, nigel attributes answers to the operating system account that started nigel. The record can’t distinguish people sharing that account or prove that anyone watched the video.
+The [local account](../reference/events.md#local-permissions) can make both decisions. The record can’t distinguish people sharing that account or prove that anyone watched the video.
