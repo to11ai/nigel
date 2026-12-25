@@ -742,11 +742,11 @@ An approval binds what the person was shown (see [What an approval binds](#what-
 
 ## What an agent can do
 
-The runner gives each attempt of an agent run a handle to its engine tools. The harness reaches them by a call in the runner or over MCP (see [API and CLI](implementation.md#api-and-cli)).
+The runner gives each attempt of an agent run a handle to its engine tools. The harness reaches them by a call in the runner or over MCP (see [API and CLI](implementation.md#api-and-cli)). Through 0.1 it gets the first seven tools below, not the planned cross-task tools or [external MCP sessions](runs-and-sandboxes.md#external-mcp-sessions). See [what a permission decision proves](../internals/agent-access.md#what-a-permission-decision-proves) before treating a tool list as a limit on local access.
 
 | Tool | What it does |
 | --- | --- |
-| `get_task` | Returns the task's inputs and a summary of its thread, each text with its trust level. In a stage with `for_each` it also returns the item of this run. It can return one earlier result in full, when the text for the session held only a part of it. |
+| `get_task` | Returns the task's inputs and a summary of its thread, each text with its trust level. It returns the latest visible results in full even when the prompt shortened them. From 0.4 a stage with `for_each` also gets the item of this run. |
 | `post_update` | Adds a progress note to the thread. |
 | `ask` | Opens one or more questions for people. Each question can name who is asked. The agent then ends its turn. A board shows a question as the words of the agent. |
 | `submit_result` | Hands in the stage result. The engine validates it against the schema. |
@@ -798,11 +798,11 @@ A call that is taken appends one `question.asked` for each question, in the orde
 
 **A redirect drops the result that the run kept.** Its `result.submitted` stays in the thread and still counts towards the limit. Until the runner confirms the redirect, the engine refuses `submit_result` and `ask` before every other check with the fault `redirect_pending` and a reply that tells the agent to end its turn. Nothing is appended, and the call counts as no refused result. **Why.** The agent works on an instruction that an owner just replaced. Once the runner confirms the redirect, the agent can ask or hand in a new result. A message whose text a removal emptied holds nothing back (see [People: watching and steering](people-and-boards.md#people-watching-and-steering)).
 
-An agent can question a group, for example in a planning stage. It asks every question that can be answered now, waits for the answers, and asks the next round, until nothing is open. In 0.1 the engine records whom it asked and checks no role at an answer or a skip. The refusal `not_asked` comes with the roles of 0.2 (see [People: watching and steering](people-and-boards.md#people-watching-and-steering)).
+Through 0.1 the [local user](implementation.md#the-api-and-the-data-folder-in-01) is the only person who can answer or skip a question. The engine records whom the agent asked and checks no role at an answer or a skip. The refusal `not_asked` comes with the roles of 0.2 (see [People: watching and steering](people-and-boards.md#people-watching-and-steering)). With several people an agent can question a group, for example in a planning stage. It asks every question that can be answered now, waits for the answers, and asks the next round, until nothing is open.
 
 **A question and a gate.** A gate is asked by the author of the definition, and the process reads its answer: an expression reads the result of a gate as `task.results.<gate>`. A question is asked by an agent while it works, and its answer goes back to an agent, in its next turn or in a later prompt. No expression reads a question or its answer. **Why.** The process then moves only on an answer that an author asked for, that has a declared form, and that the engine recorded with the person who gave it. An answer in words would reach a condition only through the report of the agent that asked. What the process must act on is therefore asked at a gate: an approval, or a signal gate with its payload.
 
-**A stage without `ask`** (from 0.2). A stage can go without the tool. Its run is not offered `ask`, and its prompt does not name it. **Why.** The author decides where a task may stop for a person, for example not in a stage that runs while nobody is there.
+**A stage without `ask`** (from 0.2). A stage can [go without the tool](https://github.com/to11ai/nigel/issues/230). Its run is not offered `ask`, and its prompt does not name it. **Why.** The author decides where a task may stop for a person, for example not in a stage that runs while nobody is there.
 
 People answer in words. From 0.3, a message in the task's thread from a person who may answer also ends the wait. The agent gets the message at once, together with the questions that are still open. It then hands in its result, asks again, or ends its turn. A new `ask` call replaces the open questions: they close as answered in the thread and point at the message. When the agent only ends its turn, the questions stay open. This costs one model call per message. An approval gate never closes this way; only an approver's explicit approval or rejection closes it.
 
