@@ -24,7 +24,7 @@ review:
   approval: { who: approver, files: [article.md] }
 ```
 
-The shell command `test -s` checks for at least one byte. Even a space counts. It only reads the file, so it’s safe to repeat. Don’t mark a command `repeatable` if a second run could repeat a payment or send a message twice.
+The shell command `test -s` checks for at least one byte in the [file the action receives](../reference/configuration.md#what-a-run-receives). Even a space counts. It only reads the file, so it’s safe to repeat. Don’t mark a command `repeatable` if a second run could repeat a payment or send a message twice.
 
 On a nonzero exit, the [stop condition](../learn/processes.md#conditions-and-exceptions) asks for a decision immediately. Without it, the loop could spend another round writing a draft.
 
