@@ -373,6 +373,7 @@ it('waits for a slow shutdown checkpoint before starting the replacement', async
         signal.removeEventListener('abort', cancel)
         delays.mockRestore()
         syncBuiltinESMExports()
+        vi.useRealTimers()
       }
     } finally {
       await pg.stop()

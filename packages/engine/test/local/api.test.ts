@@ -14,7 +14,7 @@ import {
 import { get } from 'node:http'
 import { Server } from 'node:net'
 import { tmpdir, userInfo } from 'node:os'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { assert, expect, it } from '@effect/vitest'
 import { Context, Effect } from 'effect'
 import { beforeEach, test, vi } from 'vitest'
@@ -49,8 +49,8 @@ beforeEach(() => {
   }
 })
 
-// Why a stopped deployment: the restart must authenticate with the token
-// generated on first launch, without another initdb or a shared data folder.
+// Why a stopped deployment: a restart must keep the token of the first launch,
+// and cases that start several times need not spend their own time on initdb.
 const restart = test.extend(
   'deployment',
   async ({ signal, onTestFinished }) => {
@@ -58,15 +58,16 @@ const restart = test.extend(
     onTestFinished(() => startup.dispose())
     const data = await mkdtempDisposable(join(tmpdir(), 'nigel-api-'))
     onTestFinished(() => data.remove())
-    const up = parse(['up', '--data', data.path, '--trusted-local'])
+    const port = await reservePort()
     const file = join(data.path, 'token')
     const io = { ...quiet, signal }
-    return await withLocalApi(up, io, async () => {
+    return await withLocalApi(start(data.path, port), io, async () => {
       const token = await readFile(file, 'utf8')
       const mode = (await stat(file)).mode & 0o777
-      const api = apiClient(4646, token)
-      const health = await Effect.runPromise(api.health, { signal })
-      return { up, io, file, token, mode, api, health }
+      const health = await Effect.runPromise(apiClient(port, token).health, {
+        signal,
+      })
+      return { path: data.path, io, file, token, mode, health }
     })
   },
 )
@@ -78,7 +79,9 @@ restart.beforeEach(({ deployment: _deployment }) => {})
 restart(
   'serves authenticated inspection on the default port with one private token across starts',
   async ({ deployment, signal }) => {
-    const { up, io, file, token, mode, api, health } = deployment
+    const { path, io, file, token, mode, health } = deployment
+    const up = parse(['up', '--data', path, '--trusted-local'])
+    const api = apiClient(4646, token)
     expect(mode).toBe(0o600)
     expect(token).toMatch(/^[a-f0-9]{64}$/)
     expect(health).toEqual({ ok: true })
@@ -106,9 +109,11 @@ it('settles a cancelled dependency without a separate worker only while ready', 
   signal,
 }) => {
   const { checkMs } = defaults.lease
+  const { claimMs } = defaults.runner
   Object.assign(defaults.lease, { checkMs: 100 })
   onTestFinished(() => {
     Object.assign(defaults.lease, { checkMs })
+    Object.assign(defaults.runner, { claimMs })
   })
   // Why statements: a worker started by any path must look for due actions.
   const statements: string[] = []
@@ -174,8 +179,10 @@ it('settles a cancelled dependency without a separate worker only while ready', 
   const due = expect.stringContaining('from background')
   expect(statements).toContainEqual(due)
   statements.length = 0
-  // Why shorter: work that waits one interval must also show before the hold ends.
+  // Why shorter: work that waits one check or claim interval must also show
+  // before the hold ends.
   Object.assign(defaults.lease, { checkMs: 1 })
+  Object.assign(defaults.runner, { claimMs: 1 })
   await withLocalApi(up, quiet, async (boot) => {
     expect(boot.status).toBe('recovery_required')
     const sent = vi.fn()
@@ -399,10 +406,9 @@ it('finishes a missing object on restart and removes its late copy only', async 
   })
 })
 
-it.each(['held', 'cancelled', 'termination', 'cleanup'] as const)(
+restart.for(['held', 'cancelled', 'termination', 'cleanup'] as const)(
   'preserves a %s attempt across two local restarts',
-  async (state) => {
-    await using data = await mkdtempDisposable(join(tmpdir(), 'nigel-api-'))
+  async (state, { deployment: data }) => {
     const port = await reservePort()
     const up = start(data.path, port)
     const { api, task, run, attempt, other } = await withLocalApi(
@@ -590,7 +596,7 @@ restart(
   'refuses an occupied port and immediately starts a separate deployment on another port',
   async ({ deployment }) => {
     await using home = await mkdtempDisposable(join(tmpdir(), 'nigel-api-'))
-    const a = dirname(deployment.file)
+    const a = deployment.path
     const b = home.path
     const port = await reservePort()
     await withLocalApi(start(a, port), quiet, async () => {
