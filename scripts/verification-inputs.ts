@@ -106,6 +106,7 @@ export function inventory(paths: Set<string>) {
   include('docs/operations/ci.md')
   include('docs/operations/dependencies.md')
   include('docs/operations/measurement.md')
+  include('docs/operations/runner-timings.md')
   include('docs/operations/test-runs.md')
   include('docs/operations/upgrades.md')
   for (const path of paths) {

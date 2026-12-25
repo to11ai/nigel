@@ -127,7 +127,7 @@ const scalarOf = (
 }
 
 // An exception names one package at one exact version: no pattern, no range,
-// no `||` list, no bare name (see "Installs" in the design).
+// no `||` list, no bare name (see docs/operations/dependencies.md).
 const exactVersionOfOnePackage =
   /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*@(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?$/
 

@@ -123,7 +123,7 @@ The [design](docs/design/) describes how the parts work together, including capa
 | Document | What it holds |
 | --- | --- |
 | [Overview](docs/design/overview.md) | Goals, exclusions and planned flow for the first version |
-| [Architecture](docs/internals/architecture.md) | Why a control plane, how the engine coordinates work, task transactions, identifiers and Effect rules |
+| [Architecture](docs/internals/architecture.md) | Why a control plane and how the engine coordinates work, with links to the rules for [transactions and identifiers](docs/internals/transactions.md) and [Effect](docs/internals/effect.md) |
 | [Definitions and skills](docs/design/definitions.md) | The files that describe a project, tests of a definition, how an agent gets its instructions, and packs that projects share |
 | [Tasks and the process](docs/design/tasks-and-process.md) | Signals and schedules, tasks and threads, identifiers, what an event holds, trust levels, what the thread proves, the process as a graph of stages, loops and gates, checks inside a stage, parallel stages and sub-processes, stages that share a session, the tools of an agent |
 | [Runs and sandboxes](docs/design/runs-and-sandboxes.md) | Runs and leases, sandboxes, access, budgets and permissions, storage |

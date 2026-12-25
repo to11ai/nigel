@@ -607,6 +607,7 @@ test('risk follows moved and deleted inputs under the base rules', (t) => {
     'docs/operations/ci.md',
     'docs/operations/dependencies.md',
     'docs/operations/measurement.md',
+    'docs/operations/runner-timings.md',
     'docs/operations/test-runs.md',
     'docs/operations/upgrades.md',
     'packages/engine/src/store/task.ts',

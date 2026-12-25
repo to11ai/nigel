@@ -1,6 +1,6 @@
 # Implementation
 
-For the choices that govern 0.1, start with [Architecture](../internals/architecture.md#before-changing-the-engine) and the [repository rules](../../AGENTS.md). Keep design decisions and code in step.
+For the choices that govern 0.1, start with [Architecture](../internals/architecture.md#before-changing-the-engine) and the [repository rules](../../AGENTS.md). Change a design decision here first, then in the code.
 
 ## API and CLI
 
@@ -697,7 +697,7 @@ After verification, `outcome` checks out that commit in `landed/` in a fresh wor
 
 ## Upgrades
 
-See [Upgrades](../operations/upgrades.md) for migrations, the startup check, snapshot and event compatibility, [stored thread fixtures](../operations/upgrades.md#stored-threads) and restore guidance. These requirements apply to future changes:
+See [Upgrades](../operations/upgrades.md) for migrations, the startup check, snapshot and event compatibility and [stored thread fixtures](../operations/upgrades.md#stored-threads). [Storage](runs-and-sandboxes.md#storage) lists the planned backup and restore requirements. These requirements apply to future changes:
 
 - A task keeps the defaults of its snapshot. A release that changes a number reads the recorded one for a task that started before the change.
 - From 0.2 a runner of another release is told apart by the version of the runner protocol, and the control plane refuses one that it does not speak (see [API and CLI](#api-and-cli)).
