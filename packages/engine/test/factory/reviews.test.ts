@@ -89,7 +89,7 @@ const reviewSteps = Effect.fnUntraced(function* (
     new Map()
   const next = Effect.fnUntraced(function* (
     step: Parameters<typeof observed>[0],
-    stage:
+    stop:
       | 'no_plan'
       | 'correct'
       | 'before_verdict'
@@ -101,19 +101,19 @@ const reviewSteps = Effect.fnUntraced(function* (
       step,
       (task) => {
         if (
-          (stage === 'correct' && task.stage === stage) ||
-          (stage === 'before_verdict' && task.stage === 'review_verdict')
+          (stop === 'correct' && task.stage === stop) ||
+          (stop === 'before_verdict' && task.stage === 'review_verdict')
         ) {
           assert.equal(task.state, 'open')
           return true
         }
         if (task.state === 'open') return false
-        if (stage === 'no_plan' || stage === 'confirm_without_plan')
-          assert.deepInclude(task, { state: 'waiting', stage }, step)
+        if (stop === 'no_plan' || stop === 'confirm_without_plan')
+          assert.deepInclude(task, { state: 'waiting', stage: stop }, step)
         else
           assert.deepInclude(
             task,
-            { state: 'needs_decision', stage, reason: 'stopped' },
+            { state: 'needs_decision', stage: stop, reason: 'stopped' },
             step,
           )
         return true
@@ -596,7 +596,7 @@ describe('after a security finding', () => {
 })
 
 // Why: setup repeats the first two builds so that one task holds all four and
-// the checks below see every review in order.
+// its case sees every review in order.
 describe('after a pending security recheck', () => {
   const reenter = factoryFixture(Effect.tap(pendingSecurity, recheckFinding))
   it.effect(
