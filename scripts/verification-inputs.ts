@@ -106,6 +106,7 @@ export function inventory(paths: Set<string>) {
   include('docs/operations/test-runs.md')
   for (const path of paths) {
     if (
+      path.split('/').includes('.greptile') ||
       names.has(basename(path)) ||
       roots.some((root) => path.startsWith(root))
     )

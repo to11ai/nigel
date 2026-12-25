@@ -278,7 +278,7 @@ function recordedChange(t: test.TestContext, path: string) {
   return { event, bundle, snapshot, git, commit, revision }
 }
 
-test('CI reuses only supplemental work across a README edit and rechecks the new local round', async (t) => {
+test('CI reuses only supplemental work across an unrelated edit and rechecks the new local round', async (t) => {
   const { event, snapshot, commit, git, revision } = recordedChange(
     t,
     '.github/workflows/check.yml',
@@ -302,7 +302,7 @@ test('CI reuses only supplemental work across a README edit and rechecks the new
         costMicrosUSD: source === roles[0] ? 0 : null,
       }
     },
-    ['README.md', 'logo.png', '.github/workflows/check.yml'],
+    ['README.txt', 'logo.png', '.github/workflows/check.yml'],
   )
   async function replay(policy: string) {
     const bundle = evidence(0, revision(), event.tree, roles, true)
@@ -358,7 +358,7 @@ test('CI reuses only supplemental work across a README edit and rechecks the new
       ['ran', 2, null],
     ],
   )
-  writeFileSync('README.md', 'irrelevant')
+  writeFileSync('README.txt', 'irrelevant')
   event.head = commit()
   event.tree = git('rev-parse', 'HEAD^{tree}')
   assert.equal((await first()).status, 'fail')
@@ -442,7 +442,7 @@ test('a superseded core session cannot pass or seed reuse even if it finishes la
 })
 
 test('CI checks a recorded PR against fresh evidence even when the aggregate passed', async (t) => {
-  const { event, bundle, snapshot } = recordedChange(t, 'README.md')
+  const { event, bundle, snapshot } = recordedChange(t, 'README.txt')
   const { base, head } = event
   const { reader, writer, input, current } = await service(
     t,
