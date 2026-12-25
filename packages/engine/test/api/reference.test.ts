@@ -18,7 +18,19 @@ const reference = new URL(
   import.meta.url,
 )
 
+// Why list routes without input: a new route must state its input here, or an
+// undocumented body would match an empty list.
 const inputs: Record<string, readonly Schema.Top[]> = {
+  'GET /health': [],
+  'GET /tasks/:id': [],
+  'GET /tasks/:id/results/:stage': [],
+  'GET /tasks/:id/events/:cursor': [],
+  'GET /tasks/:id/events/:cursor/reads': [],
+  'GET /tasks/:id/contents/:digest': [],
+  'GET /tasks/:id/files/:cursor': [],
+  'GET /tasks/:id/gates/:name': [],
+  'GET /tasks/:id/recovery': [],
+  'POST /tasks/:id/questions/:number/skip': [],
   'GET /tasks': [TaskFilters],
   'GET /tasks/:id/events': [contract.PageQuery, contract.ActivityQuery],
   'POST /definitions': [contract.Apply],
@@ -142,6 +154,11 @@ it('has one HTTP reference entry per public method and path', () => {
     [...registered].sort(),
   )
   const live = liveInputs()
+  assert.deepEqual(
+    [...Object.keys(inputs), ...live.keys()].sort(),
+    [...registered].sort(),
+    'State the input of every route',
+  )
   for (const { route, content } of entries) {
     const listed = content.flatMap((line) => {
       const kind = line.match(/^\*\*(Body|Query|Upload|Header):\*\*/u)?.[1]
@@ -213,12 +230,7 @@ it.effect(
                 ...(authorized && { authorization: `Bearer ${token}` }),
               },
               body: input,
-              signal: AbortSignal.any([
-                signal,
-                /* external deadline: abort a stalled HTTP response */ AbortSignal.timeout(
-                  5000,
-                ),
-              ]),
+              signal,
               redirect: 'error',
             })
             return { status: response.status, data: await response.json() }

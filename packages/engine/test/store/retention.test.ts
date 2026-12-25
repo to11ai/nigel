@@ -1,5 +1,13 @@
 import { assert, describe, it } from '@effect/vitest'
-import { Cause, DateTime, Deferred, Effect, Exit, Fiber } from 'effect'
+import {
+  Cause,
+  DateTime,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  type Scope,
+} from 'effect'
 import { TestClock } from 'effect/testing'
 import type { DefinitionFiles } from '../../src/definition/parse.ts'
 import { createTask } from '../../src/engine/create.ts'
@@ -12,7 +20,11 @@ import { readThread, verifyThread } from '../../src/store/thread.ts'
 import { TransactionClock } from '../../src/store/transaction-clock.ts'
 import { withTask } from '../../src/store/with-task.ts'
 import { testTransactionClock } from '../helpers/clock.ts'
-import { type TestDatabaseService, testDatabase } from '../helpers/database.ts'
+import {
+  blockedOnLock,
+  type TestDatabaseService,
+  testDatabase,
+} from '../helpers/database.ts'
 import { newTask, queuedRun } from '../helpers/engine.ts'
 import { byHand } from '../helpers/fold.ts'
 import { applyFiles, fixtureFiles, named } from '../helpers/snapshots.ts'
@@ -47,7 +59,11 @@ const withRetention = (files: DefinitionFiles, stream: string | undefined) => ({
 const withDatabase = <A, E>(
   test: (
     database: TestDatabaseService,
-  ) => Effect.Effect<A, E, Database | TransactionClock | Admission>,
+  ) => Effect.Effect<
+    A,
+    E,
+    Database | TransactionClock | Admission | Scope.Scope
+  >,
 ) =>
   Effect.gen(function* () {
     const database = yield* testDatabase
@@ -155,20 +171,6 @@ const appendApplied = (task: string, stream_events: number) =>
       actor: engine,
     }),
   )
-
-// Waits until `sessions` sessions of this database wait for a lock.
-const untilWaiting = (owner: Database['Service'], sessions: number) =>
-  Effect.gen(function* () {
-    for (;;) {
-      const [row] = yield* owner.query(
-        `select count(distinct l.pid)::int as n
-           from pg_locks l join pg_stat_activity a using (pid)
-          where not l.granted and a.datname = current_database()`,
-      )
-      if (Number(row?.n) >= sessions) return
-      yield* Effect.yieldNow
-    }
-  })
 
 const deleteStreamEvents = (on: Database['Service'], task: string) =>
   on.query('select delete_stream_events($1) as deleted', [task])
@@ -525,7 +527,7 @@ describe('retention', () => {
           // Two rounds find the task and wait behind a holder of its lock.
           const locked = yield* Deferred.make<void>()
           const release = yield* Deferred.make<void>()
-          const holder = yield* Effect.forkChild(
+          const holder = yield* Effect.forkScoped(
             database.owner.transaction((tx) =>
               tx
                 .query('select 1 from tasks where id = $1 for update', [task])
@@ -538,7 +540,7 @@ describe('retention', () => {
           yield* Deferred.await(locked)
           const first = yield* Effect.forkChild(applyRetention())
           const second = yield* Effect.forkChild(applyRetention())
-          yield* untilWaiting(database.owner, 2)
+          yield* blockedOnLock(database.owner, 2)
           yield* Deferred.succeed(release, undefined)
           yield* Fiber.join(holder)
           assert.strictEqual(
@@ -566,7 +568,7 @@ describe('retention', () => {
           const release = yield* Deferred.make<void>()
           // Nothing opens a task again in 0.1, so the change does it by hand.
           yield* byHand(database.owner, task, 'the task is opened by hand')
-          const reopen = yield* Effect.forkChild(
+          const reopen = yield* Effect.forkScoped(
             withTask(task, ({ append, save }) =>
               Effect.gen(function* () {
                 yield* save({ state: 'open' })
@@ -582,7 +584,7 @@ describe('retention', () => {
           )
           yield* Deferred.await(locked)
           const round = yield* Effect.forkChild(applyRetention())
-          yield* untilWaiting(database.owner, 1)
+          yield* blockedOnLock(database.owner, 1)
           yield* Deferred.succeed(release, undefined)
           yield* Fiber.join(reopen)
           assert.strictEqual(yield* Fiber.join(round), 0)
@@ -604,7 +606,7 @@ describe('retention', () => {
           yield* TestClock.adjust(90 * day)
           const locked = yield* Deferred.make<void>()
           const release = yield* Deferred.make<void>()
-          const holding = yield* Effect.forkChild(
+          const holding = yield* Effect.forkScoped(
             withTask(task, () =>
               Effect.gen(function* () {
                 yield* Deferred.succeed(locked, undefined)
@@ -614,7 +616,7 @@ describe('retention', () => {
           )
           yield* Deferred.await(locked)
           const round = yield* Effect.forkChild(applyRetention())
-          yield* untilWaiting(database.owner, 1)
+          yield* blockedOnLock(database.owner, 1)
           yield* applyProject({ stream: null })
           yield* Deferred.succeed(release, undefined)
           yield* Fiber.join(holding)

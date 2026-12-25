@@ -19,7 +19,7 @@ Check the connection before starting a [task](../learn/processes.md#tasks-and-st
 
 ## Requests and errors
 
-Use UTF-8 JSON with `Content-Type: application/json` and no compression for POST bodies, except for file uploads and question skips. An optional `charset=utf-8` is fine. For large bodies you can send `Expect: 100-continue` and wait for permission to upload. A **100** response is not a receipt.
+Never compress a POST body. Use UTF-8 JSON with `Content-Type: application/json`, except for file uploads and question skips. An optional `charset=utf-8` is fine. For large bodies you can send `Expect: 100-continue` and wait for permission to upload. A **100** response is not a receipt.
 
 Encode each path segment separately. Replace `:id` with the stable task ID or a project name and task number, for example `video%2342` for `video#42`. Keep the ID for later requests. Names can change and another project can take the old name. Send query parameters only where listed, each at most once.
 
@@ -117,11 +117,11 @@ Inspect one [task and its stages](../learn/processes.md#tasks-and-stages) before
 | `id`, `number`, `project`, `project_name`, `definition_version`, `title`, `labels` | Stable IDs, current name and pinned version. Read the event at `created_cursor` for the body. |
 | `state`, `reason`, `stage`, `visits`, `needs` | Reason and stage can be null. Visits count entries by stage. Dependencies list ID, state and optional reference. `failure` appears for a retryable failure. |
 | `questions`, `gates` | Open questions give `number`, `run`, `text` and `asked` (names or null). Gates give `gate`, `entry`, `kind`, `role`, `digest`, `subject` (stage and optional field, or null), `removed` and `file_count`. |
-| `run`, `queued_run` | Current run or null. Look for `id`, `stage`, `entry`, `kind`, `agent`, `state` and `attempt`. For a queued run, `queued_run` gives its ID and `waits_for_place` (boolean or null if unknown). Otherwise it’s null. |
+| `run`, `queued_run` | Current run or null. Look for `id`, `stage`, `entry`, `kind`, `agent` (null for an action), `state` and `attempt` (null before the first attempt). For a queued run, `queued_run` gives its ID and `waits_for_place` (boolean or null if unknown). Otherwise it’s null. |
 | `results`, `removed_results`, `files` | Current [result sources](#get-tasksidresultsstage), stage names with removed results and current file versions. Each file gives `path`, `stage`, `trust`, `cursor`, `digest` and byte `size`. |
 | `used`, `time_limit_ms`, `provisional` | Compare `active_ms` with the limit (null if unset). `tokens` lists model, kind and count (large counts as decimal strings). `cost_usd` can be null. `complete`, `partial` and `unknown` count ended agent attempts by usage coverage. A live attempt’s `run`, `attempt`, `active_ms` and `usage` appear separately, or null. |
 | `steering` | Counts `outstanding` and `unconfirmed_at_attempt_end`. Each entry in `messages` gives `run`, `id`, `kind`, source `events`, `state` and, for delivery, `way`. |
-| `head`, `stream_cursor` | Save the head for verification. Follow live events after the stream cursor, which can include later output. |
+| `head`, `stream_cursor` | Save the [head](#history-and-live-updates) for verification. Follow live events after the stream cursor, which can include later output. |
 
 ### `GET /tasks/:id/wait`
 
@@ -204,7 +204,7 @@ Inspect the open [gate](../learn/processes.md#decisions-and-approvals) by stage 
 
 For a file approval, match the entry and digest to the task snapshot. Only a positive `file_count` binds files. Check that `subject.files` has exactly that many versions, download each by its cursor and check the same opening is still current. A result can contain a field named `files` without binding any file.
 
-Both gate writes take the inspected digest. Optional `board` is `api` (default) or `cli`. Optional `shown` is `none` (default) or `client`. These describe your client, not proof of review. Success returns a change receipt for `gate.answered`. On **409** `digest_missing`, `digest_mismatch`, `subject_removed` or `not_open`, check `error.committed` for `type: "gate.refused"` and a cursor, or `counted: true` for a repeat. Neither answers the gate. Never fetch a new digest and automatically resubmit.
+Both gate writes take the inspected digest. Optional `board` is `api` (default) or `cli`. Optional `shown` is `none` (default) or `client`. These describe your client, not proof of review. Success returns a change receipt for `gate.answered`. On **409** `digest_missing`, `digest_mismatch`, `subject_removed` or `not_open`, check `error.committed` for `type: "gate.refused"` and a cursor, or `counted: true` for a repeat. Neither answers the gate. `subject_removed` also expires it, so the task then needs a decision. Never fetch a new digest and automatically resubmit.
 
 ### `POST /tasks/:id/gates/:name/decision`
 
@@ -258,6 +258,8 @@ Interrupt an [agent](../learn/processes.md#people-agents-and-actions) with a new
 
 Check the task first. Successful writes below return a change receipt. A state that disallows a move, manual result, time change or cancellation gives **409** `invalid_state`.
 
+Leave out an optional `comment` if you have nothing to say. When you send one, make it nonblank and at most 64 KiB, or nigel refuses the whole request with **422** `invalid_input`.
+
 ### `POST /tasks/:id/retry`
 
 **A retry can repeat effects outside nigel.** Check what the previous attempt did before retrying.
@@ -288,7 +290,7 @@ For a task that isn’t blocked, finished or cancelled, send the target `stage`.
 
 **Body:** `stage`, `result`, `comment`. Optional: `keep_possible_secrets`.
 
-When the task needs a decision for `run_failed:*`, send the failed `stage`, a nonblank `comment` explaining the source and a `result` for that stage:
+When the task needs a decision for `run_failed:*`, send the failed `stage`, a nonblank `comment` explaining the source and a `result` of up to 256 KiB in canonical form for that stage:
 
 - **Agent:** Send a value that matches the stage’s result schema, or `{}` if it declares none.
 - **Action:** Send an object with a boolean `ok` and a safe integer `exit_code`, even without a result schema. When `ok` is `true`, the other fields must match the declared schema, if any. When `ok` is `false`, nigel skips that schema check.
