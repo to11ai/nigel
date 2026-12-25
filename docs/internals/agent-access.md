@@ -1,0 +1,35 @@
+# Agent access on a trusted machine
+
+Removing a tool from an agent's menu does not take away the operating system user's rights. With `local`, a command can read that user's files, including the CLI token and the passwords for nigel's database. An agent following hostile instructions can bypass approvals, permissions and budgets. A separate workspace, even a worktree, does not isolate it. Use only trusted projects and inputs.
+
+## What a permission decision proves
+
+Keep three questions separate: which tools the harness offers, which requests the runner allows, and what the process can actually do. A shell can write a file even when the agent has no edit tool. The [qualification tests](../../packages/engine/test/runner/qualification.test.ts) check the menu, decisions and effects separately.
+
+The [seven engine tools](../../packages/engine/src/runner/catalogue.ts) belong to the root agent's attempt, not to the selection of working tools. Through 0.1 only the root runs. Neither an in-process call nor a call over MCP gives it a tool to decide a gate or reach another task. The [engine](../../packages/engine/src/engine/tools.ts) limits `get_task` to the attempt's view. The caller cannot widen the selection. An answer to a question goes to the agent; it cannot approve a [gate](../design/tasks-and-process.md#what-an-approval-binds). See the [engine tool contract](../design/tasks-and-process.md#what-an-agent-can-do) for retries, removals and the planned cross-task tools.
+
+Check the [source](../design/plug-ins.md#plug-in-interfaces) first. A known prohibited tool invalidates the session. With an inventory, the runner denies an unidentified request without consulting the rules.
+
+For eligible requests the [runner](../../packages/engine/src/runner/runner.ts) takes the first matching rule: `kind` must be `*` or the call's kind, and `match` must cover the entire subject before masking or cutting. Only `*` is special. It matches any text, including an empty string or a line break. No match means allow. Through 0.1 the runner answers immediately and treats `ask` as deny. This is separate from the agent's `ask` tool.
+
+For an exact edit, put `{ kind: edit, match: 'breakdown.json', workspace: true, decision: allow }` before a deny-all rule. The [ACP wrapper](../../GLOSSARY.md#plug-ins) can ask for an absolute path. Accept only the literal relative path or that path prefixed by the current workspace and `/`. Without `workspace: true`, compare the raw subject alone. Never normalise the subject or rewrite the record to make a match. **Why.** A suffix wildcard would allow the same name elsewhere. This checks text, not where a link points. [Validation](../../packages/engine/src/definition/checks/files.ts) requires `kind: edit` and a relative [task file path](../design/tasks-and-process.md#what-an-agent-can-do) without `*`, `?`, brackets or braces (`workspace_edit`).
+
+## Who gets a secret
+
+Suppose an environment names `INSTALL_TOKEN` for `setup`. Trace the name from [harness startup](run-lifecycle.md#starting-a-harness) to the [local store](../../packages/engine/src/local/secrets.ts). If the token is missing or comes from an unexpected source, check the [file, fallback and failure rules](../design/implementation.md#the-api-and-the-data-folder-in-01) before changing the definition.
+
+Give the value only to the process whose definition names it. Environment secrets go to `setup`, none to `start`, action secrets to the action command, and agent secrets and `harness.auth` to the harness. Keep the [environment order](../design/runs-and-sandboxes.md#what-an-agent-can-reach) even when a definition sets `PATH` or tries to set `HOME`. This limits what the runner passes, not what a local process can obtain.
+
+Mask across the **whole attempt**. If the harness repeats the setup token, the [output check](../../packages/engine/src/runner/step.ts) must still catch it, even across reads and before cutting events or compressing a raw transcript. [File publication](../../packages/engine/src/runner/publication.ts) refuses a matching file instead of changing its bytes. The [runner tests](../../packages/engine/test/runner/runner.test.ts) check both the process environments and the decompressed transcript. Masking catches known forms that meet the [minimum length](../design/implementation.md#default-numbers), not deliberate disclosure.
+
+After rotation, the running attempt can still hold the old token while the [API content check](../../packages/engine/src/api/content.ts) no longer masks it on new writes. Check the [input masking rules](../design/runs-and-sandboxes.md#runs-runners-and-workspaces) for which value takes precedence, how writes share declarations and what an override can keep. Revoke leaked credentials at their source; [removing a local value](../design/implementation.md#the-api-and-the-data-folder-in-01) can expose the fallback again.
+
+## When a transcript can go
+
+A raw transcript can still be on disk after [removal](../../packages/engine/src/store/removal.ts) or [retention](../../packages/engine/src/store/retention.ts). Follow the [transcript row and locking rules](../design/tasks-and-process.md#tasks-and-the-thread) to find the `unwanted` attempt. The [runner](../../packages/engine/src/runner/runner.ts) can still be writing. See [interruption and confirmation](run-lifecycle.md#interruption-and-confirmation) for when it stores or deletes the object itself.
+
+The [local control loop](../../packages/engine/src/local/control.ts) checks outstanding executions **after** reading unwanted rows. Releasing a holder can leave termination pending. Protect both held attempts and attempts awaiting termination, even during the startup sweep for late objects. Pending workspace cleanup alone does not protect a transcript. **Why.** Recovery cannot depend on a transcript the runner may already have deleted.
+
+Suppose the server crashes after deleting the object but before [marking the row](../../packages/engine/src/store/transcripts.ts). On the next [startup that reaches `ready`](../design/implementation.md#the-api-and-the-data-folder-in-01), the loop can find the same attempt, accept the missing object and finish the mark. The [control loop tests](../../packages/engine/test/local/control.test.ts) cover interrupted deletion, independent retries and late objects. The [0.2 proposal for claimed deletion](https://github.com/to11ai/nigel/issues/246) describes future work.
+
+**Task files are different.** A new attachment can reuse the bytes between a reference check and deletion. In the local process, [publication, recovery and the deletion worker](../../packages/engine/src/engine/background.ts) must share one permit per task, separate from its database lock. Keep it through the tool reply or attempt report, even past sandbox cleanup, and through the worker's check, deletion and record. A lost reply does not prove a failed commit. Check references under the task lock before discarding new copies outside it. [Replaced attachments still count](../design/runs-and-sandboxes.md#storage) until removed.

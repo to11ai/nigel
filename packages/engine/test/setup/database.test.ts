@@ -24,7 +24,7 @@ let servers: ChildProcess[]
 let nestedRun: Promise<ChildRun> | undefined
 
 beforeEach(async () => {
-  directory = await mkdtemp(join(tmpdir(), 'nigel-setup-test-'))
+  directory = await fixtureDirectory()
   servers = []
   nestedRun = undefined
 })
@@ -327,9 +327,9 @@ async function startRun(env: Record<string, string> = {}): Promise<ChildRun> {
       env: {
         PATH: process.env.PATH ?? '',
         HOME: process.env.HOME ?? '',
-        ...(process.env.TMPDIR === undefined
-          ? {}
-          : { TMPDIR: process.env.TMPDIR }),
+        // Why: the nested run shares its parent's view of process IDs.
+        TMPDIR: process.env.TMPDIR,
+        NIGEL_TEST_PRIVATE_TMPDIR: process.env.NIGEL_TEST_PRIVATE_TMPDIR,
         ...env,
       },
     },
@@ -474,7 +474,7 @@ describe('cleanup after an interrupted run', () => {
 
   it('only removes the directory owned when teardown starts', async () => {
     const original = directory
-    const next = await mkdtemp(join(tmpdir(), 'nigel-setup-test-'))
+    const next = await fixtureDirectory()
     try {
       const finished = tearDown(undefined)
       directory = next
@@ -576,20 +576,28 @@ describe('a run that is interrupted', () => {
 })
 
 describe('a run that is killed with SIGKILL', () => {
+  beforeEach(() => {
+    vi.stubEnv('NIGEL_TEST_PRIVATE_TMPDIR', '1')
+    vi.stubEnv('TMPDIR', directory)
+    return () => {
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('leaves its server, which the sweep of the next run stops and removes', async ({
     signal,
   }) => {
     const parent = directory
-    nestedRun = startRun({ TMPDIR: parent })
+    const hidden = await folder(`nigel-test-${deadPid()}-host`)
+    nestedRun = startRun()
     const run = await nestedRun
     signal.throwIfAborted()
-    // Only the process of Vitest, as `kill -9 <pid>` does. Its server is in
-    // the same process group and would die with it.
+    // Kill only Vitest. A group signal would kill its server too.
     const killed = new Promise((resolve) => run.child.once('exit', resolve))
     run.child.kill('SIGKILL')
     await killed
     signal.throwIfAborted()
-    // Nothing can run in a process that is killed so.
+    assert.isTrue(existsSync(hidden), 'the nested run swept private storage')
     assert.isTrue(isRunning(run.server.pid), 'the server has ended')
     assert.isTrue(existsSync(run.server.folder), 'the folder is gone')
 
@@ -621,3 +629,26 @@ describe('NIGEL_TEST_DATABASE_LOG=1', () => {
     }
   }, 60_000)
 })
+
+it('leaves shared server folders alone when host PIDs are invisible', async () => {
+  const list = vi.spyOn(promises, 'readdir').mockResolvedValue([])
+  syncBuiltinESMExports()
+  vi.stubEnv('NIGEL_TEST_PRIVATE_TMPDIR', '1')
+  try {
+    vi.stubEnv('TMPDIR', directory)
+    assert.equal(await serverDirectory(), directory)
+    vi.stubEnv('TMPDIR', undefined)
+    await expect(serverDirectory()).rejects.toThrow(/private TMPDIR/)
+    expect(list).not.toHaveBeenCalled()
+  } finally {
+    vi.unstubAllEnvs()
+    list.mockRestore()
+    syncBuiltinESMExports()
+  }
+})
+
+// Why: the sweep matches the exact path in the private server's command line.
+async function fixtureDirectory() {
+  const root = await promises.realpath(tmpdir())
+  return mkdtemp(join(root, 'nigel-setup-test-'))
+}

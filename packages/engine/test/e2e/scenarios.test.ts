@@ -31,6 +31,9 @@ test('each publication outcome must pass exactly once in its own file', () => {
   expect(() => verify(selected, [complete, complete])).toThrow()
   expect(() => verify(selected, [complete, unknown, complete])).toThrow()
   expect(() =>
+    verify(selected, [complete, unknown, { ...unknown, state: 'skipped' }]),
+  ).toThrow()
+  expect(() =>
     verify(selected, [complete, { ...unknown, state: 'skipped' }]),
   ).toThrow()
   expect(() =>

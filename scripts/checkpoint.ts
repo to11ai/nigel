@@ -40,13 +40,7 @@ const steps = [
   'followUps.secondGate',
   'followUps.stop',
   'correction.initialGate',
-  'correction.firstStandards',
-  'correction.firstUx',
-  'correction.integrity',
   'correction.correct',
-  'correction.answer',
-  'correction.secondStandards',
-  'correction.secondUx',
   'correction.finalDecision',
   'expiry.end',
   'expiry.result',
@@ -104,6 +98,12 @@ const lateHeartbeat = [
   'lateHeartbeat.confirm',
   'lateHeartbeat.lateConfirm',
   'lateHeartbeat.final',
+  'lateHeartbeat.confirmationReplies',
+  'lateHeartbeat.sessionStillOpen',
+  'lateHeartbeat.sandboxClosed',
+  'lateHeartbeat.eventsUnchanged',
+  'lateHeartbeat.timeoutLog',
+  'lateHeartbeat.sessionClosed',
 ] as const
 
 export type Step = (typeof steps)[number] | (typeof lateHeartbeat)[number]

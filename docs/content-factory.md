@@ -19,7 +19,7 @@ nigel task approval show "$id" creative
 nigel task download "$id" --approval creative --digest CREATIVE_DIGEST -o review-1
 ```
 
-Read `brief.txt` and `catalogue.json` and play `preview.mp4` in `review-1`. The catalogue lists the original clips and audio as unavailable in the review workspace. The [technical checks](design/implementation.md#testing) already ran. Judge the colours and sound yourself.
+Read `brief.txt` and `catalogue.json` and play `preview.mp4` in `review-1`. The catalogue lists the original clips and audio as unavailable in the review workspace. The [technical checks](internals/test-fixtures.md#media-checks) already ran. Judge the colours and sound yourself.
 
 To try a revision, run `nigel task reject "$id" creative --digest CREATIVE_DIGEST --note 'Try a fade'`. Repeat the inspection with a new digest and directory. The edits are preset: a straight cut, then a fade in, then fades at both ends. The project does not interpret the note. Either rejection starts another round with the retained sources. After three unsuccessful rounds the task needs a decision.
 

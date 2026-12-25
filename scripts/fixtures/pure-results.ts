@@ -17,7 +17,100 @@ type Result = {
   exit: number | null
   file: string
   passed: boolean
-  cases: { name: string; status: string }[]
+  cases: readonly { name: string; status: string }[]
+}
+
+type Execution = { result: Result } & (
+  | { cache: 'hit'; source: 'local' | 'remote'; avoidedMs: number }
+  | { cache: 'miss' | 'disabled' | 'unavailable' }
+)
+
+function expectedResult(task: PureFile) {
+  return {
+    exit: 0,
+    file: task.file,
+    passed: true,
+    cases: task.cases.map((name) => ({ name, status: 'passed' })),
+  }
+}
+
+export function auditShard(
+  {
+    runId,
+    attempt,
+    tasks,
+    now,
+  }: {
+    runId: string
+    attempt: number
+    tasks: readonly PureFile[]
+    now: () => number
+  },
+  run: (invocation: symbol) =>
+    | {
+        invocation: symbol
+        exit: number | null
+        tasks: readonly Execution[]
+      }
+    | undefined,
+  execute: (task: PureFile) => Result,
+) {
+  // Why: different shards and local repeats can share a run ID and attempt.
+  const invocation = Symbol()
+  const started = now()
+  const summary = run(invocation)
+  const elapsedMs = now() - started
+  const missing = {
+    elapsedMs,
+    hits: null,
+    avoidedMs: null,
+    passed: false,
+    verification: null,
+  }
+  if (
+    summary?.invocation !== invocation ||
+    summary.tasks.length !== tasks.length
+  )
+    return missing
+  const pending = new Map(tasks.map((task) => [task.file, task]))
+  const report = { elapsedMs, hits: { local: 0, remote: 0 }, avoidedMs: 0 }
+  let passed = summary.exit === 0
+  let sample: { task: PureFile; result: Result; rank: string } | undefined
+  for (const row of summary.tasks) {
+    const task = pending.get(row.result.file)
+    if (!task) return missing
+    pending.delete(task.file)
+    if (!isDeepStrictEqual(row.result, expectedResult(task))) passed = false
+    if (row.cache !== 'hit') continue
+    report.hits[row.source]++
+    report.avoidedMs += row.avoidedMs
+    const rank = hash('sha256', `${runId}:${attempt}:${task.file}`)
+    if (!sample || rank < sample.rank)
+      sample = { task, result: row.result, rank }
+  }
+  if (!passed || !sample) return { ...report, passed, verification: null }
+
+  const start = now()
+  let outcome: 'passed' | 'failed' | 'disagreed'
+  try {
+    const result = execute({ ...sample.task, purpose: 'audit' })
+    if (result.exit !== 0 || !result.passed) outcome = 'failed'
+    else
+      outcome = isDeepStrictEqual(result, sample.result)
+        ? 'passed'
+        : 'disagreed'
+  } catch {
+    outcome = 'failed'
+  }
+  return {
+    ...report,
+    passed: outcome === 'passed',
+    verification: {
+      task: sample.task.file,
+      outcome,
+      durationMs: now() - start,
+    },
+  }
 }
 
 // Why the whole directory: this closed fixture reads data outside its import graph.
@@ -61,6 +154,7 @@ function observe(cwd: string, task: PureFile, files: Record<string, string>) {
 export function pureResults(
   remote: ReturnType<typeof fakeTaskCache>['remote'],
   reviewed: Record<string, string>,
+  now: () => number,
 ) {
   const files = Object.fromEntries(
     Object.entries(reviewed).map(([name, text]) => [
@@ -69,41 +163,42 @@ export function pureResults(
     ]),
   )
   // Only the trusted driver records which upload followed a complete execution.
-  const receipts = new Map<string, number>()
+  const receipts = new Map<string, { id: number; durationMs: number }>()
   return function run(
     credential: symbol | undefined,
     cwd: string,
     task: PureFile,
     execute: (cwd: string, task: PureFile) => Result,
-  ) {
+  ): Execution {
     const key = observe(cwd, task, files)
     if (!key || !credential)
       return { cache: 'disabled', result: execute(cwd, task) }
-    const expected = {
-      exit: 0,
-      file: task.file,
-      passed: true,
-      cases: task.cases.map((name) => ({ name, status: 'passed' })),
-    }
+    const expected = expectedResult(task)
     const entry = restore(remote, credential, key)
+    const receipt = receipts.get(key)
     if (
       entry.cache === 'hit' &&
-      receipts.get(key) === entry.id &&
+      receipt?.id === entry.id &&
       entry.value === JSON.stringify(expected) &&
       observe(cwd, task, files) === key
     )
-      return { cache: 'hit', result: expected }
+      return {
+        cache: 'hit',
+        source: 'remote',
+        avoidedMs: receipt.durationMs,
+        result: expected,
+      }
 
+    const start = now()
     const result = execute(cwd, task)
+    const durationMs = now() - start
     if (
       isDeepStrictEqual(result, expected) &&
       observe(cwd, task, files) === key
     ) {
       try {
-        receipts.set(
-          key,
-          remote.upload(credential, key, JSON.stringify(result)),
-        )
+        const id = remote.upload(credential, key, JSON.stringify(result))
+        receipts.set(key, { id, durationMs })
       } catch {
         // A read-only handle still gets the fresh result.
       }

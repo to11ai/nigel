@@ -6,4 +6,4 @@ We chose this over an interface of promises, async iterables and plain data, whi
 
 We accept that nobody adds a plug-in to a deployment without a checkout of nigel, and that a new major version of Effect changes every plug-in. When plug-ins from packages are wanted, the plain form comes back as one function that turns a plain plug-in into the Effect interface.
 
-The interfaces are in [Plug-ins](../design/plug-ins.md), and how the code uses Effect is in [Implementation](../design/implementation.md#how-the-code-uses-effect).
+The interfaces are in [Plug-ins](../design/plug-ins.md). See [Plug-in lifetimes](../internals/effect.md#plug-in-lifetimes) for scope ownership.

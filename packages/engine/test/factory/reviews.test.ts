@@ -60,12 +60,13 @@ const reviewSteps = Effect.fnUntraced(function* (
   const sessions: SessionRecord[] = []
   const sandboxes: RecordedSandbox[] = []
   const replies = new Map<string, string>()
-  const completed = yield* Queue.unbounded<string>()
-  const receipt = ({ run, attempt }: { run: string; attempt: number }) =>
-    Queue.offer(completed, attemptKey(run, attempt))
+  const completed = yield* Queue.unbounded<string | null>()
   const overrides: Partial<RunnerForm> = {
-    end: (input) => Effect.tap(form.end(input), () => receipt(input)),
-    confirm: (input) => Effect.tap(form.confirm(input), () => receipt(input)),
+    // Why: an attempt given back during its turn confirms instead of ending.
+    confirm: (input) =>
+      Effect.tap(form.confirm(input), () =>
+        Queue.offer(completed, attemptKey(input.run, input.attempt)),
+      ),
     callTool: (input) =>
       Effect.tap(form.callTool(input), (reply) =>
         Effect.gen(function* () {
@@ -135,17 +136,21 @@ const reviewSteps = Effect.fnUntraced(function* (
       // between attempts, even while arranging the first review.
       yield* Effect.scoped(
         Effect.gen(function* () {
-          const runner = yield* factoryRunner(steps, {
-            blobs,
-            expected: key,
-            provider: (fake) => ({ ...fake, name: 'local' }),
-            secrets: [
-              ['ANTHROPIC_API_KEY', 'auth-value'],
-              ['FACTORY_PUSH_TOKEN', 'push-value'],
-            ],
-            answer: (_, command) => answer(command),
-            overrides,
-          })
+          const runner = yield* factoryRunner(
+            steps,
+            {
+              blobs,
+              provider: (fake) => ({ ...fake, name: 'local' }),
+              secrets: [
+                ['ANTHROPIC_API_KEY', 'auth-value'],
+                ['FACTORY_PUSH_TOKEN', 'push-value'],
+              ],
+              answer: (_, command) => answer(command),
+              overrides,
+            },
+            completed,
+          )
+          runner.watch(key)
           assert.equal(
             yield* awaiting(milestone, Queue.take(completed)),
             key,
@@ -499,113 +504,119 @@ const pendingSecurity = Effect.gen(function* () {
   yield* review.next('reviews.initialGate', 'no_plan')
   yield* run.observe()
   yield* review.next('reviews.initialStop', 'before_verdict')
-  return {
-    sensitive,
-    run,
-    ...review,
-    useScript(value: typeof script) {
-      script = value
-    },
-  }
+  const small = suite.cases.find((c) => c.name === 'small')
+  assert.isDefined(small)
+  const original = sensitive.outputs?.security?.[0]?.[0]?.[1]
+  assert.isDefined(original)
+  const clean = JSON.stringify({
+    ...JSON.parse(original),
+    entry: 2,
+    findings: [],
+  })
+  const check = small.stages.check?.[0]
+  ok(typeof check === 'object' && typeof check.result === 'object')
+  const { result } = check
+  const recheck = Effect.fnUntraced(function* (entry: 2 | 3 | 4) {
+    script = stageScript(
+      {
+        ...small.stages,
+        ...(entry === 2
+          ? {
+              review_verdict: [
+                {
+                  exit_code: 0,
+                  result: {
+                    verdict: 'ask',
+                    sources: [],
+                    securityPending: true,
+                  },
+                },
+              ],
+            }
+          : {}),
+        check: [{ exit_code: 0, result: { ...result, entry } }],
+        security: [{ status: 'complete', summary: 'Owner verified.' }],
+        check_security: [
+          {
+            exit_code: 0,
+            result: { valid: true, pending: false, review: entry },
+          },
+        ],
+      },
+      { ...small.outputs, security: [[['security.json', clean]]] },
+    )
+    yield* moveTask({
+      task: run.id,
+      stage: entry === 2 ? 'implement' : 'check',
+      writer: 'person',
+      actor: alice,
+    })
+    if (entry !== 2) {
+      const gate = yield* review.next(
+        `reviews.entry${entry}Gate`,
+        'confirm_without_plan',
+      )
+      assert.equal(gate.visits.confirm_without_plan, entry - 2)
+      yield* approve(run.id, 'confirm_without_plan')
+    }
+    const stop = yield* review.next(
+      `reviews.entry${entry}Stop`,
+      entry === 2 ? 'review_verdict' : 'eligibility',
+    )
+    assert.deepInclude(stop.visits, {
+      build: entry,
+      review_verdict: entry,
+      security: Math.min(entry, 3),
+      ...(entry > 2 && { eligibility: entry - 2 }),
+    })
+  })
+  return { sensitive, small, original, clean, run, ...review, recheck }
+})
+
+const recheckFinding = Effect.fnUntraced(function* ({
+  run,
+  next,
+  recheck,
+}: Effect.Success<typeof pendingSecurity>) {
+  const firstStop = yield* next('reviews.initialStop', 'review_verdict')
+  assert.deepInclude(firstStop.visits, {
+    review_verdict: 1,
+    security: 1,
+  })
+  assert.deepStrictEqual((yield* run.observe())?.problems, [])
+  yield* recheck(2)
 })
 
 describe('after a security finding', () => {
-  const reenter = factoryFixture(pendingSecurity)
+  const review = factoryFixture(pendingSecurity)
+  it.effect(
+    'the first review stops and the next build checks security again',
+    () => review(recheckFinding),
+  )
+})
+
+// Why: setup repeats the first two builds so that one task holds all four and
+// the checks below see every review in order.
+describe('after a pending security recheck', () => {
+  const reenter = factoryFixture(Effect.tap(pendingSecurity, recheckFinding))
   it.effect(
     'independent reviews recheck security findings, then skip security after a clean report',
     () =>
       reenter(
         ({
           sensitive,
-          run,
+          small,
+          original,
+          clean,
           events,
-          next,
           replies,
           sessions,
           sandboxes,
-          useScript,
+          recheck,
         }) =>
           Effect.gen(function* () {
-            const firstStop = yield* next(
-              'reviews.initialStop',
-              'review_verdict',
-            )
-            assert.deepInclude(firstStop.visits, {
-              review_verdict: 1,
-              security: 1,
-            })
-            assert.deepStrictEqual((yield* run.observe())?.problems, [])
-            const small = suite.cases.find((c) => c.name === 'small')
-            assert.isDefined(small)
-            const original = sensitive.outputs?.security?.[0]?.[0]?.[1]
-            assert.isDefined(original)
-            const clean = JSON.stringify({
-              ...JSON.parse(original),
-              entry: 2,
-              findings: [],
-            })
-            const check = small.stages.check?.[0]
-            ok(typeof check === 'object' && typeof check.result === 'object')
-            for (const entry of [2, 3, 4] as const) {
-              useScript(
-                stageScript(
-                  {
-                    ...small.stages,
-                    ...(entry === 2
-                      ? {
-                          review_verdict: [
-                            {
-                              exit_code: 0,
-                              result: {
-                                verdict: 'ask',
-                                sources: [],
-                                securityPending: true,
-                              },
-                            },
-                          ],
-                        }
-                      : {}),
-                    check: [
-                      { exit_code: 0, result: { ...check.result, entry } },
-                    ],
-                    security: [
-                      { status: 'complete', summary: 'Owner verified.' },
-                    ],
-                    check_security: [
-                      {
-                        exit_code: 0,
-                        result: { valid: true, pending: false, review: entry },
-                      },
-                    ],
-                  },
-                  { ...small.outputs, security: [[['security.json', clean]]] },
-                ),
-              )
-              yield* moveTask({
-                task: run.id,
-                stage: entry === 2 ? 'implement' : 'check',
-                writer: 'person',
-                actor: alice,
-              })
-              if (entry !== 2) {
-                const gate = yield* next(
-                  `reviews.entry${entry}Gate`,
-                  'confirm_without_plan',
-                )
-                assert.equal(gate.visits.confirm_without_plan, entry - 2)
-                yield* approve(run.id, 'confirm_without_plan')
-              }
-              const stop = yield* next(
-                `reviews.entry${entry}Stop`,
-                entry === 2 ? 'review_verdict' : 'eligibility',
-              )
-              assert.deepInclude(stop.visits, {
-                build: entry,
-                review_verdict: entry,
-                security: Math.min(entry, 3),
-                ...(entry > 2 && { eligibility: entry - 2 }),
-              })
-            }
+            yield* recheck(3)
+            yield* recheck(4)
             for (const marker of [
               'Builder rationale',
               'draft.txt',

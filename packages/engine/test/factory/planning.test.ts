@@ -323,120 +323,211 @@ const taskBranch = Effect.gen(function* () {
   return { repo, env, git, commit, revision, task, workspace, action, unusual }
 })
 
-it.effect(
-  'a regression reaches the builder and each new head gets its own measurement',
-  () =>
-    withStore(() =>
-      Effect.gen(function* () {
-        const {
-          repo,
-          env,
-          commit,
-          revision,
-          task,
-          workspace,
-          action,
-          unusual,
-        } = yield* taskBranch
-        const first = yield* next('implement')
-        ok(first.spec.kind === 'agent')
-        assert.deepStrictEqual(
-          first.spec.skills.map((skill) => skill.name),
-          ['implement', 'tdd'],
-        )
-        const permissions = first.spec.permissions
-        assert.deepStrictEqual(permissions.at(-1), {
-          kind: '*',
-          match: '*',
-          decision: 'deny',
-        })
-        const edits = permissions.filter(
-          (rule) => rule.kind === 'edit' || rule.kind === '*',
-        )
-        assert.deepStrictEqual(edits.slice(0, 3), [
-          { kind: '*', match: '*.git/*', decision: 'deny' },
-          { kind: '*', match: '*../*', decision: 'deny' },
-          { kind: 'edit', match: '/*', decision: 'deny' },
-        ])
-        const commands = first.spec.permissions.filter(
-          (rule) => rule.kind === 'execute' || rule.kind === '*',
-        )
-        const allowed = commands
-          .filter((rule) => rule.decision === 'allow')
-          .map((rule) => rule.match)
-        assert.isFalse(allowed.some((command) => command.includes('*')))
-        const clean = 'env -u FACTORY_PUSH_TOKEN -u ANTHROPIC_API_KEY'
-        for (const command of allowed) {
-          if (command.includes('pnpm'))
-            assert.isTrue(command.startsWith(`${clean} pnpm `))
-        }
-        assert.includeMembers(allowed, [
-          `${clean} pnpm check`,
-          `${clean} pnpm check && ${clean} git commit -F .amp/in/nigel-message`,
-          'env -u ANTHROPIC_API_KEY git push origin HEAD:refs/heads/task/$NIGEL_TASK_ID',
-        ])
-        assert.isFalse((yield* submit(first, { head: 'main' })).ok)
-        const broken = commit('README.md', 'broken')
-        assert.isTrue((yield* submit(first, { head: broken })).ok)
-        yield* report(first, { state: 'succeeded' })
-        yield* action('check', broken)
-        const second = yield* next('implement')
-        ok(second.spec.kind === 'agent')
-        assert.include(second.spec.prompt, 'FAIL spelling')
-        const small = commit('README.md', 'Correct spelling')
-        assert.isTrue((yield* submit(second, { head: small })).ok)
-        yield* report(second, { state: 'succeeded' })
-        // Why: definition cases replace setup and start with successful commands.
-        const environment = first.spec.environment
-        for (const role of [
-          'adversarial',
-          'ux',
-          'comment',
-          'ci_security',
-          'integrity',
-        ]) {
-          const stage = `prepare_${role}`
-          const cwd = mkdtempSync(join(repo, 'workspace-'))
-          const options = {
-            cwd,
-            env: {
-              ...env,
-              NIGEL_STAGE: stage,
-              NIGEL_TASK_ID: task,
-              BASE_COMMIT: revision,
-              HEAD_COMMIT: small,
-            },
+describe('on a task branch', () => {
+  const onBranch = factoryFixture(taskBranch)
+  it.effect(
+    'a regression reaches the builder and each new head gets its own measurement',
+    () =>
+      onBranch(({ commit, action }) =>
+        Effect.gen(function* () {
+          const first = yield* next('implement')
+          ok(first.spec.kind === 'agent')
+          assert.deepStrictEqual(
+            first.spec.skills.map((skill) => skill.name),
+            ['implement', 'tdd'],
+          )
+          const permissions = first.spec.permissions
+          assert.deepStrictEqual(permissions.at(-1), {
+            kind: '*',
+            match: '*',
+            decision: 'deny',
+          })
+          const edits = permissions.filter(
+            (rule) => rule.kind === 'edit' || rule.kind === '*',
+          )
+          assert.deepStrictEqual(edits.slice(0, 3), [
+            { kind: '*', match: '*.git/*', decision: 'deny' },
+            { kind: '*', match: '*../*', decision: 'deny' },
+            { kind: 'edit', match: '/*', decision: 'deny' },
+          ])
+          const commands = first.spec.permissions.filter(
+            (rule) => rule.kind === 'execute' || rule.kind === '*',
+          )
+          const allowed = commands
+            .filter((rule) => rule.decision === 'allow')
+            .map((rule) => rule.match)
+          assert.isFalse(allowed.some((command) => command.includes('*')))
+          const clean = 'env -u FACTORY_PUSH_TOKEN -u ANTHROPIC_API_KEY'
+          for (const command of allowed) {
+            if (command.includes('pnpm'))
+              assert.isTrue(command.startsWith(`${clean} pnpm `))
           }
-          const start = runCommand(
-            'sh',
-            ['-ec', [...environment.setup, ...environment.start].join('\n')],
-            options,
-          )
-          assert.strictEqual(start.status, 0, `${stage}: ${start.stderr}`)
-          assert.equal(
-            outputOf(
-              'git',
-              ['rev-parse', 'HEAD', 'FETCH_HEAD'],
+          assert.includeMembers(allowed, [
+            `${clean} pnpm check`,
+            `${clean} pnpm check && ${clean} git commit -F .amp/in/nigel-message`,
+            'env -u ANTHROPIC_API_KEY git push origin HEAD:refs/heads/task/$NIGEL_TASK_ID',
+          ])
+          assert.isFalse((yield* submit(first, { head: 'main' })).ok)
+          const broken = commit('README.md', 'broken')
+          assert.isTrue((yield* submit(first, { head: broken })).ok)
+          yield* report(first, { state: 'succeeded' })
+          yield* action('check', broken)
+          const second = yield* next('implement')
+          ok(second.spec.kind === 'agent')
+          assert.include(second.spec.prompt, 'FAIL spelling')
+          const small = commit('README.md', 'Correct spelling')
+          assert.isTrue((yield* submit(second, { head: small })).ok)
+          yield* report(second, { state: 'succeeded' })
+          yield* action('check', small)
+          assert.deepInclude(yield* action('measure', small), {
+            small: true,
+            additions: 1,
+          })
+          assert.deepInclude(yield* action('evaluate', small), {
+            status: 'skipped',
+          })
+        }),
+      ),
+  )
+
+  it.effect(
+    'each specialist gets the base checkout and refuses an unexpected head',
+    () =>
+      onBranch(({ repo, env, commit, revision, task }) =>
+        Effect.gen(function* () {
+          // Why: definition cases replace setup and start with successful commands.
+          const { environment } = (yield* next('implement')).spec
+          const broken = commit('README.md', 'broken')
+          const small = commit('README.md', 'Correct spelling')
+          for (const role of [
+            'adversarial',
+            'ux',
+            'comment',
+            'ci_security',
+            'integrity',
+          ]) {
+            const stage = `prepare_${role}`
+            const cwd = mkdtempSync(join(repo, 'workspace-'))
+            const options = {
+              cwd,
+              env: {
+                ...env,
+                NIGEL_STAGE: stage,
+                NIGEL_TASK_ID: task,
+                BASE_COMMIT: revision,
+                HEAD_COMMIT: small,
+              },
+            }
+            const start = runCommand(
+              'sh',
+              ['-ec', [...environment.setup, ...environment.start].join('\n')],
               options,
-            ).trim(),
-            `${revision}\n${small}`,
+            )
+            assert.strictEqual(start.status, 0, `${stage}: ${start.stderr}`)
+            assert.equal(
+              outputOf(
+                'git',
+                ['rev-parse', 'HEAD', 'FETCH_HEAD'],
+                options,
+              ).trim(),
+              `${revision}\n${small}`,
+            )
+            options.env.HEAD_COMMIT = broken
+            assert.notStrictEqual(
+              runCommand('sh', ['-ec', environment.start.join('\n')], options)
+                .status,
+              0,
+            )
+          }
+        }),
+      ),
+  )
+
+  it.effect(
+    'a correction uses the checked base and refuses an unexpected task head',
+    () =>
+      onBranch(({ repo, env, git, commit, task, workspace }) =>
+        Effect.gen(function* () {
+          const builder = yield* next('implement')
+          commit('README.md', 'Correct spelling')
+          git('checkout', '-q', 'main')
+          const drift = commit('other.md', 'Unrelated addition')
+          commit('later.md', 'After the check')
+          const { variables, environment } = builder.spec
+          const { setup, start } = environment
+          const prepare = (base: string) => {
+            const cwd = mkdtempSync(join(repo, 'correction-'))
+            const result = runCommand(
+              'sh',
+              ['-ec', [...setup, ...start].join('\n')],
+              {
+                cwd,
+                env: {
+                  ...env,
+                  ...Object.fromEntries(
+                    variables.map(({ name, value }) => [name, value]),
+                  ),
+                  BASE_COMMIT: base,
+                },
+              },
+            )
+            return { cwd, ...result }
+          }
+          const correction = prepare(drift)
+          assert.equal(correction.status, 0, correction.stderr)
+          assert.isTrue(existsSync(join(correction.cwd, 'other.md')))
+          assert.isFalse(existsSync(join(correction.cwd, 'later.md')))
+          commit('package.json', '{"name":"main"}')
+          git('checkout', '-q', `task/${task}`)
+          const head = commit('package.json', '{"name":"task"}')
+          const conflict = prepare('origin/main')
+          assert.equal(conflict.status, 1)
+          assert.include(
+            conflict.stderr,
+            'Resolve dependency conflicts on the task branch',
           )
-          options.env.HEAD_COMMIT = broken
-          assert.notStrictEqual(
-            runCommand('sh', ['-ec', environment.start.join('\n')], options)
-              .status,
-            0,
+          assert.isTrue((yield* submit(builder, { head })).ok)
+          yield* report(builder, { state: 'succeeded' })
+          const unexpected = commit('README.md', 'Unexpected branch update')
+          // Why: a check after a move starts from origin/main, not the triage base.
+          yield* moveTask({
+            task,
+            stage: 'check',
+            writer: 'person',
+            actor: alice,
+          })
+          const stale = yield* workspace('check')
+          assert.notEqual(stale.start.status, 0)
+          assert.equal(
+            outputOf('git', ['rev-parse', 'FETCH_HEAD'], stale.options).trim(),
+            unexpected,
           )
-        }
-        yield* action('check', small)
-        assert.deepInclude(yield* action('measure', small), {
-          small: true,
-          additions: 1,
-        })
-        assert.deepInclude(yield* action('evaluate', small), {
-          status: 'skipped',
-        })
-        const reenter = Effect.gen(function* () {
+        }),
+      ),
+  )
+})
+
+const correctedBranch = Effect.gen(function* () {
+  const branch = yield* taskBranch
+  const { commit, action } = branch
+  const broken = commit('README.md', 'broken')
+  yield* handIn('implement', { head: broken })
+  yield* action('check', broken)
+  const small = commit('README.md', 'Correct spelling')
+  yield* handIn('implement', { head: small })
+  yield* action('check', small)
+  yield* action('measure', small)
+  yield* action('evaluate', small)
+  return { ...branch, small }
+})
+
+describe('after a corrected regression', () => {
+  const review = factoryFixture(correctedBranch)
+  it.effect(
+    'reviewers get only the corrected head and returning to the builder measures the next one',
+    () =>
+      review(({ commit, revision, task, workspace, action, unusual, small }) =>
+        Effect.gen(function* () {
           const { attempt, options, start } =
             yield* workspace('standards_review')
           assert.strictEqual(start.status, 0, start.stderr)
@@ -516,34 +607,36 @@ it.effect(
             writer: 'person',
             actor: alice,
           })
-        })
-        yield* reenter
-        const large = commit('README.md', 'line\n'.repeat(41))
-        yield* handIn('implement', { head: large })
-        assert.deepInclude(yield* action('check', large), {
-          entry: 3,
-          round: 1,
-        })
-        const measured = yield* action('measure', large)
-        assert.deepInclude(measured, {
-          small: false,
-          security: false,
-          additions: 41,
-        })
-        assert.deepStrictEqual((yield* readOpenGate(task, 'no_plan')).subject, {
-          ...measured,
-          ok: true,
-          exit_code: 0,
-        })
-        yield* reject(task, 'no_plan')
-        assert.deepStrictEqual((yield* eventsOf(task)).at(-1), {
-          type: 'task.needs_decision',
-          payload: { stage: 'no_plan', reason: 'stopped' },
-        })
-        assert.isUndefined(yield* claim({ providers: ['local'] }))
-      }).pipe(Effect.scoped),
-    ),
-)
+          const large = commit('README.md', 'line\n'.repeat(41))
+          yield* handIn('implement', { head: large })
+          assert.deepInclude(yield* action('check', large), {
+            entry: 3,
+            round: 1,
+          })
+          const measured = yield* action('measure', large)
+          assert.deepInclude(measured, {
+            small: false,
+            security: false,
+            additions: 41,
+          })
+          assert.deepStrictEqual(
+            (yield* readOpenGate(task, 'no_plan')).subject,
+            {
+              ...measured,
+              ok: true,
+              exit_code: 0,
+            },
+          )
+          yield* reject(task, 'no_plan')
+          assert.deepStrictEqual((yield* eventsOf(task)).at(-1), {
+            type: 'task.needs_decision',
+            payload: { stage: 'no_plan', reason: 'stopped' },
+          })
+          assert.isUndefined(yield* claim({ providers: ['local'] }))
+        }),
+      ),
+  )
+})
 
 const incompleteEvaluation = Effect.gen(function* () {
   const branch = yield* taskBranch
@@ -602,7 +695,7 @@ const incompleteEvaluation = Effect.gen(function* () {
 describe('after an incomplete evaluation', () => {
   const correct = factoryFixture(incompleteEvaluation)
   it.effect(
-    'a correction uses the checked base and refuses an unexpected task head',
+    'a resolved conflict is checked and measured again when main moves on',
     () =>
       correct(({ repo, git, commit, task, workspace, action, sensitive }) =>
         Effect.gen(function* () {
@@ -671,47 +764,6 @@ importers:
           assert.deepInclude(yield* action('measure', resolved, drift), {
             mergeBase: advanced,
           })
-          git('restore', '--staged', '--worktree', 'README.md', 'AGENTS.md')
-          commit('later.md', 'After the check')
-          const { setup, start } = builder.attempt.spec.environment
-          const prepare = (base: string) => {
-            const cwd = mkdtempSync(join(repo, 'correction-'))
-            const result = runCommand(
-              'sh',
-              ['-ec', [...setup, ...start].join('\n')],
-              {
-                cwd,
-                env: { ...builder.options.env, BASE_COMMIT: base },
-              },
-            )
-            return { cwd, ...result }
-          }
-          const correction = prepare(drift)
-          assert.equal(correction.status, 0, correction.stderr)
-          assert.isTrue(existsSync(join(correction.cwd, 'other.md')))
-          assert.isFalse(existsSync(join(correction.cwd, 'later.md')))
-          commit('package.json', '{"name":"main"}')
-          git('checkout', '-q', `task/${task}`)
-          commit('package.json', '{"name":"task"}')
-          const conflict = prepare('origin/main')
-          assert.equal(conflict.status, 1)
-          assert.include(
-            conflict.stderr,
-            'Resolve dependency conflicts on the task branch',
-          )
-          const unexpected = commit('README.md', 'Unexpected branch update')
-          yield* moveTask({
-            task,
-            stage: 'check',
-            writer: 'person',
-            actor: alice,
-          })
-          const stale = yield* workspace('check')
-          assert.notEqual(stale.start.status, 0)
-          assert.equal(
-            outputOf('git', ['rev-parse', 'FETCH_HEAD'], stale.options).trim(),
-            unexpected,
-          )
         }),
       ),
   )

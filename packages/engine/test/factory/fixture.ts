@@ -5,8 +5,9 @@ import { withStore } from '../helpers/store.ts'
 
 type Store = Effect.Services<ReturnType<Parameters<typeof withStore>[0]>>
 
-// Why: re-entry needs a real task at the earlier stop. Effect's beforeEach
-// keeps its scope open through the test and closes it in hook cleanup.
+// Why: each case starts from a real task that earlier stages advanced.
+// Setup runs under the hook limit, not the case's. Effect's beforeEach keeps
+// its scope open through the test and closes it in hook cleanup.
 export function factoryFixture<A, E>(setup: Effect.Effect<A, E, Store>) {
   let fixture: A
   let services: Context.Context<Store>

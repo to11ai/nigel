@@ -1,14 +1,22 @@
 import { assert, it } from '@effect/vitest'
-import { Effect, Fiber } from 'effect'
-import { TestClock } from 'effect/testing'
+import { Deferred, Effect, Exit } from 'effect'
 import { createTask } from '../../src/engine/create.ts'
+import type { Step } from '../../src/harness/fake.ts'
 import { acceptanceFakes } from '../helpers/acceptance.ts'
-import { approve, newTask, readOpenGate, signal } from '../helpers/engine.ts'
-import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import {
+  approve,
+  newTask,
+  queuedRun,
+  readOpenGate,
+  signal,
+} from '../helpers/engine.ts'
+import { runWithFakes } from '../helpers/execution.ts'
+import { awaiting } from '../helpers/receipts.ts'
 import { applyFiles, named } from '../helpers/snapshots.ts'
 import { withStore } from '../helpers/store.ts'
 import { storeMissing } from '../helpers/stored.ts'
 import { timed } from '../helpers/timing.ts'
+import { journeyReports, nextClaim } from './reports.ts'
 
 it.effect(
   'an issue goes from triage to a met outcome',
@@ -34,38 +42,73 @@ it.effect(
         )
         const { project } = yield* applyFiles(named(definition, 'api'))
         const { id } = yield* createTask(newTask(project, task))
+        const { end: report, through } = yield* journeyReports(id)
+        const accepted = yield* Deferred.make<string>()
+        // Why: stopping inside the adapter's reply can cancel the sender
+        // before the runner marks the turn as prompted.
+        const sent = (key: string) =>
+          Effect.map(Effect.fiber, (sender) => {
+            sender.addObserver((exit) => {
+              if (Exit.isSuccess(exit))
+                Deferred.doneUnsafe(accepted, Effect.succeed(key))
+            })
+          })
         const options = {
           provider: () => sandbox,
           secrets,
+          overrides: { end: report },
         }
-        let interrupted: unknown
-        const runner = yield* runWithFakes((turn, message, session) => {
-          const steps = script(turn, message, session)
-          if (session.env.NIGEL_STAGE === 'triage')
-            steps.unshift({ type: 'say', text: 'Checking expiry.' })
-          if (session.env.NIGEL_STAGE !== 'plan_review') return steps
-          interrupted = steps
-          return [{ type: 'hang' }]
-        }, options)
-        yield* untilTask(id, () => interrupted !== undefined).pipe(
-          timed('e2e.review'),
+        let interrupted: Step[] | undefined
+        const runner = yield* runWithFakes(
+          (turn, message, session) => {
+            const steps = script(turn, message, session)
+            if (session.env.NIGEL_STAGE === 'triage')
+              steps.unshift({ type: 'say', text: 'Checking expiry.' })
+            if (session.env.NIGEL_STAGE !== 'plan_review') return steps
+            interrupted = steps
+            return [{ type: 'hang' }]
+          },
+          {
+            ...options,
+            adapter: (fake) => ({
+              ...fake,
+              start: (spec) =>
+                Effect.map(fake.start(spec), (session) => {
+                  if (spec.env.NIGEL_STAGE !== 'plan_review') return session
+                  return {
+                    ...session,
+                    send: (text, key) =>
+                      Effect.tap(session.send(text, key), (answer) =>
+                        answer === 'next_turn' ? sent(key) : Effect.void,
+                      ),
+                  }
+                }),
+            }),
+          },
         )
-        const stopping = yield* Effect.forkChild(runner.stop)
-        yield* TestClock.adjust(16000)
-        yield* Fiber.join(stopping)
+        yield* Effect.gen(function* () {
+          assert.equal(
+            (yield* through('first review', 'plan_review')).stage,
+            'plan_review',
+          )
+          const key = `${yield* queuedRun(id)}:1:message:1`
+          yield* nextClaim
+          assert.equal(
+            yield* awaiting(`review prompt ${key}`, Deferred.await(accepted)),
+            key,
+          )
+        }).pipe(timed('e2e.review'))
+        yield* runner.stop
         yield* runWithFakes([], { ...options, adapter: () => harness }).pipe(
           timed('e2e.restart'),
         )
-        const paused = untilTask(
-          id,
-          (t) => t.state === 'waiting' || t.state === 'needs_decision',
-        )
-        const planned = yield* paused.pipe(timed('e2e.plan'))
+        const planned = yield* through('plan approval').pipe(timed('e2e.plan'))
         assert.equal(planned.stage, 'plan_approval')
         const reviews = [...runner.sessions, ...harness.record].filter(
           (s) => s.env.NIGEL_STAGE === 'plan_review',
         )
         assert.lengthOf(reviews, 3)
+        assert.deepInclude(reviews[0], { interrupts: 1, ended: true })
         const keys = reviews.map((s) => s.env.NIGEL_IDEMPOTENCY_KEY)
         assert.isString(keys[0])
         assert.equal(keys[1], keys[0])
@@ -96,10 +139,13 @@ it.effect(
         })
         yield* storeMissing(owner, '0.1', 'waits-for-approval')
         yield* approve(id, 'plan_approval')
-        yield* untilTask(id, (t) => t.visits.correct === 1).pipe(
+        yield* nextClaim
+        const correction = yield* through('correction', 'correct').pipe(
           timed('e2e.correction'),
         )
-        const built = yield* paused.pipe(timed('e2e.deviations'))
+        assert.equal(correction.visits.correct, 1)
+        yield* nextClaim
+        const built = yield* through('deviations').pipe(timed('e2e.deviations'))
         assert.equal(built.stage, 'deviations')
         assert.deepStrictEqual(
           harness.record
@@ -125,12 +171,14 @@ it.effect(
           head: 'c'.repeat(40),
         })
         yield* approve(id, 'deviations')
-        assert.equal((yield* paused.pipe(timed('e2e.merge'))).stage, 'merged')
+        yield* nextClaim
+        assert.equal(
+          (yield* through('merge').pipe(timed('e2e.merge'))).stage,
+          'merged',
+        )
         yield* signal(id, 'merged', merged)
-        const end = yield* untilTask(
-          id,
-          (t) => t.state === 'finished' || t.state === 'needs_decision',
-        ).pipe(timed('e2e.outcome'))
+        yield* nextClaim
+        const end = yield* through('outcome').pipe(timed('e2e.outcome'))
         assert.equal(end.state, 'finished')
         assert.deepInclude(end.rounds, { planning: 2, build: 2 })
         assert.deepInclude(end.visits, {
@@ -160,5 +208,5 @@ it.effect(
         yield* storeMissing(owner, '0.1', 'issue-to-merged')
       }),
     ),
-  30_000,
+  { tags: ['journey'] },
 )

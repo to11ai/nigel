@@ -1,4 +1,4 @@
-import { Effect, type Latch } from 'effect'
+import { Effect, Queue } from 'effect'
 import type { RunnerPhase } from '../../../../scripts/checkpoint.ts'
 import { inProcess, type RunnerForm } from '../../src/runner/api.ts'
 import { Admission } from '../../src/runs/admission.ts'
@@ -41,26 +41,23 @@ export function reviewWait(claims: Claims) {
 
 export const factoryRunner = Effect.fnUntraced(function* (
   steps: Parameters<typeof runWithFakes>[0],
-  {
-    expected,
-    ...options
-  }: NonNullable<Parameters<typeof runWithFakes>[1]> & {
-    expected?: string
-  },
-  settled?: Latch.Latch,
+  options: NonNullable<Parameters<typeof runWithFakes>[1]>,
+  reports?: Queue.Queue<string | null>,
 ) {
   const phases = new Map<string, RunnerPhase>()
   const claims: Claims = { starts: 0, empty: 0, pending: false }
+  let expected: string | undefined
   function record(run: string, attempt: number, phase: RunnerPhase) {
     const key = attemptKey(run, attempt)
     phases.set(key, phase)
-    // Why: admission precedes commit. Only the reply proves the attempt started.
-    if (key !== expected || phase === 'claimPending') return
     const sample = currentTiming.getStore()?.checkpoint
-    if (!sample) return
+    if (key !== expected || !sample) return
+    if (sample.progress) sample.progress.phase = phase
+    // Why: admission precedes commit. Only the reply proves the attempt started.
+    if (phase === 'claimPending') return
     sample.run = 'running'
     sample.attempt = attempt
-    if (sample.progress) sample.progress.phase = phase
+    delete sample.runnerClaims
   }
   const admission = yield* Admission
   const tracked = Admission.of({
@@ -90,33 +87,41 @@ export const factoryRunner = Effect.fnUntraced(function* (
     ...options.overrides,
     claim(input) {
       // The runner serializes claim calls. Only a nonempty reply names an attempt.
-      const reply = Effect.suspend(() => {
+      return Effect.suspend(() => {
         claims.starts++
         claims.pending = true
+        const sample = currentTiming.getStore()?.checkpoint?.runnerClaims
+        if (sample) {
+          sample.started = true
+          sample.pending = true
+        }
         return Effect.map(form.claim(input), (claim) => {
           if (claim) record(claim.run, claim.attempt, 'received')
-          else claims.empty++
+          else {
+            claims.empty++
+            if (sample) sample.empty = true
+            // Why: missing approved files can stop a task during the claim itself.
+            if (reports) Queue.offerUnsafe(reports, null)
+          }
           return claim
         })
       }).pipe(
         Effect.ensuring(
           Effect.sync(() => {
             claims.pending = false
+            const sample = currentTiming.getStore()?.checkpoint?.runnerClaims
+            if (sample) sample.pending = false
           }),
         ),
       )
-      return settled
-        ? Effect.andThen(settled.close, reply).pipe(
-            Effect.ensuring(settled.open),
-          )
-        : reply
     },
     end: (input) =>
       Effect.gen(function* () {
         const { run, attempt } = input
         record(run, attempt, 'submitting')
-        const reply = yield* (options.overrides?.end ?? form.end)(input)
+        const reply = yield* form.end(input)
         record(run, attempt, 'returned')
+        if (reports) Queue.offerUnsafe(reports, attemptKey(run, attempt))
         return reply
       }),
   }
@@ -125,5 +130,12 @@ export const factoryRunner = Effect.fnUntraced(function* (
     Admission,
     tracked,
   )
-  return { ...runner, phases, claims }
+  return {
+    ...runner,
+    phases,
+    claims,
+    watch(key: string) {
+      expected = key
+    },
+  }
 })
