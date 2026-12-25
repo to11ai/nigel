@@ -11,7 +11,7 @@ The required check passed, but a comparison failed. First find out which revisio
 
 ## Reproduce a failure locally
 
-**Checks execute code from the checkout.** Use a disposable environment without credentials. Start with clean copies of the failing revision and its base, or both parents for a merge. Use the [pinned tools](../design/implementation.md#libraries), Git, FFmpeg and FFprobe. Run `pnpm install --frozen-lockfile` at each root. Keep the database, worker count and cache conditions comparable.
+**Checks execute code from the checkout.** Use a disposable environment without credentials. Start with clean copies of the failing revision and its base, or both parents for a merge. Use the [pinned tools](dependencies.md), Git, FFmpeg and FFprobe. Run `pnpm install --frozen-lockfile` at each root. Keep the database, worker count and cache conditions comparable.
 
 Follow [Development checks](../agents/development.md#select-and-verify-each-ticket) to save and compare private reports. Check Turbo's `Cached:` line. A hit replays old output, not a fresh test. If in doubt, run with an empty local cache. Keep that result separate from the [first observation](../design/implementation.md#testing).
 
@@ -51,4 +51,4 @@ Before running the [reader](../../scripts/qualification.ts), recheck the origina
 
 `scope: ci-only` and `consistent: true` mean the supplied evidence agrees, not that a release is approved. Check that the record's `source` is `observed`. A `fixture` record can agree too, but never qualifies a candidate. Keep the [final comparison and 90-day masked report](https://github.com/to11ai/nigel/issues/936#issuecomment-7960466924) separate from synthetic controls. The [qualification action](../../scripts/qualification/action.yml) is not active. Activation, live trials and publishing need separate approval.
 
-Check the [target milestone](../roadmap.md#milestones), [upgrade compatibility](../design/implementation.md#upgrades) and [real-account proof and human Fence](https://github.com/to11ai/nigel/issues/652) separately. The [release restrictions](../roadmap.md#not-decided-yet) still apply: neither a task branch nor a login reachable from a run may start or approve a release. Publication must record where the release was built.
+Check the [target milestone](../roadmap.md#milestones), [upgrade compatibility](upgrades.md#compatibility) and [real-account proof and human Fence](https://github.com/to11ai/nigel/issues/652) separately. The [release restrictions](../roadmap.md#not-decided-yet) still apply: neither a task branch nor a login reachable from a run may start or approve a release. Publication must record where the release was built.

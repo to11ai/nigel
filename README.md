@@ -75,7 +75,7 @@ The engine is the coordinator. It decides what happens next, and each agent is a
 
 In the planned team workflow, a **connector** turns an outside event, such as a labelled issue, into a **signal**. **Triage** decides whether it starts a task or belongs to an existing one. People can then follow the thread, answer questions, approve and steer from a **board** such as Slack.
 
-The [glossary](GLOSSARY.md) defines the terms. [Overview](docs/design/overview.md) shows the full design and explains how [the engine coordinates the work](docs/design/overview.md#the-engine-coordinates-the-work) so that order, approvals and budgets need not depend on an agent behaving well. Today the engine enforces time limits but not token budgets.
+The [glossary](GLOSSARY.md) defines the terms. [Architecture](docs/internals/architecture.md) explains how [the engine coordinates the work](docs/internals/architecture.md#the-engine-coordinates-the-work) so that order, approvals and budgets need not depend on an agent behaving well. Today the engine enforces time limits but not token budgets.
 
 ## A process, as an example
 
@@ -122,14 +122,16 @@ The [design](docs/design/) describes how the parts work together, including capa
 
 | Document | What it holds |
 | --- | --- |
-| [Overview](docs/design/overview.md) | What the first version does and leaves out, ground rules, why a control plane, terms, the flow, how the engine coordinates the work |
+| [Overview](docs/design/overview.md) | Goals, exclusions and planned flow for the first version |
+| [Architecture](docs/internals/architecture.md) | Why a control plane and how the engine coordinates work, with links to the rules for [transactions and identifiers](docs/internals/transactions.md) and [Effect](docs/internals/effect.md) |
 | [Definitions and skills](docs/design/definitions.md) | The files that describe a project, tests of a definition, how an agent gets its instructions, and packs that projects share |
 | [Tasks and the process](docs/design/tasks-and-process.md) | Signals and schedules, tasks and threads, identifiers, what an event holds, trust levels, what the thread proves, the process as a graph of stages, loops and gates, checks inside a stage, parallel stages and sub-processes, stages that share a session, the tools of an agent |
 | [Runs and sandboxes](docs/design/runs-and-sandboxes.md) | [Run lifecycle and recovery](docs/internals/run-lifecycle.md), sandboxes, access, budgets and permissions, storage |
 | [People and boards](docs/design/people-and-boards.md) | Boards, steering, roles, identity, the operator of a deployment |
 | [HTTP API and client](docs/design/http-api.md) | Routes, task inspection, live updates, decisions, downloads and recovery after a lost reply |
 | [Plug-ins](docs/design/plug-ins.md) | How plug-ins are described, and the interface of each kind |
-| [Implementation](docs/design/implementation.md) | Layout, libraries, the local database and the data folder, the form of the ids, states and events, how an event is hashed, default numbers, commands, upgrades, testing |
+| [Implementation](docs/design/implementation.md) | Local data folder, states and events, how an event is hashed, default numbers, commands and testing |
+| [Workspace and dependencies](docs/operations/dependencies.md) and [upgrades](docs/operations/upgrades.md) | Setup, library choices, the local database and compatibility across restarts |
 | [Roadmap](docs/roadmap.md) | Milestones, 0.1 in detail, what is not decided, what comes later |
 
 Rules for working on nigel, for people and for agents, are in [AGENTS.md](AGENTS.md). How to report a vulnerability is in [SECURITY.md](SECURITY.md).

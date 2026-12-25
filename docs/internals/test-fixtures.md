@@ -8,7 +8,7 @@ The [embedded server](../../packages/engine/test/setup/database.ts) migrates a t
 
 Use separate admin connections to create the copy, ask its clients to disconnect and force the drop, even if the disconnect request fails. **Why.** Starting the disconnect before opening the drop connection gives clients time to exit. [Keeping the admin pool open](../postgres-fixture.md) shortened this request without consistently shortening the run. Preserve independent ports, data directories and cleanup after interruption. Check that [two tasks created in fresh databases have different ids](../../packages/engine/test/engine/create.test.ts).
 
-For every end-to-end test, fold the process events back into task state and compare tasks, runs, gates and questions with their tables. Do the same for [stored threads of earlier releases](../design/implementation.md#upgrades). The fixture [checks the fold](../../packages/engine/test/helpers/fold.ts) before dropping a fully migrated database. A partial upgrade can lack columns the fold needs.
+For every end-to-end test, fold the process events back into task state and compare tasks, runs, gates and questions with their tables. Do the same for [stored threads of earlier releases](../operations/upgrades.md#stored-threads). The fixture [checks the fold](../../packages/engine/test/helpers/fold.ts) before dropping a fully migrated database. A partial upgrade can lack columns the fold needs.
 
 ## Runner observations
 

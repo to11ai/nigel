@@ -1,6 +1,6 @@
 # Check local recovery after a crash
 
-Can a detached command still act after its process group disappears? To check a trusted host, install the [pinned tools and dependencies](../design/implementation.md#libraries) and run the following from the repository root. No model or login is needed.
+Can a detached command still act after its process group disappears? To check a trusted host, install the [pinned tools and dependencies](dependencies.md) and run the following from the repository root as a user other than root. No model or login is needed.
 
 **Warning:** the [restart test](../../packages/engine/test/e2e/restart.acceptance.ts) starts real local processes as your user. It kills each test controller twice, leaving PostgreSQL and a detached child running for recovery. It uses two disposable installations, not your deployment.
 
@@ -21,6 +21,6 @@ The 2026-12-17 sample at `510b2ed6` used one Amp orb: Debian 13, Linux 6.1.190+ 
 | Intact | 6397 / 1422 | 2.411 / 1.389 | 0/2 | 2/2 |
 | Removed after loss | 6483 / 1318 | 0.946 / 0.585 | 2/2 | 2/2 |
 
-The folder lock rejected 4/4 competitors. Across four queue observations, 0/2 competing tasks started. Both actions had unknown outcomes, 2/2 escalated once and 0/2 escalated again. Both detached children answered after the second restart. The maximum observed probe rounded up to 3 ms, or 6 ms for two. First restarts took 4975 and 5164 ms longer than second restarts from unrounded samples, consistent with one five-second wait.
+The folder lock rejected 4/4 competitors. Across four queue observations, 0/2 competing tasks started. Both actions had unknown outcomes, 2/2 escalated once and 0/2 escalated again. Both detached children answered after the second restart. The maximum observed probe rounded up to 3 ms, or 6 ms for two, excluding the grace period and bookkeeping. First restarts took 4975 and 5164 ms longer than second restarts from unrounded samples, consistent with one five-second wait.
 
 The [later qualification](https://github.com/to11ai/nigel/issues/638#issuecomment-7834253030) covers only the selected coordinator Linux orb at its recorded revision. Neither sample covers other hosts, macOS, power loss, slow storage, other loads or real harnesses.

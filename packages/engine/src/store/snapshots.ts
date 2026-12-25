@@ -1,7 +1,7 @@
 // Definition snapshots. An apply stores a definition whole, with what an
 // upgrade needs, and makes it the active definition of its project. A task
 // keeps the snapshot that it started with (see Definition files in
-// docs/design/definitions.md and Upgrades in docs/design/implementation.md).
+// docs/design/definitions.md and docs/operations/upgrades.md#compatibility).
 
 import { DateTime, Effect, Schema } from 'effect'
 import {

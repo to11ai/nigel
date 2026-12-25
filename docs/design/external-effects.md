@@ -21,7 +21,7 @@ The approved operation says when overlap is safe:
 - **Exclusive:** the operation requires a guarantee that prevents overlap. Refuse it without one.
 - **Unspecified:** assume no protection for consequential writes.
 
-Keep [locks local to a task](implementation.md#the-database-in-01). Across tasks rely on atomic guarantees at the destination, such as a unique name or a conditional update. **Why.** A read can go stale before the write. Even a lock across all tasks could not stop a person from changing the resource directly.
+Keep [locks local to a task](../internals/transactions.md#ownership). Across tasks rely on atomic guarantees at the destination, such as a unique name or a conditional update. **Why.** A read can go stale before the write. Even a lock across all tasks could not stop a person from changing the resource directly.
 
 ## What an integration must prove
 

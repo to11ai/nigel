@@ -1,6 +1,6 @@
 # Offline attestation examples (0.1)
 
-An attestation says which checks and reviews a person confirmed for one build. To check that the record agrees with [independent expectations](#the-caller-supplies-two-independent-inputs), run the reader from the root of a trusted checkout. The [synthetic example](attestation.example.json) needs only [Node.js](../design/implementation.md#libraries), no publisher, credentials, network or model.
+An attestation says which checks and reviews a person confirmed for one build. To check that the record agrees with [independent expectations](#the-caller-supplies-two-independent-inputs), run the reader from the root of a trusted checkout. The [synthetic example](attestation.example.json) needs only [Node.js](dependencies.md), no publisher, credentials, network or model.
 
 ```sh
 node scripts/attestation.ts < docs/operations/attestation.example.json

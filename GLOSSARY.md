@@ -1,6 +1,6 @@
 # nigel
 
-The words that nigel's documents, code, commands and issues use for its concepts. [Overview](docs/design/overview.md) explains how the parts fit together.
+The words that nigel's documents, code, commands and issues use for its concepts. [Architecture](docs/internals/architecture.md) explains how the parts fit together.
 
 ## Language
 

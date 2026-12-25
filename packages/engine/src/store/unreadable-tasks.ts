@@ -1,7 +1,5 @@
-// The tasks that this engine cannot read. A task keeps its snapshot and its
-// thread for as long as it lives, so an engine that does not read either
-// refuses to start and names the tasks (see Upgrades in
-// docs/design/implementation.md).
+// Why check unfinished tasks: restarting must not strand work that still
+// needs its snapshot and thread. See docs/operations/upgrades.md#compatibility.
 
 import { Effect } from 'effect'
 import { ProjectFile } from '../definition/project.ts'
