@@ -1,6 +1,7 @@
 // Tests of the test server itself: what a run leaves behind and what it shows.
 
 import { ChildProcess, spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
 import { constants, existsSync, promises } from 'node:fs'
 import {
   chmod,
@@ -9,6 +10,7 @@ import {
   readdir,
   readFile,
   rm,
+  stat,
   utimes,
   writeFile,
 } from 'node:fs/promises'
@@ -16,7 +18,9 @@ import { syncBuiltinESMExports } from 'node:module'
 import { type AddressInfo, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import EmbeddedPostgres from 'embedded-postgres'
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest'
+import { stopChild } from '../local/startup.ts'
 import { removeDeadFolders, serverDirectory, startServer } from './database.ts'
 
 let directory: string
@@ -37,8 +41,7 @@ async function tearDown(run: Promise<ChildRun> | undefined) {
   await rm(parent, { recursive: true, force: true })
 }
 
-// Why: the default hook timeout would expire during the ten-second shutdown wait.
-afterEach(() => tearDown(nestedRun), 20_000)
+afterEach(() => tearDown(nestedRun))
 
 /**
  * A folder as a run and its server leave it: its name holds the process id of
@@ -54,6 +57,12 @@ async function folder(name: string, options: { server?: number } = {}) {
     )
   }
   return path
+}
+
+// Why only an hour: a start time read in the wrong time zone must change the result.
+async function ageByAnHour(path: string) {
+  const seconds = (await stat(path)).mtimeMs / 1000 - 3600
+  await utimes(path, seconds, seconds)
 }
 
 /** The id of a process that has ended. */
@@ -77,13 +86,13 @@ async function fakeServer(folder: string): Promise<ChildProcess> {
         require('node:fs').rmSync(${JSON.stringify(pidFile)})
         process.exit(0)
       })
-      setInterval(() => {}, 60_000)
+      process.stdin.resume()
       process.stdout.write('ready')`,
       '--',
       '-D',
       folder,
     ],
-    { stdio: ['ignore', 'pipe', 'inherit'] },
+    { stdio: ['pipe', 'pipe', 'inherit'] },
   )
   servers.push(server)
   await new Promise((resolve) => server.stdout?.once('data', resolve))
@@ -159,12 +168,15 @@ describe('before a run starts a server', () => {
     const abandoned = join(memory, `nigel-test-${deadPid()}-running-server`)
     await mkdir(abandoned)
     const other = await fakeServer(abandoned)
+    const exits = Promise.all([once(server, 'exit'), once(other, 'exit')])
 
     // Either location can hold a killed run, even when the next run uses the other.
     await serverDirectory(directory, memory)
 
-    assert.isTrue(await hasEnded(server.pid ?? 0, 5000), 'the server runs')
-    assert.isTrue(await hasEnded(other.pid ?? 0, 5000), 'the other server runs')
+    assert.deepEqual(await exits, [
+      [0, null],
+      [0, null],
+    ])
     assert.deepStrictEqual(await readdir(memory), [])
     assert.deepStrictEqual(await readdir(directory), ['memory'])
   })
@@ -187,24 +199,20 @@ describe('before a run starts a server', () => {
   })
 
   it('stops the server of a run whose id a later process took', async () => {
-    const later = spawn(
-      process.execPath,
-      ['-e', 'setInterval(() => {}, 60_000)'],
-      {
-        stdio: 'ignore',
-      },
-    )
+    const later = spawn(process.execPath, ['-e', 'process.stdin.resume()'], {
+      stdio: ['pipe', 'ignore', 'ignore'],
+    })
     servers.push(later)
     assert.isDefined(later.pid)
     const path = await folder(`nigel-test-${later.pid}-id-taken`)
     const server = await fakeServer(path)
     // The folder is older than the process that has the id of its run now.
-    const hourAgo = new Date(Date.now() - 60 * 60 * 1000)
-    await utimes(path, hourAgo, hourAgo)
+    await ageByAnHour(path)
+    const exited = once(server, 'exit')
 
     await removeDeadFolders(directory)
 
-    assert.isTrue(await hasEnded(server.pid ?? 0, 5000), 'the server runs')
+    assert.deepEqual(await exited, [0, null])
     assert.deepStrictEqual(await readdir(directory), [])
   })
 
@@ -217,8 +225,7 @@ describe('before a run starts a server', () => {
     const planted = await folder(`nigel-test-${process.pid}-abc`, {
       server: server.pid,
     })
-    const hourAgo = new Date(Date.now() - 60 * 60 * 1000)
-    await utimes(planted, hourAgo, hourAgo)
+    await ageByAnHour(planted)
 
     await removeDeadFolders(directory)
 
@@ -226,7 +233,7 @@ describe('before a run starts a server', () => {
     assert.deepStrictEqual(await readdir(directory), [
       live.slice(directory.length + 1),
     ])
-  }, 20_000)
+  })
 
   it('leaves a folder whose server it cannot tell without ps', async () => {
     const path = await folder(`nigel-test-${deadPid()}-no-ps`)
@@ -275,26 +282,21 @@ describe('a server that does not start', () => {
     } finally {
       taken.close()
     }
-  }, 60_000)
+  })
 })
 
 describe('a server that has ended on its own', () => {
   it('is stopped without a wait for its end, and its folder is removed', async () => {
+    using started = vi.spyOn(EmbeddedPostgres.prototype, 'start')
     const server = await startServer({ directory })
     const [name = ''] = await readdir(directory)
     const pidFile = join(directory, name, 'postmaster.pid')
     const pid = Number.parseInt(await readFile(pidFile, 'utf8'), 10)
     // A fast shutdown that the code which started the server did not ask for.
-    process.kill(pid, 'SIGINT')
-    assert.isTrue(await hasEnded(pid, 10_000), 'the server did not end')
-
-    const stopped = await Promise.race([
-      server.stop().then(() => true),
-      new Promise<boolean>((resolve) => setTimeout(resolve, 5000, false)),
-    ])
-    assert.isTrue(stopped, 'the stop waited for a server that has ended')
+    await stopChild(started.mock.contexts[0], pid, 'SIGINT')
+    await server.stop()
     assert.deepStrictEqual(await readdir(directory), [])
-  }, 60_000)
+  })
 })
 
 // A run in a child process starts the server as the database project does,
@@ -372,31 +374,23 @@ function isRunning(pid: number): boolean {
   return signalIfPresent(pid, 0)
 }
 
-/** Waits up to `ms` for the process to end. */
-async function hasEnded(pid: number, ms: number): Promise<boolean> {
-  const deadline = Date.now() + ms
-  while (isRunning(pid) && Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 50))
-  }
-  return !isRunning(pid)
-}
+const serverExit = (pid: number) =>
+  /* external poll: the nested run's PostgreSQL is not our child and emits no exit event here */ vi.waitUntil(
+    () => !isRunning(pid),
+    { timeout: 3000, message: `Server ${pid} still runs` },
+  )
 
 /** Stops what a run that failed its test left behind. */
 async function cleanUp(run: ChildRun | undefined): Promise<void> {
   if (run === undefined) return
-  let stopped = true
-  if (isRunning(run.server.pid) && signalIfPresent(run.server.pid, 'SIGINT')) {
-    stopped = await hasEnded(run.server.pid, 10_000)
+  const stopping =
+    isRunning(run.server.pid) && signalIfPresent(run.server.pid, 'SIGINT')
+  try {
+    if (stopping) await serverExit(run.server.pid)
+  } finally {
+    // Why the group: workers may survive a killed Vitest parent.
+    if (run.child.pid !== undefined) signalIfPresent(-run.child.pid, 'SIGKILL')
   }
-  // What is left of its process group, such as the workers of a run whose
-  // own process alone was killed.
-  if (run.child.pid !== undefined) {
-    signalIfPresent(-run.child.pid, 'SIGKILL')
-  }
-  if (!stopped)
-    throw new Error(
-      `Server ${run.server.pid} still runs after the shutdown wait`,
-    )
   await rm(run.server.folder, { recursive: true, force: true })
 }
 
@@ -500,15 +494,10 @@ describe('cleanup after an interrupted run', () => {
 
   it('keeps the folder if the server outlives the shutdown wait', async () => {
     using _kill = vi.spyOn(process, 'kill').mockReturnValue(true)
-    vi.useFakeTimers()
-    try {
-      const stopped = expect(cleanUp(run())).rejects.toThrow('still runs')
-      await vi.advanceTimersByTimeAsync(10_000)
-      await stopped
-      assert.isTrue(existsSync(directory))
-    } finally {
-      vi.useRealTimers()
-    }
+    const timeout = new Error('server still running')
+    using _poll = vi.spyOn(vi, 'waitUntil').mockRejectedValueOnce(timeout)
+    await expect(cleanUp(run())).rejects.toBe(timeout)
+    assert.isTrue(existsSync(directory))
   })
 
   describe.each(['EPERM', 'EINVAL'])('%s', (code) => {
@@ -557,10 +546,7 @@ describe('a run that is interrupted', () => {
         run = await startRun(env)
         interrupt(run.child)
         await run.ended
-        assert.isTrue(
-          await hasEnded(run.server.pid, 5000),
-          `the server still runs\n${run.output()}`,
-        )
+        await serverExit(run.server.pid)
         assert.isFalse(
           existsSync(run.server.folder),
           `the folder is still there\n${run.output()}`,
@@ -571,7 +557,6 @@ describe('a run that is interrupted', () => {
         await cleanUp(run)
       }
     },
-    60_000,
   )
 })
 
@@ -603,15 +588,12 @@ describe('a run that is killed with SIGKILL', () => {
 
     await removeDeadFolders(parent)
 
-    assert.isTrue(
-      await hasEnded(run.server.pid, 5000),
-      `the server still runs\n${run.output()}`,
-    )
+    await serverExit(run.server.pid)
     assert.isFalse(
       existsSync(run.server.folder),
       `the folder is still there\n${run.output()}`,
     )
-  }, 60_000)
+  })
 })
 
 describe('NIGEL_TEST_DATABASE_LOG=1', () => {
@@ -627,7 +609,7 @@ describe('NIGEL_TEST_DATABASE_LOG=1', () => {
     } finally {
       await cleanUp(run)
     }
-  }, 60_000)
+  })
 })
 
 it('leaves shared server folders alone when host PIDs are invisible', async () => {

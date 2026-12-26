@@ -1,7 +1,7 @@
 import { readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { assert, describe, it } from '@effect/vitest'
-import { Effect } from 'effect'
+import { Deferred, Effect, Fiber, type Scope } from 'effect'
 import { Database, DatabaseError } from '../../src/store/database.ts'
 import {
   type Migration,
@@ -10,7 +10,7 @@ import {
   readMigrations,
 } from '../../src/store/migrate.ts'
 import { engineRoot } from '../guards/source.ts'
-import { testDatabase } from '../helpers/database.ts'
+import { blockedOnLock, testDatabase } from '../helpers/database.ts'
 
 // The names sort after the files that ship, so a test never meets one of
 // them in its list.
@@ -24,7 +24,7 @@ const second: Migration = {
 }
 
 // Each migration runs with the owner connection of a test database.
-const asOwner = <A, E>(effect: Effect.Effect<A, E, Database>) =>
+const asOwner = <A, E>(effect: Effect.Effect<A, E, Database | Scope.Scope>) =>
   Effect.flatMap(testDatabase, ({ owner }) =>
     Effect.provideService(effect, Database, owner),
   )
@@ -77,16 +77,29 @@ describe('migrations', () => {
     asOwner(
       Effect.gen(function* () {
         const database = yield* Database
-        // The first file takes long enough that the second run reads the
-        // applied files before the first run has recorded one.
-        const slow: Migration = {
-          name: first.name,
-          text: `${first.text}select pg_sleep(0.3);\n`,
-        }
-        const applied = yield* Effect.all(
-          [migrate([slow, second]), migrate([slow, second])],
-          { concurrency: 2 },
+        const held = yield* Deferred.make<void>()
+        const holder = yield* Effect.forkScoped(
+          database.transaction((tx) =>
+            Effect.gen(function* () {
+              yield* tx.query('select pg_advisory_xact_lock(42)')
+              yield* Deferred.succeed(held, undefined)
+              return yield* Effect.never
+            }),
+          ),
         )
+        yield* Deferred.await(held)
+        const slow = {
+          ...first,
+          text: `${first.text}select pg_advisory_xact_lock(42);`,
+        }
+        const both = yield* Effect.forkChild(
+          Effect.all([migrate([slow, second]), migrate([slow, second])], {
+            concurrency: 2,
+          }),
+        )
+        yield* blockedOnLock(database, 2)
+        yield* Fiber.interrupt(holder)
+        const applied = yield* Fiber.join(both)
         assert.deepStrictEqual(applied.flat().sort(), [first.name, second.name])
         assert.deepStrictEqual(
           yield* database.query('select n from log order by n'),

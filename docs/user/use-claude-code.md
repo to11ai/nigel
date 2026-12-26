@@ -19,7 +19,7 @@ unset ANTHROPIC_API_KEY
 nigel doctor
 ```
 
-Look for `ok: the harness claude-code`. nigel uses its pinned optional Claude Code package, not a global `claude` command. If it’s missing, repeat only the `pnpm --dir nigel install` step of [installation](./first-task.md#install-the-cli) with optional dependencies enabled. Run `nigel doctor` again. It checks the installation, not credentials or model access.
+Look for `ok: the harness claude-code`. nigel uses its pinned optional Claude Code package, not a global `claude` command. If it’s missing, run `pnpm --dir nigel install --frozen-lockfile --prod --config.optimistic-repeat-install=false`, then `nigel doctor` again. It checks the installation, not credentials or model access.
 
 ## Test the worker offline
 
@@ -46,13 +46,15 @@ Expect `secret_not_stored` and exit 1 from strict validation. That’s the expec
 
 ## Decide whether to go live
 
-Everything below is **optional and live only**. Proceed only if all installation checks passed. You need network access to Anthropic and a dedicated, billable Anthropic API key. Check your provider’s spending controls first. nigel doesn’t enforce token budgets. A retry or a rejection can incur more charges.
+Everything below is **optional and live only**. Proceed only if all installation checks passed. You need network access to Anthropic and a billable Anthropic API key that you create only for this guide. Check your spending controls at Anthropic first. nigel doesn’t enforce token budgets. **One task can cost more than one draft.** The first two rejections each pay for another, and so can `nigel task retry`. nigel can also repeat an interrupted attempt without asking.
 
 **Stopping nigel doesn’t cancel the task.** nigel remembers your consent, so the next `nigel up` can resume an unfinished draft without asking and charge you again. To prevent that, cancel the task before you stop nigel.
 
-**The local runner provides no isolation.** Every project using this data folder runs as your user. The harness receives the key. The agent can run commands, read and change files, access credentials and use the network. Task text and instructions can go to Anthropic. Use only trusted files and synthetic inputs on a dedicated account. Approval happens **after** the model call, not before it.
+**Open both terminals without `ANTHROPIC_API_KEY` set.** If your shell profile exports it, take it out first. `unset` stops nigel using the key, but an agent may still be able to read it from the terminal’s process.
 
-Expect a draft at the [approval gate](./learn/processes.md#decisions-and-approvals). If the run stalls or fails, inspect `nigel task show notices#1` and `nigel task tail notices#1 --verbose` in the second terminal. Don’t create another task to check progress. **Cancellation is permanent** and can’t undo work or charges. To abandon an unfinished task, use `nigel task cancel notices#1` and confirm only if you’re sure.
+**The local runner provides no isolation.** Every project using this data folder runs as your user. The harness receives the key. The agent can run commands, read and change files, access credentials and use the network. Anything it reads or prints can go to Anthropic, along with the task text, your instructions and your rejection reasons. Use only trusted files and made-up inputs, under a separate user account on your machine if you can. Approval happens **after** the model call, not before it.
+
+Expect a draft at the [approval gate](./learn/processes.md#decisions-and-approvals). If the run stalls or fails, inspect `nigel task show notices#1` and `nigel task tail notices#1 --verbose` in the second terminal. Don’t create another task to check progress. **Cancellation is permanent** and can’t undo work or charges. To abandon an unfinished task, run `nigel task cancel notices#1` and type `yes`. Enter alone keeps the task.
 
 ## Grant access and request one live draft
 
@@ -108,7 +110,7 @@ On timeout (exit 5), repeat only `wait`. If you see `needs_decision` or a questi
 nigel task approval show notices#1 approval
 ```
 
-Review `summary` as untrusted text. For a different draft, run `nigel task reject notices#1 approval`. It asks for a reason and your confirmation, then **starts another paid draft**. Repeat `wait` and review the new draft. After a third rejection the task needs a decision. Only if the task and draft match what you want, approve and confirm with `yes`:
+Review `summary` as untrusted text. For a different draft, run `nigel task reject notices#1 approval`. It asks for a reason and your confirmation, then **starts another paid draft**. Press Enter at the confirmation and you reject. Type `n` to back out. Repeat `wait` and review the new draft. After a third rejection the task needs a decision. Only if the task and draft match what you want, approve. Here too, Enter alone confirms and `n` backs out:
 
 ```sh
 nigel task approve notices#1 approval
@@ -126,11 +128,15 @@ Expect `finished`. Check that `result show` returns the draft you approved and t
 
 Do this whenever you stop after storing the key, even if you never started a draft. If nigel is running, cancel an unfinished task, then press Ctrl+C once in the first terminal and wait for shutdown.
 
-**If nigel has already stopped, don’t restart it to cancel.** That can start another paid draft. Remove the key first, as below. Without a key the next `nigel up` can’t start the draft, and you can cancel the task then.
+**If nigel has already stopped, don’t restart it to cancel.** That can start another paid draft. Remove the key first, as below. Then run `nigel up` **in that same terminal**. In the second one, select the same data folder and cancel the task. If you start nigel in another terminal, it could pick up an `ANTHROPIC_API_KEY` set there and pay for the draft after all.
 
-Revoke the dedicated key at Anthropic, because removing the local copy doesn’t revoke it. In the first terminal, still using `claude-data` and with `ANTHROPIC_API_KEY` unset, run:
+Revoke the key at Anthropic, because removing the local copy doesn’t revoke it. In the first terminal, select the data folder, unset the key and remove the stored copy:
 
 ```sh
+cd "$HOME/notices"
+export PATH="$PWD/node_modules/.bin:$PATH"
+export NIGEL_DATA="$PWD/claude-data"
+unset ANTHROPIC_API_KEY
 nigel secret remove ANTHROPIC_API_KEY
 nigel secret list
 ```

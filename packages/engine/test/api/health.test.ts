@@ -502,11 +502,22 @@ it.effect(
             res.write('{', () => started.resolve())
           } else started.resolve()
         })
+        let completed = false
         const fiber = yield* Effect.forkChild(
-          Effect.flip(client.cancel('task')),
+          Effect.flip(client.cancel('task')).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                completed = true
+              }),
+            ),
+          ),
         )
         yield* Effect.promise(() => started.promise)
-        yield* TestClock.adjust(5000)
+        yield* /* virtual timer: just before the write deadline */ TestClock.adjust(
+          4999,
+        )
+        assert.isFalse(completed)
+        yield* /* virtual timer: expire the write */ TestClock.adjust(1)
         assert.equal((yield* Fiber.join(fiber))._tag, 'OutcomeUnknownError')
         yield* Effect.promise(() => closed.promise)
         assert.equal(requests, 1)

@@ -6,9 +6,9 @@
 // Why: every run sets the password of `nigel_app`, so a second run would lock
 // the first one out.
 
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { constants, existsSync, rmSync } from 'node:fs'
+import { constants, existsSync, rmSync, watch } from 'node:fs'
 import {
   access,
   mkdtemp,
@@ -213,9 +213,21 @@ export async function startServer(
     // last step of its shutdown.
     void postgres.stop()
     const pidFile = join(folder, 'postmaster.pid')
-    const deadline = Date.now() + 5000
-    while (existsSync(pidFile) && Date.now() < deadline) {
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50)
+    if (existsSync(pidFile)) {
+      // Why a child: the exiting process cannot dispatch filesystem events.
+      /* external deadline: leave the cluster intact if shutdown stalls */ spawnSync(
+        process.execPath,
+        [
+          '-e',
+          `const fs = require('node:fs')
+          const watcher = fs.watch(process.argv[1], check)
+          function check() { if (!fs.existsSync(process.argv[2])) watcher.close() }
+          check()`,
+          folder,
+          pidFile,
+        ],
+        { timeout: 5000, stdio: 'ignore' },
+      )
     }
     if (!existsSync(pidFile)) {
       rmSync(folder, { recursive: true, force: true, maxRetries: 3 })
@@ -287,30 +299,18 @@ export async function removeDeadFolders(directory: string): Promise<void> {
  */
 async function isRunOf(pid: number, folder: string): Promise<boolean> {
   const changed = (await stat(folder)).mtimeMs
-  let elapsed: string
   try {
-    elapsed = execFileSync('ps', ['-o', 'etime=', '-p', `${pid}`], {
+    const started = execFileSync('ps', ['-o', 'lstart=', '-p', `${pid}`], {
       encoding: 'utf8',
+      env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' },
     }).trim()
+    const startedMs = Date.parse(`${started} UTC`)
+    // Why keep an ambiguous match: ps reports only whole seconds.
+    return Number.isNaN(startedMs) || startedMs <= changed + 1000
   } catch {
     return true
   }
-  // ps writes the time since the start as [[dd-]hh:]mm:ss.
-  const parts = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/.exec(elapsed)
-  if (parts === null) return true
-  const [, days = '0', hours = '0', minutes = '0', seconds = '0'] = parts
-  const startedMs =
-    Date.now() -
-    (((Number(days) * 24 + Number(hours)) * 60 + Number(minutes)) * 60 +
-      Number(seconds)) *
-      1000
-  // ps counts in whole seconds, so a start within the second after the
-  // change still counts as before it.
-  return startedMs <= changed + 1000
 }
-
-// A server stops in about a second.
-const stopWaitMs = 10_000
 
 /**
  * Stops the server that holds `folder`, if one does, with a fast shutdown.
@@ -329,11 +329,19 @@ async function stopServer(folder: string): Promise<boolean> {
   // The server removes postmaster.pid as the last step of its shutdown. It is
   // not a child of this run, so its end cannot be awaited.
   const pidFile = join(folder, 'postmaster.pid')
-  const deadline = Date.now() + stopWaitMs
-  while (existsSync(pidFile) && Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 50))
-  }
-  return !existsSync(pidFile)
+  const signal =
+    /* external deadline: stop watching an orphan that will not exit */ AbortSignal.timeout(
+      10_000,
+    )
+  return new Promise((resolve, reject) => {
+    const watcher = watch(folder, { signal }, check)
+    watcher.once('error', reject)
+    watcher.once('close', () => resolve(!existsSync(pidFile)))
+    function check() {
+      if (!existsSync(pidFile)) watcher.close()
+    }
+    check()
+  })
 }
 
 // The first line of postmaster.pid is the process id of the server. It is

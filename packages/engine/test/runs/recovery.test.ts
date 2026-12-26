@@ -1,5 +1,5 @@
 import { assert, it } from '@effect/vitest'
-import { DateTime, Deferred, Effect, Fiber } from 'effect'
+import { DateTime, Effect, Fiber, Queue } from 'effect'
 import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
 import { cancelTask } from '../../src/engine/move.ts'
@@ -17,6 +17,7 @@ import { Database, NoAnswerError } from '../../src/store/database.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { TransactionClock } from '../../src/store/transaction-clock.ts'
+import { observeTimers } from '../helpers/clock.ts'
 import {
   claimOf,
   createProjectAndTask,
@@ -306,6 +307,7 @@ it.effect(
         let reads = 0
         const probes: number[] = []
         let databaseMs = 0
+        const { provide, starts } = yield* observeTimers((ms) => ms < 15000)
         const worker = yield* Effect.forkChild(
           reinspectExecution(
             first,
@@ -314,6 +316,7 @@ it.effect(
               return { groups: 'unknown', coverage: 'group_only' } as const
             }),
           ).pipe(
+            provide,
             Effect.provideService(TransactionClock, {
               time: () =>
                 Effect.sync(() => {
@@ -324,10 +327,13 @@ it.effect(
             }),
           ),
         )
-        for (let step = 0; step < 200 && !worker.pollUnsafe(); step++) {
-          yield* TestClock.withLive(Effect.sleep(5))
-          yield* TestClock.adjust(5000)
-        }
+        assert.equal(yield* Queue.take(starts), 5000)
+        yield* TestClock.adjust(4999)
+        assert.equal(reads, 1)
+        yield* TestClock.adjust(1)
+        assert.equal(yield* Queue.take(starts), 1)
+        assert.deepStrictEqual(probes, [0])
+        yield* TestClock.adjust(1)
         assert.isDefined((yield* Fiber.join(worker)).cursor)
         assert.deepStrictEqual(probes, [0, 5000])
         assert.isUndefined(yield* claim())
@@ -341,27 +347,30 @@ it.effect(
     withStore(() =>
       Effect.gen(function* () {
         const first = yield* lost
-        const started = yield* Deferred.make<void>()
+        const { provide, starts } = yield* observeTimers((ms) => ms > 0)
         let probes = 0
         const worker = yield* Effect.forkChild(
           reinspectExecution(
             first,
             Effect.gen(function* () {
               probes++
-              yield* Deferred.succeed(started, undefined)
               return yield* Effect.never
             }),
-          ),
+          ).pipe(provide),
         )
-        yield* Deferred.await(started)
-        yield* TestClock.adjust('15 seconds')
-        // The database commits in real time between the two probes.
-        for (let step = 0; step < 100 && probes < 2; step++) {
-          yield* TestClock.withLive(Effect.sleep(5))
-          yield* TestClock.adjust('5 seconds')
-        }
+        assert.equal(yield* Queue.take(starts), 15000)
+        yield* TestClock.adjust(14999)
+        assert.equal(probes, 1)
+        yield* TestClock.adjust(1)
+        assert.equal(yield* Queue.take(starts), 5000)
+        yield* TestClock.adjust(4999)
+        assert.equal(probes, 1)
+        yield* TestClock.adjust(1)
+        assert.equal(yield* Queue.take(starts), 15000)
+        yield* TestClock.adjust(14999)
         assert.equal(probes, 2)
-        yield* TestClock.adjust('15 seconds')
+        assert.isUndefined(worker.pollUnsafe())
+        yield* TestClock.adjust(1)
         assert.isDefined((yield* Fiber.join(worker)).cursor)
         assert.equal(probes, 2)
         assert.isUndefined(yield* claim())

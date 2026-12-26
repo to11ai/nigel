@@ -26,8 +26,8 @@ async function quickStart(page: string) {
     guide.matchAll(/^```sh\r?\n[\s\S]*?^```$/gm),
     ([block]) => block.split(/\r?\n/).slice(1, -1),
   ).flat()
-  // Why match arguments: exercise the published sequence without running
-  // a shell from Markdown.
+  // Why match arguments: exercise the published sequence without passing
+  // the commands from Markdown to a shell.
   function step(...args: string[]) {
     const words = args.map((arg) => (arg.includes(' ') ? `"${arg}"` : arg))
     expect(commands.shift()).toBe(`nigel ${words.join(' ')}`)
@@ -44,14 +44,13 @@ async function installed(home: string, folder: string) {
     PATH: `${home}/${bin}:${dirname(process.execPath)}:/usr/bin:/bin`,
     NIGEL_DATA: join(home, folder),
   }
-  function run(args: string[], options = {}, json = true, input?: string) {
+  function run(args: string[], options = {}, json = true) {
     return /* external deadline: kill a stalled installed command */ spawnSync(
       'nigel',
       json ? [...args, '--json'] : args,
       {
         cwd: home,
         env: { ...env, ...options },
-        input,
         timeout: 15000,
         killSignal: 'SIGKILL',
         encoding: 'utf8',
@@ -387,7 +386,7 @@ test('the installed Claude Code quick start checks the worker and review cases o
   )
   const home = join(root.path, 'notices')
   await mkdir(home)
-  const { run } = await installed(home, 'claude-data')
+  const { run, env } = await installed(home, 'claude-data')
   const doctor = run(step('doctor'))
   expect(doctor.status, doctor.stdout).toBe(0)
   expect(JSON.parse(doctor.stdout).checks.at(-1)).toMatchObject({
@@ -421,11 +420,28 @@ test('the installed Claude Code quick start checks the worker and review cases o
   const key = 'ANTHROPIC_API_KEY'
   expect(commands.splice(0, setup.length)).toEqual(setup)
   expect(commands.shift()).toBe(`unset ${key}`)
-  expect(commands.shift()).toBe(
+  // Why compare first: Bash runs this line from the guide.
+  const entry = commands.shift()
+  expect(entry).toBe(
     `(key=; while [ -z "\${key//[[:space:]]}" ]; do printf 'API key: ' >&2; IFS= read -rs key || exit; done; printf %s "$key" | nigel secret set ${key})`,
   )
-  const stored = run(['secret', 'set', key], {}, true, 'offline-placeholder')
-  expect(stored.status, stored.stdout).toBe(0)
+  const stored =
+    /* external deadline: kill a stalled installed command */ spawnSync(
+      'bash',
+      ['-c', String(entry)],
+      {
+        cwd: home,
+        env,
+        input: '\n \noffline-placeholder\n',
+        timeout: 15000,
+        killSignal: 'SIGKILL',
+        encoding: 'utf8',
+      },
+    )
+  expect(stored.status, stored.stderr).toBe(0)
+  expect(stored.stdout + stored.stderr).not.toContain('offline-placeholder')
+  const secret = join(env.NIGEL_DATA, 'secrets', key)
+  expect(await readFile(secret, 'utf8')).toBe('offline-placeholder')
   const valid = run(step('validate', 'claude', '--strict'))
   expect(valid.status, valid.stdout).toBe(0)
   expect(JSON.parse(valid.stdout).problems).toEqual([])
@@ -446,6 +462,8 @@ test('the installed Claude Code quick start checks the worker and review cases o
   step('task', 'wait', 'notices#1')
   step('task', 'result', 'show', 'notices#1', 'work')
   step('task', 'tail', 'notices#1', '--from-start')
+  expect(commands.splice(0, setup.length)).toEqual(setup)
+  expect(commands.shift()).toBe(`unset ${key}`)
   expect(run(step('secret', 'remove', key)).status).toBe(0)
   const left = run(step('secret', 'list'))
   expect(JSON.parse(left.stdout)).toEqual({ secrets: [] })

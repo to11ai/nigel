@@ -1,24 +1,19 @@
-import { execFileSync } from 'node:child_process'
-import { constants } from 'node:fs'
-import {
-  mkdtemp,
-  open,
-  readFile,
-  rename,
-  rm,
-  stat,
-  writeFile,
-} from 'node:fs/promises'
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { setTimeout as wait } from 'node:timers/promises'
+import timers from 'node:timers/promises'
 import { assert, expect, it } from '@effect/vitest'
 import { Effect } from 'effect'
+import EmbeddedPostgres from 'embedded-postgres'
 import { vi } from 'vitest'
 import { type Folder, withFolder } from '../../src/local/folder.ts'
 import { startDatabase, startPostgres } from '../../src/local/postgres.ts'
 import { Database } from '../../src/store/database.ts'
+import * as migrations from '../../src/store/migrate.ts'
+import { blockedOnLock } from '../helpers/database.ts'
 import { insertProject } from '../helpers/store.ts'
+import { holdLock } from './startup.ts'
 
 async function deployment(
   test: (folder: Folder) => Promise<void>,
@@ -63,7 +58,7 @@ it('serves migrated tables as the application with only its dedicated lock sessi
     }
     assert.equal(await db.ownership, 'released')
   })
-}, 20000)
+})
 
 it('keeps committed migrations and reports every unreadable task before retry', async () => {
   await deployment(async (folder) => {
@@ -132,63 +127,53 @@ it('keeps committed migrations and reports every unreadable task before retry', 
       await restarted.stop()
     }
   })
-}, 20000)
+})
 
-it('stops PostgreSQL when the ownership session drops during a blocked migration read', async () => {
+it('stops PostgreSQL when the ownership session drops during a blocked migration read', async ({
+  signal,
+}) => {
   await deployment(async (folder) => {
     const file = join(folder.path, 'pg', 'postmaster.pid')
-    const pg = await startPostgres(folder)
-    try {
-      await query(
-        pg.ownerUrl,
-        `create view migrations as
-        select 'paused' as name, '' as sha256 from pg_sleep(10)`,
-      )
-    } finally {
-      await pg.stop()
-    }
-    const starting = tryStart(folder).then(
-      () => 'started',
-      (error: Error) => error.message,
-    )
-    try {
-      await expect
-        .poll(
-          async () => {
-            const address = new URL(pg.ownerUrl)
-            const port = (await readFile(file, 'utf8')).split('\n')[3]
-            if (!port) return []
-            address.port = port
-            return query(
-              address.href,
-              `select pg_terminate_backend(pid) as dropped from pg_locks
-          where locktype = 'advisory' and granted and exists (
-            select 1 from pg_stat_activity where wait_event = 'PgSleep'
-          )`,
-            )
-          },
-          { timeout: 5000 },
-        )
-        .toEqual([{ dropped: true }])
-      await expect
-        .poll(
-          async () =>
-            readFile(file).then(
-              () => 'running',
-              (error) => error.code,
+    const migrate = migrations.migrate
+    await using holders = new AsyncDisposableStack()
+    using layer = vi.spyOn(Database, 'layer')
+    using _migration = vi
+      .spyOn(migrations, 'migrate')
+      .mockImplementationOnce((files) =>
+        Effect.gen(function* () {
+          const db = yield* Database
+          yield* db.query('create table migrations (name text, sha256 text)')
+          const [address = ''] = layer.mock.calls[0] ?? []
+          holders.use(
+            yield* Effect.promise(() =>
+              holdLock(
+                address,
+                'lock table migrations in access exclusive mode',
+                signal,
+              ),
             ),
-          { timeout: 3000 },
-        )
-        .toBe('ENOENT')
-      assert.equal(
-        await starting,
-        'Lost PostgreSQL ownership during startup. Restart nigel.',
+          )
+          const [applied] = yield* Effect.all(
+            [
+              migrate(files),
+              Effect.andThen(
+                blockedOnLock(db),
+                db.query(
+                  `select pg_terminate_backend(pid) from pg_locks where locktype = 'advisory' and granted`,
+                ),
+              ),
+            ],
+            { concurrency: 2 },
+          )
+          return applied
+        }),
       )
-    } finally {
-      await starting
-    }
+    await expect(tryStart(folder)).rejects.toThrow(
+      'Lost PostgreSQL ownership during startup. Restart nigel.',
+    )
+    await expect(readFile(file)).rejects.toMatchObject({ code: 'ENOENT' })
   })
-}, 20000)
+})
 
 it('refuses a live owner, reports loss and replaces only a proven abandoned server', async () => {
   await deployment(async (folder) => {
@@ -229,7 +214,7 @@ it('refuses a live owner, reports loss and replaces only a proven abandoned serv
       await db.stop()
     }
   })
-}, 20000)
+})
 
 it('starts and recovers a managed server in a non-ASCII folder', async () => {
   await deployment(async (folder) => {
@@ -240,7 +225,7 @@ it('starts and recovers a managed server in a non-ASCII folder', async () => {
       await pg.stop()
     }
   }, 'nigel-東京 café-')
-}, 20000)
+})
 
 it('leaves a marked server running without exact proof of this launch', async () => {
   await deployment(async (folder) => {
@@ -275,48 +260,40 @@ it('leaves a marked server running without exact proof of this launch', async ()
       await pg.stop()
     }
   })
-}, 20000)
+})
 
 it.each(['managed', 'legacy'])(
   'checks separate startup seconds for a %s server',
   async (kind) => {
     await deployment(async (folder) => {
-      await (await startPostgres(folder)).stop()
-      // PostgreSQL reads pg_ident.conf after writing the PID start and before
-      // sampling the SQL start. Hold that read across two second boundaries.
-      const ident = join(folder.path, 'pg', 'pg_ident.conf')
+      if (kind === 'legacy') await (await startPostgres(folder)).stop()
       const file = join(folder.path, 'pg', 'postmaster.pid')
-      await rename(ident, `${ident}.saved`)
-      execFileSync('mkfifo', [ident])
-      // Open both ends before startup so even a failed wait can release the read.
-      const gate = await open(ident, constants.O_RDWR | constants.O_NONBLOCK)
+      // Why offset the SQL sample: PostgreSQL can write the PID seconds before
+      // it samples the SQL start. Keep the real lock, launch record and process.
+      const claim = Database.claim
+      using _claim = vi
+        .spyOn(Database, 'claim')
+        .mockImplementation(async (address) => {
+          const lock = await claim(address)
+          if (lock) lock.started = String(Number(lock.started) + 2)
+          return lock
+        })
       // The private test server uses the same unmarked command as older releases.
-      const starting = startPostgres(kind === 'legacy' ? folder.path : folder)
+      const pg = await startPostgres(kind === 'legacy' ? folder.path : folder)
       try {
-        try {
-          await Promise.race([
-            starting,
-            vi.waitFor(() => readFile(file), { timeout: 5000 }),
-          ])
-          await wait(2100)
-        } finally {
-          await rename(`${ident}.saved`, ident).finally(() => gate.close())
-        }
-        const pg = await starting
         const original = await readFile(file, 'utf8')
         const fields = original.split('\n')
-        const [row] = await query(
-          pg.ownerUrl,
-          'select floor(extract(epoch from pg_postmaster_start_time()))::text as started',
-        )
-        assert.isAtLeast(Number(row?.started) - Number(fields[2]), 2)
         if (kind === 'legacy') {
           await expect(tryStart(folder)).rejects.toThrow('ownership')
           await query(pg.appUrl, 'select 1')
           return
         }
         // A forged PID start would pass the legacy equality check.
-        fields[2] = String(row?.started)
+        const saved = JSON.parse(
+          await readFile(join(folder.path, 'pg', 'nigel-launch.json'), 'utf8'),
+        )
+        fields[2] = saved.sqlStart.split('.')[0]
+        assert.notEqual(fields[2], saved.pidStart)
         try {
           await writeFile(file, fields.join('\n'))
           await expect(tryStart(folder)).rejects.toThrow('ownership')
@@ -326,14 +303,15 @@ it.each(['managed', 'legacy'])(
         }
         await (await startPostgres(folder)).stop()
       } finally {
-        await (await starting).stop()
+        await pg.stop()
       }
     })
   },
-  20000,
 )
 
-it('waits for a slow shutdown checkpoint before starting the replacement', async () => {
+it('waits for a slow shutdown checkpoint before starting the replacement', async ({
+  signal,
+}) => {
   await deployment(async (folder) => {
     const pg = await startPostgres(folder)
     try {
@@ -343,18 +321,65 @@ it('waits for a slow shutdown checkpoint before starting the replacement', async
       )
       const pid = Number(worker?.pid)
       assert.isTrue(Number.isInteger(pid) && pid > 1)
-      process.kill(pid, 'SIGSTOP')
-      const resume = wait(6500).then(() => process.kill(pid, 'SIGCONT'))
+      // Why every deadline runs on virtual time: recovery must outlast a long
+      // checkpoint, whether a limit counts rechecks, reads a clock or sets a timer.
+      const rechecked = Promise.withResolvers<void>()
+      const resume = Promise.withResolvers<void>()
+      vi.useFakeTimers({
+        toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'],
+      })
+      let elapsed = 0
+      const deadlines: { at: number; controller: AbortController }[] = []
+      using _deadlines = vi
+        .spyOn(AbortSignal, 'timeout')
+        .mockImplementation((ms) => {
+          const controller = new AbortController()
+          deadlines.push({ at: elapsed + ms, controller })
+          return controller.signal
+        })
+      const delays = vi
+        .spyOn(timers, 'setTimeout')
+        .mockImplementation(async (ms = 1, _value, options) => {
+          if (elapsed >= 6500) {
+            rechecked.resolve()
+            await resume.promise
+          } else {
+            vi.advanceTimersByTime(ms)
+            elapsed += ms
+          }
+          for (const { at, controller } of deadlines)
+            if (elapsed >= at) controller.abort()
+          options?.signal?.throwIfAborted()
+        })
+      syncBuiltinESMExports()
+      using start = vi.spyOn(EmbeddedPostgres.prototype, 'start')
+      const cancel = () => rechecked.reject(signal.reason)
+      signal.addEventListener('abort', cancel, { once: true })
       try {
-        await tryStart(folder)
+        process.kill(pid, 'SIGSTOP')
+        const replacing = tryStart(folder)
+        try {
+          await Promise.race([rechecked.promise, replacing])
+          expect(start).not.toHaveBeenCalled()
+          await stat(join(folder.path, 'pg', 'postmaster.pid'))
+        } finally {
+          process.kill(pid, 'SIGCONT')
+          vi.useRealTimers()
+          resume.resolve()
+          await replacing
+        }
+        expect(start).toHaveBeenCalledOnce()
       } finally {
-        await resume
+        signal.removeEventListener('abort', cancel)
+        delays.mockRestore()
+        syncBuiltinESMExports()
+        vi.useRealTimers()
       }
     } finally {
       await pg.stop()
     }
   })
-}, 20000)
+})
 
 it('leaves an unrelated server alone when its process record is copied', async () => {
   await deployment(async (folder) => {
@@ -375,4 +400,4 @@ it('leaves an unrelated server alone when its process record is copied', async (
       await pg.stop()
     }
   })
-}, 20000)
+})

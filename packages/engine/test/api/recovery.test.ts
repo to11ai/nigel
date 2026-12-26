@@ -669,9 +669,16 @@ it.effect('rearms a failed unblock without reporting a queued run', () =>
       const { id } = yield* createTask(newTask(project, { needs: [needed.id] }))
       yield* succeed(needed.id, { ok: true, exit_code: 0 })
       yield* owner.query('revoke select on definitions from nigel_app')
-      for (let attempt = 1; attempt <= 8; attempt++) {
-        yield* workStep
-        yield* TestClock.adjust('11 minutes')
+      assert.isTrue(yield* workStep)
+      for (let retry = 0; retry < 7; retry++) {
+        yield* /* virtual timer: just before the next unblock */ TestClock.adjust(
+          5000 * 2 ** retry - 1,
+        )
+        assert.isFalse(yield* workStep)
+        yield* /* virtual timer: reach the unblock deadline */ TestClock.adjust(
+          1,
+        )
+        assert.isTrue(yield* workStep)
       }
       yield* owner.query('grant select on definitions to nigel_app')
       const api = yield* client
