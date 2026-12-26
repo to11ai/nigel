@@ -38,7 +38,7 @@ Expect **200** and JSON unless the entry says otherwise. Ignore extra response f
 | 500 `internal` | Stop and investigate the server failure. |
 | 503 `capacity_exceeded` | Respect `Retry-After`. Applications, downloads, live streams and long waits have separate limits. |
 | 503 `unavailable` or `masking_unavailable` | Check server readiness, storage and access to masking values. |
-| 503 `outcome_unknown` | The write may have succeeded. Check the thread before acting again. Treat a lost or unreadable reply after sending a write the same way. |
+| 503 `outcome_unknown` | The write may have succeeded. Check the thread before acting again, or follow the steps for [definitions](#post-definitions), which have no thread. Treat a lost or unreadable reply after sending a write the same way. |
 
 Never automatically repeat a write. For [task creation](#post-tasks), keep a creation reference before sending so you can recover the original task.
 
@@ -55,6 +55,8 @@ Keep secrets out of requests. nigel masks known values in text and can return `m
 Apply the full definition of a [project](../learn/processes.md#projects-and-processes). Map relative paths to file text in `files`, including `project.yaml`. Omit `tests/`. To update or rename an existing project, supply its ID or current name in `project`. Otherwise nigel selects or creates the project by the name in `project.yaml`.
 
 The reply gives the stable `project` ID, `name`, `created` (boolean), `renamed_from` on rename, `version`, sorted `changed` paths including deletions and `problems`. Even an unchanged application advances the version. **422** `invalid_definition` leaves the active definition intact. Check `error.problems` for each `level`, `code`, `path` and `message`, plus `file`, `line`, `column` and `hint` when available.
+
+After a lost reply, make sure nobody else has applied this project since, because sending your files again replaces theirs. Then send the same files with the project ID, or without `project` if you were creating it. The files stay the same but the version advances again. Rename by ID, because the old name no longer finds the project once a rename succeeds.
 
 ### `POST /tasks`
 
@@ -258,7 +260,7 @@ Interrupt an [agent](../learn/processes.md#people-agents-and-actions) with a new
 
 Check the task first. Successful writes below return a change receipt. A state that disallows a move, manual result, time change or cancellation gives **409** `invalid_state`.
 
-Leave out an optional `comment` if you have nothing to say. When you send one, make it nonblank and at most 64 KiB, or nigel refuses the whole request with **422** `invalid_input`.
+Make every `comment` below nonblank and at most 64 KiB, or nigel refuses the whole request with **422** `invalid_input`. Leave out an optional one if you have nothing to say.
 
 ### `POST /tasks/:id/retry`
 
