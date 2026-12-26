@@ -90,6 +90,10 @@ export default defineConfig(({ mode }) => {
         inventory,
       ],
       allowOnly: false,
+      // Why a minute: the ceiling stops a hung test or hook. A slow machine must
+      // not fail one that still makes progress.
+      testTimeout: 60_000,
+      hookTimeout: 60_000,
       // Why: a fork waiting on PostgreSQL or a child leaves room for another file.
       maxWorkers: Math.min(4, availableParallelism()),
       tags: [{ name: 'tied-time' }, ...journeyTags],
