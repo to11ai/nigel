@@ -9,7 +9,7 @@ Use the copy from [Automate a stage](./automate-a-stage.md) with both cases pass
 
 ## Ask about the same draft
 
-In `project.yaml`, add `facts` alongside `review` inside the `editing` loop:
+In [`project.yaml`](../reference/definitions.md#project-file), add `facts` alongside `review` inside the `editing` loop:
 
 ```yaml
 facts:
@@ -17,11 +17,11 @@ facts:
   approval: { who: approver, files: [article.md] }
 ```
 
-With `needs: review`, the fact check opens only after editorial approval. Nothing writes a new `article.md` between the two gates. Keeping both inside the loop means a replacement draft must pass both again.
+With [`needs: review`](../reference/definitions.md#stages), the fact check opens only after editorial approval. Nothing writes a new `article.md` between the two gates. Keeping both inside the loop means a replacement draft must pass both again.
 
 ## Give the publisher the approved version
 
-In `publish`, replace `files: [{ approved_by: review }]` with:
+In `publish`, replace [`files: [{ approved_by: review }]`](../reference/definitions.md#files-and-artifacts) with:
 
 ```yaml
 files: [{ approved_by: facts }]
@@ -31,7 +31,7 @@ Don’t select `article.md` by name here. Look at `outputs.revise` in `tests/art
 
 ## Test the new requirement
 
-In `tests/article.yaml`, add `facts: approve` under `gates`. Insert `facts` just before `revise` in `expect.path`. Leave `review: [reject, approve]` in place. Only the second draft should reach the fact check.
+In `tests/article.yaml`, add `facts: approve` under [`gates`](../reference/definitions.md#test-cases). Insert `facts` just before `revise` in [`expect.path`](../reference/definitions.md#test-cases). Leave `review: [reject, approve]` in place. Only the second draft should reach the fact check.
 
 ```sh
 nigel validate "$project"
