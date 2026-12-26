@@ -12,17 +12,30 @@ interface Schema {
   items?: Schema
   additionalProperties?: Schema | false
   enum?: (string | boolean)[]
+  pattern?: string
+  $ref?: string
 }
 
 function inventory() {
   const entries = new Set<string>()
   function visit(node: Schema, path: string) {
+    // Why: a reference is not followed here, so its target must be visited below.
+    if (node.$ref)
+      expect(['#/$defs/Stage', '#/$defs/Artifact']).toContain(node.$ref)
     for (const [name, value] of Object.entries(node.properties ?? {})) {
       const key = `${path}.${name}`
       entries.add(key)
       visit(value, key)
     }
     for (const value of node.enum ?? []) entries.add(`${path}=${value}`)
+    // Why the pattern: a failed run names its cause, so the closed set of
+    // decision reasons has no enum.
+    const reasons = /^\^\(\?:([a-z_|]+)\|run_failed:/.exec(
+      node.pattern ?? '',
+    )?.[1]
+    if (reasons)
+      for (const reason of [...reasons.split('|'), 'run_failed:<reason>'])
+        entries.add(`${path}=${reason}`)
     for (const option of node.anyOf ?? []) visit(option, path)
     if (node.items) visit(node.items, path)
     if (node.additionalProperties) visit(node.additionalProperties, path)

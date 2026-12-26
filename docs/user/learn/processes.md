@@ -55,3 +55,5 @@ nigel task tail "$id" --from-start --json
 3. Match each value in `payload.files` to the `cursor` of an earlier `artifact.added` event. Its `payload.path` gives the filename. The cursor identifies the version.
 
 On a local machine, nigel attributes answers to the operating system account that started nigel. The record can’t distinguish people sharing that account or prove that anyone watched the video.
+
+To check a release from your own application, [read the same events over HTTP](../reference/http.md#get-tasksidevents).

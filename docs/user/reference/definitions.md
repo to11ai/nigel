@@ -7,7 +7,7 @@ How do you make sure a revised quote gets a fresh [approval](../learn/processes.
 
 ## Complete example
 
-Use the installed `nigel` command as a non-root user. In a new folder called `quotes`, save these two files. The first defines the [process](../learn/processes.md#projects-and-processes). The second simulates the answers. Neither command below contacts a supplier, spends money or needs a model login.
+[Install nigel](../first-task.md) and run it as a non-root user. In a new folder called `quotes`, save these two files. The first defines the [process](../learn/processes.md#projects-and-processes). The second simulates the answers. Neither command below contacts a supplier, spends money or needs a model login.
 
 **`quotes/project.yaml`**
 
@@ -56,7 +56,7 @@ Expect `ok: true` and two gates, then `passed: 1`. In `actual.path`, `review` ap
 
 Every [definition](../learn/processes.md#projects-and-processes) needs `project.yaml`. Add other files only as needed. Refer to them by name, without the folder or extension. Project and file names start with a lowercase ASCII letter or digit and can also contain hyphens. Stage names follow a [different rule](#stages).
 
-Use UTF-8 text and one YAML document per file. Don’t use duplicate keys, aliases or tags. Quote text that YAML would treat as a number or boolean, and expressions starting with `!`. Write a duration as a positive whole number without leading zeros followed by `ms`, `s`, `m`, `h` or `d`, such as `45m`.
+Use UTF-8 text and one YAML document per file. Don’t use duplicate keys, aliases or tags. Quote text that YAML would treat as a number or boolean. Put an expression in single quotes if it starts with `!`, `[`, `{` or a quote, contains a colon followed by a space or a space followed by `#`, or sits inside a `{ }` map. When in doubt, quote it. Write a duration as a positive whole number without leading zeros followed by `ms`, `s`, `m`, `h` or `d`, such as `45m`.
 
 Dots in the tables show nesting, not literal keys. For a list, they refer to a key in one item. Unless stated otherwise, keys are optional and omitted lists and maps are empty.
 
@@ -92,13 +92,13 @@ Give each [stage](../learn/processes.md#tasks-and-stages) a unique name across t
 | `loop.stages` | loop | Required nonempty map of stages. Nesting loops is allowed. |
 | `loop.max` | loop | Maximum rounds, an integer of at least 1. Default `3`. |
 
-Order the stages after each start with `needs`, not file order. Don’t make cycles, join different starts or leave two stages free to run together. Inside a loop, name only stages in that loop. Outside it, depend on the loop itself.
+Order the stages after each start with `needs`, not file order. Don’t make cycles, join different starts or leave two stages free to run together. Inside a loop, name only stages in that loop. Outside it, depend on the loop itself. A top-level stage that doesn’t follow from the start runs in that task only if someone moves the task there. Validation can warn about it with `start_by_hand`.
 
 The first stage that doesn’t pass ends the round. A new round starts at the beginning and checks each `when` again. If all stages pass or are skipped, the loop passes. Exhausting a loop, even a nested one, requires a decision. So does needing a sixth automatic entry to the same stage in a task.
 
 ### Gates
 
-A [gate](../learn/processes.md#decisions-and-approvals) waits for one answer. The local account holds both roles. Naming a role doesn’t establish independent review. When a gate expires, the task needs a decision, not another round.
+A [gate](../learn/processes.md#decisions-and-approvals) waits for one answer. The local account holds both roles. Naming a role doesn’t establish independent review. When a gate expires, the task needs a decision, not another round. **A false `when` on a gate skips the question**, and later stages run without an answer.
 
 | Stage key | On | Value and effect |
 | --- | --- | --- |
@@ -122,6 +122,14 @@ Without `subject` or `files`, an approval needs exactly one stage that has a res
 
 Write [conditions](../learn/processes.md#conditions-and-exceptions) as Common Expression Language (CEL) text. Use comparisons, `!`, `&&`, `||` and `in` to produce a boolean. Plain text such as a prompt isn’t a template.
 
+These are the common operations, not the full set:
+
+- For lists, use `size`, `all`, `exists`, `exists_one`, `filter` and `map`. For example, `result.payload.lines.all(line, line.total > 0)` checks every line and `size(task.labels) == 0` finds a task without labels.
+- For text, use `text.startsWith("rush")`, `text.endsWith("rush")`, `text.contains("rush")` or `matches(text, "^rush")`. The pattern in `matches` must be literal text.
+- Calculate with `+`, `-`, `*`, `/` and `%`. `%` takes whole numbers only. Don’t mix whole numbers and fractions: validation can miss it, and the task then stops for a decision. Convert first, as in `double(result.payload.total) * 1.1`. Dividing whole numbers drops the remainder. Choose between two values with `condition ? first : second`.
+
+An expression can read only some of the task, depending on its key:
+
 - `when` and the values of `with` can read `task.labels` (list of text), `task.visits.<stage>` (entry count, initially zero) and `task.results.<stage>` (latest result, possibly from an earlier round). Loop visits count entries, not rounds.
 - `stops`, `passes`, `url` and `document` can also read `result`, the current stage’s result. Only conditions return booleans here. Variables, links and documents must produce text.
 - Guard a result that might be absent with `has(task.results.quote)` before reading it. For a missing field, `result.payload.?total.orValue(0)` supplies a fallback. Presence doesn’t rule out `null`: compare a nullable value with `null` before using it. An optional lookup doesn’t fix a wrong type.
@@ -134,14 +142,16 @@ nigel checks `stops` before `passes`. It checks `passes` only after a valid agen
 
 Use [actions](../learn/processes.md#people-agents-and-actions) for commands and agents for work that needs a model. **Only run trusted definitions and inputs locally.** Commands and agents run as your operating system user and can reach your files and credentials. Never put secret values in the definition.
 
+**nigel can start an agent run again, for example after its runner stops or is lost, whatever the agent already did.** Put an outside effect that must not repeat, such as a payment or a message, in an action without `repeatable` and outside any loop.
+
 | Stage key | On | Value and effect |
 | --- | --- | --- |
 | `run` | run | Shell command as text. See [Automate a stage](../guides/automate-a-stage.md). |
 | `environment` | run | Required [environment](#environments) name. |
 | `timeout` | run | Command duration limit. Default `30m`. The remaining task budget can shorten it. |
 | `repeatable` | run | Boolean, default `false`. Set true only if repeating after losing the runner is safe. |
-| `could_not_run` | run | One exit code from 1 to 255 meaning nothing changed. nigel tries again after a pause even if `repeatable` is false. No code has this meaning by default. |
-| `secrets` | run | List of secret names for this command. |
+| `could_not_run` | run | One exit code from 1 to 255 meaning nothing changed. nigel tries again after a pause even if `repeatable` is false. After 30 minutes of this the task needs a decision. No code has this meaning by default. |
+| `secrets` | run | List of secret names for this command. Store each value with `nigel secret set <name> < private-file`. A final newline in the file becomes part of the value, so leave it out. The command reads it from the environment variable of the same name. |
 | `agent` | agent | [Agent file](#agents) name. That file supplies the environment and run budget. |
 | `prompt` | agent | Required plain text instructions for this stage. |
 | `skills` | agent | List of skills to add to the agent’s own. |
@@ -186,9 +196,9 @@ Write `environments/<name>.yaml` for the [actions or agents](../learn/processes.
 | --- | --- |
 | `sandbox` | Required provider name. Use `local` for the local runner. It provides no isolation. |
 | `image` | Image name as text. A tag instead of a digest produces a warning. This doesn’t turn a local folder into a container. |
-| `setup` | List of commands to prepare the workspace before task files arrive. |
+| `setup` | List of commands to prepare the workspace before task files arrive. Each command can take up to 30 minutes, which doesn’t count as active time. |
 | `secrets` | List of secret names for setup. Treat all work in this environment as able to read them. |
-| `start` | List of commands after file handoff, before the action or agent starts. |
+| `start` | List of commands after file handoff, before the action or agent starts. The limit is the same as for `setup`. |
 | `env` | Map of variable names to literal text for runs in this environment. |
 | `warm` | Duration to keep an idle agent session open while waiting for answers. Defaults to the provider’s setting (`2h` locally). |
 
@@ -199,7 +209,7 @@ Begin `agents/<name>.md` with YAML between two lines containing only `---`. Writ
 | Agent key | Value and effect |
 | --- | --- |
 | `harness` | Required map choosing the program that runs the agent. |
-| `harness.type` | Required name. Locally, `fake` returns a fixed summary without a model. `claude-code` needs a compatible installation. |
+| `harness.type` | Required name. Locally, `fake` returns only a text field `summary` without a model, so its stage needs a [result schema](#results) that accepts that field. `claude-code` needs a compatible installation. |
 | `harness.model` | Model name as text. |
 | `harness.auth` | Name of the secret holding the model credential. Without it nigel supplies none. |
 | `environment` | Required [environment](#environments) name. |
@@ -211,7 +221,11 @@ Begin `agents/<name>.md` with YAML between two lines containing only `---`. Writ
 
 ### Tools and permissions
 
-These settings request tools. They don’t establish isolation. Check `capabilities` in the validation report: unknown access is not proof of a restriction. A run can stay queued if no runner can honour the request.
+These settings request tools. They don’t establish isolation. Check `capabilities` in the validation report: unknown access is not proof of a restriction.
+
+**Today’s local runner can’t honour `files`, `shell`, `web` or `enforcement`.** `enforcement: required` fails validation. Otherwise, a run whose agent sets one of them stays queued with no time limit.
+
+With `claude-code`, leave out `capabilities` altogether: even an empty map makes the run fail after repeated tries. **Without the map, the agent can read, write and edit files and run shell commands** as your operating system user.
 
 | Agent key | Value and effect |
 | --- | --- |
@@ -262,7 +276,7 @@ Under `stages` and `gates`, put the stage name before its list of results or ans
 | `expect.path` | Required list of stage entries in order. Include loops and gates, repeat stages for new entries and omit skipped stages. |
 | `expect.state` | Choices: `finished`, `waiting`, `needs_decision`. Required. |
 | `expect.stage` | Required only for `waiting` (open gate) and `needs_decision` (stage responsible for the stop). Omit otherwise. |
-| `expect.reason` | Required for `needs_decision`. Omit otherwise. Use the task’s reason, such as `not_passed`, `stopped` or `run_failed:timeout`. |
+| `expect.reason` | Choices: `not_passed`, `stopped`, `max_visits`, `expression_error`, `file_fault`, `recovery_blocked`, `removed_content`, `prompt_too_large`, `gate_expired`, `budget_time`, `needed_task_cancelled`, `engine_fault`, `run_failed:<reason>`. Required for `needs_decision`. Omit otherwise. After `run_failed:` put a failure name from `stages`, such as `run_failed:timeout`. |
 
 Missing results and unused answers or results fail the case. An unanswered gate leaves the task waiting. See [how to test a rejection](../guides/handle-rejection.md).
 
@@ -271,6 +285,8 @@ Missing results and unused answers or results fail the case. An unanswered gate 
 Try adding `signal: {}` directly above `approval:` in `approve`, at the same indentation. Run validation again. Expect exit 1 and a `schema` error at `/process/stages/review/loop/stages/approve`. The path points to the whole stage because it now has two kinds. Remove the new line and check again.
 
 Read `problems` in the JSON reply. Each problem has a level, stable code, path and message. Look for the file, line, column and hint when available. An `error` blocks validation. A `warning` flags a risk. `unchecked` means nigel couldn’t verify something, such as what a command does. `--strict` makes warnings and unchecked parts fail validation too.
+
+These are common codes. For any other, follow its `message` and `hint`.
 
 - `unknown_key`, `missing_key` or `later_milestone`: check spelling, nesting and which [stage kind](#stages) takes the key. Remove unsupported keys.
 - `unknown_agent`, `unknown_environment` or `unknown_skill`: match the name to the file or skill folder, without the extension.
