@@ -13,7 +13,6 @@ import {
 import { Server } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { setTimeout as wait } from 'node:timers/promises'
 import { assert, expect, it } from '@effect/vitest'
 import { Effect } from 'effect'
 import EmbeddedPostgres from 'embedded-postgres'
@@ -23,7 +22,7 @@ import { freePort, startPostgres } from '../../src/local/postgres.ts'
 import { Database } from '../../src/store/database.ts'
 import { migrate, readMigrations } from '../../src/store/migrate.ts'
 import { currentTiming, type Timing } from '../helpers/timing.ts'
-import { observeStartup } from './startup.ts'
+import { observeStartup, stopChild } from './startup.ts'
 
 it('starts once when another listener takes a candidate port during initdb', async () => {
   await using dir = await mkdtempDisposable(join(tmpdir(), 'nigel-local-'))
@@ -54,7 +53,7 @@ it('starts once when another listener takes a candidate port during initdb', asy
   } finally {
     await pg.stop()
   }
-}, 20000)
+})
 
 it('keeps initdb stderr out of the test error and timings', async () => {
   using _startup = observeStartup()
@@ -114,7 +113,7 @@ it('keeps the first server startup failure after cleanup without the server text
     }
   })
   assert.deepEqual(timing.postgres, { phase: 'start', reason: 'configuration' })
-}, 20000)
+})
 
 it('resumes unpublished credentials and initdb without adopting partial files', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'nigel-local-'))
@@ -167,7 +166,7 @@ it('resumes unpublished credentials and initdb without adopting partial files', 
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
-}, 20000)
+})
 
 it('stops after a bad application login and reopens without replacing data', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'nigel-local-'))
@@ -230,7 +229,7 @@ it('stops after a bad application login and reopens without replacing data', asy
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
-}, 20000)
+})
 
 it('a private server keeps its two roles and the migrated database across starts', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'nigel-local-'))
@@ -289,7 +288,7 @@ it('a private server keeps its two roles and the migrated database across starts
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
-}, 20000)
+})
 
 it('refuses a partial cluster without creating credentials', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'nigel-local-'))
@@ -305,33 +304,18 @@ it('refuses a partial cluster without creating credentials', async () => {
 })
 
 it('stop returns after a crash even when the stale pid names a live process', async () => {
+  using started = vi.spyOn(EmbeddedPostgres.prototype, 'start')
   const dir = await mkdtemp(join(tmpdir(), 'nigel-local-'))
   try {
     const pg = await startPostgres(dir)
     const file = join(dir, 'pg', 'postmaster.pid')
     const text = await readFile(file, 'utf8')
     const pid = Number(text.split('\n')[0])
-    process.kill(pid, 'SIGKILL')
-    await expect
-      .poll(() => {
-        try {
-          process.kill(pid, 0)
-          return false
-        } catch (error) {
-          return (error as NodeJS.ErrnoException).code === 'ESRCH'
-        }
-      })
-      .toBe(true)
+    await stopChild(started.mock.contexts[0], pid, 'SIGKILL')
     // Model pid reuse without waiting for the OS to cycle through its ids.
     await writeFile(file, text.replace(/^\d+/u, String(process.pid)))
-    assert.equal(
-      await Promise.race([
-        pg.stop().then(() => 'stopped'),
-        wait(1000, 'hung', { ref: false }),
-      ]),
-      'stopped',
-    )
+    await pg.stop()
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
-}, 20000)
+})

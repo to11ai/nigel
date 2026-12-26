@@ -1,12 +1,6 @@
-// Content that is stored once for its task under its digest (see the database
-// in 0.1 in docs/design/implementation.md). A payload holds a reference in the
-// place of a long text. `store` of a change gives the reference, and `append`
-// writes the content with the row of the reference in one statement.
-//
-// Why a content belongs to one task: it is then read and written under the
-// lock of that task alone. A change takes no lock of a row that another task
-// can want, so it never waits for a change to another task, and two changes
-// can never wait for each other.
+// Why content belongs to one task: two changes referencing shared texts in
+// opposite orders could deadlock. Write each reference with its content in
+// one statement under the task lock. See docs/internals/transactions.md#ownership.
 
 import { createHash } from 'node:crypto'
 import { Effect, Schema } from 'effect'

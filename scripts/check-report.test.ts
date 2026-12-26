@@ -22,6 +22,7 @@ import { createInterface } from 'node:readline'
 import { type TestContext, test } from 'node:test'
 import { stripVTControlCharacters } from 'node:util'
 import { type CheckReport, taskFailure } from './check-report.ts'
+import { checkpoint } from './checkpoint.ts'
 import { compareReports } from './classify.ts'
 import { noHarness } from './fixtures/no-harness.ts'
 
@@ -700,6 +701,19 @@ test('Actions keeps only the step for failed late heartbeat checks', (t) => {
   const manifest = JSON.parse(readFileSync(path, 'utf8'))
   manifest.scripts.check = 'node lint.js'
   writeFileSync(path, JSON.stringify(manifest))
+  // Why: the report keeps only 16 cases. Check all final steps at the shared
+  // filter and send the two session checks through the reporter together.
+  for (const step of [
+    'lateHeartbeat.confirmationReplies',
+    'lateHeartbeat.sessionStillOpen',
+    'lateHeartbeat.sandboxClosed',
+    'lateHeartbeat.eventsUnchanged',
+    'lateHeartbeat.timeoutLog',
+    'lateHeartbeat.sessionClosed',
+  ]) {
+    assert.deepEqual(checkpoint({ step, payload: 'fake-secret' }), { step })
+    assert.equal(checkpoint({ step: `${step}.fake-secret` }), undefined)
+  }
   const steps = [
     'lateHeartbeat.startup',
     'lateHeartbeat.expiry',
@@ -708,6 +722,8 @@ test('Actions keeps only the step for failed late heartbeat checks', (t) => {
     'lateHeartbeat.confirm',
     'lateHeartbeat.lateConfirm',
     'lateHeartbeat.final',
+    'lateHeartbeat.sessionStillOpen',
+    'lateHeartbeat.sessionClosed',
   ]
   writeFileSync(
     join(cwd, 'lint.js'),
@@ -719,6 +735,7 @@ test('Actions keeps only the step for failed late heartbeat checks', (t) => {
     }
     for (const step of ${JSON.stringify(steps)}) emit(step)
     emit('lateHeartbeat.fake-secret')
+    emit('lateHeartbeat.timeoutLog.fake-secret')
     emit('lateHeartbeat.confirm ')
     emit({step:'lateHeartbeat.final'})
     emit(null)
@@ -733,11 +750,11 @@ test('Actions keeps only the step for failed late heartbeat checks', (t) => {
   assert.equal(exit, 1)
   assert.deepEqual(
     timings.map((row: { checkpoint?: unknown }) => row.checkpoint),
-    [...steps.map((step) => ({ step })), ...Array(6).fill(undefined)],
+    [...steps.map((step) => ({ step })), ...Array(7).fill(undefined)],
   )
 })
 
-test('Actions keeps only the nine fixed replacement correction waits', (t) => {
+test('Actions keeps only the three fixed replacement correction waits', (t) => {
   const { cwd, run } = checkout(t)
   const path = join(cwd, 'package.json')
   const manifest = JSON.parse(readFileSync(path, 'utf8'))
@@ -745,18 +762,12 @@ test('Actions keeps only the nine fixed replacement correction waits', (t) => {
   writeFileSync(path, JSON.stringify(manifest))
   const steps = [
     'correction.initialGate',
-    'correction.firstStandards',
-    'correction.firstUx',
-    'correction.integrity',
     'correction.correct',
-    'correction.answer',
-    'correction.secondStandards',
-    'correction.secondUx',
     'correction.finalDecision',
   ]
   writeFileSync(
     join(cwd, 'lint.js'),
-    `for (const step of [...${JSON.stringify(steps)}, 'correction.thirdUx', 'correction.firstUx.fake-secret']) {
+    `for (const step of [...${JSON.stringify(steps)}, 'correction.thirdUx', 'correction.correct.fake-secret']) {
       console.log('@nigel/engine:test: nigel-timing', JSON.stringify({id:'-1_2', state:'failed', checkpoint:{step, stage:'requirements_review', run:'queued', attempt:2, payload:'fake-secret'}}))
     }`,
   )

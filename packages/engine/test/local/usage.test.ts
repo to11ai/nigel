@@ -107,5 +107,4 @@ it.effect(
         foldEvents(yield* readThread(db, task)).history,
       )
     }),
-  20000,
 )

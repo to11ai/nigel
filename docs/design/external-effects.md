@@ -21,7 +21,7 @@ The approved operation says when overlap is safe:
 - **Exclusive:** the operation requires a guarantee that prevents overlap. Refuse it without one.
 - **Unspecified:** assume no protection for consequential writes.
 
-Keep [locks local to a task](implementation.md#the-database-in-01). Across tasks rely on atomic guarantees at the destination, such as a unique name or a conditional update. **Why.** A read can go stale before the write. Even a lock across all tasks could not stop a person from changing the resource directly.
+Keep [locks local to a task](../internals/transactions.md#ownership). Across tasks rely on atomic guarantees at the destination, such as a unique name or a conditional update. **Why.** A read can go stale before the write. Even a lock across all tasks could not stop a person from changing the resource directly.
 
 ## What an integration must prove
 
@@ -80,7 +80,7 @@ The engine checks outstanding writes and accepts a result under the same locks a
 
 Fix the objective before dispatch. When submission itself is the objective, authoritative acceptance can settle the write only once the engine has durably recorded the operation identity or recovery path, observation owner, authority, retention and remaining obligations. When the objective is the completed change, the same receipt leaves the write outstanding. Neither case waives a separate hold.
 
-Recover each effect separately before advancing the affected stage or starting a replacement attempt. Keep an otherwise valid result while recovery runs. A kept result, a pause, an answer or a retry cannot bypass recovery. The same rule holds on lease loss, give-back, harness failure, a cold pause, redirect, budget exhaustion and cancellation. The reason for stopping determines what may follow recovery. Without mediated writes the usual [run rules](runs-and-sandboxes.md#runs-runners-and-workspaces) apply.
+Recover each effect separately before advancing the affected stage or starting a replacement attempt. Keep an otherwise valid result while recovery runs. A kept result, a pause, an answer or a retry cannot bypass recovery. The same rule holds on lease loss, give-back, harness failure, a cold pause, redirect, budget exhaustion and cancellation. The reason for stopping determines what may follow recovery. Without mediated writes the usual [replacement checks](../internals/run-lifecycle.md#when-a-replacement-is-safe) and [retry rules](runs-and-sandboxes.md#runs-runners-and-workspaces) apply.
 
 Stop dependent work. Independent branches can continue. Block a conflicting write to the same external subject and refuse a consequential write when independence cannot be established. Keep the confirmed outcomes of sibling operations. A replacement attempt receives the surviving outcomes and references.
 
