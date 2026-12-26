@@ -107,8 +107,8 @@ export default defineConfig(({ mode }) => {
         },
       ],
       // A file runs its tests one after the other, also those marked as
-      // concurrent. Why: tests that share a test database would otherwise see
-      // each other's changes half done. Files still run side by side.
+      // concurrent. Why: tests that change shared defaults or spy on a module
+      // would otherwise affect each other. Files still run side by side.
       sequence: { concurrent: false },
       maxConcurrency: 1,
     },

@@ -1,5 +1,5 @@
 import { assert, it } from '@effect/vitest'
-import { Clock, Deferred, Duration, Effect, Queue, Stream } from 'effect'
+import { Clock, Deferred, Effect, Queue, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
 import { cancelTask } from '../../src/engine/move.ts'
@@ -21,6 +21,7 @@ import {
   type TranscriptAttempt,
   transcriptDeleted,
 } from '../../src/store/transcripts.ts'
+import { observeTimers } from '../helpers/clock.ts'
 import {
   applyProcess,
   chain,
@@ -37,23 +38,14 @@ import { alice, withStore } from '../helpers/store.ts'
 const control = Effect.fnUntraced(function* (
   objects: Transcripts['Service'] = memoryTranscripts(),
 ) {
-  const scheduler = yield* Clock.Clock
-  const sleeping = yield* Queue.unbounded<void>()
+  const { provide, starts } = yield* observeTimers((ms) => ms === 5000)
   const initialized = yield* Deferred.make<void>()
   const lines: string[] = []
   yield* startControl(initialized, (line) => lines.push(line)).pipe(
     Effect.provideService(Transcripts, objects),
-    Effect.provideService(Clock.Clock, {
-      ...scheduler,
-      sleep: (duration) =>
-        Duration.isZero(duration)
-          ? scheduler.sleep(duration)
-          : Queue.offer(sleeping, undefined).pipe(
-              Effect.andThen(scheduler.sleep(duration)),
-            ),
-    }),
+    provide,
   )
-  return { initialized, lines, round: Queue.takeN(sleeping, 4) }
+  return { initialized, lines, round: Queue.takeN(starts, 4) }
 })
 
 it.effect(
@@ -292,7 +284,9 @@ it.effect(
         assert.notInclude(yield* typesOf(live.id), 'run.lease_expired')
         for (let tick = 1; tick <= 12; tick++) {
           yield* time.adjust(5000)
-          yield* TestClock.adjust(5000)
+          yield* /* virtual timer: run the next lease check */ TestClock.adjust(
+            5000,
+          )
           yield* round
         }
         assert.include(yield* typesOf(live.id), 'run.lease_expired')
