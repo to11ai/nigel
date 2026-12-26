@@ -56,7 +56,13 @@ Expect `ok: true` and two gates, then `passed: 1`. In `actual.path`, `review` ap
 
 Every [definition](../learn/processes.md#projects-and-processes) needs `project.yaml`. Add other files only as needed. Refer to them by name, without the folder or extension. Project and file names start with a lowercase ASCII letter or digit and can also contain hyphens. Stage names follow a [different rule](#stages).
 
-Use UTF-8 text and one YAML document per file. Don’t use duplicate keys, aliases or tags. Quote text that YAML would treat as a number or boolean. Put an expression in single quotes if it starts with `!`, `[`, `{` or a quote, contains a colon followed by a space or a space followed by `#`, or sits inside a `{ }` map. When in doubt, quote it. Write a duration as a positive whole number without leading zeros followed by `ms`, `s`, `m`, `h` or `d`, such as `45m`.
+Use UTF-8 text and one YAML document per file. Don’t use duplicate keys, aliases or tags. Quote text that YAML would treat as a number or boolean. Put an expression in single quotes if it starts with `!`, `[`, `{` or a quote, contains a colon followed by a space or a space followed by `#`, or sits inside a `{ }` map. When in doubt, quote it.
+
+**Inside those single quotes, use double quotes for text**, as in `'"rush" in task.labels'`, and double any apostrophe. YAML reads `''` as one apostrophe, so a comparison with empty text can change meaning, pass validation and skip an approval.
+
+Two more slips can do the same. In text, write a backslash as `\\` and a double quote as `\"`. Don’t put a `//` comment in an expression that spans lines: YAML joins the lines, so the comment hides the rest.
+
+Write a duration as a positive whole number without leading zeros followed by `ms`, `s`, `m`, `h` or `d`, such as `45m`.
 
 Dots in the tables show nesting, not literal keys. For a list, they refer to a key in one item. Unless stated otherwise, keys are optional and omitted lists and maps are empty.
 
@@ -120,7 +126,7 @@ Without `subject` or `files`, an approval needs exactly one stage that has a res
 
 ### Conditions
 
-Write [conditions](../learn/processes.md#conditions-and-exceptions) as Common Expression Language (CEL) text. Use comparisons, `!`, `&&`, `||` and `in` to produce a boolean. Plain text such as a prompt isn’t a template.
+Write [conditions](../learn/processes.md#conditions-and-exceptions) as Common Expression Language (CEL) text and follow the [quoting rules](#project-file). Use comparisons, `!`, `&&`, `||` and `in` to produce a boolean. Plain text such as a prompt isn’t a template.
 
 These are the common operations, not the full set:
 
@@ -151,7 +157,7 @@ Use [actions](../learn/processes.md#people-agents-and-actions) for commands and 
 | `timeout` | run | Command duration limit. Default `30m`. The remaining task budget can shorten it. |
 | `repeatable` | run | Boolean, default `false`. Set true only if repeating after losing the runner is safe. |
 | `could_not_run` | run | One exit code from 1 to 255 meaning nothing changed. nigel tries again after a pause even if `repeatable` is false. After 30 minutes of this the task needs a decision. No code has this meaning by default. |
-| `secrets` | run | List of secret names for this command. Store each value with `nigel secret set <name> < private-file`. A final newline in the file becomes part of the value, so leave it out. The command reads it from the environment variable of the same name. |
+| `secrets` | run | List of secret names for this command. Store each value with `nigel secret set <name> < private-file`. A final newline in the file becomes part of the value. Leave it out of tokens and passwords, but keep it in key files that need it. The command reads it from the environment variable of the same name. |
 | `agent` | agent | [Agent file](#agents) name. That file supplies the environment and run budget. |
 | `prompt` | agent | Required plain text instructions for this stage. |
 | `skills` | agent | List of skills to add to the agent’s own. |
