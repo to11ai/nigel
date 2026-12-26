@@ -56,7 +56,7 @@ Apply the full definition of a [project](../learn/processes.md#projects-and-proc
 
 The reply gives the stable `project` ID, `name`, `created` (boolean), `renamed_from` on rename, `version`, sorted `changed` paths including deletions and `problems`. Even an unchanged application advances the version. **422** `invalid_definition` leaves the active definition intact. Check `error.problems` for each `level`, `code`, `path` and `message`, plus `file`, `line`, `column` and `hint` when available.
 
-After a lost reply, ask anyone else who applies definitions whether they have since applied or renamed this project or used its name. The API can’t show this, and sending your files again replaces theirs. If they have, combine the changes first. Otherwise repeat the request unchanged. If the first one succeeded, this only advances the version again. When renaming by the old name, **404** `not_found` means the rename already succeeded.
+After a lost reply, ask anyone else who applies definitions whether they have since applied or renamed this project or used its name. The API can’t show who applied a definition, and sending your files again replaces theirs. Repeat the request unchanged only once you know nobody has. If the first one succeeded, this only advances the version again. When renaming by the old name, **404** `not_found` means no project has that name now: either the rename succeeded or the name was wrong.
 
 ### `POST /tasks`
 
