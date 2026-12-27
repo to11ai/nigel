@@ -292,6 +292,11 @@ function matchesAdvisory(page: Page, advisory: Advisory, forced: boolean) {
       )
         return false
       found = true
+      if (suite.checkRuns.nodes.some(({ name }) => name === 'root')) {
+        if (advisory.infrastructure.name === 'Compare root') return false
+        expected.delete('Compare root')
+        expected.add('root')
+      }
     }
     for (const attempt of suite.checkRuns.nodes) {
       const { id, name, conclusion } = attempt
