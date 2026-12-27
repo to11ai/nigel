@@ -605,9 +605,11 @@ test('only the attempt report uploads and a failed upload cannot change the chec
   const [verify, upload] = job.steps.slice(-2)
   expect(verify.id).toBe('verify')
   // Why: the CI baseline uses this step's completion time for successful feedback.
-  expect(verify.name).toBe('Run pnpm check')
+  expect(verify.name).toBe('Run ordinary checks')
   expect(verify['continue-on-error']).toBeUndefined()
-  expect(verify.run).toContain('node scripts/check-report.ts --actions')
+  expect(verify.run).toContain(
+    'node scripts/check-report.ts --actions=ordinary',
+  )
   expect(upload.uses).toMatch(/^actions\/upload-artifact@/)
   expect(upload.if).toBe("!cancelled() && steps.verify.outputs.report != ''")
   expect(upload['continue-on-error']).toBe(true)
@@ -619,7 +621,7 @@ test('only the attempt report uploads and a failed upload cannot change the chec
   })
 })
 
-test('the comparison covers both engine projects and root checks without gating check', () => {
+test('root checks gate the verdict separately and only engine comparisons remain advisory', () => {
   const { jobs, on } = parse(
     readFileSync(join(repositoryRoot, '.github/workflows/check.yml'), 'utf8'),
   )
@@ -631,11 +633,29 @@ test('the comparison covers both engine projects and root checks without gating 
   })
   expect(jobs.ordinary.needs).toBeUndefined()
   expect(jobs.ordinary.if).toBeUndefined()
+  expect(jobs.root.needs).toBeUndefined()
+  expect(jobs.root.if).toBeUndefined()
+  expect(jobs.root['timeout-minutes']).toBe(10)
+  expect(jobs.ordinary['timeout-minutes']).toBe(10)
+  expect(jobs.root.outputs.commit).toBe(`\${{ steps.checkout.outputs.commit }}`)
+  expect(jobs.root.steps[0].id).toBe('checkout')
+  expect(jobs.root.steps[0].with['persist-credentials']).toBe(false)
+  expect(
+    jobs.root.steps.find((step: { id?: string }) => step.id === 'verify'),
+  ).toMatchObject({
+    name: 'Verify root and definitions',
+    run: 'pnpm test',
+  })
   expect(jobs.selection.needs).toBeUndefined()
   expect(jobs.extended.needs).toBe('selection')
-  expect(jobs.check.needs).toEqual(['ordinary', 'selection', 'extended'])
+  expect(jobs.check.needs).toEqual([
+    'ordinary',
+    'root',
+    'selection',
+    'extended',
+  ])
   expect(jobs.check.if).toBe('always()')
-  for (const name of ['ordinary', 'selection', 'extended'])
+  for (const name of ['ordinary', 'root', 'selection', 'extended'])
     expect(jobs[name]['continue-on-error']).toBeUndefined()
   expect(jobs.extended.if).toBe("needs.selection.outputs.run == 'true'")
   expect(jobs.extended.steps.at(-1).run).toContain(
@@ -647,6 +667,8 @@ test('the comparison covers both engine projects and root checks without gating 
     env: {
       ORDINARY: `\${{ needs.ordinary.result }}`,
       ORDINARY_SHA: `\${{ needs.ordinary.outputs.commit }}`,
+      ROOT: `\${{ needs.root.result }}`,
+      ROOT_SHA: `\${{ needs.root.outputs.commit }}`,
       RECEIPT: `\${{ needs.extended.outputs.receipt }}`,
       CURRENT: `\${{ steps.current.outputs.pr }}`,
     },
@@ -663,7 +685,6 @@ test('the comparison covers both engine projects and root checks without gating 
   })
   expect(comparison.strategy.matrix.part).toEqual([
     'static',
-    'root',
     'pure',
     'database',
     'smoke',
@@ -712,7 +733,6 @@ test('the comparison covers both engine projects and root checks without gating 
       if: "matrix.part == 'static'",
       run: 'pnpm exec turbo run lint typecheck --continue --force',
     },
-    { if: "matrix.part == 'root'", run: 'pnpm test' },
     {
       if: "matrix.part == 'pure' || matrix.part == 'database'",
       run: `pnpm --filter @nigel/engine test --project "\${{ matrix.part }}"`,
@@ -756,13 +776,16 @@ test('the comparison covers both engine projects and root checks without gating 
   expect(jobs.verdict.permissions).toBeUndefined()
   expect(jobs.verdict).toMatchObject({
     name: 'Compare verdict',
-    needs: ['check', 'compare', 'affected'],
+    needs: ['check', 'root', 'compare', 'affected'],
     if: 'always()',
     'continue-on-error': true,
     'timeout-minutes': 10,
   })
   expect(jobs.verdict.steps.at(-1).run).toContain(
     'ci-verdict.ts | tee -a "$GITHUB_STEP_SUMMARY"',
+  )
+  expect(jobs.verdict.steps.at(-1).env.ROOT).toBe(
+    `\${{ needs.root.outputs.root }}`,
   )
 })
 

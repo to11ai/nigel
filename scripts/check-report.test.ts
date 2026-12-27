@@ -85,6 +85,36 @@ function checkout(t: TestContext) {
   return { cwd, env, git, run, commit, revision: git('rev-parse', 'HEAD') }
 }
 
+test('ordinary CI excludes only root tests while the full check still runs them', (t) => {
+  const { cwd, run } = checkout(t)
+  const path = join(cwd, 'package.json')
+  const manifest = JSON.parse(readFileSync(path, 'utf8'))
+  manifest.scripts.test = 'node -e "process.exit(7)"'
+  writeFileSync(path, JSON.stringify(manifest))
+  writeFileSync(
+    join(cwd, 'turbo.json'),
+    JSON.stringify({
+      tasks: { '//#lint': {}, '//#test': {}, typecheck: {}, test: {} },
+    }),
+  )
+  mkdirSync(join(cwd, 'packages/engine'), { recursive: true })
+  writeFileSync(
+    join(cwd, 'packages/engine/package.json'),
+    JSON.stringify({
+      name: '@nigel/engine',
+      scripts: { typecheck: 'node -e "0"', test: 'node -e "0"' },
+    }),
+  )
+  const ordinary = run('--actions=ordinary')
+  assert.equal(ordinary.status, 0, ordinary.stdout + ordinary.stderr)
+  assert.equal(JSON.parse(ordinary.stdout).status, 'passed')
+  const full = run('--json')
+  assert.equal(full.status, 1)
+  assert.deepEqual(JSON.parse(full.stdout).failedTasks, ['//#test'])
+  writeFileSync(join(cwd, 'lint.js'), 'process.exit(1)')
+  assert.equal(run('--actions=ordinary').status, 1)
+})
+
 test('Actions keeps runner activity only for failed queued evaluate samples', (t) => {
   const { cwd, run } = checkout(t)
   const path = join(cwd, 'package.json')

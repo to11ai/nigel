@@ -57,6 +57,10 @@ test('a live heartbeat cannot move a blocked phase or confirm a stall', () => {
   const lost = progress([check], blocked.slice(0, 2).join('\n'))
   assert.equal(lost.phases.database.state, 'insufficient_evidence')
   assert.equal(lost.reporter, time(540))
+  assert.deepEqual(
+    progress([{ ...check, name: 'Run ordinary checks' }], blocked.join('\n')),
+    progress([check], blocked.join('\n')),
+  )
 })
 
 test('step observations survive lost logs and exclude skipped cleanup', () => {

@@ -66,6 +66,7 @@ function integration(t: TestContext) {
     HEAD_SHA: '',
     GITHUB_SHA: '',
     ORDINARY_SHA: '',
+    ROOT_SHA: '',
     CURRENT: '',
     PLAN: '',
     RECEIPT: '',
@@ -74,6 +75,7 @@ function integration(t: TestContext) {
     GITHUB_RUN_ATTEMPT: '1',
     FORCED: 'false',
     ORDINARY: 'success',
+    ROOT: 'success',
     SELECTION: 'success',
     EXTENDED: 'success',
   }
@@ -119,6 +121,7 @@ function integration(t: TestContext) {
     )
     git('update-ref', 'HEAD', env.GITHUB_SHA)
     env.ORDINARY_SHA = env.GITHUB_SHA
+    env.ROOT_SHA = env.GITHUB_SHA
     env.CURRENT = JSON.stringify({
       base: env.BASE,
       head: env.HEAD_SHA,
@@ -160,6 +163,11 @@ test('required verdict recomputes both sides of a rename and rejects stale or mi
     { SELECTION: 'skipped' },
     { ORDINARY: 'failure' },
     { ORDINARY_SHA: env.BASE },
+    { ROOT: '' },
+    { ROOT: 'failure' },
+    { ROOT: 'skipped' },
+    { ROOT: 'cancelled' },
+    { ROOT_SHA: env.BASE },
     { EXTENDED: 'cancelled' },
     { EXTENDED: 'skipped' },
     { EXTENDED: 'failure' },
@@ -244,6 +252,10 @@ test('an incident holds the affected merge except for a checked correction and n
   const replay = (changes = {}, overrides = {}) =>
     run('replay', overrides, { ...snapshot, ...changes })
   assert.equal(replay({ incidents: [] }).status, 0)
+  assert.equal(
+    replay({ incidents: [] }, { ROOT: undefined, ROOT_SHA: undefined }).status,
+    0,
+  )
   const duplicate = `${JSON.stringify(snapshot).slice(0, -1)},"incidents":[]}`
   assert.equal(run('replay', {}, duplicate).status, 1)
   const held = replay()
@@ -352,6 +364,10 @@ test('candidate qualification needs a verified recovery, even after a corrective
     )
   assert.equal(qualify().status, 1)
   assert.equal(qualify({ incidents: [] }).status, 0)
+  assert.equal(
+    qualify({ incidents: [] }, { ROOT: undefined, ROOT_SHA: undefined }).status,
+    0,
+  )
   assert.equal(qualify({ incidents: [] }, { ORDINARY: 'cancelled' }).status, 1)
   assert.equal(qualify({ incidents: [], candidate: null }).status, 1)
   assert.equal(
@@ -485,6 +501,10 @@ test('assessment requires a separately approved correction and every required re
   const result = assess(corrected)
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /#71: issue corrective/)
+  assert.equal(
+    assess(corrected, { ROOT: undefined, ROOT_SHA: undefined }).status,
+    0,
+  )
   assert.equal(assess().status, 1)
   assert.equal(assess(corrected, {}, join(cwd, 'record')).status, 1)
   assert.equal(assess(corrected, {}, file, '0'.repeat(64)).status, 1)

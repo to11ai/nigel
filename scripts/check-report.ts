@@ -16,7 +16,8 @@ import { checkpoint, postgresFailure, waitClaims } from './checkpoint.ts'
 
 const start = performance.now()
 const args = process.argv.slice(2)
-const actions = args.length === 1 && args[0] === '--actions'
+const ordinary = args.length === 1 && args[0] === '--actions=ordinary'
+const actions = ordinary || (args.length === 1 && args[0] === '--actions')
 let checkExit: number | null = null
 let phase = 'check'
 const logs = new Map([
@@ -488,6 +489,7 @@ export function taskFailure(task: Task, log: string, cwd: string) {
 
 async function check() {
   const env = { ...process.env }
+  if (ordinary) env.TURBO_TELEMETRY_DISABLED = '1'
   // Why: the check does not choose what Actions uploads or write runner commands.
   if (actions) {
     delete env.GITHUB_OUTPUT
@@ -523,7 +525,16 @@ async function check() {
     windows ? 'cmd.exe' : 'pnpm',
     [
       ...(windows ? ['/d', '/s', '/c', 'pnpm'] : []),
-      'check',
+      ...(ordinary
+        ? [
+            'exec',
+            'turbo',
+            'run',
+            '//#lint',
+            '@nigel/engine#typecheck',
+            '@nigel/engine#test',
+          ]
+        : ['check']),
       '--summarize',
       '--log-order=stream',
       ...(actions ? ['--verbosity=2'] : ['--continue=dependencies-successful']),

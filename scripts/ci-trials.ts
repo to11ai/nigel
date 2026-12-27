@@ -102,9 +102,13 @@ function workGaps(
   )
   const verdict = jobs.find((job) => job.name === 'Compare verdict')
   const failed = sample.failures?.length > 0
+  const split = expected.get('ordinary')?.step === 'Run ordinary checks'
+  const ordinaryFailed = split
+    ? !!fault && expected.get('ordinary')?.detects?.[fault] === 'failure'
+    : failed
   if (
-    report?.status !== (failed ? 'failed' : 'passed') ||
-    report.exit !== (failed ? 1 : 0)
+    report?.status !== (ordinaryFailed ? 'failed' : 'passed') ||
+    report.exit !== (ordinaryFailed ? 1 : 0)
   )
     gaps.push('check report disagrees with cases')
   // Why: crash can fail the workflow independently of check. Only the
@@ -149,11 +153,14 @@ function workGaps(
         job.name === 'selection' &&
         end > Date.parse(extended.started_at)) ||
       (check &&
-        ['ordinary', 'selection', 'extended'].includes(job.name) &&
+        (['ordinary', 'selection', 'extended'].includes(job.name) ||
+          (split && job.name === 'root')) &&
         end > Date.parse(check.started_at)) ||
       (verdict &&
         job !== verdict &&
-        (job.name === 'check' || job.name.startsWith('Compare ')) &&
+        (job.name === 'check' ||
+          (split && job.name === 'root') ||
+          job.name.startsWith('Compare ')) &&
         end > Date.parse(verdict.started_at))
     )
       gaps.push(`${job.name}: invalid time`)
@@ -175,7 +182,9 @@ function workGaps(
       problems.push(
         `${job.name}: unexpected failing cases: ${JSON.stringify(job.failures)}`,
       )
-    const gateFailure = failed && ['ordinary', 'check'].includes(job.name)
+    const gateFailure =
+      (failed && job.name === 'check') ||
+      (ordinaryFailed && job.name === 'ordinary')
     const result = detector ?? (gateFailure ? 'failure' : 'success')
     if (job.conclusion !== result) {
       if (job.conclusion === 'failure' || job.conclusion === 'success')
@@ -239,23 +248,37 @@ export function trials(trial: Trial) {
   )
     gaps.push('invalid full inventory or fault plan')
   const expectedJobs = new Map(trial.jobs.map((job) => [job.name, job]))
+  const split = expectedJobs.get('ordinary')?.step === 'Run ordinary checks'
   if (
-    expectedJobs.get('ordinary')?.step !== 'Run pnpm check' ||
+    (!split && expectedJobs.get('ordinary')?.step !== 'Run pnpm check') ||
     expectedJobs.get('check')?.step !==
-      'Verify ordinary and extended results' ||
+      (split
+        ? 'Verify ordinary, root and extended results'
+        : 'Verify ordinary and extended results') ||
+    (split &&
+      (expectedJobs.get('root')?.step !== 'Verify root and definitions' ||
+        !faults.every((fault) =>
+          ['ordinary', 'root'].some(
+            (name) => expectedJobs.get(name)?.detects?.[fault] === 'failure',
+          ),
+        ))) ||
     expectedJobs.size !== trial.jobs.length ||
     !trial.jobs.every(
       ({ name, step, detects }) =>
         named(name) &&
         named(step) &&
         (detects === undefined ||
-          (name.startsWith('Compare ') &&
+          ((name.startsWith('Compare ') ||
+            (split && ['ordinary', 'root'].includes(name))) &&
             detects &&
             typeof detects === 'object' &&
             !Array.isArray(detects) &&
             Object.entries(detects).every(
               ([id, result]) =>
-                faults.includes(id) && ['success', 'failure'].includes(result),
+                faults.includes(id) &&
+                (name.startsWith('Compare ')
+                  ? ['success', 'failure'].includes(result)
+                  : result === 'failure'),
             ))),
     )
   )
