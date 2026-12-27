@@ -21,7 +21,10 @@ export default defineConfig({
           '/guides/handle-rejection',
         ],
       },
-      { label: 'Reference', items: ['/reference/http'] },
+      {
+        label: 'Reference',
+        items: ['/reference/definitions', '/reference/http'],
+      },
     ],
   },
   ai: { openInChat: false },
