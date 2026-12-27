@@ -9,7 +9,16 @@ export default defineConfig({
   content: { root: 'docs/user', exclude: ['**/drafts/**'] },
   navigation: {
     sidebar: [
-      { label: 'Get started', items: ['/', '/review-a-video', '/first-task'] },
+      {
+        label: 'Get started',
+        items: [
+          '/',
+          '/review-a-video',
+          '/first-task',
+          '/run-a-command',
+          '/use-claude-code',
+        ],
+      },
       { label: 'Use cases', items: ['/use-cases'] },
       { label: 'Learn', items: ['/learn/processes'] },
       {

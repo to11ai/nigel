@@ -11,6 +11,8 @@ The starter models this rule as a loop called `review`. In each round, the `work
 
 Use a non-root account on a trusted Linux or macOS machine. You need Git, Node.js 24.12 or later, pnpm 11.29.0, two interactive terminals and port 4646 free. Start with no `NIGEL_*` variables set and no `~/notices` folder. PostgreSQL comes with the installation.
 
+Run `unset CI` in **both interactive terminals**. Even `CI=false` disables the questions nigel asks you later, before it runs commands and before you approve a result.
+
 In the first terminal, install from the pre-release source. The local `nigel` command links to this checkout, so keep it in place. Stop if any command fails.
 
 ```sh
@@ -92,3 +94,8 @@ nigel task tail notices#1 --from-start
 This time `wait` reports `finished` and exits with 0. In the thread, find `gate.opened`, then `gate.answered` with your username and `approved`, then `task.finished`.
 
 Press Ctrl+C once in the first terminal to stop nigel. The data folder keeps the history.
+
+## Choose how to do the work
+
+- [Run a command without an agent](./run-a-command.md) to generate a standard notice without a model.
+- [Draft a notice with Claude Code](./use-claude-code.md) to test the switch offline before deciding whether to pay for a live draft.
