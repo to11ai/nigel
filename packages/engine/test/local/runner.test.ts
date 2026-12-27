@@ -7,9 +7,9 @@ import {
 } from 'node:fs/promises'
 import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
-import { expect, it } from '@effect/vitest'
+import { expect } from '@effect/vitest'
 import { Context, Effect } from 'effect'
-import { vi } from 'vitest'
+import { test, vi } from 'vitest'
 import { apiClient } from '../../src/api/client.ts'
 import { parse } from '../../src/cli/commands.ts'
 import * as claude from '../../src/harness/claude-code.ts'
@@ -18,14 +18,16 @@ import type { EngineTools } from '../../src/harness/types.ts'
 import { withLocalApi } from '../../src/local/api.ts'
 import { withFolder } from '../../src/local/folder.ts'
 import * as postgres from '../../src/local/postgres.ts'
-import { freePort, startDatabase } from '../../src/local/postgres.ts'
+import { startDatabase } from '../../src/local/postgres.ts'
 import { RunnerApi } from '../../src/runner/api.ts'
 import { ToolListenerError } from '../../src/runner/http-tools.ts'
 import * as runner from '../../src/runner/runner.ts'
 import { ToolServer } from '../../src/runner/tools.ts'
 import { Admission } from '../../src/runs/admission.ts'
 import { Database, type Statements } from '../../src/store/database.ts'
+import { defaults } from '../../src/store/defaults.ts'
 import * as migrations from '../../src/store/migrate.ts'
+import { blockedOnLock, blockedSessions } from '../helpers/database.ts'
 import { driftOf } from '../helpers/fold.ts'
 import { toolCaller } from '../helpers/mcp.ts'
 import {
@@ -33,9 +35,44 @@ import {
   currentTiming,
   type Timing,
 } from '../helpers/timing.ts'
-import { observeStartup } from './startup.ts'
+import {
+  holdLock,
+  observeEvent,
+  observeStartup,
+  reservePort,
+} from './startup.ts'
 
 const quiet = { stdout: () => {}, stderr: () => {} }
+
+const it = test.extend('data', async ({ onTestFinished }) => {
+  const data = await mkdtempDisposable(join(tmpdir(), 'nigel-runner-'))
+  onTestFinished(() => data.remove())
+  return data
+})
+
+// Why a stopped cluster: runner journeys need fresh credentials and migrations,
+// but must acquire the folder and PostgreSQL ownership themselves on every start.
+it.beforeEach(async ({ data, signal }) => {
+  using _startup = observeStartup()
+  await withFolder(data.path, async (folder) => {
+    await folder.begin()
+    const db = await startDatabase(folder, signal)
+    await db.stop()
+  })
+})
+
+// Why: exercise the real schedules without spending a second per claim.
+it.beforeEach(() => {
+  const { claimMs, heartbeatMs, batchMs } = defaults.runner
+  const { killDelayMs } = defaults.local
+  Object.assign(defaults.runner, { claimMs: 50, heartbeatMs: 100, batchMs: 20 })
+  Object.assign(defaults.local, { killDelayMs: 50 })
+  return () => {
+    Object.assign(defaults.runner, { claimMs, heartbeatMs, batchMs })
+    Object.assign(defaults.local, { killDelayMs })
+  }
+})
+
 const startOptions = (data: string, port: number, ...args: string[]) =>
   parse([
     'up',
@@ -107,9 +144,11 @@ Ask for a title.`,
   'environments/desk.yaml': 'sandbox: local\n',
 })
 
-it('shares one place across projects, authenticates tools separately and reaches review after an answer', async () => {
-  await using data = await mkdtempDisposable(join(tmpdir(), 'nigel-runner-'))
-  const port = await freePort()
+it('shares one place across projects, authenticates tools separately and reaches review after an answer', async ({
+  data,
+  signal,
+}) => {
+  const port = await reservePort()
   const up = startOptions(data.path, port, '--runs', '1')
   const { username } = userInfo()
   const sessions: EngineTools[] = []
@@ -149,7 +188,7 @@ it('shares one place across projects, authenticates tools separately and reaches
       }),
     }),
   )
-  await withLocalApi(up, quiet, async () => {
+  await withLocalApi(up, { ...quiet, signal }, async () => {
     const token = await readFile(join(data.path, 'token'), 'utf8')
     const api = apiClient(port, token)
     const create = async (project: string) => {
@@ -158,15 +197,7 @@ it('shares one place across projects, authenticates tools separately and reaches
     }
     const first = await create('news')
     const inspect = (id: string) => Effect.runPromise(api.task(id))
-    await expect
-      .poll(
-        async () =>
-          (await Effect.runPromise(api.events(first.id))).events.map(
-            (e) => e.type,
-          ),
-        { timeout: 5000 },
-      )
-      .toContain('harness.notice')
+    await observeEvent(api, first.id, 'harness.notice', signal)
     const tools = sessions[0]
     if (!tools) throw new Error('No session')
     const request = (credential: string) =>
@@ -186,31 +217,30 @@ it('shares one place across projects, authenticates tools separately and reaches
       ),
     ).toEqual(['task.created', 'stage.entered', 'run.queued'])
     await Effect.runPromise(api.cancel(first.id))
-    await expect
-      .poll(async () => (await inspect(second.id)).questions, { timeout: 5000 })
-      .toHaveLength(1)
+    await observeEvent(api, second.id, 'question.asked', signal)
+    expect((await inspect(second.id)).questions).toHaveLength(1)
     await Effect.runPromise(api.answer(second.id, 1, { text: 'News' }))
-    await expect
-      .poll(async () => (await inspect(second.id)).gates, { timeout: 5000 })
-      .toHaveLength(1)
+    await observeEvent(api, second.id, 'gate.opened', signal)
+    expect((await inspect(second.id)).gates).toHaveLength(1)
     expect(
       (await Effect.runPromise(api.gate(second.id, 'review'))).subject,
     ).toEqual({ title: 'News' })
     const third = await Effect.runPromise(
       api.createTask({ project: 'news', title: 'Another note' }),
     )
-    await expect
-      .poll(async () => (await inspect(third.id)).questions, { timeout: 5000 })
-      .toHaveLength(1)
+    await observeEvent(api, third.id, 'question.asked', signal)
+    expect((await inspect(third.id)).questions).toHaveLength(1)
     expect(await readdir(join(data.path, 'transcripts'))).toHaveLength(2)
   })
   expect(await readdir(join(data.path, 'transcripts'))).toHaveLength(3)
   await checkStopped(data.path)
-}, 20000)
+})
 
-it('unwinds tool and runner failures without dispatching queued work', async () => {
-  await using data = await mkdtempDisposable(join(tmpdir(), 'nigel-start-'))
-  const port = await freePort()
+it('unwinds tool and runner failures without dispatching queued work', async ({
+  data,
+  signal,
+}) => {
+  const port = await reservePort()
   const up = startOptions(data.path, port)
   const ready = vi.fn(async () => {})
   const start = runner.startRunner
@@ -219,7 +249,8 @@ it('unwinds tool and runner failures without dispatching queued work', async () 
     .mockImplementationOnce((id, env, places) =>
       start(id, env, places, Effect.never),
     )
-  const { api, id } = await withLocalApi(up, quiet, async () => {
+  const io = { ...quiet, signal }
+  const { api, id } = await withLocalApi(up, io, async () => {
     const api = apiClient(
       port,
       await readFile(join(data.path, 'token'), 'utf8'),
@@ -242,8 +273,20 @@ it('unwinds tool and runner failures without dispatching queued work', async () 
         new ToolListenerError({ message: 'Cannot listen', cause: undefined }),
       ),
     )
-  await expect(withLocalApi(up, quiet, ready)).rejects.toThrow('Cannot listen')
+  await expect(withLocalApi(up, io, ready)).rejects.toThrow('Cannot listen')
   let address = ''
+  const make = RunnerApi.make
+  const claim = vi.fn()
+  using _claims = vi.spyOn(RunnerApi, 'make').mockImplementationOnce((form) =>
+    make({
+      ...form,
+      claim: (input) =>
+        Effect.andThen(
+          Effect.sync(() => claim()),
+          form.claim(input),
+        ),
+    }),
+  )
   paused.mockImplementationOnce((...args) =>
     Effect.gen(function* () {
       const tools = yield* (yield* ToolServer).open(() =>
@@ -251,36 +294,35 @@ it('unwinds tool and runner failures without dispatching queued work', async () 
       )
       address = tools.address
       yield* start(...args)
-      yield* Effect.sleep(100)
       expect((yield* Effect.orDie(api.task(id))).queuedRun).not.toBeNull()
       return yield* Effect.die(new Error('Cannot start runner'))
     }),
   )
-  await expect(withLocalApi(up, quiet, ready)).rejects.toThrow(
+  await expect(withLocalApi(up, io, ready)).rejects.toThrow(
     'Cannot start runner',
   )
+  expect(claim).not.toHaveBeenCalled()
   expect(ready).not.toHaveBeenCalled()
   expect(address).toMatch(/^http:\/\/127\.0\.0\.1:/)
   await expect(fetch(address)).rejects.toThrow()
-  await withLocalApi(up, quiet, async () => {
-    await expect
-      .poll(async () => (await Effect.runPromise(api.task(id))).reason, {
-        timeout: 5000,
-      })
-      .toBe('run_failed:secret_missing')
+  await withLocalApi(up, io, async () => {
+    await Effect.runPromise(api.wait(id), { signal })
+    expect((await Effect.runPromise(api.task(id))).reason).toBe(
+      'run_failed:secret_missing',
+    )
   })
   await checkStopped(data.path)
-}, 20000)
+})
 
-it.each([true, false])(
+it.for([true, false])(
   'reports pending work without cutting off a slow stop (terminal: %s)',
-  async (errorTty) => {
-    await using data = await mkdtempDisposable(join(tmpdir(), 'nigel-slow-'))
-    const port = await freePort()
+  async (errorTty, { data, signal }) => {
+    const port = await reservePort()
     const up = startOptions(data.path, port)
     const lines: string[] = []
     const io = {
       ...quiet,
+      signal,
       errorTty,
       stderr: (line: string) => lines.push(line),
     }
@@ -301,6 +343,7 @@ it.each([true, false])(
           ),
         })),
       )
+    signal.addEventListener('abort', () => release.resolve(), { once: true })
     const stopped = withLocalApi(up, io, async () => {
       vi.useFakeTimers({
         toFake: ['setInterval', 'clearInterval', 'performance'],
@@ -333,239 +376,218 @@ it.each([true, false])(
       }
     }
   },
-  20000,
 )
 
-it('cancels a blocked migration, releases PostgreSQL and starts again immediately', async () => {
-  await using data = await mkdtempDisposable(join(tmpdir(), 'nigel-interrupt-'))
-  const up = startOptions(data.path, await freePort())
+it('cancels a blocked migration, releases PostgreSQL and starts again immediately', async ({
+  data,
+  signal,
+}) => {
+  const up = startOptions(data.path, await reservePort())
   const controller = new AbortController()
+  const statement = 'select pg_advisory_xact_lock(42)'
+  await using holders = new AsyncDisposableStack()
+  using layer = vi.spyOn(Database, 'layer')
   using _migration = vi.spyOn(migrations, 'migrate').mockReturnValueOnce(
     Effect.gen(function* () {
       const db = yield* Database
-      return yield* db.transaction((tx) =>
-        Effect.gen(function* () {
-          yield* Effect.forkChild(tx.query('select pg_sleep(30)'))
-          const sleeping = db.query(
-            `select 1 from pg_stat_activity where wait_event = 'PgSleep'`,
-          )
-          while (!(yield* sleeping).length) yield* Effect.sleep(10)
-          controller.abort('SIGTERM')
-          return yield* Effect.never
-        }),
+      const [address = ''] = layer.mock.calls[0] ?? []
+      holders.use(
+        yield* Effect.promise(() => holdLock(address, statement, signal)),
       )
+      yield* Effect.all(
+        [
+          db.transaction((tx) => tx.query(statement)),
+          Effect.andThen(
+            blockedOnLock(db),
+            Effect.sync(() => controller.abort('SIGTERM')),
+          ),
+        ],
+        { concurrency: 2 },
+      )
+      return []
     }),
   )
   const ready = vi.fn(async () => {})
   await expect(
-    withLocalApi(up, { ...quiet, signal: controller.signal }, ready),
+    withLocalApi(
+      up,
+      { ...quiet, signal: AbortSignal.any([signal, controller.signal]) },
+      ready,
+    ),
   ).rejects.toBe('SIGTERM')
   expect(ready).not.toHaveBeenCalled()
   await expect(
     readFile(join(data.path, 'pg', 'postmaster.pid')),
   ).rejects.toMatchObject({ code: 'ENOENT' })
-  await withLocalApi(up, quiet, ready)
+  await withLocalApi(up, { ...quiet, signal }, ready)
   expect(ready).toHaveBeenCalledOnce()
-}, 20000)
+})
 
-it.each([
+it.for([
   'restart snapshot',
   'unwanted transcripts',
   'first claim',
   'first claim on ownership loss',
   'next claim with a live attempt',
   'heartbeat on ownership loss',
-])(
-  'cancels a blocked read: %s',
-  async (phase) => {
-    await using data = await mkdtempDisposable(
-      join(tmpdir(), 'nigel-snapshot-'),
+])('cancels a blocked read: %s', async (phase, { data, signal }) => {
+  const port = await reservePort()
+  const up = startOptions(data.path, port)
+  const controller = new AbortController()
+  const startup = phase === 'restart snapshot'
+  const heartbeat = phase === 'heartbeat on ownership loss'
+  const live = heartbeat || phase === 'next claim with a live attempt'
+  const table = heartbeat
+    ? 'runs'
+    : phase === 'unwanted transcripts'
+      ? 'transcripts'
+      : 'unresolved_executions'
+  // Why the migration role: the application cannot lock transcripts exclusively.
+  using migration = vi.spyOn(Database, 'layer')
+  const checkpoint: NonNullable<Timing['checkpoint']> = {
+    step: 'blocked.startup',
+    stage: null,
+    run: null,
+    attempt: null,
+  }
+  const timing = currentTiming.getStore()
+  if (timing) timing.checkpoint = checkpoint
+  const locked = Promise.withResolvers<Statements>()
+  let holder: Awaited<ReturnType<typeof holdLock>> | undefined
+  const lock = async () => {
+    checkpoint.step = 'blocked.lock'
+    const [address] = migration.mock.calls[0] ?? []
+    if (!address) throw new Error('Missing migration connection')
+    holder = await holdLock(
+      address,
+      `lock table ${table} in access exclusive mode`,
+      signal,
     )
-    const port = await freePort()
-    const up = startOptions(data.path, port)
-    const controller = new AbortController()
-    const startup = phase === 'restart snapshot'
-    const heartbeat = phase === 'heartbeat on ownership loss'
-    const live = heartbeat || phase === 'next claim with a live attempt'
-    const table = heartbeat
-      ? 'runs'
-      : phase === 'unwanted transcripts'
-        ? 'transcripts'
-        : 'unresolved_executions'
-    // Why the migration role: the application cannot lock transcripts exclusively.
-    using migration = vi.spyOn(Database, 'layer')
-    const release = new AbortController()
-    const checkpoint: NonNullable<Timing['checkpoint']> = {
-      step: 'blocked.startup',
-      stage: null,
-      run: null,
-      attempt: null,
-    }
-    const timing = currentTiming.getStore()
-    if (timing) timing.checkpoint = checkpoint
-    let locked: Statements | undefined
-    let holding: Promise<void> | undefined
-    const lock = async () => {
-      checkpoint.step = 'blocked.lock'
-      const [address] = migration.mock.calls[0] ?? []
-      if (!address) throw new Error('Missing migration connection')
-      const acquired = Promise.withResolvers<void>()
-      holding = Effect.runPromise(
-        Effect.scoped(
-          Effect.gen(function* () {
-            const db = yield* Database.connect(address)
-            return yield* db.transaction((tx) =>
-              Effect.gen(function* () {
-                yield* tx.query(`lock table ${table} in access exclusive mode`)
-                locked = tx
-                checkpoint.step = 'blocked.query'
-                acquired.resolve()
-                return yield* Effect.never
-              }),
-            )
-          }),
-        ),
-        { signal: release.signal },
-      ).catch((error) => {
-        if (!release.signal.aborted) acquired.reject(error)
-      })
-      await acquired.promise
-    }
-    const open = postgres.startDatabase
-    using _db = vi
-      .spyOn(postgres, 'startDatabase')
-      .mockImplementationOnce(async (...args) => {
-        const db = await open(...args)
-        try {
-          if (startup) await lock()
-          return db
-        } catch (error) {
-          await db.stop()
-          throw error
-        }
-      })
-    // Why before initialization: admission and control both read on their first tick.
-    const start = runner.startRunner
-    using _runner = vi.spyOn(runner, 'startRunner')
-    if (!startup && !live) {
-      _runner.mockImplementationOnce((...args) =>
-        Effect.andThen(Effect.promise(lock), start(...args)),
-      )
-    }
-    const fake = await Effect.runPromise(
-      fakeHarnessAdapter({
-        name: 'claude-code',
-        versions: ['1.2.3'],
-        script: () => [{ type: 'hang' }],
-      }),
+    checkpoint.step = 'blocked.query'
+    locked.resolve(holder.tx)
+  }
+  const open = postgres.startDatabase
+  using _db = vi
+    .spyOn(postgres, 'startDatabase')
+    .mockImplementationOnce(async (...args) => {
+      const db = await open(...args)
+      try {
+        if (startup) await lock()
+        return db
+      } catch (error) {
+        await db.stop()
+        throw error
+      }
+    })
+  // Why before initialization: admission and control both read on their first tick.
+  const start = runner.startRunner
+  using _runner = vi.spyOn(runner, 'startRunner')
+  if (!startup && !live) {
+    _runner.mockImplementationOnce((...args) =>
+      Effect.andThen(Effect.promise(lock), start(...args)),
     )
-    using _adapter = vi
-      .spyOn(claude, 'claudeCodeAdapter')
-      .mockReturnValue(Effect.succeed(fake))
-    let task: string | undefined
-    const ready = vi.fn(async () => new Promise<void>(() => {}))
-    let rejected = false
-    const starting = withLocalApi(
-      up,
-      { ...quiet, signal: controller.signal },
-      async (start) => {
-        if (live) {
-          checkpoint.step = 'blocked.firstPrompt'
-          if (start.status !== 'ready') throw new Error('Not ready')
-          const api = apiClient(
-            port,
-            await readFile(join(data.path, 'token'), 'utf8'),
-          )
-          await Effect.runPromise(api.apply({ files: definition('news') }))
-          task = (
-            await Effect.runPromise(
-              api.createTask({ project: 'news', title: 'Draft' }),
-            )
-          ).id
-          await expect
-            .poll(() => fake.record[0]?.messages.length, { timeout: 5000 })
-            .toBe(1)
-          await lock()
-          // Why invalidate admission: the next claim must refresh its snapshot.
-          if (!heartbeat) Context.get(start.services, Admission).hold(task)()
-        }
-        return ready()
+  }
+  const prompted = Promise.withResolvers<void>()
+  const fake = await Effect.runPromise(
+    fakeHarnessAdapter({
+      name: 'claude-code',
+      versions: ['1.2.3'],
+      script: () => {
+        prompted.resolve()
+        return [{ type: 'hang' }]
       },
-    ).catch((error) => {
-      rejected = true
-      return error
-    })
-    try {
-      const expected = phase.startsWith('first claim') ? 2 : 1
-      await expect
-        .poll(
-          async () => {
-            // Why return a sentinel: poll retries thrown errors until timeout.
-            if (rejected) return 'rejected'
-            if (!locked) return
-            await Effect.runPromise(
-              locked.query('select pg_stat_clear_snapshot()'),
-            )
-            return (
-              await Effect.runPromise(
-                locked.query(
-                  `select 1 from pg_stat_activity where wait_event_type = 'Lock'
+    }),
+  )
+  using _adapter = vi
+    .spyOn(claude, 'claudeCodeAdapter')
+    .mockReturnValue(Effect.succeed(fake))
+  let task: string | undefined
+  const ready = vi.fn(async () => new Promise<void>(() => {}))
+  const starting = withLocalApi(
+    up,
+    { ...quiet, signal: AbortSignal.any([signal, controller.signal]) },
+    async (start) => {
+      if (live) {
+        checkpoint.step = 'blocked.firstPrompt'
+        if (start.status !== 'ready') throw new Error('Not ready')
+        const api = apiClient(
+          port,
+          await readFile(join(data.path, 'token'), 'utf8'),
+        )
+        await Effect.runPromise(api.apply({ files: definition('news') }))
+        task = (
+          await Effect.runPromise(
+            api.createTask({ project: 'news', title: 'Draft' }),
+          )
+        ).id
+        await prompted.promise
+        expect(fake.record[0]?.messages).toHaveLength(1)
+        await lock()
+        // Why invalidate admission: the next claim must refresh its snapshot.
+        if (!heartbeat) Context.get(start.services, Admission).hold(task)()
+      }
+      return ready()
+    },
+  ).catch((error) => {
+    locked.reject(error)
+    return error
+  })
+  try {
+    const expected = phase.startsWith('first claim') ? 2 : 1
+    const tx = await locked.promise
+    await Effect.runPromise(
+      blockedSessions(
+        Effect.andThen(
+          tx.query('select pg_stat_clear_snapshot()'),
+          tx.query(
+            `select 1 from pg_stat_activity where wait_event_type = 'Lock'
                 and pg_backend_pid() = any(pg_blocking_pids(pid))
-                and query like $1`,
-                  [
-                    heartbeat
-                      ? 'select id, task, attempt from runs where id = any%'
-                      : phase === 'unwanted transcripts'
-                        ? '%from transcripts t join runs%'
-                        : '%from unresolved_executions%',
-                  ],
-                ),
-              )
-            ).length
-          },
-          { timeout: 10000 },
-        )
-        .toBeOneOf([expected, 'rejected'])
-      if (rejected) throw new Error(`Local API rejected at ${checkpoint.step}`)
-      clearCheckpoint()
-      const loss = heartbeat || phase === 'first claim on ownership loss'
-      if (loss && locked) await Effect.runPromise(terminateOwner(locked))
-      else controller.abort('SIGTERM')
-      await expect
-        .poll(
-          async () =>
-            readFile(join(data.path, 'pg', 'postmaster.pid')).then(
-              () => 'running',
-              (error) => error.code,
-            ),
-          { timeout: 3000 },
-        )
-        .toBe('ENOENT')
-      if (loss)
-        expect(await starting).toMatchObject({
-          message: expect.stringMatching(/Lost PostgreSQL ownership/),
-        })
-      else expect(await starting).toBe('SIGTERM')
-      expect(ready).toHaveBeenCalledTimes(startup ? 0 : 1)
-    } finally {
-      controller.abort()
-      release.abort()
-      await holding
-      await starting
-    }
-    if (live) {
-      expect(fake.record[0]?.ended).toBe(true)
-      expect(task).toBeDefined()
-      if (heartbeat) await checkStopped(data.path, task)
-      else await checkStopped(data.path, undefined, task)
-      return
-    }
-    await withLocalApi(up, quiet, async (start) => {
-      expect(start.status).toBe('ready')
-    })
-  },
-  20000,
-)
+                and query like any ($1)`,
+            [
+              // Why two: the lock can land after a heartbeat read its runs.
+              heartbeat
+                ? [
+                    'select id, task, attempt from runs where id = any%',
+                    'select state, stage, entry%from runs%for update',
+                  ]
+                : phase === 'unwanted transcripts'
+                  ? ['%from transcripts t join runs%']
+                  : ['%from unresolved_executions%'],
+            ],
+          ),
+        ),
+        expected,
+      ),
+    )
+    clearCheckpoint()
+    const loss = heartbeat || phase === 'first claim on ownership loss'
+    if (loss) await Effect.runPromise(terminateOwner(tx))
+    else controller.abort('SIGTERM')
+    if (loss)
+      expect(await starting).toMatchObject({
+        message: expect.stringMatching(/Lost PostgreSQL ownership/),
+      })
+    else expect(await starting).toBe('SIGTERM')
+    await expect(
+      readFile(join(data.path, 'pg', 'postmaster.pid')),
+    ).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(ready).toHaveBeenCalledTimes(startup ? 0 : 1)
+  } finally {
+    controller.abort()
+    await holder?.[Symbol.asyncDispose]()
+    await starting
+  }
+  if (live) {
+    expect(fake.record[0]?.ended).toBe(true)
+    expect(task).toBeDefined()
+    if (heartbeat) await checkStopped(data.path, task)
+    else await checkStopped(data.path, undefined, task)
+    return
+  }
+  await withLocalApi(up, { ...quiet, signal }, async (start) => {
+    expect(start.status).toBe('ready')
+  })
+})
 
 const terminateOwner = (app: Statements) =>
   app
@@ -574,20 +596,23 @@ const terminateOwner = (app: Statements) =>
     )
     .pipe(Effect.orDie)
 
-it.each(['service', 'give-back'])(
+it.for(['service', 'give-back'])(
   'stops execution and leaves uncertainty after lock loss during %s',
-  async (phase) => {
-    await using data = await mkdtempDisposable(join(tmpdir(), 'nigel-loss-'))
-    const port = await freePort()
+  async (phase, { data, signal }) => {
+    const port = await reservePort()
     const up = startOptions(data.path, port)
     const controller = new AbortController()
     const health = `http://127.0.0.1:${port}/health`
     let reachableDuringCleanup: boolean | undefined
+    const prompted = Promise.withResolvers<void>()
     const fake = await Effect.runPromise(
       fakeHarnessAdapter({
         name: 'claude-code',
         versions: ['1.2.3'],
-        script: () => [{ type: 'hang' }],
+        script: () => {
+          prompted.resolve()
+          return [{ type: 'hang' }]
+        },
         cleanup: Effect.promise(async () => {
           reachableDuringCleanup = await fetch(health).then(
             () => true,
@@ -611,7 +636,7 @@ it.each(['service', 'give-back'])(
     await expect(
       withLocalApi(
         up,
-        { ...quiet, signal: controller.signal },
+        { ...quiet, signal: AbortSignal.any([signal, controller.signal]) },
         async (start) => {
           if (start.status !== 'ready') throw new Error('Not ready')
           app = Context.get(start.services, Database)
@@ -625,9 +650,8 @@ it.each(['service', 'give-back'])(
               api.createTask({ project: 'news', title: 'Draft' }),
             )
           ).id
-          await expect
-            .poll(() => fake.record[0]?.messages.length, { timeout: 5000 })
-            .toBe(1)
+          await prompted.promise
+          expect(fake.record[0]?.messages).toHaveLength(1)
           if (phase === 'service') await Effect.runPromise(terminateOwner(app))
           else controller.abort('SIGINT')
           await new Promise<void>(() => {})
@@ -639,30 +663,35 @@ it.each(['service', 'give-back'])(
     expect(giveBack).toHaveBeenCalledTimes(phase === 'service' ? 0 : 1)
     await expect(fetch(health)).rejects.toThrow()
     await checkStopped(data.path, id)
-    const workspace = await withLocalApi(up, quiet, async (start) => {
-      expect(start.status).toBe('recovery_required')
-      expect(start.executions).toMatchObject([
-        { task: id, attempt: 1, held: false, terminationPending: true },
-      ])
-      const api = apiClient(
-        port,
-        await readFile(join(data.path, 'token'), 'utf8'),
-      )
-      const [execution] = (await Effect.runPromise(api.recovery(id))).executions
-      if (!execution?.inspection) throw new Error('Missing inspection')
-      await Effect.runPromise(api.cancel(id))
-      await Effect.runPromise(
-        api.acceptRisk(id, {
-          inspection: execution.inspection.cursor,
-          note: 'Checked the machine.',
-        }),
-      )
-      return join(data.path, 'workspaces', `${execution.run}-1`)
-    })
+    const workspace = await withLocalApi(
+      up,
+      { ...quiet, signal },
+      async (start) => {
+        expect(start.status).toBe('recovery_required')
+        expect(start.executions).toMatchObject([
+          { task: id, attempt: 1, held: false, terminationPending: true },
+        ])
+        const api = apiClient(
+          port,
+          await readFile(join(data.path, 'token'), 'utf8'),
+        )
+        const [execution] = (await Effect.runPromise(api.recovery(id)))
+          .executions
+        if (!execution?.inspection) throw new Error('Missing inspection')
+        await Effect.runPromise(api.cancel(id))
+        await Effect.runPromise(
+          api.acceptRisk(id, {
+            inspection: execution.inspection.cursor,
+            note: 'Checked the machine.',
+          }),
+        )
+        return join(data.path, 'workspaces', `${execution.run}-1`)
+      },
+    )
     await mkdir(workspace, { recursive: true })
     const mark = join(workspace, '.nigel-sandbox')
     await writeFile(mark, '')
-    await withLocalApi(up, quiet, async (start) => {
+    await withLocalApi(up, { ...quiet, signal }, async (start) => {
       expect(start.status).toBe('ready')
       expect(start.executions).toMatchObject([
         { task: id, terminationPending: false, cleanupPending: true },
@@ -670,12 +699,13 @@ it.each(['service', 'give-back'])(
       expect(await readFile(mark, 'utf8')).toBe('')
     })
   },
-  20000,
 )
 
-it('reports lock loss even after the last runner report', async () => {
-  await using data = await mkdtempDisposable(join(tmpdir(), 'nigel-last-'))
-  const up = startOptions(data.path, await freePort())
+it('reports lock loss even after the last runner report', async ({
+  data,
+  signal,
+}) => {
+  const up = startOptions(data.path, await reservePort())
   const open = postgres.startDatabase
   using _db = vi
     .spyOn(postgres, 'startDatabase')
@@ -697,15 +727,17 @@ it('reports lock loss even after the last runner report', async () => {
         },
       }
     })
-  await expect(withLocalApi(up, quiet, async () => {})).rejects.toThrow(
-    /Lost PostgreSQL ownership.*Restart/,
-  )
-}, 20000)
+  await expect(
+    withLocalApi(up, { ...quiet, signal }, async () => {}),
+  ).rejects.toThrow(/Lost PostgreSQL ownership.*Restart/)
+})
 
-it('keeps four default places available after a missing setup tool', async () => {
+it('keeps four default places available after a missing setup tool', async ({
+  data,
+  signal,
+}) => {
   using _startup = observeStartup()
-  await using data = await mkdtempDisposable(join(tmpdir(), 'nigel-places-'))
-  const port = await freePort()
+  const port = await reservePort()
   const up = startOptions(data.path, port)
   using _adapter = vi.spyOn(claude, 'claudeCodeAdapter').mockReturnValue(
     fakeHarnessAdapter({
@@ -714,7 +746,7 @@ it('keeps four default places available after a missing setup tool', async () =>
       script: () => [{ type: 'hang' }],
     }),
   )
-  await withLocalApi(up, quiet, async () => {
+  await withLocalApi(up, { ...quiet, signal }, async () => {
     const api = apiClient(
       port,
       await readFile(join(data.path, 'token'), 'utf8'),
@@ -728,23 +760,23 @@ it('keeps four default places available after a missing setup tool', async () =>
     await Effect.runPromise(api.apply({ files: definition('notes') }))
     const tasks: string[] = []
     for (let n = 1; n <= 5; n++) tasks.push((await create(`Note ${n}`)).id)
-    await expect
-      .poll(async () => (await Effect.runPromise(api.task(failed.id))).reason, {
-        timeout: 5000,
-      })
-      .toBe('run_failed:setup_failed')
-    await expect
-      .poll(
-        async () =>
-          Promise.all(
-            tasks.map(async (id) => {
-              const view = await Effect.runPromise(api.task(id))
-              return view.queuedRun?.waitsForPlace ? 'full' : view.run?.state
-            }),
-          ),
-        { timeout: 10000, interval: 250 },
-      )
-      .toEqual(['running', 'running', 'running', 'running', 'full'])
+    await Effect.runPromise(api.wait(failed.id), { signal })
+    expect((await Effect.runPromise(api.task(failed.id))).reason).toBe(
+      'run_failed:setup_failed',
+    )
+    await Promise.all(
+      tasks
+        .slice(0, 4)
+        .map((id) => observeEvent(api, id, 'run.started', signal)),
+    )
+    expect(
+      await Promise.all(
+        tasks.map(async (id) => {
+          const view = await Effect.runPromise(api.task(id))
+          return view.queuedRun?.waitsForPlace ? 'full' : view.run?.state
+        }),
+      ),
+    ).toEqual(['running', 'running', 'running', 'running', 'full'])
   })
   await checkStopped(data.path)
-}, 25000)
+})

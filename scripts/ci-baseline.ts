@@ -108,6 +108,7 @@ export function outsideGate(job: Pick<Job, 'name'>) {
 function verification(step: Step) {
   return (
     step.name === 'Run pnpm check' ||
+    step.name === 'Run ordinary checks' ||
     step.name === 'Run pnpm test:crash' ||
     step.name === 'Run node scripts/extended.ts run' ||
     step.name === 'Verify static' ||

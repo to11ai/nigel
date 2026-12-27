@@ -10,7 +10,13 @@ Before publication, `pnpm handoffs --draft` checks just the decisions and the se
 {
   "reserved": ["storage"],
   "decisions": {"storage": "Keep the existing database"},
-  "parent": {"number": 10, "repository_url": "https://api.github.com/repos/acme/api", "body": "## Problem Statement\nLost changes\n## Solution\nRecord changes\n## User Stories\n1. As an owner I can recover changes.\n## Implementation Decisions\nKeep the existing database\n## Testing Decisions\nReplay a change\n## Out of Scope\nBackups\n## Further Notes\nSee the recovery guide"},
+  "approvedParentBlockers": [9],
+  "parent": {
+    "number": 10,
+    "repository_url": "https://api.github.com/repos/acme/api",
+    "blockedBy": [{"number": 9, "repository_url": "https://api.github.com/repos/acme/api"}],
+    "body": "## Problem Statement\nLost changes\n## Solution\nRecord changes\n## User Stories\n1. As an owner I can recover changes.\n## Implementation Decisions\nKeep the existing database\n## Testing Decisions\nReplay a change\n## Out of Scope\nBackups\n## Further Notes\nSee the recovery guide"
+  },
   "approved": [{"number": 11, "blockedBy": []}, {"number": 12, "blockedBy": [11]}],
   "subIssues": [
     {"number": 12, "repository_url": "https://api.github.com/repos/acme/api", "blockedBy": [{"number": 11, "repository_url": "https://api.github.com/repos/acme/api"}]},
@@ -45,9 +51,10 @@ Before publication, `pnpm handoffs --draft` checks just the decisions and the se
 ## Keep expectations independent of observations
 
 - `reserved` lists the questions explicitly reserved for a person before `/grill-with-docs`. `decisions` maps each name to its recorded answer or reference. Use `[]` and `{}` when none were reserved. Keep private records local.
-- `approved` comes from the independently confirmed `/to-tickets` breakdown, mapped to issue numbers after publication. Never copy `subIssues` into it to fill a gap. `pr.ticket` names the intended ticket.
-- Read the `/to-spec` parent with `gh api 'repos/{owner}/{repo}/issues/10' --jq '{number,repository_url,body}'`. For `subIssues`, use `gh api --paginate 'repos/{owner}/{repo}/issues/10/sub_issues' --jq '.[] | {number,repository_url}'`. For **each** child read `gh api --paginate 'repos/{owner}/{repo}/issues/12/dependencies/blocked_by' --jq '.[] | {number,repository_url}'` with its number. Include closed issues too. Use `[]` only for a known empty list. Stop on incomplete reads. The check rejects links outside the parent's repository. Membership and blocker direction must match exactly, in any order.
-- Read the `/pr` body with `gh pr view 13 --json body` and set `changesDesign` from the diff under `docs/design/`. Use the skills' literal `##` headings and same-line field values. Put `Closes #12` and `Part of #10` at the start of lines or sentences outside comments and examples. A design change needs a nonempty Design section. This checks template structure, not arbitrary Markdown or GitHub's eventual closing action.
+- Map the [approved split](agents/development.md#publish-only-the-approved-split) to issue numbers. Use its parent prerequisites for `approvedParentBlockers` and the remaining child edges for `approved`. Never derive either from GitHub observations. `pr.ticket` names the intended ticket.
+- Read the `/to-spec` parent with `gh api 'repos/{owner}/{repo}/issues/10' --jq '{number,repository_url,body}'`. For `subIssues`, use `gh api --paginate 'repos/{owner}/{repo}/issues/10/sub_issues' --jq '.[] | {number,repository_url}'`.
+- Fill `blockedBy` on the parent and each child with `gh api --paginate 'repos/{owner}/{repo}/issues/10/dependencies/blocked_by' --jq '.[] | {number,repository_url}'` using its number. Include closed issues too. Use `[]` only for a known empty list. Stop on incomplete reads. The check rejects links outside the parent's repository. Membership and blocker direction must match exactly, in any order. Older snapshots without either parent list check child edges only. Supplying just one list fails.
+- Read the `/pr` body with `gh pr view 13 --json body`. Set `changesDesign` from the diff using the [Design criteria](../.agents/skills/pr/SKILL.md#design), not from the PR text. Use the skills' literal `##` headings and same-line field values. Put `Closes #12` and `Part of #10` at the start of lines or sentences outside comments and examples. A design change needs a nonempty Design section. This checks template structure, not arbitrary Markdown or GitHub's eventual closing action.
 
 ## What counts as section content
 

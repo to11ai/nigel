@@ -193,12 +193,16 @@ function actions(
     assert.ok(line.startsWith(`${part}=`))
     outputs[part] = line.slice(part.length + 1)
   }
-  const run = () =>
+  const run = (split = true) =>
     spawnSync(process.execPath, command, {
       cwd,
       env: {
         ...env,
-        RESULTS: JSON.stringify(outputs),
+        RESULTS: JSON.stringify({
+          ...outputs,
+          root: split ? undefined : outputs.root,
+        }),
+        ROOT: split ? outputs.root : undefined,
         AFFECTED: outputs.affected,
       },
       encoding: 'utf8',
@@ -336,6 +340,7 @@ test('Actions reports the split independently of the required check', () => {
   assert.match(first.stdout, /Required check: failure/)
   assert.match(first.stdout, /Advisory parallel verdict: pass/)
   assert.match(first.stdout, /PR feedback only/)
+  assert.equal(run(false).status, 0)
   env.MATRIX = 'cancelled'
   assert.equal(run().status, 1)
   outputs.root = 'private malformed output'

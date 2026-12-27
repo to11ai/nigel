@@ -1,5 +1,4 @@
 import { ok } from 'node:assert/strict'
-import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -22,10 +21,11 @@ import {
   readOpenGate,
   reject,
 } from '../helpers/engine.ts'
-import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import { awaitTask, runWithFakes } from '../helpers/execution.ts'
 import { call, claim, report, submit } from '../helpers/runner.ts'
 import { applyFiles } from '../helpers/snapshots.ts'
 import { alice, withStore } from '../helpers/store.ts'
+import { outputOf, runCommand } from './command.ts'
 
 const root = resolve(import.meta.dirname, '../../../..')
 const feature = Effect.gen(function* () {
@@ -49,9 +49,8 @@ it.effect(
       Effect.gen(function* () {
         const task = yield* feature
         const run = yield* queuedRun(task)
-        const { sessions } = yield* runWithFakes(
+        const interview = runWithFakes(
           (_, prompt) => {
-            if (prompt.includes('# Stage: spec')) return [{ type: 'hang' }]
             if (prompt.includes('Use 200.'))
               return [
                 {
@@ -80,16 +79,28 @@ it.effect(
           },
           {
             provider: (fake) => ({ ...fake, name: 'local' }),
-            warmPeriod: 1000,
+            warmPeriod: 0,
           },
         )
-        for (const [index, text] of ['Use /health.', 'Use 200.'].entries()) {
-          yield* untilTask(
-            task,
-            (t) =>
-              t.runs[run]?.state === 'paused' &&
-              t.runs[run]?.attempt === index + 1,
+        // Why: a fresh runner claims the requeued interview on startup,
+        // independent of when the previous runner scheduled its next claim.
+        const round = (attempt: number, state: 'paused' | 'succeeded') =>
+          Effect.scoped(
+            Effect.gen(function* () {
+              const runner = yield* interview
+              yield* awaitTask(
+                task,
+                (t) =>
+                  t.runs[run]?.state === state &&
+                  t.runs[run]?.attempt === attempt,
+              )
+              yield* runner.stop
+              assert.lengthOf(runner.sessions, 1)
+              return runner.sessions[0]?.messages[0]
+            }),
           )
+        for (const [index, text] of ['Use /health.', 'Use 200.'].entries()) {
+          yield* round(index + 1, 'paused')
           yield* answerQuestion({
             task,
             writer: 'person',
@@ -98,7 +109,7 @@ it.effect(
             text,
           })
         }
-        yield* untilTask(task, (t) => t.runs[run]?.state === 'succeeded')
+        const prompt = yield* round(3, 'succeeded')
         for (const text of [
           'Found the router.',
           'Which path?',
@@ -107,7 +118,7 @@ it.effect(
           'Which status?',
           'Use 200.',
         ]) {
-          assert.include(sessions[2]?.messages[0], text)
+          assert.include(prompt, text)
         }
         assert.deepStrictEqual(
           (yield* eventsOf(task))
@@ -209,7 +220,7 @@ it.effect(
           const check = yield* next('check_spec')
           ok(check.spec.kind === 'action')
           const result = join(dir, `result-${check.run}`)
-          execFileSync('sh', ['-ec', check.spec.command], {
+          outputOf('sh', ['-ec', check.spec.command], {
             cwd: root,
             env: {
               PATH: process.env.PATH,
@@ -367,7 +378,10 @@ it.effect('the ticketer can edit only the exact workspace breakdown', () =>
         },
         { provider: (fake) => ({ ...fake, name: 'local' }) },
       )
-      yield* untilTask(task, (t) => t.runs[run]?.state === 'succeeded')
+      yield* awaitTask(
+        task,
+        (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state === 'succeeded',
+      )
       assert.deepStrictEqual(
         (yield* eventsOf(task))
           .filter((e) => e.type === 'permission.decided')
@@ -412,7 +426,7 @@ const split = Effect.fnUntraced(function* (
   )
   writeFileSync(join(dir, input.path), text)
   const result = join(dir, 'result')
-  const { status } = spawnSync('sh', ['-ec', check.spec.command], {
+  const { status } = runCommand('sh', ['-ec', check.spec.command], {
     cwd: root,
     env: {
       PATH: process.env.PATH,
@@ -420,7 +434,6 @@ const split = Effect.fnUntraced(function* (
       NIGEL_RESULT_FILE: result,
     },
   })
-  ok(status !== null)
   const file = JSON.parse(readFileSync(result, 'utf8'))
   yield* report(check, {
     state: 'succeeded',

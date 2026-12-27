@@ -1372,7 +1372,7 @@ function report(
 }
 
 test('Actions checks synthetic attestations without trusting a PR record', () => {
-  const claim = readFileSync('docs/design/attestation.example.json', 'utf8')
+  const claim = readFileSync('docs/operations/attestation.example.json', 'utf8')
   const { result, summary } = report(page({ body: claim }))
   assert.equal(result.attestation, 'unverified')
   assert.equal(result.status, report(page()).result.status)
@@ -1403,8 +1403,8 @@ test('fixture failures do not change live trust or eligibility', (t) => {
   const root = mkdtempSync(resolve('.amp/in/orb-backup/fixtures-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   cpSync('scripts', `${root}/scripts`, { recursive: true })
-  mkdirSync(`${root}/docs/design`, { recursive: true })
-  const file = 'docs/design/attestation.example.json'
+  mkdirSync(`${root}/docs/operations`, { recursive: true })
+  const file = 'docs/operations/attestation.example.json'
   const example = JSON.parse(readFileSync(file, 'utf8'))
   example.record.repository = 'acme/other'
   for (const status of ['incomplete', 'mismatch']) {
@@ -2287,233 +2287,296 @@ test('only a push of the check workflow expects Compare affected to skip', (t) =
   assert.equal(report('push', 'FAILURE'), 'unknown')
 })
 
-test('live eligibility requires scoped clearance for the complete advisory failure set', (t) => {
-  const { live, digest, supply } = liveFixture(t)
-  const unstable = { mergeStateStatus: 'UNSTABLE' }
-  const repo = 'https://github.com/acme/api'
-  const run = `${repo}/actions/runs/41`
-  const infrastructure = {
-    id: 'db',
-    name: 'Compare database',
-    conclusion: 'CANCELLED',
-  }
-  const aggregate = {
-    id: 'verdict',
-    name: 'Compare verdict',
-    conclusion: 'FAILURE',
-  }
-  const advisory = {
-    run,
-    workflowId: 42,
-    infrastructure,
-    aggregate,
-    attribution: `${repo}/issues/3#issuecomment-1`,
-    clearance: `${url}#issuecomment-2`,
-  }
-  const cleared = { ...evidence, advisory }
-  const jobs = [
-    attempt,
-    infrastructure,
-    aggregate,
-    ...['ordinary', 'selection', 'extended', 'crash'].map((name) => ({
-      id: name,
-      name,
-      conclusion: 'SUCCESS',
-    })),
-    ...['static', 'root', 'pure', 'smoke', 'affected'].map((part) => ({
-      id: part,
-      name: `Compare ${part}`,
-      conclusion: 'SUCCESS',
-    })),
-  ].map((job, i) => ({ ...job, url: `${repo}/runs/${i + 1}` }))
-  const suite = {
-    id: 'ci',
-    app: { databaseId: 15368 },
-    workflowRun: {
-      url: run,
-      event: 'pull_request',
-      runAttempt: 1,
-      workflow: { databaseId: 42, url: `${repo}/actions/workflows/check.yml` },
-    },
-    checkRuns: connection(...jobs),
-  }
-  function comparison({
-    runs = jobs,
-    provenance = {},
-    required = 'check',
-    count = 1,
-  }: {
-    runs?: typeof jobs
-    provenance?: object
-    required?: string
-    count?: number
-  } = {}) {
-    const current = { ...suite, ...provenance, checkRuns: connection(...runs) }
-    const snapshot = page(
-      unstable,
-      connection(
-        ...runs.map((job) => ({
-          ...job,
-          status: 'COMPLETED',
-          isRequired: job.name === 'check' || job.name === required,
-          checkSuite: current,
-        })),
-      ),
+for (const root of ['Compare root', 'root'])
+  test(`live eligibility requires scoped clearance for the complete advisory failure set with ${root}`, (t) => {
+    const { live, digest, supply } = liveFixture(t)
+    const unstable = { mergeStateStatus: 'UNSTABLE' }
+    const repo = 'https://github.com/acme/api'
+    const run = `${repo}/actions/runs/41`
+    const infrastructure = {
+      id: 'db',
+      name: 'Compare database',
+      conclusion: 'CANCELLED',
+    }
+    const aggregate = {
+      id: 'verdict',
+      name: 'Compare verdict',
+      conclusion: 'FAILURE',
+    }
+    const advisory = {
+      run,
+      workflowId: 42,
+      infrastructure,
+      aggregate,
+      attribution: `${repo}/issues/3#issuecomment-1`,
+      clearance: `${url}#issuecomment-2`,
+    }
+    const cleared = { ...evidence, advisory }
+    const jobs = [
+      attempt,
+      infrastructure,
+      aggregate,
+      { id: 'root', name: root, conclusion: 'SUCCESS' },
+      ...['ordinary', 'selection', 'extended', 'crash'].map((name) => ({
+        id: name,
+        name,
+        conclusion: 'SUCCESS',
+      })),
+      ...['static', 'pure', 'smoke', 'affected'].map((part) => ({
+        id: part,
+        name: `Compare ${part}`,
+        conclusion: 'SUCCESS',
+      })),
+    ].map((job, i) => ({ ...job, url: `${repo}/runs/${i + 1}` }))
+    const suite = {
+      id: 'ci',
+      app: { databaseId: 15368 },
+      workflowRun: {
+        url: run,
+        event: 'pull_request',
+        runAttempt: 1,
+        workflow: {
+          databaseId: 42,
+          url: `${repo}/actions/workflows/check.yml`,
+        },
+      },
+      checkRuns: connection(...jobs),
+    }
+    function comparison({
+      runs = jobs,
+      provenance = {},
+      required = 'check',
+      count = 1,
+    }: {
+      runs?: typeof jobs
+      provenance?: object
+      required?: string
+      count?: number
+    } = {}) {
+      const current = {
+        ...suite,
+        ...provenance,
+        checkRuns: connection(...runs),
+      }
+      const snapshot = page(
+        unstable,
+        connection(
+          ...runs.map((job) => ({
+            ...job,
+            status: 'COMPLETED',
+            isRequired: job.name === 'check' || job.name === required,
+            checkSuite: current,
+          })),
+        ),
+      )
+      Object.assign(snapshot.data.repository.pullRequest.headRef.target, {
+        checkSuites: { nodes: [current], totalCount: count },
+      })
+      return snapshot
+    }
+    assert.equal(live(comparison()).status, 'unknown')
+    const allowed = live(comparison(), supply(cleared))
+    assert.equal(allowed.status, 'eligible')
+    assert.deepEqual(allowed.advisory, advisory)
+    assert.equal(allowed.authority, 'unknown')
+    assert.equal(live(comparison(), digest).status, 'unknown')
+    for (const change of [
+      { clearance: undefined },
+      { attribution: '' },
+      { workflowId: 43 },
+      { run: `${run}1` },
+      { aggregate: undefined },
+      { aggregate: { ...aggregate, id: 'other' } },
+      { infrastructure: { ...infrastructure, conclusion: 'FAILURE' } },
+    ])
+      assert.equal(
+        live(
+          comparison(),
+          supply({ ...evidence, advisory: { ...advisory, ...change } }),
+        ).status,
+        'unknown',
+      )
+    for (const change of [
+      { revision: { ...revision, merge: revision.head } },
+      { confirmations: 'unknown' },
+      { checks: 'failed' },
+      { reviews: 'failed' },
+      { dependencies: 'unknown' },
+    ])
+      assert.notEqual(
+        live(comparison(), supply({ ...cleared, ...change })).status,
+        'eligible',
+      )
+    const trusted = supply(cleared)
+    for (const conclusion of ['CANCELLED', 'SKIPPED', 'TIMED_OUT']) {
+      const runs = jobs.map((job) =>
+        job.name === root ? { ...job, conclusion } : job,
+      )
+      assert.equal(live(comparison({ runs }), trusted).status, 'unknown')
+    }
+    const rootFailure = { id: 'root', name: root, conclusion: 'FAILURE' }
+    const onlyAggregateFailed = jobs.map((job) =>
+      job.name === infrastructure.name
+        ? { ...job, conclusion: 'SUCCESS' }
+        : job,
     )
-    Object.assign(snapshot.data.repository.pullRequest.headRef.target, {
-      checkSuites: { nodes: [current], totalCount: count },
-    })
-    return snapshot
-  }
-  assert.equal(live(comparison()).status, 'unknown')
-  const allowed = live(comparison(), supply(cleared))
-  assert.equal(allowed.status, 'eligible')
-  assert.deepEqual(allowed.advisory, advisory)
-  assert.equal(allowed.authority, 'unknown')
-  assert.equal(live(comparison(), digest).status, 'unknown')
-  for (const change of [
-    { clearance: undefined },
-    { attribution: '' },
-    { workflowId: 43 },
-    { run: `${run}1` },
-    { aggregate: undefined },
-    { aggregate: { ...aggregate, id: 'other' } },
-    { infrastructure: { ...infrastructure, conclusion: 'FAILURE' } },
-  ])
+    const rootRuns = onlyAggregateFailed.map((job) =>
+      job.name === root ? { ...job, ...rootFailure } : job,
+    )
     assert.equal(
       live(
-        comparison(),
-        supply({ ...evidence, advisory: { ...advisory, ...change } }),
+        comparison({ runs: rootRuns }),
+        supply({
+          ...cleared,
+          advisory: { ...advisory, infrastructure: rootFailure },
+        }),
       ).status,
-      'unknown',
+      root === 'Compare root' ? 'eligible' : 'unknown',
     )
-  for (const change of [
-    { revision: { ...revision, merge: revision.head } },
-    { confirmations: 'unknown' },
-    { checks: 'failed' },
-    { reviews: 'failed' },
-    { dependencies: 'unknown' },
-  ])
-    assert.notEqual(
-      live(comparison(), supply({ ...cleared, ...change })).status,
-      'eligible',
-    )
-  const trusted = supply(cleared)
-  for (const change of [
-    { labels: connection({ name: 'hold' }) },
-    { reviewDecision: 'CHANGES_REQUESTED' },
-  ]) {
-    const snapshot = comparison()
-    Object.assign(snapshot.data.repository.pullRequest, change)
-    assert.equal(live(snapshot, trusted).status, 'blocked')
-  }
-  for (const change of [
-    { app: null },
-    { app: { databaseId: 1 } },
-    { workflowRun: null },
-    { workflowRun: { ...suite.workflowRun, runAttempt: 2 } },
-    { workflowRun: { ...suite.workflowRun, event: 'push' } },
-  ]) {
-    const snapshot = comparison({ provenance: change })
-    assert.equal(live(snapshot, trusted).status, 'unknown')
-  }
-  const mixed = comparison({ required: infrastructure.name })
-  assert.equal(live(mixed, trusted).status, 'blocked')
-  function failing(name: string) {
-    return comparison({
+    supply(cleared)
+    if (root === 'root') {
+      assert.equal(
+        live(
+          comparison({ runs: onlyAggregateFailed }),
+          supply({
+            ...cleared,
+            advisory: {
+              ...advisory,
+              infrastructure: { ...rootFailure, name: 'Compare root' },
+            },
+          }),
+        ).status,
+        'unknown',
+      )
+      supply(cleared)
+      const mixedLayout = comparison({
+        runs: [
+          ...jobs,
+          {
+            id: 'legacy',
+            name: 'Compare root',
+            conclusion: 'SUCCESS',
+            url: `${repo}/runs/99`,
+          },
+        ],
+      })
+      assert.equal(live(mixedLayout, trusted).status, 'unknown')
+    }
+    for (const change of [
+      { labels: connection({ name: 'hold' }) },
+      { reviewDecision: 'CHANGES_REQUESTED' },
+    ]) {
+      const snapshot = comparison()
+      Object.assign(snapshot.data.repository.pullRequest, change)
+      assert.equal(live(snapshot, trusted).status, 'blocked')
+    }
+    for (const change of [
+      { app: null },
+      { app: { databaseId: 1 } },
+      { workflowRun: null },
+      { workflowRun: { ...suite.workflowRun, runAttempt: 2 } },
+      { workflowRun: { ...suite.workflowRun, event: 'push' } },
+    ]) {
+      const snapshot = comparison({ provenance: change })
+      assert.equal(live(snapshot, trusted).status, 'unknown')
+    }
+    const mixed = comparison({ required: infrastructure.name })
+    assert.equal(live(mixed, trusted).status, 'blocked')
+    function failing(name: string) {
+      return comparison({
+        runs: jobs.map((job) =>
+          job.name === name ? { ...job, conclusion: 'FAILURE' } : job,
+        ),
+      })
+    }
+    const extra = failing('Compare static')
+    assert.equal(live(extra, trusted).status, 'unknown')
+    const unexpected = comparison({
+      runs: [
+        ...jobs,
+        {
+          id: 'extra',
+          name: 'extra',
+          url: `${repo}/runs/99`,
+          conclusion: 'SUCCESS',
+        },
+      ],
+    })
+    assert.equal(live(unexpected, trusted).status, 'unknown')
+    for (const name of ['ordinary', 'selection', 'extended', 'crash', root]) {
+      assert.equal(live(failing(name), trusted).status, 'unknown')
+      const missing = comparison({
+        runs: jobs.filter((job) => job.name !== name),
+      })
+      assert.equal(live(missing, trusted).status, 'unknown')
+    }
+    const skipped = comparison({
       runs: jobs.map((job) =>
-        job.name === name ? { ...job, conclusion: 'FAILURE' } : job,
+        job.name === 'crash' ? { ...job, conclusion: 'SKIPPED' } : job,
       ),
     })
-  }
-  const extra = failing('Compare static')
-  assert.equal(live(extra, trusted).status, 'unknown')
-  const unexpected = comparison({
-    runs: [
-      ...jobs,
-      {
-        id: 'extra',
-        name: 'extra',
-        url: `${repo}/runs/99`,
-        conclusion: 'SUCCESS',
-      },
-    ],
-  })
-  assert.equal(live(unexpected, trusted).status, 'unknown')
-  for (const name of ['ordinary', 'selection', 'extended', 'crash']) {
-    assert.equal(live(failing(name), trusted).status, 'unknown')
-    const missing = comparison({
-      runs: jobs.filter((job) => job.name !== name),
+    assert.equal(live(skipped, trusted).status, 'unknown')
+    const docs = comparison({
+      runs: jobs.map((job) =>
+        job.name === 'extended' ? { ...job, conclusion: 'SKIPPED' } : job,
+      ),
     })
-    assert.equal(live(missing, trusted).status, 'unknown')
-  }
-  const skipped = comparison({
-    runs: jobs.map((job) =>
-      job.name === 'crash' ? { ...job, conclusion: 'SKIPPED' } : job,
-    ),
-  })
-  assert.equal(live(skipped, trusted).status, 'unknown')
-  const docs = comparison({
-    runs: jobs.map((job) =>
-      job.name === 'extended' ? { ...job, conclusion: 'SKIPPED' } : job,
-    ),
-  })
-  assert.equal(live(docs, trusted).status, 'eligible')
-  docs.data.repository.pullRequest.labels = connection({
-    name: 'test:extended',
-  })
-  assert.equal(live(docs, trusted).status, 'unknown')
-  const green = jobs.map((job) => ({
-    ...job,
-    id: `retry-${job.id}`,
-    url: `${job.url}0`,
-    conclusion: 'SUCCESS',
-  }))
-  for (const rerun of [green, []]) {
-    const replacement = {
-      ...suite,
-      id: 'replacement',
-      workflowRun: { ...suite.workflowRun, url: `${repo}/actions/runs/51` },
-      checkRuns: connection(...rerun),
+    assert.equal(live(docs, trusted).status, 'eligible')
+    docs.data.repository.pullRequest.labels = connection({
+      name: 'test:extended',
+    })
+    assert.equal(live(docs, trusted).status, 'unknown')
+    const green = jobs.map((job) => ({
+      ...job,
+      id: `retry-${job.id}`,
+      url: `${job.url}0`,
+      conclusion: 'SUCCESS',
+    }))
+    for (const rerun of [green, []]) {
+      const replacement = {
+        ...suite,
+        id: 'replacement',
+        workflowRun: { ...suite.workflowRun, url: `${repo}/actions/runs/51` },
+        checkRuns: connection(...rerun),
+      }
+      for (const suites of [
+        [replacement, suite],
+        [suite, replacement],
+      ]) {
+        const reopened = comparison()
+        const target = reopened.data.repository.pullRequest.headRef.target
+        target.checkSuites = connection(...suites)
+        target.statusCheckRollup.contexts = connection(
+          ...target.statusCheckRollup.contexts.nodes,
+          ...rerun.map((job) => ({
+            ...job,
+            status: 'COMPLETED',
+            isRequired: job.name === 'check',
+            checkSuite: replacement,
+          })),
+        )
+        const report = live(reopened, trusted)
+        assert.equal(report.status, 'unknown')
+        assert.match(JSON.stringify(report), /Compare database.*CANCELLED/)
+        assert.match(JSON.stringify(report), /Compare verdict.*FAILURE/)
+      }
     }
-    for (const suites of [
-      [replacement, suite],
-      [suite, replacement],
-    ]) {
-      const reopened = comparison()
-      const target = reopened.data.repository.pullRequest.headRef.target
-      target.checkSuites = connection(...suites)
-      target.statusCheckRollup.contexts = connection(
-        ...target.statusCheckRollup.contexts.nodes,
-        ...rerun.map((job) => ({
-          ...job,
-          status: 'COMPLETED',
-          isRequired: job.name === 'check',
-          checkSuite: replacement,
-        })),
-      )
-      const report = live(reopened, trusted)
-      assert.equal(report.status, 'unknown')
-      assert.match(JSON.stringify(report), /Compare database.*CANCELLED/)
-      assert.match(JSON.stringify(report), /Compare verdict.*FAILURE/)
-    }
-  }
-  const incomplete = comparison({ count: 2 })
-  assert.equal(live(incomplete, trusted).status, 'unknown')
-  const unexplained = failing(infrastructure.name)
-  assert.equal(live(unexplained, trusted).status, 'unknown')
-  assert.equal(live(unexplained, supply(evidence)).status, 'unknown')
-  const retried = page({}, connection(check))
-  Object.assign(retried.data.repository.pullRequest.headRef.target, {
-    checkSuites: connection(suite),
+    const incomplete = comparison({ count: 2 })
+    assert.equal(live(incomplete, trusted).status, 'unknown')
+    const unexplained = failing(infrastructure.name)
+    assert.equal(live(unexplained, trusted).status, 'unknown')
+    assert.equal(live(unexplained, supply(evidence)).status, 'unknown')
+    const retried = page({}, connection(check))
+    Object.assign(retried.data.repository.pullRequest.headRef.target, {
+      checkSuites: connection(suite),
+    })
+    const history = live(retried)
+    assert.equal(history.status, 'unknown')
+    assert.match(JSON.stringify(history), /Compare database.*CANCELLED/)
+    assert.match(JSON.stringify(history), /Compare verdict.*FAILURE/)
+    const hidden = page({}, connection({ ...check, checkSuite: suite }))
+    assert.equal(live(hidden).status, 'unknown')
   })
-  const history = live(retried)
-  assert.equal(history.status, 'unknown')
-  assert.match(JSON.stringify(history), /Compare database.*CANCELLED/)
-  assert.match(JSON.stringify(history), /Compare verdict.*FAILURE/)
-  const hidden = page({}, connection({ ...check, checkSuite: suite }))
-  assert.equal(live(hidden).status, 'unknown')
-})
 
 test('trusted live evidence cannot override missing checks or other gates', (t) => {
   const { live, supply, file } = liveFixture(t)

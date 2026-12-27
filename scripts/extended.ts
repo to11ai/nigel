@@ -59,6 +59,7 @@ if (import.meta.main) {
     RECEIPT,
     CURRENT,
     ORDINARY,
+    ROOT,
     SELECTION,
     EXTENDED,
   } = process.env
@@ -130,7 +131,7 @@ if (import.meta.main) {
     (pr ? mode === 'replay' : mode === 'candidate')
   ) {
     console.log(
-      `### Required check · ${commit}\n\nOrdinary: ${ORDINARY} · Selection: ${SELECTION} · Extended: ${EXTENDED}\n`,
+      `### Required check · ${commit}\n\nOrdinary: ${ORDINARY}${mode === 'check' ? ` · Root: ${ROOT}` : ''} · Selection: ${SELECTION} · Extended: ${EXTENDED}\n`,
     )
     for (const name of scenarioNames) {
       const required = names.includes(name)
@@ -157,6 +158,11 @@ if (import.meta.main) {
     }
     if (ORDINARY !== 'success' || process.env.ORDINARY_SHA !== commit)
       throw new Error('Ordinary checks failed, missing or stale')
+    if (
+      mode === 'check' &&
+      (ROOT !== 'success' || process.env.ROOT_SHA !== commit)
+    )
+      throw new Error('Root checks failed, missing or stale')
     if (SELECTION !== 'success' || PLAN !== plan)
       throw new Error('Selection failed, missing or stale')
     if (

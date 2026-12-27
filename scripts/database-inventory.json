@@ -2,7 +2,7 @@
   {
     "tier": "affected",
     "reason": "Starter file handling and offline machine checks use local paths and environment values without starting PostgreSQL.",
-    "fault": "A refused init overwrites an entry or doctor creates the data directory it inspects.",
+    "fault": "A refused init overwrites an entry, doctor creates the data directory it inspects or a failed start hides the missing package.",
     "cases": [
       "cli/doctor.test.ts > doctor checks the Node boundary without a client or credentials",
       "cli/doctor.test.ts > doctor keeps each diagnostic on one line and preserves the JSON path",
@@ -20,7 +20,8 @@
       "cli/init.test.ts > interrupted init rolls back only its own entries (concurrent save: false)",
       "cli/init.test.ts > interrupted init rolls back only its own entries (concurrent save: true)",
       "cli/init.test.ts > interrupted setup does not create a starter or report success",
-      "cli/init.test.ts > rollback keeps an in-place save made before the first write returns"
+      "cli/init.test.ts > rollback keeps an in-place save made before the first write returns",
+      "e2e/first-start.test.ts > installed doctor, up and init explain failures without creating data"
     ]
   },
   {
@@ -30,6 +31,15 @@
     "cases": [
       "cli/init.test.ts > init creates a tested project with three approval paths",
       "e2e/first-start.test.ts > installed init and up finish a first task without edits or a login"
+    ]
+  },
+  {
+    "tier": "mandatory",
+    "reason": "The installed quick starts run a local command and simulate the Claude Code review cases against embedded PostgreSQL.",
+    "fault": "The command produces no downloadable notice or the worker cannot pass the review cases without credentials.",
+    "cases": [
+      "e2e/first-start.test.ts > the installed command quick start produces the notice without an agent",
+      "e2e/first-start.test.ts > the installed Claude Code quick start checks the worker and review cases offline"
     ]
   },
   {
@@ -281,8 +291,6 @@
     "reason": "Transaction rollback, task row locks and the time read after waiting depend on independent sessions.",
     "fault": "Two changes read the same task head before either commits.",
     "cases": [
-      "store/database.test.ts > a database that a hook takes is there in a test",
-      "store/database.test.ts > a database that a hook takes outlives the test before",
       "store/database.test.ts > a deadlock > is a defect in a test",
       "store/database.test.ts > a statement that got no answer > fails with NoAnswerError when the connection could not be opened",
       "store/database.test.ts > a statement that got no answer > fails with NoAnswerError when the connection ended and cannot be opened again",
@@ -293,8 +301,9 @@
       "store/database.test.ts > a test database > is separate from another test database",
       "store/database.test.ts > a test database > names the constraint that a statement broke",
       "store/database.test.ts > a test database > refuses to let the role of the control plane create a table",
+      "store/database.test.ts > a test database that a test takes > detects drift in the final fold and still drops the database",
+      "store/database.test.ts > a test database that a test takes > drops an interrupted migration before the next setup",
       "store/database.test.ts > a test database that a test takes > is dropped when the test ends",
-      "store/database.test.ts > a test database that a test takes > is there while the test runs",
       "store/database.test.ts > a transaction > that fails leaves nothing behind",
       "store/database.test.ts > a transaction > that is interrupted leaves nothing behind",
       "store/database.test.ts > a transaction > that is interrupted when no new connection gets through ends",
@@ -1413,7 +1422,8 @@
       "runner/limits.test.ts > a blocked batch cannot hide an idle session",
       "runner/limits.test.ts > a failed interrupt during the interrupt wait preserves the budget stop",
       "runner/limits.test.ts > a failed interrupt during the interrupt wait preserves the kept result",
-      "runner/limits.test.ts > a failed redirect checks the remaining budget after cleanup",
+      "runner/limits.test.ts > a failed redirect checks the remaining budget after cleanup at 4999 ms",
+      "runner/limits.test.ts > a failed redirect checks the remaining budget after cleanup at 5000 ms",
       "runner/limits.test.ts > a failed stream during the interrupt wait preserves the budget stop",
       "runner/limits.test.ts > a failed stream during the interrupt wait preserves the kept result",
       "runner/limits.test.ts > a forced end awaits its notice receipt without charging for it",
@@ -1862,6 +1872,7 @@
       "api/recovery.test.ts > retry cannot spend more time until the new limit exceeds active time",
       "api/recovery.test.ts > returns the new run and both ends of the retry change",
       "api/recovery.test.ts > the CLI distinguishes accepted risk from a verified stop after restart",
+      "api/reference.test.ts > creates and recovers the documented task only with local authorization",
       "api/steering.test.ts > binds a redirect to a run across attempts but never across replacements",
       "api/steering.test.ts > distinguishes an unavailable database from a lost commit reply without retrying",
       "api/steering.test.ts > keeps the winning closure and identifies only the late answer as a comment",
@@ -1887,6 +1898,7 @@
       "cli/decision.test.ts > sends one decision and distinguishes a lost reply from watching: end",
       "cli/decision.test.ts > sends one decision and distinguishes a lost reply from watching: interrupt",
       "cli/decision.test.ts > sends one decision and distinguishes a lost reply from watching: lost",
+      "cli/definition-reference.test.ts > the reference quote needs fresh approval and cannot be two kinds of gate",
       "cli/journey.test.ts > downloads both versions of a binary after their workspaces disappear",
       "cli/journey.test.ts > publishes the reviewed revision and verifies the receipt through the executable",
       "cli/list.test.ts > lists the newest twenty creations across projects, breaking ties by id",
@@ -1992,11 +2004,17 @@
       "factory/conformance.test.ts > the dependent waits for a verified, independently met outcome: wrong provenance",
       "factory/conformance.test.ts > the dependent waits for a verified, independently met outcome: wrong revision",
       "factory/conformance.test.ts > the dependent waits for a verified, independently met outcome: wrong tree",
-      "factory/planning.test.ts > a regression reaches the builder and each new head gets its own measurement",
       "factory/planning.test.ts > a small bug still needs a reproduction and security assessment",
+      "factory/planning.test.ts > after a corrected regression > reviewers get only the corrected head and returning to the builder measures the next one",
+      "factory/planning.test.ts > after an incomplete evaluation > a resolved conflict is checked and measured again when main moves on",
+      "factory/planning.test.ts > on a task branch > a correction uses the checked base and refuses an unexpected task head",
+      "factory/planning.test.ts > on a task branch > a regression reaches the builder and each new head gets its own measurement",
+      "factory/planning.test.ts > on a task branch > each specialist gets the base checkout and refuses an unexpected head",
       "factory/planning.test.ts > only the current reviewed plan can be approved",
-      "factory/reviews.test.ts > a replacement attempt gets only its own correction and removal clears both copies",
-      "factory/reviews.test.ts > independent reviews recheck security findings, then skip security after a clean report",
+      "factory/reviews.test.ts > after a correction request > a replacement attempt gets only its own correction and removal clears both copies",
+      "factory/reviews.test.ts > after a pending security recheck > independent reviews recheck security findings, then skip security after a clean report",
+      "factory/reviews.test.ts > after a security finding > the first review stops and the next build checks security again",
+      "factory/reviews.test.ts > each first reviewer can write only its own report",
       "factory/specification.test.ts > a cyclic breakdown stops before ticket approval",
       "factory/specification.test.ts > a fresh interview recovers discoveries and answers from both rounds",
       "factory/specification.test.ts > an oversized interview or document can be corrected before the draft check",
@@ -2165,6 +2183,14 @@
       "api/inspection.test.ts > requires authentication before rejecting unknown fields on inspection reads",
       "api/recovery.test.ts > authenticates every recovery action and refuses unexpected fields before execution",
       "api/steering.test.ts > refuses caller identity, trust and owner before reaching the engine"
+    ]
+  },
+  {
+    "tier": "affected",
+    "reason": "The HTTP reference check compares route registrations, schemas and source text with the page without querying PostgreSQL.",
+    "fault": "A public route or input field is absent from the HTTP reference.",
+    "cases": [
+      "api/reference.test.ts > has one HTTP reference entry per public method and path"
     ]
   },
   {

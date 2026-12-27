@@ -1,8 +1,9 @@
 import { once } from 'node:events'
 import { createServer, get } from 'node:http'
 import { assert, it } from '@effect/vitest'
-import { Effect, Fiber, Stream } from 'effect'
+import { Effect, Fiber, Queue, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
+import { vi } from 'vitest'
 import { apiClient } from '../../src/api/client.ts'
 import { listenForApi } from '../../src/api/server.ts'
 import { createTask } from '../../src/engine/create.ts'
@@ -10,6 +11,7 @@ import { cancelTask } from '../../src/engine/move.ts'
 import { confirmOver } from '../../src/runs/confirm.ts'
 import { defaults } from '../../src/store/defaults.ts'
 import { readLivePage } from '../../src/store/thread.ts'
+import { observeTimers } from '../helpers/clock.ts'
 import { createProjectAndTask, newTask } from '../helpers/engine.ts'
 import { call, claimed } from '../helpers/runner.ts'
 import { alice, comment, withStore } from '../helpers/store.ts'
@@ -18,20 +20,20 @@ const headers = { Authorization: 'Bearer local' }
 
 // The peer receives the close after the local interrupt has returned.
 const afterRelease = (url: string) =>
-  TestClock.withLive(
-    Effect.gen(function* () {
-      for (;;) {
-        const reply = yield* Effect.promise((signal) =>
-          fetch(url, { headers, signal }),
-        )
+  Effect.promise((signal) =>
+    /* external poll: the HTTP peer has no quota release notification */ vi.waitUntil(
+      async () => {
+        const reply = await fetch(url, { headers, signal })
         if (reply.status !== 503) return reply
-        yield* Effect.promise(() => reply.body?.cancel() ?? Promise.resolve())
-        yield* Effect.sleep(20)
-      }
-    }).pipe(Effect.timeout(2000)),
+        await reply.body?.cancel()
+      },
+      { timeout: 2000 },
+    ),
   )
 
-const shorten = (limits: Partial<Record<keyof typeof defaults.live, number>>) =>
+const setLimits = (
+  limits: Partial<Record<keyof typeof defaults.live, number>>,
+) =>
   Effect.acquireRelease(
     Effect.sync(() => {
       const saved = { ...defaults.live }
@@ -43,6 +45,13 @@ const shorten = (limits: Partial<Record<keyof typeof defaults.live, number>>) =>
         Object.assign(defaults.live, saved)
       }),
   )
+
+// Why above the suite ceiling: only a wake-up can end a case with these limits.
+const withoutPolling = setLimits({
+  waitMs: 120_000,
+  pollMs: 120_000,
+  heartbeatMs: 120_000,
+})
 
 it.effect(
   'keeps a terminal cutoff across pages and includes later writes on a fresh read',
@@ -78,7 +87,7 @@ it.effect(
   () =>
     withStore(({ app }) =>
       Effect.gen(function* () {
-        yield* shorten({ streams: 1, waits: 1, heartbeatMs: 60, pollMs: 100 })
+        yield* setLimits({ streams: 1, waits: 1, heartbeatMs: 60, pollMs: 100 })
         const { task } = yield* createProjectAndTask
         const ready = Promise.withResolvers<void>()
         const port = yield* listenForApi('local', {
@@ -133,7 +142,7 @@ it.effect(
   () =>
     withStore(({ app, owner }) =>
       Effect.gen(function* () {
-        yield* shorten({ streams: 1, writeMs: 150 })
+        yield* setLimits({ streams: 1, writeMs: 150 })
         const { task, project } = yield* createProjectAndTask
         const independent = yield* createTask(newTask(project))
         const { cursor: after } = yield* comment(task, 'start')
@@ -236,24 +245,22 @@ it.effect(
         if (!address || typeof address === 'string')
           return yield* Effect.die('Expected TCP')
         const client = apiClient(address.port, 'local')
+        const { provide, starts } = yield* observeTimers(
+          (ms) => ms > 0 && ms < 5000,
+        )
         const reading = yield* Effect.forkChild(
-          Stream.runCollect(client.follow(task)),
+          Stream.runCollect(client.follow(task)).pipe(provide),
         )
         for (const [index, ms] of [1000, 2000, 4000, 1000].entries()) {
           const request = requests[index]
           assert.isDefined(request)
           yield* Effect.promise(() => request.promise)
           const gateway = gateways[index]
-          if (gateway)
-            yield* TestClock.withLive(
-              Effect.promise(() => gateway.closed.promise).pipe(
-                Effect.timeout(1000),
-              ),
-            )
-          else yield* TestClock.withLive(Effect.sleep(30))
-          yield* TestClock.adjust(ms - 1)
+          if (gateway) yield* Effect.promise(() => gateway.closed.promise)
+          assert.equal(yield* Queue.take(starts), ms)
+          yield* /* virtual timer: before reconnect */ TestClock.adjust(ms - 1)
           assert.lengthOf(paths, index + 1)
-          yield* TestClock.adjust(1)
+          yield* /* virtual timer: reconnect */ TestClock.adjust(1)
         }
         const events = yield* Fiber.join(reading)
         assert.deepEqual(
@@ -277,7 +284,10 @@ it.effect(
   () =>
     withStore(({ app }) =>
       Effect.gen(function* () {
+        yield* withoutPolling
         const messages: string[] = []
+        const notified = Promise.withResolvers<void>()
+        const { provide, starts } = yield* observeTimers((ms) => ms === 300)
         const ready = Promise.withResolvers<void>()
         const ended = Promise.withResolvers<void>()
         const back = Promise.withResolvers<void>()
@@ -290,6 +300,7 @@ it.effect(
             listen(
               (task) => {
                 messages.push(task)
+                notified.resolve()
                 wake(task)
               },
               () => {
@@ -298,20 +309,24 @@ it.effect(
                 else back.resolve()
               },
             ).pipe(Effect.ensuring(Effect.sync(() => ended.resolve()))),
-        })
+        }).pipe(provide)
         yield* Effect.promise(() => ready.promise)
         const { task } = yield* createProjectAndTask
         const url = `http://127.0.0.1:${port}/tasks/${task}/events/stream`
         const a = yield* Effect.promise(() => fetch(url, { headers }))
         const b = yield* Effect.promise(() => fetch(url, { headers }))
+        yield* Effect.promise(() => notified.promise)
         assert.deepEqual(messages, [task])
         const sessions = yield* app.query(
           `select pg_terminate_backend(pid) from pg_stat_activity where datname=current_database() and query='listen nigel_task'`,
         )
         assert.lengthOf(sessions, 1)
         yield* Effect.promise(() => ended.promise)
+        yield* Queue.take(starts)
         yield* cancelTask({ task, writer: 'person', actor: alice })
-        yield* TestClock.adjust(300)
+        yield* TestClock.adjust(299)
+        assert.equal(connections, 1)
+        yield* TestClock.adjust(1)
         yield* Effect.promise(() => back.promise)
         for (const r of [a, b])
           assert.match(
@@ -328,7 +343,7 @@ it.effect(
   () =>
     withStore(({ app }) =>
       Effect.gen(function* () {
-        yield* shorten({ disconnectedMs: 20 })
+        yield* setLimits({ disconnectedMs: 20 })
         const { task } = yield* createProjectAndTask
         let checks = 0
         const port = yield* listenForApi('local', {
@@ -347,7 +362,10 @@ it.effect(
         const reply = yield* Effect.promise(() =>
           fetch(`http://127.0.0.1:${port}/tasks/${task}/wait?timeout=300`, {
             headers,
-            signal: AbortSignal.timeout(2000),
+            signal:
+              /* external deadline: a stalled HTTP read must end */ AbortSignal.timeout(
+                2000,
+              ),
           }),
         )
         assert.equal(checks, 2)
@@ -372,13 +390,44 @@ it.effect('expires with the last head and stops for a question', () =>
           field: 'timeout',
         })
       }
-      const start = performance.now()
-      assert.deepEqual(yield* client.wait(task, 40), {
-        state: 'open',
+      const initial = {
+        state: 'open' as const,
         reason: null,
         head: (yield* client.task(task)).head,
+      }
+      assert.deepEqual(yield* client.wait(task, 40), initial)
+      yield* comment(task, 'new head')
+      const latest = { ...initial, head: (yield* client.task(task)).head }
+      // Why a scripted peer: an early open snapshot must leave the client
+      // waiting for the rest of its deadline, even if only one millisecond remains.
+      const paths: string[] = []
+      const peer = createServer((req, res) => {
+        paths.push(req.url ?? '')
+        vi.advanceTimersByTime(paths.length === 1 ? 39 : 1)
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(paths.length === 1 ? initial : latest))
       })
-      assert.isAtLeast(performance.now() - start, 39)
+      yield* Effect.promise(() =>
+        once(peer.listen(0, '127.0.0.1'), 'listening'),
+      )
+      try {
+        const address = peer.address()
+        if (!address || typeof address === 'string')
+          return yield* Effect.die('Expected TCP')
+        vi.useFakeTimers({ toFake: ['performance'] })
+        assert.deepEqual(
+          yield* apiClient(address.port, 'local').wait(task, 40),
+          latest,
+        )
+        assert.deepEqual(paths, [
+          `/tasks/${task}/wait?timeout=40`,
+          `/tasks/${task}/wait?timeout=1`,
+        ])
+      } finally {
+        vi.useRealTimers()
+        peer.close()
+        peer.closeAllConnections()
+      }
       const run = yield* claimed
       yield* call(run, 'ask', { questions: [{ text: 'Proceed?' }] })
       const waiting = yield* client.wait('issue-to-pr#1')
@@ -394,10 +443,45 @@ it.effect(
   () =>
     withStore(({ app }) =>
       Effect.gen(function* () {
+        yield* withoutPolling
         const { task } = yield* createProjectAndTask
         const run = yield* claimed
-        const port = yield* listenForApi('local', app)
+        const ready = Promise.withResolvers<void>()
+        const observed = Promise.withResolvers<void>()
+        const listen = app.listen
+        assert.isDefined(listen)
+        const port = yield* listenForApi('local', {
+          ...app,
+          listen: (wake, connected) =>
+            listen(wake, () => {
+              connected()
+              ready.resolve()
+            }),
+          transaction: (body) => {
+            let observes = false
+            return app
+              .transaction((tx) =>
+                body({
+                  query: (sql, params) => {
+                    observes ||= sql.includes('from questions')
+                    return tx.query(sql, params)
+                  },
+                }),
+              )
+              .pipe(
+                Effect.tap(() =>
+                  Effect.sync(() => {
+                    if (observes) observed.resolve()
+                  }),
+                ),
+              )
+          },
+        })
+        yield* Effect.promise(() => ready.promise)
         const client = apiClient(port, 'local')
+        const waiting = yield* Effect.forkChild(client.wait(task))
+        // The wait has read the open task, so only a later wake-up can end it.
+        yield* Effect.promise(() => observed.promise)
         const { streamCursor: after } = yield* client.task(task)
         const url = `http://127.0.0.1:${port}/tasks/${task}/events/stream?after=bad`
         const bad = yield* Effect.promise(() => fetch(url, { headers }))
@@ -408,6 +492,7 @@ it.effect(
         )
         yield* comment(task, 'between requests')
         yield* cancelTask({ task, writer: 'person', actor: alice })
+        assert.equal((yield* Fiber.join(waiting)).state, 'cancelled')
         assert.equal((yield* client.wait(task)).state, 'cancelled')
         const reply = yield* Effect.promise(() =>
           fetch(url, { headers: { ...headers, 'Last-Event-ID': after } }),

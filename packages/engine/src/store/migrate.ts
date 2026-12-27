@@ -1,8 +1,6 @@
-// Migrations. Each file in `migrations/` is applied once, in the order of the
-// names, each in a transaction of its own, with the owner role. The table of
-// applied migrations holds the SHA-256 of each file, and an applied file that
-// has changed is refused. The rule and its "Why" are in "The database in 0.1"
-// in docs/design/implementation.md.
+// Why check applied files before writing: changing one could leave databases
+// with the same migration names but different schemas.
+// See docs/operations/upgrades.md#migrations.
 
 import { readdir, readFile } from 'node:fs/promises'
 import { Effect, Schema } from 'effect'

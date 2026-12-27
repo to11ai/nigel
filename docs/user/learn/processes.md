@@ -9,6 +9,8 @@ Your team can make a video that plays perfectly and still send the wrong cut. Ho
 
 A **project** is a product you build on nigel. The [content project](../review-a-video.md) turns short briefs into videos. Its **process** describes the work and the rules that put it in order. You define that process once and use it for many videos.
 
+A **definition** is the folder of files that describes your project. See the [definition language](../reference/definitions.md) for a complete example you can check offline.
+
 ## Tasks and stages
 
 One request for a `sunset` video is a **task**. Making the cut, checking it and delivering it are **stages**, the individual steps of the process. Each stage names the steps it needs first. Delivery has to wait for editing and review to pass, even if the finished video file already exists.
@@ -53,3 +55,5 @@ nigel task tail "$id" --from-start --json
 3. Match each value in `payload.files` to the `cursor` of an earlier `artifact.added` event. Its `payload.path` gives the filename. The cursor identifies the version.
 
 On a local machine, nigel attributes answers to the operating system account that started nigel. The record can’t distinguish people sharing that account or prove that anyone watched the video.
+
+To check a release from your own application, [read the same events over HTTP](../reference/http.md#get-tasksidevents).

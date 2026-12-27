@@ -16,7 +16,7 @@ async function race(
   grantConsent: boolean,
 ) {
   const a = starts.use(await launch(home, { grantConsent }))
-  const b = starts.use(await launch(home, { grantConsent, exclude: a.port }))
+  const b = starts.use(await launch(home, { grantConsent }))
   const [one, two] = await Promise.all([a.snapshot(), b.snapshot()])
   const [owner, loser] = one.status === 'ready' ? [a, b] : [b, a]
   expect([one, two]).toContainEqual(

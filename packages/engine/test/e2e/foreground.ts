@@ -8,9 +8,9 @@ import { Effect } from 'effect'
 import { expect } from 'vitest'
 import { foldTask } from '../../src/engine/fold.ts'
 import { withFolder } from '../../src/local/folder.ts'
-import { freePort } from '../../src/local/postgres.ts'
 import { Database } from '../../src/store/database.ts'
 import { driftOf } from '../helpers/fold.ts'
+import { reservePort } from '../local/startup.ts'
 
 export async function install(home: string) {
   const engine = fileURLToPath(new URL('../../', import.meta.url))
@@ -128,16 +128,14 @@ export async function launch(
   {
     folder = 'data',
     grantConsent,
-    exclude,
     preload,
   }: {
     folder?: string
     grantConsent?: boolean
-    exclude?: number
     preload?: URL
   } = {},
 ) {
-  const port = await freePort(0, exclude)
+  const port = await reservePort()
   const env = {
     HOME: home,
     PATH: `${home}/node_modules/.bin:${dirname(process.execPath)}:/usr/bin:/bin`,
@@ -206,7 +204,7 @@ export async function launch(
       const connect = Database.connect(
         `postgres://${app.user}:${app.password}@127.0.0.1:${database.port}/postgres`,
       )
-      return Effect.runPromise(
+      const check = Effect.runPromise(
         Effect.scoped(
           Effect.gen(function* () {
             const db = yield* connect
@@ -215,6 +213,18 @@ export async function launch(
           }),
         ),
       )
+      // Why race: an aborted check would still wait for the pool to close.
+      const stalled = Promise.withResolvers<never>()
+      const deadline =
+        /* external deadline: fail a stalled fold check */ setTimeout(
+          () => stalled.reject(new Error('The fold check did not finish')),
+          15000,
+        )
+      try {
+        return await Promise.race([check, stalled.promise])
+      } finally {
+        clearTimeout(deadline)
+      }
     },
     task,
     history: (id: string) => command(['task', 'tail', id, '-n', '100']),

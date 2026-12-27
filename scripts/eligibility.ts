@@ -14,7 +14,7 @@ const query = `query($owner:String!, $name:String!, $number:Int!) {
   repository(owner:$owner, name:$name) {
     nameWithOwner defaultBranchRef { name } viewerPermission
     pullRequest(number:$number) {
-      number url updatedAt state isDraft mergeStateStatus baseRefName baseRefOid headRefOid changedFiles
+      number url createdAt updatedAt state isDraft mergeStateStatus baseRefName baseRefOid headRefOid changedFiles
       headRepository { nameWithOwner }
       labels(first:100) { totalCount nodes { name } }
       baseRef { target { oid } }
@@ -94,6 +94,7 @@ export type Page = {
       viewerPermission: string
       pullRequest: {
         number: number
+        createdAt: string
         updatedAt: string
         headRepository?: { nameWithOwner: string } | null
         headRef: {
@@ -292,6 +293,11 @@ function matchesAdvisory(page: Page, advisory: Advisory, forced: boolean) {
       )
         return false
       found = true
+      if (suite.checkRuns.nodes.some(({ name }) => name === 'root')) {
+        if (advisory.infrastructure.name === 'Compare root') return false
+        expected.delete('Compare root')
+        expected.add('root')
+      }
     }
     for (const attempt of suite.checkRuns.nodes) {
       const { id, name, conclusion } = attempt

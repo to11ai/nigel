@@ -1,0 +1,80 @@
+{
+  "expected": {
+    "repository": "acme/api",
+    "pr": 17,
+    "target": "main",
+    "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "tree": "cccccccccccccccccccccccccccccccccccccccc",
+    "approval": "approval-7",
+    "requirements": ["criterion-1", "constraint-2"],
+    "entry": 2,
+    "round": 3,
+    "rules": [
+      {
+        "id": "policy",
+        "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      }
+    ],
+    "checks": [
+      { "id": "suite", "status": "pass" },
+      { "id": "skills", "status": "skip", "reason": "not_selected" }
+    ],
+    "reviewers": [
+      {
+        "id": "standards_review",
+        "model": "example-1.2",
+        "findings": [{ "id": "style", "severity": "low", "answer": "fixed" }]
+      },
+      { "id": "requirements_review", "model": "example-2.1", "findings": [] }
+    ],
+    "decision": {
+      "id": "confirmation-8",
+      "actor": "alice",
+      "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "entry": 2,
+      "round": 3,
+      "plan": "confirmed_without_plan"
+    }
+  },
+  "record": {
+    "version": 1,
+    "result": "pass",
+    "repository": "acme/api",
+    "pr": 17,
+    "target": "main",
+    "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "tree": "cccccccccccccccccccccccccccccccccccccccc",
+    "approval": "approval-7",
+    "requirements": ["criterion-1", "constraint-2"],
+    "entry": 2,
+    "round": 3,
+    "rules": [
+      {
+        "id": "policy",
+        "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      }
+    ],
+    "checks": [
+      { "id": "suite", "status": "pass" },
+      { "id": "skills", "status": "skip", "reason": "not_selected" }
+    ],
+    "reviewers": [
+      {
+        "id": "standards_review",
+        "model": "example-1.2",
+        "findings": [{ "id": "style", "severity": "low", "answer": "fixed" }]
+      },
+      { "id": "requirements_review", "model": "example-2.1", "findings": [] }
+    ],
+    "decision": {
+      "id": "confirmation-8",
+      "actor": "alice",
+      "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "entry": 2,
+      "round": 3,
+      "plan": "confirmed_without_plan"
+    }
+  }
+}

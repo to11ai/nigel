@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { type AddressInfo, connect, createServer, type Socket } from 'node:net'
-import { Context, Effect, Layer } from 'effect'
-import { inject } from 'vitest'
+import { Context, Effect } from 'effect'
+import { inject, vi } from 'vitest'
 import { Database, DatabaseError } from '../../src/store/database.ts'
 import { migrate, readMigrations } from '../../src/store/migrate.ts'
 import { driftOf, forget } from './fold.ts'
@@ -18,8 +18,7 @@ export interface TestDatabaseService {
 /**
  * A fresh database with a random name, on which the migrations that ship have
  * run with the owner role. It is dropped, with its connections, when the
- * scope closes: at the end of the test for `it.effect`, and at the end of the
- * block for `layer(TestDatabase.layer)`.
+ * scope of the test closes.
  */
 export const testDatabase = Effect.suspend(() => testDatabaseUpTo())
 
@@ -119,13 +118,32 @@ const dieOnDeadlock = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     (error) => Effect.die(error),
   )
 
-/** One test database for the tests of a block that `layer` opens. */
 export class TestDatabase extends Context.Service<
   TestDatabase,
   TestDatabaseService
->()('@nigel/engine/test/TestDatabase') {
-  static readonly layer = Layer.effect(TestDatabase, testDatabase)
-}
+>()('@nigel/engine/test/TestDatabase') {}
+
+// Why callers fork the lock holder with forkScoped: a failed wait must release
+// the lock before closing the database, or cleanup hangs and hides the failure.
+export const blockedSessions = <E>(
+  query: Effect.Effect<readonly unknown[], E>,
+  count = 1,
+) =>
+  Effect.promise((signal) =>
+    /* external poll: PostgreSQL sends no notification when a session queues for a lock */ vi.waitUntil(
+      async () => (await Effect.runPromise(query, { signal })).length >= count,
+      { timeout: 3000, interval: 10 },
+    ),
+  )
+
+export const blockedOnLock = (owner: Database['Service'], count = 1) =>
+  blockedSessions(
+    owner.query(
+      `select distinct pid from pg_locks join pg_stat_activity using (pid)
+       where not granted and datname = current_database()`,
+    ),
+    count,
+  )
 
 /** Runs a statement as the owner role in the database `postgres`. */
 export const onServer = (text: string, parameters?: ReadonlyArray<unknown>) =>

@@ -49,6 +49,21 @@ export function* prose(text: string) {
   }
 }
 
+export function referenceDrift(inventory: string[], entries: string[]) {
+  const expected = new Set(inventory)
+  const documented = new Set<string>()
+  const repeated: string[] = []
+  for (const entry of entries) {
+    if (documented.has(entry)) repeated.push(entry)
+    documented.add(entry)
+  }
+  return {
+    missing: inventory.filter((item) => !documented.has(item)),
+    stale: entries.filter((entry) => !expected.has(entry)),
+    repeated,
+  }
+}
+
 const linkTarget = /\]\([^)]*\)/g
 
 // Why: GitHub treats ASCII symbols and Unicode punctuation as boundaries

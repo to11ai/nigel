@@ -6,7 +6,8 @@ type NativeIssue = { number: number; repository_url: string }
 type Handoff = {
   reserved: string[]
   decisions: Record<string, string>
-  parent: NativeIssue & { body: string | null }
+  parent: NativeIssue & { body: string | null; blockedBy?: NativeIssue[] }
+  approvedParentBlockers?: number[]
   approved: Ticket[]
   subIssues: (NativeIssue & { blockedBy: NativeIssue[] })[]
   pr: { ticket: number; changesDesign: boolean; body: string | null }
@@ -420,6 +421,19 @@ function sections(body: string | null) {
   return result
 }
 
+function blockerSet(number: number, blockedBy: number[]) {
+  for (const blocker of blockedBy) {
+    assertIssueNumber(blocker)
+    assert(blocker !== number, `/to-tickets: #${number} blocks itself`)
+  }
+  const blockers = new Set(blockedBy)
+  assert(
+    blockers.size === blockedBy.length,
+    `/to-tickets: repeated blocker for #${number}`,
+  )
+  return blockers
+}
+
 function graph(source: string, tickets: Ticket[], parent: number) {
   assert(Array.isArray(tickets), `/to-tickets: supply ${source}`)
   const result = new Map<number, Set<number>>()
@@ -433,16 +447,7 @@ function graph(source: string, tickets: Ticket[], parent: number) {
       Array.isArray(blockedBy),
       `/to-tickets: supply blockedBy for ${source} #${number}`,
     )
-    for (const blocker of blockedBy) {
-      assertIssueNumber(blocker)
-      assert(blocker !== number, `/to-tickets: #${number} blocks itself`)
-    }
-    const blockers = new Set(blockedBy)
-    assert(
-      blockers.size === blockedBy.length,
-      `/to-tickets: repeated blocker for #${number}`,
-    )
-    result.set(number, blockers)
+    result.set(number, blockerSet(number, blockedBy))
   }
   return result
 }
@@ -505,7 +510,7 @@ function checkSpec(
 }
 
 function check(input: Handoff) {
-  const { parent, approved, subIssues, pr } = input
+  const { parent, approvedParentBlockers, approved, subIssues, pr } = input
   assertIssueNumber(parent.number)
   const findings = checkSpec(input, parent.body, ` #${parent.number}`)
   const expected = graph('approved', approved, parent.number)
@@ -533,6 +538,22 @@ function check(input: Handoff) {
     }),
     parent.number,
   )
+  if (!expected.has(pr.ticket))
+    findings.push(`/pr: #${pr.ticket} is not in the approved split`)
+  if (approvedParentBlockers !== undefined || parent.blockedBy !== undefined) {
+    assert(
+      Array.isArray(approvedParentBlockers) && Array.isArray(parent.blockedBy),
+      '/to-tickets: supply both approvedParentBlockers and parent.blockedBy',
+    )
+    expected.set(
+      parent.number,
+      blockerSet(parent.number, approvedParentBlockers),
+    )
+    observed.set(
+      parent.number,
+      blockerSet(parent.number, parent.blockedBy.map(local)),
+    )
+  }
   for (const [from, to, difference] of [
     [expected, observed, 'missing'],
     [observed, expected, 'unexpected'],
@@ -552,8 +573,6 @@ function check(input: Handoff) {
         }
     }
   }
-  if (!expected.has(pr.ticket))
-    findings.push(`/pr: #${pr.ticket} is not in the approved split`)
   return findings.concat(checkPullRequest(parent.number, pr))
 }
 
@@ -587,7 +606,9 @@ export function checkPullRequest(parent: number, pr: Handoff['pr']) {
   const design = pull.get('Design')?.trim().replace(/\s+/g, ' ')
   if (
     pr.changesDesign &&
-    (!design || /^<only when the PR changes \[code\]:.*>$/.test(design))
+    (!design ||
+      design === '<choices, confirmed departures or changes to constraints>' ||
+      /^<only when the PR changes \[code\]:.*>$/.test(design))
   )
     findings.push('/pr: fill in Design')
   const danger = pull.get('Merge Danger')
