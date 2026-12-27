@@ -124,8 +124,8 @@ Start with the [developer documentation](docs/user/index.md) to run your first t
 | --- | --- |
 | [Overview](docs/design/overview.md) | Goals, exclusions and planned flow for the first version |
 | [Architecture](docs/internals/architecture.md) | Why a control plane and how the engine coordinates work, with links to the rules for [transactions and identifiers](docs/internals/transactions.md) and [Effect](docs/internals/effect.md) |
-| [Definitions and skills](docs/design/definitions.md) | The files that describe a project, tests of a definition, how an agent gets its instructions, and packs that projects share |
-| [Tasks and the process](docs/design/tasks-and-process.md) | Signals and schedules, tasks and threads, identifiers, what an event holds, trust levels, what the thread proves, the process as a graph of stages, loops and gates, checks inside a stage, parallel stages and sub-processes, stages that share a session, the tools of an agent |
+| [Definition language](docs/user/reference/definitions.md) and [Definitions and skills](docs/design/definitions.md) | Supported syntax and test cases, how an agent gets its instructions, and the design for sharing packs across projects |
+| [From definition to decision](docs/internals/process.md) and [Tasks and the process](docs/design/tasks-and-process.md) | Validation, stage order, loops and approvals, tasks and threads, identifiers, event contents, trust levels, what the thread proves, agent tools, and plans for signals, schedules, checks inside a stage, parallel stages, sub-processes and shared sessions |
 | [Runs and sandboxes](docs/design/runs-and-sandboxes.md) | [Run lifecycle and recovery](docs/internals/run-lifecycle.md), sandboxes, access, budgets and permissions, storage |
 | [People and boards](docs/design/people-and-boards.md) | Boards, steering, roles, identity, the operator of a deployment |
 | [HTTP API and client](docs/design/http-api.md) | Routes, task inspection, live updates, decisions, downloads and recovery after a lost reply |

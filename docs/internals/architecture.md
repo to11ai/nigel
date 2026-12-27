@@ -20,6 +20,7 @@ The local runner **does not isolate work**. It runs as the user who started it. 
 
 ## Before changing the engine
 
+- For definition checks, stage order, loops or gates, trace [an invalid definition and a rejected quote](process.md).
 - For a task change, trace an [approval transaction](transactions.md) and the [Effect boundaries](effect.md) around it.
 - For a run, lease or recovery change, follow the [run lifecycle](run-lifecycle.md).
 - For a schema change, check [upgrades](../operations/upgrades.md) before changing what the engine writes.

@@ -99,6 +99,7 @@ export function inventory(paths: Set<string>) {
   include('docs/design/review-verdict.md')
   include('docs/internals/agent-access.md')
   include('docs/internals/effect.md')
+  include('docs/internals/process.md')
   include('docs/internals/run-lifecycle.md')
   include('docs/internals/test-fixtures.md')
   include('docs/internals/transactions.md')

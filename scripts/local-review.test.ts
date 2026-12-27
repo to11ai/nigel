@@ -600,6 +600,7 @@ test('risk follows moved and deleted inputs under the base rules', (t) => {
     'docs/design/implementation.md',
     'docs/internals/agent-access.md',
     'docs/internals/effect.md',
+    'docs/internals/process.md',
     'docs/internals/run-lifecycle.md',
     'docs/internals/test-fixtures.md',
     'docs/internals/transactions.md',

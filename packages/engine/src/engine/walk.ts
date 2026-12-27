@@ -1,7 +1,6 @@
-// The walk: the one function that takes a task on along the graph of its
-// process (see The process in docs/design/tasks-and-process.md). Every
-// change of the engine ends with it. It runs under the lock of the task,
-// reads only the database, and a second call appends nothing.
+// Run the walk under the task lock with database access only. Repeating
+// it without a change must append nothing. See the entry and round rules
+// in docs/internals/process.md#which-stage-can-run.
 
 import { Effect, Schema } from 'effect'
 import type {

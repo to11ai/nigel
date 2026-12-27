@@ -1,8 +1,10 @@
 # Definitions and skills
 
-The files that describe a project, how an agent gets its instructions, and how projects share parts as packs.
+Use the [definition language](../user/reference/definitions.md) for supported syntax and [From definition to decision](../internals/process.md) for the constraints on validation and execution. This design also covers later milestones.
 
 ## Definition files
+
+For a working local example, [define a process](../user/guides/design-a-process.md). The [reference](../user/reference/definitions.md#project-file) distinguishes accepted keys from features the local runner can use.
 
 A project is described by files. From 0.1 a process can consist of a single action or several actions with no agent. Such a project needs no agent files, harness, model credentials or inference budget. A single action can finish the task when it passes and the engine has kept its declared files.
 
@@ -19,17 +21,7 @@ processes/<name>.yaml     optional further processes that a stage can run (from 
 
 From 0.1-alpha `v1` also limits the UTF-8 length of each relative file path, separately from the file contents (see [Default numbers](implementation.md#default-numbers)). A definition with a longer path that passed an earlier check now fails validation and application. The engine still reads stored snapshots with longer paths so tasks can keep the definition they started with.
 
-The example takes a labelled issue of `acme/api` to a merged pull request. Its `project.yaml` is the one of the fixture `issue-to-pr` in the engine's tests.
-
-From 0.1-alpha an agent file may name `capabilities` in its front matter. A stage cannot override it. Without it the agent keeps the adapter's tested baseline and delegation is `auto`. An explicit map, even `capabilities: {}`, starts with these defaults:
-
-| Key | Choices | Default in a map |
-| --- | --- | --- |
-| `files` | `none`, `read` (includes listing and file search), `write` (includes read) | `none` |
-| `shell` | `true` or `false` | `false` |
-| `web` | `none`, `search`, `fetch`, `both` | `none` |
-| `enforcement` | `report`, `required` | `report` |
-| `delegation` | `off`, `auto`, `required` | `off` |
+From 0.1-alpha an agent file may name `capabilities` in its front matter. A stage cannot override it. See [tools and permissions](../user/reference/definitions.md#tools-and-permissions) for the choices, the different defaults for an omitted and an empty map, and today's local restrictions.
 
 For example, `capabilities: { files: read }` asks for file search without a shell or web search. The snapshot keeps the original files and its parsed `capabilities` contains only the keys the author wrote. `requestedCapabilities` supplies the defaults separately. Neither the declaration nor the request proves which tools a harness grants or which restrictions a sandbox enforces.
 
@@ -40,6 +32,8 @@ What the file can request is not what every installation can run. In 0.1-alpha t
 `auto` permits native sub-agents only if the harness qualifies, from 0.2. Through 0.1 both `auto` and `off` mean the root alone. `off` forbids delegation even on a qualified harness. `required` fails validation and apply unless the deployment has a harness of that type with `subAgents`. [The claim](runs-and-sandboxes.md#runs-runners-and-workspaces) decides again for each attempt.
 
 An explicit policy reserves 19 bytes in `run.spec` for the longer decision, `"delegation":false` with its comma. Without a policy the decision shares the allowance for prompt events. The bounded [qualification record](runs-and-sandboxes.md#runs-runners-and-workspaces) also shares that allowance. **Why.** A v1 definition that filled its allowance must still pass. The claim checks the actual list and gives `prompt_too_large` if it does not fit.
+
+**Design example, not a local quick start.** The [test fixture](../../packages/engine/test/fixtures/issue-to-pr/project.yaml) supplies `project.yaml`. The full example takes a labelled issue of `acme/api` to a merged pull request. It needs the 0.2 Docker environment and 0.3 connectors and boards. Through 0.1 nigel warns and ignores signal files and boards. A person answers the signal gate.
 
 ```yaml
 # project.yaml
@@ -132,7 +126,7 @@ start:                      # runs at the start of every run
 
 `agents/builder.md` has the form of `agents/planner.md`. The budget of `project.yaml` is for one task. Until `sources` and `network` come with 0.2, the fixture's environment fetches the code in a `setup` command (see Access without the credential in [Runs, runners and workspaces](runs-and-sandboxes.md#runs-runners-and-workspaces)).
 
-`planning` and `build` are loops. A rejected plan or failed tests end a round, and the next round starts again at `plan` or at `implement`; after three rounds the task needs a decision. `merged` passes only when the payload of its signal says that the pull request was merged (see [The process](tasks-and-process.md#the-process)).
+`planning` and `build` are loops. A [rejected plan](../internals/process.md#what-rejection-changes) or failed tests end a round, and the next round starts again at `plan` or at `implement`; after three unsuccessful rounds the task needs a decision. `merged` passes only when the payload of its signal says that the pull request was merged (see [The process](tasks-and-process.md#the-process)).
 
 A stage publishes with `publish` (from 0.2). It names a source whose changes the engine publishes, or with `content` a field of a result:
 
@@ -192,18 +186,14 @@ Rules for definitions:
   | a stage or an artifact with two keys that name a kind, or with none | its kind, and the keys that only a kind has |
   | a text that is no YAML or that nests deeper than its limit, a warning of the YAML library, an empty file, an agent file without front matter, a project file whose process holds more stages than its limit | the file |
 
-  - A stage with a fault is still a stage. Its name exists, and a stage without a kind keeps its `description`, `needs` and `when`. An agent stage without `prompt` keeps its `agent`, `needs`, `when` and `passes`.
+  - A stage without a kind keeps its `description`, `needs` and `when`. See [how to check the rest of the definition](../internals/process.md#check-what-can-still-be-read), including how to avoid reporting the same fault twice.
   - A file that is not read gets, next to its error, a problem with the level `unchecked` and the code `file_unchecked` at `/`. Its message names the error and says to run again when it is gone. For `project.yaml` it says that the process was not checked. Nothing is guessed about what such a file holds.
-  - The checks that follow the reading get what was read and the places that were not read, by file and path, and they read no file again.
-- **A definition is read once and checked as a whole.** The checks of how the files fit together run in the same pass as the reading, on what was read. No check waits until another kind of problem is gone.
-  - **No problem only repeats another one.** A check leaves out a part that was not read. An action stage whose `environment` is missing gets `missing_key` and no `unknown_environment`, and a stage that names an agent whose file could not be read is not told that the agent is missing.
-  - A definition is valid when no problem has the level `error`. A warning and a part that was not checked are no fault. The same file, path, code and message is reported once.
 - **References.** The `agent` of an agent stage names a file under `agents/` (`unknown_agent`). The `environment` of an action stage and of an agent file names a file under `environments/` (`unknown_environment`). Each name in the `skills` of an agent file and of a stage is a folder under `skills/` that holds a `SKILL.md` (`unknown_skill`). Each hint names the nearest name that exists. A skill with a label, such as `tdd@stable`, is refused with `later_milestone`, because the [skill registry](#skills) comes with 0.3.
 - **The files of the folder.** In `agents/`, `signals/`, `environments/` and `schemas/`, a file with another ending than its folder takes is a problem, so `agents/planner.yaml` is not passed over. The cases under `tests/` are no part of the definition. A file under `processes/` is refused until 0.4.
 - **Problems.** A check reports every problem of a file in one pass. A problem has a level (`error`, `warning`, or `unchecked` for a part that was not checked, which is no fault), a code, the file, the path of the key as a JSON pointer, the line and the column, a message and, where it can, a hint that says what to write instead. The code keeps its meaning for good, and a new kind of problem gets a new code. The path names the key that the problem is about also when the file does not hold it, as for a missing key, and the position is then that of the nearest key above it. A problem can be written as JSON, so the command line and the API send the same thing.
   - Messages use the words of a YAML author (text, number, list, map) and say what is expected, with an example. An unknown key names its place and the nearest key: `"promt" is not a key of an agent stage`, with the hint `Did you mean "prompt"?`. A key that another kind of stage takes says where it belongs, and a key of a later milestone names the milestone that brings it.
 - `nigel validate` checks a definition without applying it. It also checks the names that expressions read, such as `result.pr_url` and `task.results.plan_approval.approved`, against the stages and result schemas of the definition, also inside `has()` (`unknown_name`, see [The process](tasks-and-process.md#the-process)). The check follows the `properties` of an object and the `items` of a list, also below a `type` that lists one type and `"null"`, which is a field that can be `null`. A part under `oneOf`, `anyOf`, `allOf` or `$ref`, one with `additionalProperties` or `patternProperties`, an object without `properties`, a list without `items` or with `prefixItems`, and a part without one `type` is reported as not checked (`schema_part_unchecked`). A read below `filter`, `+`, `? :`, a list or a map written in the expression, `map` of a chain of its variable and `cel.bind` is checked as a read of the items that it passes on, and a read below `dyn()` or another form that passes a list on is reported as not checked (`read_unchecked`). It refuses a read of a field that its result does not list under `required` (`field_not_required`), and a use of a field that can be `null` which fails on `null`, unless the same expression compares the field with `null` (`field_can_be_null`). It warns when a person is asked only on the word of the agent that is judged (see [The process](tasks-and-process.md#the-process)).
-- `nigel apply` validates and then applies the whole definition as one unit. If validation fails, the previous definition stays active.
+- `nigel apply` [validates before applying](../internals/process.md#check-what-can-still-be-read). See the [local command](implementation.md#online-commands-in-01-alpha) for the reply and what to do if it is lost.
 - **`nigel apply` shows what changes.** It lists every file that differs from the active definition. From 0.2 it also prints what differs in control: a gate with its `who`, `when`, `subject`, `count`, `not_creator`, `object` and `on`, a change of `needs`, `when` or `passes` that lets work go on without a gate, a host, a named secret and the stage that gets it, a tool of the provider, a sandbox provider, an image, a source, a `publish`, a command of `setup`, of `start` or of an action, a permission rule, a budget and `allow_external`. It marks each change that widens what a run can reach.
   - From 0.2 the list is stored with the snapshot. At the command line `nigel apply` then asks for a yes unless `--yes` is given, and `nigel apply --dry-run` prints the list and applies nothing.
   - When the list of what widens is not empty, the call to the API carries the digest of the list. A client that did not show the list can therefore not apply it.
@@ -251,7 +241,7 @@ Rules for definitions:
 
 ## External tool servers
 
-From 0.2 each project owns its external MCP servers, catalogue approvals and grants. The deployment can restrict a grant but cannot make one for the project. The name `nigel` belongs to the engine. Import personal configuration only on explicit request for review. Never load it at startup.
+The [0.2 external MCP design](https://github.com/to11ai/nigel/issues/379) is not supported by local definitions. Each project owns its external MCP servers, catalogue approvals and grants. The deployment can restrict a grant but cannot make one for the project. The name `nigel` belongs to the engine. Import personal configuration only on explicit request for review. Never load it at startup.
 
 Discovery grants nothing. A refresh outside task execution shows the differences to a person and in machine-readable form. Publish a complete revision per server or keep the previous one. Reject duplicates, incomplete listings, repeated cursors and changes during enumeration. An outage does not prove a removal. Approval binds the server identity and each tool's name, description, schemas and other model-visible semantics. A changed or reintroduced tool needs renewed approval. An unrelated addition leaves existing approvals intact.
 
@@ -261,7 +251,7 @@ Project grants and agent selections name exact tools or `*` with optional exact 
 
 ## Tests of a definition
 
-A definition folder can hold cases in `tests/<name>.yaml`. A case runs the process through the real engine, with the fake harness and the fake sandbox, and without a model.
+See [test cases](../user/reference/definitions.md#test-cases) for the supported form and [handle a rejected draft](../user/guides/handle-rejection.md) for a worked example. A case runs the process through the real engine, with the fake harness and the fake sandbox, and without a model.
 
 ```yaml
 # tests/merged.yaml
@@ -301,7 +291,7 @@ The command checks the definition and all cases before it runs any. It reports e
 - `expect.path` lists every `stage.entered` in thread order. A second round of `planning` repeats `plan` and `plan_approval`, not `planning`. A skipped stage makes no entry. The path can be empty, for example when the only stage is skipped. `end` names a stage only if the process declares one. The report gives both paths and the first position where they differ, counting from 1, even when the state matches.
 - `expect.state` is `finished`, `waiting` or `needs_decision`. A case gives `expect.stage` exactly when the task waits or needs a decision, and `expect.reason` exactly when it needs a decision. When `check` uses up the last round of `build`, the path ends in `check`, but the task needs a decision at `build` with the reason `not_passed`.
 
-**Why check the whole path.** A task can finish with the right result even after a change removed an approval. A case that names the approval catches that change.
+See [what rejection changes](../internals/process.md#what-rejection-changes) for why the whole path matters.
 
 The [article case](../../packages/engine/test/fixtures/editorial/tests/article.yaml) gives the writer a brief in the task body. The editor rejects the first draft and approves the second. `revise` then replaces `article.md`. The [editorial definition](../../packages/engine/test/fixtures/editorial/project.yaml) gives `publish` the selector `files: [{ approved_by: review }]` because selecting `article.md` by path would deliver the unreviewed copy.
 
@@ -321,7 +311,9 @@ The observer measures elapsed time on the live monotonic clock from task creatio
 
 ## Skills
 
-A skill is a folder with a `SKILL.md` file and optional further files. It holds the instructions for one kind of work, for example how to question people about a plan. An agent file lists the skills that the agent gets:
+A [local skill](../user/reference/definitions.md#agents) holds instructions for one kind of work, for example how to question people about a plan. Through 0.1 an agent or stage names only skills in the definition. [Validation](../../packages/engine/src/definition/checks/references.ts) rejects a label such as `tdd@stable`.
+
+**Registry design from 0.3.** An agent file could then list both local and registered skills:
 
 ```yaml
 skills: [grilling, tdd@stable]
@@ -331,13 +323,17 @@ skills: [grilling, tdd@stable]
 - The skill registry belongs to the deployment, and all its projects share it. `nigel skill store <name> --dir <folder>` saves a new version. A label such as `stable` points at one version. A reference without a label means the label `latest`. A reference can also name one version, and such a reference never moves.
 - **Who may store.** A name in the registry belongs to the project whose owner stored it first. Only an owner of that project and the operator of the deployment store a version under that name or move one of its labels (see [People: watching and steering](people-and-boards.md#people-watching-and-steering)). The registry records who stored each version.
 - `nigel apply` resolves every reference to one version and stores the skill's files in the definition snapshot. A running task therefore keeps the skills it started with. `nigel apply` lists each skill whose resolved version differs from the active definition, with its digest and with who stored it. **Why.** A label can move between two applies, and the person who applies would otherwise take the new version without seeing it.
+- The registry needs no outside account. Other skill sources can be added later as plug-ins.
+
+**Delivering local skills.**
+
 - A stage can add skills to those of its agent with its own `skills` list. One agent can then do several kinds of work, for example write a spec in one stage and review code in another.
 - The runner writes each skill into the folder where the harness looks for skills. The harness adapter names that folder. When an adapter names none, the runner writes the skills into a folder `skills` of the configuration folder of the attempt, so an agent never works without the skills of its stage.
 - Before writing any skill file the runner checks the adapter folder, each skill name and each file path as relative paths. A file must stay inside its own skill folder.
-- The runner names the file of every skill in the prompt. The agent therefore reads the skills of its stage even when the harness would not load them by itself. The section stands at the end of the prompt of the first turn. Its fixed words, and those of the reminder, lie with the other fixed texts of the engine, and the runner fills in the paths and the result schema. **Why.** One place owns the words that an agent reads, and only the runner knows the paths.
+- The [runner](../../packages/engine/src/runner/runner.ts) names the file of every skill in the [prompt](../../packages/engine/src/engine/prompt.ts) and tells the agent to read and follow it before starting, even when the harness would not load it by itself. The section stands at the end of the prompt of the first turn. Its fixed words, and those of the reminder, lie with the other fixed texts of the engine, and the runner fills in the paths and the result schema. **Why.** One place owns the words that an agent reads, and only the runner knows the paths.
 - A skill that was written for a chat works unchanged. The agent is told that "the user" means the people on the task, and that the stage prompt wins where it disagrees with a skill.
-- A harness can act on the front matter of a skill that it loads, for example on a field that allows a tool in advance. Each adapter names the fields that its harness acts on, and `nigel validate` names each skill that holds one. The skill is stored as it is, because `run.spec` holds its digest.
-- The registry needs no outside account. Other skill sources can be added later as plug-ins.
+
+**Adapter requirement, not a guarantee of local validation.** A harness can act on the front matter of a skill that it loads, for example on a field that allows a tool in advance. Each adapter must name the fields that its harness acts on, and `nigel validate` must name each skill that holds one. Store the skill as it is, because `run.spec` holds its digest.
 
 **Where instructions go.** An agent learns what it needs from five places. The example is a product that writes content.
 
@@ -355,7 +351,7 @@ A prompt asks; it does not enforce. What must hold is checked by a later stage: 
 
 ## Packs
 
-From 0.4. A **pack** is a folder of definition parts that several projects share: processes, agents and skills. A team describes once how an issue becomes a pull request, as a pack, and each project adds its own stages around it.
+**0.4 design only.** The [current validator](../../packages/engine/src/definition/later.ts) rejects `packs`. A **pack** is a folder of definition parts that several projects share: processes, agents and skills. A team describes once how an issue becomes a pull request, as a pack, and each project adds its own stages around it.
 
 ```yaml
 # project.yaml
