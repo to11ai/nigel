@@ -419,6 +419,7 @@ const report = {
   reasons: reasons.slice(0, 20).map(safe),
   omitted: Math.max(0, reasons.length - 20),
 }
+const json = JSON.stringify(report)
 const shown = report.revision
 const summary = [
   '## Advisory eligibility snapshot',
@@ -467,6 +468,12 @@ const summary = [
   ),
   '```',
   '',
+  '### Advisory report (JSON)',
+  '',
+  '```json',
+  json,
+  '```',
+  '',
 ]
 appendFileSync(env.GITHUB_STEP_SUMMARY ?? '', summary.join('\n'))
-appendFileSync(env.GITHUB_OUTPUT ?? '', `report=${JSON.stringify(report)}\n`)
+appendFileSync(env.GITHUB_OUTPUT ?? '', `report=${json}\n`)
