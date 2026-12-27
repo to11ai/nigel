@@ -9,7 +9,7 @@ Start with the [working editorial copy](./design-a-process.md#start-with-a-worki
 
 ## Check the file before review
 
-In `project.yaml`, replace the `review` stage with these two stages. Line up `check` and `review` with `write` inside the `editing` loop.
+In [`project.yaml`](../reference/definitions.md#project-file), replace the `review` stage with these two stages. Line up `check` and `review` with `write` inside the `editing` loop.
 
 ```yaml
 check:
@@ -24,7 +24,7 @@ review:
   approval: { who: approver, files: [article.md] }
 ```
 
-The shell command `test -s` checks for at least one byte. Even a space counts. It only reads the file, so it’s safe to repeat. Don’t mark a command `repeatable` if a second run could repeat a payment or send a message twice.
+The shell command `test -s` checks for at least one byte. Even a space counts. It only reads the file, so it’s safe to repeat. Don’t mark a command [`repeatable`](../reference/definitions.md#actions-and-agent-stages) if a second run could repeat a payment or send a message twice.
 
 On a nonzero exit, the [stop condition](../learn/processes.md#conditions-and-exceptions) asks for a decision immediately. Without it, the loop could spend another round writing a draft.
 
