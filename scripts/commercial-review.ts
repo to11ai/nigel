@@ -35,7 +35,6 @@ type Check = Run & {
 type Comment = {
   user: { id: number; type: string }
   body: string
-  author_association: string
   updated_at: string
 }
 
@@ -154,18 +153,14 @@ function inspect(snapshot: ReturnType<typeof candidate>) {
   const comments = pages.flat()
   function latestRequest(vendor: string, trigger: RegExp) {
     let last = 0
-    for (const { user, body, author_association, updated_at } of comments) {
+    for (const { user, body, updated_at } of comments) {
+      // Why: vendors can accept a trigger from anyone, and GitHub can hide membership.
       if (user.type !== 'User' || !trigger.test(body)) continue
       const coordinator = String(user.id) === process.env.NIGEL_REVIEW_REQUESTER
-      if (
-        !coordinator &&
-        !['OWNER', 'MEMBER', 'COLLABORATOR'].includes(author_association)
-      )
-        continue
       const marker = body.match(
         /^[^\n]+\n\n<!-- nigel:(greptile|bugbot):([a-f0-9]{40}) -->$/,
       )
-      if (marker?.[1] === vendor && marker[2] !== head) continue
+      if (coordinator && marker?.[1] === vendor && marker[2] !== head) continue
       last = Math.max(last, Date.parse(updated_at))
     }
     return last
@@ -211,7 +206,7 @@ function inspect(snapshot: ReturnType<typeof candidate>) {
       ? 'hold'
       : 'complete'
   }
-  const requested = latestRequest('greptile', /^@greptile(ai)?\b/im)
+  const requested = latestRequest('greptile', /(?<!\w)@greptile(ai)?\b/i)
   const greptile = [
     check('Greptile Review', 867647, requested),
     check('Greptile Security', 867647, requested),
@@ -232,10 +227,13 @@ function inspect(snapshot: ReturnType<typeof candidate>) {
   }
 }
 
+let reason = 'Invalid nomination'
+
 function request(
   vendor: 'greptile' | 'bugbot',
   snapshot: ReturnType<typeof candidate>,
 ) {
+  reason = 'Not sent: check the requester, queue directory and frozen head'
   const { NIGEL_REVIEW_QUEUE: dir, NIGEL_REVIEW_REQUESTER: requester } =
     process.env
   if (
@@ -256,12 +254,14 @@ function request(
     throw Error('Unexpected requester')
   const trigger = vendor === 'greptile' ? '@greptileai' : 'cursor review'
   const body = `${trigger}\n\n<!-- nigel:${vendor}:${head} -->`
+  reason = 'Not sent: cannot create the claim, reconcile any existing one'
   // Why: the comment can arrive even when the reply is lost. Keep the claim on any error.
   writeFileSync(join(dir, `${number}-${vendor}`), body, {
     flag: 'wx',
     mode: 0o600,
     flush: true,
   })
+  reason = 'Not sent, claim kept: refresh the nomination'
   const fresh = inspect(snapshot)
   if (
     fresh[vendor] !== 'missing' ||
@@ -269,6 +269,7 @@ function request(
     !isDeepStrictEqual(snapshot, candidate())
   )
     throw Error('Changed nomination')
+  reason = 'Request may have been sent, claim kept: check GitHub, never resend'
   const sent = api(issue, '--method', 'POST', '-f', `body=${body}`)
   if (
     sent.user.id !== user.id ||
@@ -276,11 +277,11 @@ function request(
     !Number.isSafeInteger(sent.id)
   )
     throw Error('Unconfirmed request')
+  reason = 'Request sent, claim kept: refresh the nomination'
   candidate()
   return sent.id
 }
 
-let reason = 'Invalid nomination'
 try {
   const [flag, vendor] = options
   if (
@@ -306,11 +307,8 @@ try {
     (vendor === 'greptile' || vendor === 'bugbot') &&
     results[vendor] === 'missing' &&
     !Object.values(results).includes('hold')
-  ) {
-    reason =
-      'Check requester, queue claim and GitHub before any further request'
+  )
     comment = request(vendor, after)
-  }
   const complete = Object.values(results).every(
     (status) => status === 'complete',
   )

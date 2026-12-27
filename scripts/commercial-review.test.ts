@@ -192,8 +192,8 @@ test('an uncertain Bugbot comment is never sent twice, even before the check app
   q.checks.pop()
   assert.equal(q.inspect().bugbot, 'missing')
   assert.equal(q.writes(), '')
-  assert.equal(q.inspect('--request', 'bugbot').code, 1)
-  assert.equal(q.inspect('--request', 'bugbot').code, 1)
+  assert.match(q.inspect('--request', 'bugbot').reason, /may have been sent/)
+  assert.match(q.inspect('--request', 'bugbot').reason, /^Not sent: .*claim/)
   assert.equal(
     q.writes(),
     `body=cursor review\n\n<!-- nigel:bugbot:${head} -->\n`,
@@ -264,7 +264,7 @@ test('an unfrozen head or an unresolved claim on another head prevents a send', 
   const q = queue(t)
   q.checks.pop()
   q.data.frozen = revision.merge
-  q.inspect('--request', 'bugbot')
+  assert.match(q.inspect('--request', 'bugbot').reason, /^Not sent: .*frozen/)
   assert.equal(q.writes(), '')
   q.data.frozen = head
   writeFileSync(
@@ -308,15 +308,22 @@ test('a fresh request needs a later attempt, even with successful checks', (t) =
   assert.equal(q.inspect().status, 'inspect')
 })
 
-test('a bystander cannot forge a pending request for a different vendor', (t) => {
+test('a trigger from any commenter holds the queue, whatever head it claims', (t) => {
   const q = queue(t)
-  q.checks.length = 0
-  q.comments.length = 0
-  q.comments.push({
+  const trigger = {
     user: { id: 999, type: 'User' },
     author_association: 'NONE',
     updated_at: '2026-12-13T00:04:00Z',
-    body: `cursor review\n\n<!-- nigel:bugbot:${head} -->`,
-  })
-  assert.equal(q.inspect('--request', 'greptile').comment, 891)
+    body: 'cursor review',
+  }
+  q.comments.push(trigger)
+  assert.equal(q.inspect().bugbot, 'hold')
+  trigger.body = 'Please look again @greptileai'
+  assert.equal(q.inspect().greptile, 'hold')
+  q.checks.splice(0, 2)
+  q.comments.splice(0, 2)
+  assert.equal(q.inspect('--request', 'greptile').greptile, 'hold')
+  trigger.body = `@greptileai\n\n<!-- nigel:greptile:${revision.tree} -->`
+  assert.equal(q.inspect('--request', 'greptile').greptile, 'hold')
+  assert.equal(q.writes(), '')
 })
