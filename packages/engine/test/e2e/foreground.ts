@@ -206,7 +206,7 @@ export async function launch(
       const connect = Database.connect(
         `postgres://${app.user}:${app.password}@127.0.0.1:${database.port}/postgres`,
       )
-      return Effect.runPromise(
+      const check = Effect.runPromise(
         Effect.scoped(
           Effect.gen(function* () {
             const db = yield* connect
@@ -215,6 +215,18 @@ export async function launch(
           }),
         ),
       )
+      // Why race: an aborted check would still wait for the pool to close.
+      const stalled = Promise.withResolvers<never>()
+      const deadline =
+        /* external deadline: fail a stalled fold check */ setTimeout(
+          () => stalled.reject(new Error('The fold check did not finish')),
+          15000,
+        )
+      try {
+        return await Promise.race([check, stalled.promise])
+      } finally {
+        clearTimeout(deadline)
+      }
     },
     task,
     history: (id: string) => command(['task', 'tail', id, '-n', '100']),
