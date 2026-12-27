@@ -147,6 +147,44 @@ test('split verification times advisory feedback, assertion and final failure se
   assert.equal(advisory.feedbackWithin60, 1)
 })
 
+test('required root work supplies feedback and a timeout prevents delivery', () => {
+  const ordinary = {
+    ...job(1, 10, 180),
+    name: 'ordinary',
+    steps: [
+      {
+        name: 'Run ordinary checks',
+        completed_at: time(177),
+        conclusion: 'success',
+      },
+    ],
+  }
+  const root = {
+    ...job(2, 5, 190),
+    name: 'root',
+    steps: [
+      {
+        name: 'Verify root and definitions',
+        completed_at: time(187),
+        conclusion: 'success',
+      },
+    ],
+  }
+  const jobs = [ordinary, root, { ...job(3, 190, 200), steps: [] }]
+  const replay = () =>
+    baseline(day, (path) =>
+      path.includes('/jobs')
+        ? [{ total_count: jobs.length, jobs }]
+        : [{ total_count: 1, workflow_runs: [run] }],
+    )
+  assert.equal(replay().ordinary.feedback.median, 172)
+  assert.equal(replay().ordinary.verdict.median, 195)
+  root.steps[0]!.completed_at = time(100)
+  assert.equal(replay().ordinary.attempts[0]?.feedbackSource, 'root')
+  root.conclusion = 'timed_out'
+  assert.equal(replay().ordinary.availability.delivered, 0)
+})
+
 test('a missing aggregate gives no verdict and a short late aggregate includes the wait', () => {
   const jobs = [
     { ...job(1, 17, 25), name: 'selection', steps: [] },

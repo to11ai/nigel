@@ -62,7 +62,9 @@ export function progress(steps: Step[], log: string | null) {
   const tests = new Phase()
   const cleanup = new Phase()
   const runnerCleanup = new Phase()
-  const check = steps.find((step) => step.name === 'Run pnpm check')
+  const check = steps.find((step) =>
+    ['Run pnpm check', 'Run ordinary checks'].includes(step.name),
+  )
   for (const step of steps) {
     if (step.conclusion === 'skipped') continue
     if (step.name.startsWith('Post Run ') || step.name === 'Complete job')
