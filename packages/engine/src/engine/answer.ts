@@ -1,6 +1,6 @@
-// A person answers a gate (see What an approval binds in
-// docs/design/tasks-and-process.md). The answer is compared with the open
-// gate under the lock of the task, and the walk takes the task on.
+// Why compare the opening and advance under one task lock: a rejection
+// can open the same gate again. A stale decision must not answer it.
+// See docs/internals/process.md#what-rejection-changes.
 
 import { DateTime, Effect, Schema } from 'effect'
 import { zeroHolder, zeroRefused } from '../definition/words.ts'

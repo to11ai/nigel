@@ -6,4 +6,4 @@ With transitions, going back was a rule on every stage that could send work back
 
 We accept that a stage can no longer send a task to any stage by a condition. A branch is a stage that `when` skips, and the only way back is a loop around the stages that belong together. A loop that runs out of rounds leaves the decision to a person.
 
-How the process works is in [The process](../design/tasks-and-process.md#the-process).
+See [which stage can run](../internals/process.md#which-stage-can-run) for current execution and the [0.4 design](../design/tasks-and-process.md#checks-parallel-stages-and-sub-processes) for parallel stages.

@@ -1,6 +1,5 @@
-// A task enters a stage: the entry gets its number and its key, and a stage
-// that runs gets a run queued (see The process in
-// docs/design/tasks-and-process.md).
+// Count entries, not rounds or attempts. See the rules for skips and
+// moves in docs/internals/process.md#which-stage-can-run.
 
 import { Effect } from 'effect'
 import type { GraphStage } from '../definition/checks/graph.ts'

@@ -4,7 +4,8 @@ Apply the [repository rules](../../AGENTS.md) too. Paths here start at `packages
 
 ## Definitions and processes
 
-- Read [Definitions and skills](../../docs/design/definitions.md) and [The process](../../docs/design/tasks-and-process.md#the-process). Flag any change that would reject a valid definition and propose a new version. Only a person can approve changing the version. Keep `v1` during early development.
+- For validation, stage order, loops and gates read [From definition to decision](../../docs/internals/process.md) and the [graph decision](../../docs/adr/0002-the-process-is-a-graph-of-stages.md). For approvals also read [what an approval binds](../../docs/design/tasks-and-process.md#what-an-approval-binds).
+- Check [supported syntax](../../docs/user/reference/definitions.md) for language changes. Read the affected contracts in [Definitions and skills](../../docs/design/definitions.md) and [The process](../../docs/design/tasks-and-process.md#the-process), including later requirements. Flag any change that would reject a valid definition and propose a new version. Only a person can approve changing the version. Keep `v1` during early development.
 - Report each fault once and name every participant. Stages meeting at one stage are one problem there, not one per pair.
 - Keep time, memory and problem count linear in definition size up to its limits. Cover the worst case of every stage walk in `test/definition/scale.test.ts`. If a check cannot meet this bound, set a limit in its issue before writing code.
 
