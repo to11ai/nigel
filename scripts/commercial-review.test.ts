@@ -57,6 +57,7 @@ function queue(t: TestContext) {
   }
   const snapshot = page({
     url: `${root}/pull/7`,
+    createdAt: '2026-12-12T23:59:00Z',
     headRepository: { nameWithOwner: repo },
     headRef: { target },
   })
@@ -211,6 +212,20 @@ test('only current commercial evidence reaches inspection, never merge approval'
   assert.equal(q.writes(), '')
 })
 
+test('a Bugbot check from a closed PR cannot follow the same commit into a new PR', (t) => {
+  const q = queue(t)
+  // Why: only the new PR ran CI, so duplicate CI runs cannot mask a stale check.
+  q.bugbot.started_at = '2026-12-12T23:58:59Z'
+  q.bugbot.pull_requests = [
+    { number: 6, head: { sha: head }, base: { sha: base } },
+  ]
+  assert.equal(q.inspect().bugbot, 'hold')
+  q.bugbot.pull_requests = q.ci.pull_requests
+  assert.equal(q.inspect().bugbot, 'hold')
+  q.bugbot.started_at = '2026-12-12T23:59:00Z'
+  assert.equal(q.inspect().status, 'inspect')
+})
+
 test('results from before a base change cannot pass for the new base', (t) => {
   const q = queue(t)
   const change = {
@@ -292,10 +307,15 @@ test('the queue waits for a pending request but a previous head does not consume
     body: `cursor review\n\n<!-- nigel:bugbot:${head} -->`,
   }
   q.comments.push(prior)
-  assert.equal(q.inspect('--request', 'bugbot').bugbot, 'hold')
+  const pending = q.inspect('--request', 'bugbot')
+  assert.equal(pending.bugbot, 'hold')
+  assert.match(pending.reason, /^Not sent, no claim/)
   assert.equal(q.writes(), '')
   prior.body = prior.body.replace(head, revision.tree)
   assert.equal(q.inspect('--request', 'bugbot').comment, 891)
+  prior.body = prior.body.replace(revision.tree, head)
+  assert.match(q.inspect('--request', 'bugbot').reason, /^Not sent, claim kept/)
+  assert.match(q.inspect('--request', 'greptile').reason, /^Not sent, no claim/)
   assert.equal(
     q.writes(),
     `body=cursor review\n\n<!-- nigel:bugbot:${head} -->\n`,
@@ -419,12 +439,23 @@ test('a trigger from any commenter holds the queue, whatever head it claims', (t
     body: 'cursor review',
   }
   q.comments.push(trigger)
-  for (const body of ['cursor review', '@cursor review', ' Bugbot run']) {
+  for (const body of [
+    'cursor review',
+    '@cursor review',
+    ' Bugbot run',
+    '@bugbot run',
+    'bugbot review',
+    'Please @bugbot review',
+    'cursor run',
+    'Please @cursor run',
+  ]) {
     trigger.body = body
     assert.equal(q.inspect().bugbot, 'hold', body)
   }
   const [bugbot] = q.checks.splice(2)
   assert.ok(bugbot)
+  trigger.body = 'cursor run'
+  assert.equal(q.inspect('--request', 'bugbot').bugbot, 'hold')
   trigger.body = '@cursor review'
   assert.match(q.inspect('--request', 'bugbot').reason, /^Not sent/)
   q.checks.push(bugbot)
