@@ -40,7 +40,7 @@ Expect **200** and JSON unless the entry says otherwise. Ignore extra response f
 | 503 `unavailable` or `masking_unavailable` | Check server readiness, storage and access to masking values. |
 | 503 `outcome_unknown` | The write may have succeeded. Check the thread before acting again, or follow the steps for [definitions](#post-definitions), which have no thread. Treat a lost or unreadable reply after sending a write the same way. |
 
-Never automatically repeat a write. For [task creation](#post-tasks), keep a creation reference before sending so you can recover the original task.
+Never automatically repeat a write. nigel acts on each one without asking for confirmation, even where the CLI would ask, such as retrying `run_failed:outcome_unknown`. For [task creation](#post-tasks), keep a creation reference before sending so you can recover the original task.
 
 Keep secrets out of requests. nigel masks known values in text and can return `masking.replacements` with the count. It refuses matches in definition files, labels, object keys or uploaded paths and bytes with **422** `secret_in_input`. Masking can miss secrets, including short ones. On **422** `possible_secret`, remove the suspect text. Only for a confirmed false positive, set `keep_possible_secrets` to `true` in the JSON body. This optional boolean applies to writes with content, not verification or skips. It doesn’t disable known-secret checks.
 
@@ -48,7 +48,7 @@ Keep secrets out of requests. nigel masks known values in text and can return `m
 
 ### `POST /definitions`
 
-**Omitted files can disappear from the active definition.** Existing tasks keep their original version.
+**Omitted files can disappear from the active definition.** Existing tasks keep their original version, but **a new or shorter [`retention.stream`](./definitions.md#project-file) also applies to them**. It can permanently delete the output and transcripts of ended tasks shortly afterwards.
 
 **Body:** `files`. Optional: `project`, `keep_possible_secrets`.
 
@@ -210,7 +210,7 @@ Both gate writes take the inspected digest. Optional `board` is `api` (default) 
 
 ### `POST /tasks/:id/gates/:name/decision`
 
-**Approval can release the work.**
+**Approval can release the work.** Inside a loop, a rejection, or an approval that fails the gate’s [`passes`](./definitions.md#stages) condition, can start another round and repeat changes outside nigel.
 
 **Body:** `digest`, `decision`. Optional: `note`, `board`, `shown`, `keep_possible_secrets`.
 
@@ -218,7 +218,7 @@ Send the reviewer’s [decision](../learn/processes.md#decisions-and-approvals) 
 
 ### `POST /tasks/:id/gates/:name/signal`
 
-**An accepted payload closes the signal gate and can start the next stage immediately.** Even `false` or `null` counts as an answer.
+**An accepted payload closes the signal gate and can start the next stage immediately.** nigel doesn’t check that it fits the gate: even `false` or `null` counts as an answer. If the payload fails the gate’s [`passes`](./definitions.md#stages) condition inside a loop, another round can start and repeat changes outside nigel.
 
 **Body:** `digest`, `payload`. Optional: `board`, `shown`, `keep_possible_secrets`.
 
@@ -230,7 +230,7 @@ Use nonblank `text` up to 64 KiB. A successful write doesn’t prove the agent s
 
 ### `POST /tasks/:id/questions/:number/answer`
 
-**Answering a run’s last open question can resume work immediately or queue a new attempt.**
+**Answering a run’s last open question can resume work immediately or start the agent from the beginning**, repeating changes it already made outside nigel. It can start over when the run is `paused`, for example after nigel restarts, or pauses before the answer arrives.
 
 **Body:** `text`. Optional: `keep_possible_secrets`.
 
@@ -238,7 +238,7 @@ Use the positive question number from the task and send `text` to answer the [ag
 
 ### `POST /tasks/:id/questions/:number/skip`
 
-**Skipping leaves the choice to the agent.** If this is the run’s last open question, work can resume immediately or nigel can queue a new attempt.
+**Skipping leaves the choice to the agent.** If this is the run’s last open question, work can resume immediately or [start from the beginning](#post-tasksidquestionsnumberanswer).
 
 Close the [agent’s](../learn/processes.md#people-agents-and-actions) numbered question without answering. Send **no body**, not even `{}`. Expect a change receipt or the same question errors as for an answer. A late skip adds no comment.
 
@@ -250,11 +250,15 @@ Send `text` to add a comment to the [thread](../learn/processes.md#history-and-a
 
 ### `POST /tasks/:id/redirect`
 
-**A redirect skips open questions and can discard a pending result.**
+**A redirect requests an interruption, skips open questions and can discard a pending result.** The receipt doesn’t prove that the agent or its background work stopped. If you [remove the instruction](#post-tasksidremove-payload) before the runner receives it, the original attempt can still submit a result.
+
+**A redirect can start the agent from the beginning**, repeating changes it already made outside nigel. Check `run.state` first. A `paused` run needs a new attempt. So does a working Claude Code agent when the runner handles the redirect, because it can’t interrupt the turn. A `waiting` run usually continues, but can start over if it is still finishing its turn or pauses first. If the run or task has reached a limit, the run can fail instead.
+
+**A new attempt loses files that exist only in the previous workspace.** Before redirecting, check `files` in the [task snapshot](#get-tasksid) to see what the agent has already attached.
 
 **Body:** `run`, `text`. Optional: `keep_possible_secrets`.
 
-Interrupt an [agent](../learn/processes.md#people-agents-and-actions) with a new instruction. Use the inspected `run.id`. Expect a change receipt. A new attempt of the same run still matches. **409** `stale_run` means a replacement run, `no_live_run` means no running, waiting or paused agent. Inspect again before redirecting.
+Send an [agent](../learn/processes.md#people-agents-and-actions) a new instruction. Use the inspected `run.id`. Expect a change receipt. A new attempt of the same run still matches. **409** `stale_run` means a replacement run, `no_live_run` means no running, waiting or paused agent. Inspect again before redirecting.
 
 ## Recovery and removal
 
@@ -264,7 +268,7 @@ Make every `comment` below nonblank and at most 64 KiB, or nigel refuses the who
 
 ### `POST /tasks/:id/retry`
 
-**A retry can repeat effects outside nigel.** Check what the previous attempt did before retrying.
+**A retry can repeat effects outside nigel.** Check what the previous attempt did before retrying. If the reply has no `run`, nigel can still start one later, so don’t also do the work by hand.
 
 **Body:** `failure`. Optional: `comment`, `keep_possible_secrets`.
 
@@ -272,7 +276,7 @@ When a [task needs a decision](../learn/processes.md#conditions-and-exceptions) 
 
 ### `POST /tasks/:id/raise`
 
-**Changing the limit can restart work stopped for `budget_time`.**
+**Raising the limit can repeat changes outside nigel.** Wait for the task to stop at its time limit (`budget_time`), then check what the stage already did. A run in progress keeps its old limit, whether you raise or lower the total. If the run fails at the old task limit and the new budget has time left, nigel can restart the stage **without asking**, even for an action that isn’t [`repeatable`](./definitions.md#actions-and-agent-stages).
 
 **Body:** `duration_ms`. Optional: `comment`, `keep_possible_secrets`.
 
@@ -280,7 +284,11 @@ Set the **whole** active time limit for the [task](../learn/processes.md#tasks-a
 
 ### `POST /tasks/:id/move`
 
-**A move can bypass a [gate](../learn/processes.md#decisions-and-approvals) or repeat work, including changes outside nigel.** It ends live runs, closes open questions and gates and enters the target stage without checking its `when` condition.
+**A move can bypass a [gate](../learn/processes.md#decisions-and-approvals) or repeat work, including changes outside nigel.** It enters the target stage without checking its [`when`](./definitions.md#stages) condition. Once a blocked task has stopped for a decision, a move no longer waits for the tasks it needs.
+
+The move closes open questions and gates and ends live runs. Their submitted results stay in the thread but can’t advance the stage. Files not yet attached to the task are lost. Later stages can still use files already attached.
+
+Ending an active attempt can interrupt setup in other projects and block new work across the deployment until nigel [confirms termination or you accept the risk](#get-tasksidrecovery). Commands already running elsewhere can continue.
 
 **Body:** `stage`. Optional: `comment` unless closing a gate, `keep_possible_secrets`.
 
@@ -288,7 +296,7 @@ For a task that isn’t blocked, finished or cancelled, send the target `stage`.
 
 ### `POST /tasks/:id/result`
 
-**A manual [result](../learn/processes.md#results-and-artifacts) can advance the task without rerunning the failed stage.**
+**A manual [result](../learn/processes.md#results-and-artifacts) can advance the task without rerunning the failed stage** or start another round of a loop. It can’t supply files: if the stage declares [file artifacts](./definitions.md#files-and-artifacts), the task stops for `file_fault` and can’t be retried.
 
 **Body:** `stage`, `result`, `comment`. Optional: `keep_possible_secrets`.
 
@@ -301,7 +309,9 @@ An invalid result gives **422** `invalid_input`. On success, check the new `run`
 
 ### `POST /tasks/:id/cancel`
 
-**Cancellation ends the task for good.** It doesn’t undo outside effects or prove all local work stopped.
+**Cancellation ends the task for good.** It doesn’t undo outside effects or prove all local work stopped. A live run’s submitted result remains in the thread but can’t advance the stage. The task keeps attached files and loses any not yet attached. Blocked tasks that need this one stop for a decision.
+
+As with a [move](#post-tasksidmove), cancelling an active attempt can interrupt setup in other projects and block new work across the deployment until nigel [confirms termination or you accept the risk](#get-tasksidrecovery).
 
 **Body:** optional `comment`, `keep_possible_secrets`.
 
@@ -313,9 +323,13 @@ Check local work even after a [task](../learn/processes.md#tasks-and-stages) end
 
 `inspection` gives the latest `cursor`, `evidence`, `outcome` and `risk`. `accepted` gives the decision `cursor`, `by` and `inspection` cursor. Each is null before its event. Read the decision event for the note. A policy alone doesn’t prove that work stopped.
 
+Only a restart inspects processes again. If `termination_pending` stays true and `inspection` is null or its evidence is `occupied`, let running work finish, then restart nigel. **Don’t stop a process based on `occupied`.** The host can reuse a process group number. Check which processes belong to the attempt on the host and leave the hold in place if you’re unsure.
+
 ### `POST /tasks/:id/accept-risk`
 
-**The old attempt may still act.** Check local processes and outside effects before accepting that risk for a [task](../learn/processes.md#tasks-and-stages).
+**The old attempt may still act.** Check local processes and outside effects before accepting that risk for a [task](../learn/processes.md#tasks-and-stages). While any attempt has `termination_pending: true`, nigel blocks new attempts across all projects. Open agent sessions and running commands can still act.
+
+Accepting the last such risk can start queued work beside a process that is still running. If `nigel up` reported `recovery_required`, resolve every hold, then restart nigel. Accepting risk alone won’t start the runner.
 
 **Body:** `inspection`, `note`. Optional: `keep_possible_secrets`.
 
@@ -323,7 +337,9 @@ Send the latest inspection cursor only for `outcome: "needs_person"`, a risk oth
 
 ### `POST /tasks/:id/remove-payload`
 
-**Removal permanently takes content out of an [event](../learn/processes.md#history-and-accountability).** It can break an approval or prevent creation replay. It leaves structure and a removal mark and cannot recall delivered copies. Revoke exposed credentials at their source.
+**Removal permanently takes content out of an [event](../learn/processes.md#history-and-accountability).** It can break an approval, prevent creation replay or stop work that needs the content. It leaves structure and a removal mark. Revoke exposed credentials at their source.
+
+Removing a comment, answer or redirect prevents nigel from offering that text again. It can’t recall a copy already with the runner. The agent may still receive it even if `steering` shows `removed` and you see no delivery confirmation.
 
 **Body:** `cursor`, `reason`. Optional: `keep_possible_secrets`.
 

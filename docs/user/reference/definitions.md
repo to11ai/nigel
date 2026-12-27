@@ -78,7 +78,7 @@ Dots in the tables show nesting, not literal keys. For a list, they refer to a k
 | `budget.duration` | Total active time. No task-wide limit by default. Waiting for a person doesn’t count. |
 | `budget.tokens` | Integer. nigel warns and does **not** enforce a token limit. |
 | `retention` | Map controlling what remains after a task ends. |
-| `retention.stream` | Duration to keep stream events and raw transcripts. Omit to keep them indefinitely. This doesn’t expire process events. |
+| `retention.stream` | Duration to keep stream events and raw transcripts. Omit to keep them indefinitely. **Applying a new value also covers tasks that have already ended** and can permanently delete their output shortly afterwards. This doesn’t expire process events. |
 | `boards` | List of maps. Accepted but ignored with a warning. |
 | `boards.connector` | Required connector name per item. |
 | `boards.channel` | Channel name or ID as text. |
@@ -148,7 +148,7 @@ nigel checks `stops` before `passes`. It checks `passes` only after a valid agen
 
 Use [actions](../learn/processes.md#people-agents-and-actions) for commands and agents for work that needs a model. **Only run trusted definitions and inputs locally.** Commands and agents run as your operating system user and can reach your files and credentials. Never put secret values in the definition.
 
-**nigel can start an agent run again, for example after its runner stops or is lost, whatever the agent already did.** Put an outside effect that must not repeat, such as a payment or a message, in an action without `repeatable` and outside any loop.
+**nigel can start an agent run again, for example after its runner stops or is lost, whatever the agent already did.** Put a payment or message in an action outside any loop and leave `repeatable` off. A retry, a move or a higher time limit can still run the action again. Make sure the receiving system can recognise and ignore duplicates.
 
 | Stage key | On | Value and effect |
 | --- | --- | --- |
@@ -197,6 +197,8 @@ Choose one of `file`, `url` or `document` per [artifact](../learn/processes.md#r
 ## Environments
 
 Write `environments/<name>.yaml` for the [actions or agents](../learn/processes.md#people-agents-and-actions) that use it. A valid file doesn’t prove a runner can execute it.
+
+**`setup` and `start` commands can repeat even when the [action](#actions-and-agent-stages) isn’t `repeatable`.** Keep payments and other changes that must happen only once out of these commands.
 
 | Environment key | Value and effect |
 | --- | --- |
