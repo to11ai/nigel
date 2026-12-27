@@ -6,7 +6,6 @@ import { assert, expect, it } from '@effect/vitest'
 import { Ajv2020 } from 'ajv/dist/2020.js'
 import { Effect, Schema } from 'effect'
 import { runCli } from '../../src/cli/run.ts'
-import { freePort } from '../../src/local/postgres.ts'
 import { Event } from '../../src/store/event.ts'
 import { readable } from '../../src/store/readers.ts'
 import { readThread, verifyThread } from '../../src/store/thread.ts'
@@ -18,6 +17,7 @@ import {
   loadThread,
   storedThreads,
 } from '../helpers/stored.ts'
+import { reservePort } from '../local/startup.ts'
 
 const threads = await storedThreads()
 function named(name: string) {
@@ -186,7 +186,7 @@ for (const [name, open] of [
         '--data',
         dir.path,
         '--port',
-        String(await freePort()),
+        String(await reservePort()),
         '--trusted-local',
         '--json',
       ],

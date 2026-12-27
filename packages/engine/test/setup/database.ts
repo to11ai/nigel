@@ -8,6 +8,7 @@
 
 import { execFileSync, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
+import { once } from 'node:events'
 import { constants, existsSync, rmSync, watch } from 'node:fs'
 import {
   access,
@@ -19,6 +20,7 @@ import {
   stat,
   statfs,
 } from 'node:fs/promises'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { Effect } from 'effect'
@@ -136,6 +138,31 @@ export interface TestServer {
   stop(): Promise<void>
 }
 
+let nextPort = 20_000
+
+// Why: a system-assigned port can go before its user binds it. Start below
+// the observed Linux ephemeral range (32768–60999), not a portable guarantee.
+// Holding the neighbour coordinates cooperating tests; the server port stays
+// free, so another program can still bind it explicitly.
+export async function holdPort() {
+  while (true) {
+    const port = nextPort
+    nextPort += 2
+    const neighbour = createServer()
+    try {
+      await once(neighbour.listen(port + 1, '127.0.0.1'), 'listening')
+      await freePort(port)
+      return {
+        port,
+        [Symbol.asyncDispose]: () => neighbour[Symbol.asyncDispose](),
+      }
+    } catch (error) {
+      if (neighbour.listening) await neighbour[Symbol.asyncDispose]()
+      if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw error
+    }
+  }
+}
+
 /**
  * Starts an embedded server in a new folder in `directory`, after it removed
  * the folders that killed runs left there. When the server does not start,
@@ -145,7 +172,8 @@ export async function startServer(
   options: { directory?: string; port?: number } = {},
 ): Promise<TestServer> {
   const directory = await serverDirectory(options.directory)
-  const port = options.port ?? (await freePort())
+  await using starting = new AsyncDisposableStack()
+  const port = options.port ?? starting.use(await holdPort()).port
   // Why a random password: the library would start the server with a
   // password that everyone knows.
   const password = randomBytes(16).toString('hex')
