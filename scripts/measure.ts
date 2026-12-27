@@ -290,10 +290,12 @@ async function changes(
   const matches = {
     adversarial_review: hits(
       /^packages\/engine\/src\/(definition|engine|store|runs|runner|harness|sandbox)\//,
+      /^(docs\/(user|operations)|examples)\/.*\.mdx?$/is,
+      /^docs\/(video-converter|content-factory)\.mdx?$/i,
     ),
     ux_review: hits(/^packages\/engine\/(src\/(cli|api|local)|bin)\//),
     comment_review: hits(
-      guidance,
+      /\.mdx?$/i,
       /^(packages\/engine\/(src|test|bin)|scripts)\/.*\.(ts|tsx|mjs)$/s,
     ),
     ci_security_review: hits(ci),
@@ -301,6 +303,7 @@ async function changes(
       ci,
       guidance,
       evaluation,
+      /(^|\/)\.greptile(\/|$)/,
       /^(\.nigel|scripts|docs\/agents)\//,
     ),
   }

@@ -51,6 +51,7 @@ test('the base inventory sees its own rewrite, removed guidance and both names o
   const { git, write, commit, run } = repository(t)
   const rule = '.nigel/agents/review.md'
   const measurement = 'docs/design/implementation.md'
+  const override = 'docs/user/.greptile/config.json'
   const before = '.github/workflows/check.yml'
   const after = '.github/actions/check/action.yml'
   write(rule, 'private instructions')
@@ -59,6 +60,7 @@ test('the base inventory sees its own rewrite, removed guidance and both names o
   const base = commit()
   git('rm', '-q', rule, before)
   write(after, 'private check')
+  write(override, 'private scope')
   write(measurement, 'measure from candidate')
   write('docs/design/http-api.md', 'unrelated')
   write(observer, `throw new Error('private candidate')`)
@@ -84,6 +86,7 @@ test('the base inventory sees its own rewrite, removed guidance and both names o
         old: file(base, measurement),
         new: file(head, measurement),
       },
+      { path: override, old: null, new: file(head, override) },
       { path: observer, old: file(base, observer), new: file(head, observer) },
     ],
   })
