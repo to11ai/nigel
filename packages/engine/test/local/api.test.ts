@@ -40,7 +40,7 @@ import { observeEvent, observeStartup, reservePort } from './startup.ts'
 
 const quiet = { stdout: () => {}, stderr: () => {} }
 
-// Why: a second inspection would otherwise take the entire suite ceiling.
+// Why: a second inspection would otherwise take the full default delay.
 beforeEach(() => {
   const { killDelayMs } = defaults.local
   Object.assign(defaults.local, { killDelayMs: 50 })
