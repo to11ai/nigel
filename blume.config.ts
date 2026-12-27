@@ -32,7 +32,11 @@ export default defineConfig({
       },
       {
         label: 'Reference',
-        items: ['/reference/definitions', '/reference/http'],
+        items: [
+          '/reference/definitions',
+          '/reference/configuration',
+          '/reference/http',
+        ],
       },
     ],
   },

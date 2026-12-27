@@ -154,10 +154,10 @@ Use [actions](../learn/processes.md#people-agents-and-actions) for commands and 
 | --- | --- | --- |
 | `run` | run | Shell command as text. See [Automate a stage](../guides/automate-a-stage.md). |
 | `environment` | run | Required [environment](#environments) name. |
-| `timeout` | run | Command duration limit. Default `30m`. The remaining task budget can shorten it. |
+| `timeout` | run | Duration that replaces the [default action limit](./configuration.md#time-and-file-limits). The remaining task budget can shorten it. |
 | `repeatable` | run | Boolean, default `false`. Set true only if repeating after losing the runner is safe. |
 | `could_not_run` | run | One exit code from 1 to 255 meaning nothing changed. nigel tries again after a pause even if `repeatable` is false. After 30 minutes of this the task needs a decision. No code has this meaning by default. |
-| `secrets` | run | List of secret names for this command. Store each value with `nigel secret set <name> < private-file`. A final newline in the file becomes part of the value. Leave it out of tokens and passwords, but keep it in key files that need it. The command reads it from the environment variable of the same name. |
+| `secrets` | run | List of secret names for this command. [Store each value privately](./configuration.md#protect-credentials). The command reads it from the environment variable of the same name. |
 | `agent` | agent | [Agent file](#agents) name. That file supplies the environment and run budget. |
 | `prompt` | agent | Required plain text instructions for this stage. |
 | `skills` | agent | List of skills to add to the agent’s own. |
@@ -202,11 +202,11 @@ Write `environments/<name>.yaml` for the [actions or agents](../learn/processes.
 | --- | --- |
 | `sandbox` | Required provider name. Use `local` for the local runner. It provides no isolation. |
 | `image` | Image name as text. A tag instead of a digest produces a warning. This doesn’t turn a local folder into a container. |
-| `setup` | List of commands to prepare the workspace before task files arrive. Each command can take up to 30 minutes, which doesn’t count as active time. |
+| `setup` | List of commands to prepare the workspace before task files arrive. Each has its own [time limit](./configuration.md#time-and-file-limits) outside active time. |
 | `secrets` | List of secret names for setup. Treat all work in this environment as able to read them. |
 | `start` | List of commands after file handoff, before the action or agent starts. The limit is the same as for `setup`. |
 | `env` | Map of variable names to literal text for runs in this environment. |
-| `warm` | Duration to keep an idle agent session open while waiting for answers. Defaults to the provider’s setting (`2h` locally). |
+| `warm` | Duration to keep an idle agent session open while waiting for answers. Defaults to the provider’s setting. See the [local default](./configuration.md#time-and-file-limits). |
 
 ## Agents
 
@@ -222,7 +222,7 @@ Begin `agents/<name>.md` with YAML between two lines containing only `---`. Writ
 | `secrets` | List of additional secret names for the harness. |
 | `skills` | List of local skill names. |
 | `budget` | Limits for one run. |
-| `budget.duration` | Active time, default `2h`, capped by the remaining task budget. |
+| `budget.duration` | Active time that replaces the [default agent limit](./configuration.md#time-and-file-limits). The remaining task budget can shorten it. |
 | `budget.tokens` | Integer. As in the [project file](#project-file), this limit isn’t enforced. |
 
 ### Tools and permissions

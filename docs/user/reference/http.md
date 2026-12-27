@@ -100,7 +100,7 @@ After a lost reply, repeat only with the original project ID, reference and inpu
 
 With files, change the content type to `application/vnd.nigel.task`. Send a four-byte unsigned big-endian length, that many bytes of UTF-8 JSON, then each file’s raw bytes in order with nothing extra. The JSON contains `task` (the request above) and `files` (a nonempty array of objects with `path` and integer byte `size`). Only the JSON counts towards 2 MiB. Plain JSON creation takes no file list.
 
-Use up to 200 distinct relative paths, 500 UTF-8 bytes each. Separate components with `/`. Avoid drive prefixes, backslashes, control characters, empty components, `.` and `..`. A file can’t also be a directory. Allow 100 MiB per file and 1 GiB of distinct file content per task. Bad paths or byte counts give **422** `invalid_input`. Look for the files under stage `@input`.
+Use distinct relative paths within the [file limits](./configuration.md#time-and-file-limits). Separate components with `/`. Avoid drive prefixes, backslashes, control characters, empty components, `.` and `..`. A file can’t also be a directory. Bad paths or byte counts give **422** `invalid_input`. Look for the files under stage `@input`.
 
 ### `GET /tasks`
 
