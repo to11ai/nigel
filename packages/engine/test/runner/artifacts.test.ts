@@ -4,13 +4,20 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assert, describe, it } from '@effect/vitest'
 import { Effect, Queue } from 'effect'
+import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
 import type { SessionSpec } from '../../src/harness/types.ts'
 import { localBlobs } from '../../src/runner/blobs.ts'
 import { ToolServer } from '../../src/runner/tools.ts'
-import { applyProcess, eventsOf, newTask } from '../helpers/engine.ts'
-import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import {
+  applyProcess,
+  eventsOf,
+  newTask,
+  queuedRun,
+} from '../helpers/engine.ts'
+import { advanceToSuccessor, runWithFakes } from '../helpers/execution.ts'
 import { marks, toolCaller } from '../helpers/mcp.ts'
+import { firstPrompt } from '../helpers/receipts.ts'
 import { withStore } from '../helpers/store.ts'
 
 const url = 'https://media.example.org/clip.mp4'
@@ -37,9 +44,12 @@ for (const transport of ['call', 'http'] as const) {
         (dir) =>
           Effect.promise(() => rm(dir, { recursive: true, force: true })),
       )
-      const started = yield* Queue.unbounded<SessionSpec>()
+      const started = yield* Queue.unbounded<{
+        spec: SessionSpec
+        accepted: Effect.Effect<void>
+      }>()
       const { sessions, sandboxes } = yield* runWithFakes(
-        [{ type: 'wait', duration: 1000 }],
+        [{ type: 'wait', duration: 500 }],
         {
           places: 1,
           blobs: localBlobs(root),
@@ -50,15 +60,20 @@ for (const transport of ['call', 'http'] as const) {
           adapter: (fake) => ({
             ...fake,
             engineTools: transport,
-            start: (spec) =>
-              Effect.tap(fake.start(spec), () => Queue.offer(started, spec)),
+            start: (spec) => {
+              const prompt = firstPrompt(String(spec.env.NIGEL_RUN_ID), 1)
+              return Effect.tap(prompt.adapter(fake).start(spec), () =>
+                Queue.offer(started, { spec, accepted: prompt.accepted }),
+              )
+            },
           }),
         },
       )
       const turn = Effect.gen(function* () {
-        const spec = yield* Queue.take(started)
+        const { spec, accepted } = yield* Queue.take(started)
+        assert.strictEqual(spec.env.NIGEL_RUN_ID, yield* queuedRun(id))
         const call = yield* toolCaller(transport, spec.tools)
-        yield* untilTask(id, () => sessions.at(-1)?.messages.length === 1)
+        yield* accepted
         return { spec, call }
       })
       return { id, sessions, sandboxes, turn }
@@ -95,8 +110,10 @@ for (const transport of ['call', 'http'] as const) {
               yield* spec.sandbox.writeFile(args.path, new Uint8Array())
             const result = yield* call('submit_result', { result: {} })
             assert.isTrue(result.ok)
-            yield* untilTask(id, () => sessions.length === 2)
+            yield* TestClock.adjust(500)
+            yield* advanceToSuccessor(id, String(spec.env.NIGEL_RUN_ID))
             const review = yield* turn
+            assert.lengthOf(sessions, 2)
             assert.isTrue(sandboxes[0]?.ended)
             const task = yield* review.call('get_task', {})
             if (!('task' in task)) return assert.fail('expected the task')

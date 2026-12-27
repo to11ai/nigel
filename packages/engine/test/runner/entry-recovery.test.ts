@@ -1,5 +1,6 @@
 import { assert, it } from '@effect/vitest'
 import { Effect } from 'effect'
+import { TestClock } from 'effect/testing'
 import { commentTask } from '../../src/engine/comment.ts'
 import { createTask } from '../../src/engine/create.ts'
 import { moveTask } from '../../src/engine/move.ts'
@@ -10,11 +11,17 @@ import { claimRun } from '../../src/runs/claim.ts'
 import { giveBack } from '../../src/runs/give-back.ts'
 import { readContent } from '../../src/store/content.ts'
 import { Database } from '../../src/store/database.ts'
+import { defaults } from '../../src/store/defaults.ts'
 import type { PayloadOf } from '../../src/store/event-types.ts'
 import { removePayload } from '../../src/store/removal.ts'
 import { readThread } from '../../src/store/thread.ts'
 import { applyProcess, newTask, queuedRun } from '../helpers/engine.ts'
-import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import {
+  advanceToSuccessor,
+  awaitAttemptState,
+  awaitTask,
+  runWithFakes,
+} from '../helpers/execution.ts'
 import { call, claimed, report, runner, submit } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
@@ -76,9 +83,12 @@ it.effect(
                     args: { questions: [{ text: 'Which port?' }] },
                   },
                 ],
-          { warmPeriod: 1000, overrides: yield* selecting([]) },
+          { warmPeriod: 0, overrides: yield* selecting([]) },
         )
-        yield* untilTask(task, (t) => t.runs[run]?.state === 'paused')
+        yield* awaitTask(
+          task,
+          (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.state === 'paused',
+        )
         yield* answerQuestion({
           task,
           writer: 'person',
@@ -86,7 +96,8 @@ it.effect(
           question: 1,
           text: '8080.',
         })
-        yield* untilTask(task, (t) => t.state === 'finished')
+        yield* TestClock.adjust(defaults.runner.claimMs)
+        yield* awaitAttemptState(task, run, 2, 'finished')
         assert.lengthOf(sessions, 2)
         for (const text of [
           'Which port?',
@@ -204,10 +215,14 @@ it.effect(
             yield* report(attempt, { state: 'succeeded' })
           }
         }
+        const review = yield* queuedRun(task)
         const { sessions } = yield* runWithFakes([finish], { overrides })
-        yield* untilTask(task, (t) => t.state === 'needs_decision')
+        const second = yield* advanceToSuccessor(task, review, 2)
+        yield* awaitAttemptState(task, second, 1, 'needs_decision')
         yield* moveTask({ ...person, stage: 'review' })
-        yield* untilTask(task, (t) => t.state === 'finished')
+        const moved = yield* queuedRun(task)
+        yield* TestClock.adjust(defaults.runner.claimMs)
+        yield* awaitAttemptState(task, moved, 1, 'finished')
         assert.lengthOf(sessions, 3)
         const events = yield* readThread(yield* Database, task)
         const specs = events.filter((e) => e.type === 'run.spec').slice(3)

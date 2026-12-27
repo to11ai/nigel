@@ -3,15 +3,19 @@ import { assert, it } from '@effect/vitest'
 import { Deferred, Effect, Stream } from 'effect'
 import { TestClock } from 'effect/testing'
 import { createTask } from '../../src/engine/create.ts'
+import { foldTask } from '../../src/engine/fold.ts'
 import { cancelTask } from '../../src/engine/move.ts'
 import { redirectTask } from '../../src/engine/redirect.ts'
 import { inProcess, losing } from '../../src/runner/api.ts'
 import { BlobError } from '../../src/runner/blobs.ts'
+import type { AttemptEnd } from '../../src/runs/end.ts'
+import type { ToolCall } from '../../src/runs/tool-call.ts'
 import {
   SandboxError,
   SandboxFileError,
   type SandboxProvider,
 } from '../../src/sandbox/types.ts'
+import { Database } from '../../src/store/database.ts'
 import { defaults } from '../../src/store/defaults.ts'
 import { memoryBlobs } from '../helpers/blobs.ts'
 import {
@@ -20,7 +24,13 @@ import {
   newTask,
   queuedRun,
 } from '../helpers/engine.ts'
-import { runWithFakes, untilTask } from '../helpers/execution.ts'
+import {
+  awaitAttemptState,
+  awaitTask,
+  runWithFakes,
+} from '../helpers/execution.ts'
+import { awaiting } from '../helpers/receipts.ts'
+import { runRedirect } from '../helpers/redirect.ts'
 import { passing } from '../helpers/runner.ts'
 import { alice, withStore } from '../helpers/store.ts'
 
@@ -55,7 +65,10 @@ it.effect(
         const { project } = yield* applyProcess(plan)
         const { id } = yield* createTask(newTask(project))
         const blobs = memoryBlobs()
-        const overrides = yield* losing(yield* inProcess, [
+        const run = yield* queuedRun(id)
+        const lost = yield* Deferred.make<void>()
+        const calls: ToolCall[] = []
+        const api = yield* losing(yield* inProcess, [
           { call: 'callTool', when: 'after' },
         ])
         yield* runWithFakes(
@@ -68,16 +81,48 @@ it.effect(
             },
             submit,
           ],
-          { provider, blobs, overrides },
+          {
+            provider,
+            blobs,
+            overrides: {
+              callTool: (input) =>
+                Effect.gen(function* () {
+                  calls.push(structuredClone(input))
+                  return yield* Effect.tapError(api.callTool(input), (error) =>
+                    error._tag === 'NoAnswerError'
+                      ? Deferred.succeed(lost, undefined)
+                      : Effect.void,
+                  )
+                }),
+            },
+          },
         )
-        yield* untilTask(id, (t) => t.state === 'finished')
+        yield* awaiting(`lost attachment reply ${run}:1`, Deferred.await(lost))
+        yield* TestClock.adjust(defaults.noAnswer.firstPauseMs - 1)
+        const digest = hash('sha256', audio)
+        assert.deepStrictEqual(calls, [
+          {
+            run,
+            attempt: 1,
+            id: `${run}:1:call:1`,
+            tool: 'add_artifact',
+            arguments: { path: 'voice.wav' },
+            file: { digest, size: 15 },
+          },
+        ])
+        yield* TestClock.adjust(1)
+        yield* awaitAttemptState(id, run, 1, 'finished')
+        assert.deepStrictEqual(calls[1], calls[0])
+        assert.deepStrictEqual(
+          calls.map((call) => call.id),
+          [1, 1, 2, 3].map((n) => `${run}:1:call:${n}`),
+        )
         const files = (yield* eventsOf(id))
           .filter((e) => e.type === 'artifact.added')
           .map((e) => e.payload)
         assert.lengthOf(files, 2)
         assert.deepStrictEqual(files[1], { url: 'https://example.org/a' })
         const file = files[0]
-        const digest = hash('sha256', audio)
         assert.include(file, {
           path: 'voice.wav',
           size: 15,
@@ -101,6 +146,7 @@ it.effect(
       Effect.gen(function* () {
         const { project } = yield* applyProcess(plan)
         const { id } = yield* createTask(newTask(project))
+        const run = yield* queuedRun(id)
         const blobs = memoryBlobs()
         const reads: string[] = []
         const voice = attach('voice.wav')
@@ -137,7 +183,7 @@ it.effect(
             }),
           },
         )
-        yield* untilTask(id, (t) => t.state === 'finished')
+        yield* awaitAttemptState(id, run, 1, 'finished')
         assert.deepStrictEqual(reads, ['voice.wav', 'voice.wav', 'voice.wav'])
         assert.lengthOf(
           (yield* eventsOf(id)).filter((e) => e.type === 'artifact.added'),
@@ -160,7 +206,8 @@ it.effect(
         const run = yield* queuedRun(id)
         const reads: string[] = []
         let starts = 0
-        yield* runWithFakes(
+        const { beat, reclaim } = yield* runRedirect(
+          run,
           () => (++starts === 1 ? [submit, { type: 'hang' }] : [submit]),
           {
             harness: { interrupt: false },
@@ -177,7 +224,10 @@ it.effect(
             }),
           },
         )
-        yield* untilTask(id, (t) => !!t.runs[run]?.result)
+        yield* awaitTask(
+          id,
+          (t) => t.runs[run]?.attempt === 1 && !!t.runs[run]?.result,
+        )
         yield* redirectTask({
           run,
           task: id,
@@ -185,9 +235,13 @@ it.effect(
           writer: 'person',
           text: 'Record it again.',
         })
-        const done = yield* untilTask(
+        yield* beat
+        yield* reclaim(id)
+        const done = yield* awaitTask(
           id,
-          (t) => t.state === 'finished' || t.state === 'needs_decision',
+          (t) =>
+            t.runs[run]?.attempt === 2 &&
+            (t.state === 'finished' || t.state === 'needs_decision'),
         )
         assert.deepStrictEqual(reads, [`${run}-2`])
         assert.strictEqual(done.state, 'finished')
@@ -218,6 +272,7 @@ it.effect('publication after a forced close still spends active time', () =>
       const api = yield* inProcess
       const submitted = yield* Deferred.make<void>()
       const publishing = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
       const reported = yield* Deferred.make<number>()
       const forcedClose = 600_000 + 15_000
       const transfer = 3000
@@ -241,19 +296,22 @@ it.effect('publication after a forced close still spends active time', () =>
             put: (task, source, promoted) =>
               Effect.gen(function* () {
                 yield* Deferred.succeed(publishing, undefined)
-                yield* Effect.sleep(transfer)
+                yield* Deferred.await(release)
                 return yield* blobs.put(task, source, promoted)
               }),
           },
         },
       )
       yield* Deferred.await(submitted)
-      yield* TestClock.adjust(forcedClose)
+      yield* TestClock.adjust(forcedClose - 1)
+      assert.isFalse(yield* Deferred.isDone(publishing))
+      yield* TestClock.adjust(1)
       yield* Deferred.await(publishing)
       assert.deepInclude(sessions[0], { ended: true, interrupts: 1 })
       yield* beats.at(-1)?.settled ?? Effect.void
       const before = beats.length
       yield* TestClock.adjust(transfer)
+      yield* Deferred.succeed(release, undefined)
       assert.strictEqual(
         yield* Deferred.await(reported),
         forcedClose + transfer,
@@ -263,7 +321,8 @@ it.effect('publication after a forced close still spends active time', () =>
           .slice(before)
           .some((b) => b.attempts.some((a) => a.activeMs > forcedClose)),
       )
-      const task = yield* untilTask(id, (t) => t.state === 'finished')
+      const task = yield* foldTask(yield* Database, id)
+      assert.strictEqual(task.state, 'finished')
       assert.strictEqual(task.activeMs, 618_000)
       assert.isDefined(yield* blobs.read(id, hash('sha256', audio)))
     }),
@@ -279,13 +338,26 @@ it.effect(
           `${plan}      artifacts: [{file: voice.wav}, {file: copy.wav}]\n`,
         )
         const { id } = yield* createTask(newTask(project))
-        const overrides = yield* losing(yield* inProcess, [
+        const run = yield* queuedRun(id)
+        const lost = yield* Deferred.make<void>()
+        const reports: AttemptEnd[] = []
+        const api = yield* losing(yield* inProcess, [
           { call: 'end', when: 'after' },
         ])
         const blobs = memoryBlobs()
         let promotions = 0
         const { stop } = yield* runWithFakes([attach('voice.wav'), submit], {
-          overrides,
+          overrides: {
+            end: (input) =>
+              Effect.gen(function* () {
+                reports.push(structuredClone(input))
+                return yield* Effect.tapError(api.end(input), (error) =>
+                  error._tag === 'NoAnswerError'
+                    ? Deferred.succeed(lost, undefined)
+                    : Effect.void,
+                )
+              }),
+          },
           blobs: {
             ...blobs,
             put: (task, source, promoted) =>
@@ -302,9 +374,24 @@ it.effect(
               ),
           }),
         })
-        yield* untilTask(
-          id,
-          (t) => t.state === 'finished' || t.state === 'needs_decision',
+        yield* awaiting(`lost end reply ${run}:1`, Deferred.await(lost))
+        yield* TestClock.adjust(defaults.noAnswer.firstPauseMs - 1)
+        assert.lengthOf(reports, 1)
+        const digest = hash('sha256', audio)
+        const first = reports[0]
+        assert.deepInclude(first, { run, attempt: 1 })
+        assert(first?.outcome.state === 'succeeded')
+        assert.sameDeepMembers(first.outcome.files?.slice() ?? [], [
+          { path: 'voice.wav', digest, size: 15 },
+          { path: 'copy.wav', digest, size: 15 },
+        ])
+        yield* TestClock.adjust(1)
+        yield* stop
+        assert.lengthOf(reports, 2)
+        assert.deepStrictEqual(reports[1], first)
+        assert.strictEqual(
+          (yield* foldTask(yield* Database, id)).state,
+          'finished',
         )
         const files = (yield* eventsOf(id)).filter(
           (e) => e.type === 'artifact.added',
@@ -313,11 +400,9 @@ it.effect(
         assert.property(files[1]?.payload, 'replaces')
         assert.include(files[2]?.payload, {
           path: 'copy.wav',
-          digest: hash('sha256', audio),
+          digest,
         })
         assert.strictEqual(promotions, 1)
-        yield* TestClock.adjust(2000)
-        yield* stop
       }),
     ),
 )
@@ -331,6 +416,7 @@ it.effect(
           `${plan}      artifacts: [{file: voice.wav}, {file: bad}, {file: gone}]\n`,
         )
         const { id } = yield* createTask(newTask(project))
+        const run = yield* queuedRun(id)
         const blobs = memoryBlobs()
         const bad = Buffer.concat([
           Buffer.alloc(defaults.fileChunkBytes - 4, 255),
@@ -346,7 +432,7 @@ it.effect(
               ),
           }),
         })
-        yield* untilTask(id, (t) => t.state === 'needs_decision')
+        yield* awaitAttemptState(id, run, 1, 'needs_decision')
         yield* stop
         const events = yield* eventsOf(id)
         assert.notInclude(JSON.stringify(events), 'auth-value')
@@ -392,7 +478,10 @@ for (const code of [0, 1])
                 ? { end: { kind: 'exited', code }, file: Buffer.from('{') }
                 : {},
           })
-          const task = yield* untilTask(id, (t) => t.runs[run]?.over === true)
+          const task = yield* awaitTask(
+            id,
+            (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.over === true,
+          )
           const events = yield* eventsOf(id)
           assert.deepStrictEqual(
             events
@@ -440,9 +529,10 @@ for (const code of [0, 1])
                 ),
             },
           })
-          yield* untilTask(id, () => Deferred.isDoneUnsafe(started))
+          yield* awaiting(`space check ${run}:1`, Deferred.await(started))
           yield* stop
-          const task = yield* untilTask(id, (t) => t.runs[run]?.over === true)
+          const task = yield* foldTask(yield* Database, id)
+          assert.deepInclude(task.runs[run], { attempt: 1, over: true })
           assert.deepStrictEqual(task.runs[run]?.result, {
             ok: code === 0,
             exit_code: code,
@@ -471,6 +561,19 @@ for (const code of [0, 1])
       ),
   )
 
+function heldPublication() {
+  const started = Deferred.makeUnsafe<void>()
+  const interrupted = Deferred.makeUnsafe<void>()
+  return {
+    started,
+    interrupted,
+    hold: Effect.onInterrupt(
+      Effect.andThen(Deferred.succeed(started, undefined), Effect.never),
+      () => Deferred.succeed(interrupted, undefined),
+    ),
+  }
+}
+
 for (const end of ['cancel', 'deadline'] as const)
   it.effect(
     `heartbeats and a second task pass a held publication until ${end}`,
@@ -481,19 +584,8 @@ for (const end of ['cancel', 'deadline'] as const)
           const { id } = yield* createTask(newTask(project))
           const run = yield* queuedRun(id)
           const blobs = memoryBlobs()
-          let waiting = false
-          let interrupted = false
-          const hold = Effect.gen(function* () {
-            waiting = true
-            return yield* Effect.never.pipe(
-              Effect.onInterrupt(() =>
-                Effect.sync(() => {
-                  interrupted = true
-                }),
-              ),
-            )
-          })
-          const { beats, stop } = yield* runWithFakes([], {
+          const { started, interrupted, hold } = heldPublication()
+          const { beats, stop, sandboxes } = yield* runWithFakes([], {
             provider,
             places: 2,
             blobs: {
@@ -506,26 +598,40 @@ for (const end of ['cancel', 'deadline'] as const)
                 ),
             },
           })
-          yield* untilTask(id, () => waiting)
+          yield* awaiting(`upload ${run}:1`, Deferred.await(started))
           const { id: other } = yield* createTask(newTask(project))
-          yield* untilTask(other, (t) => t.state === 'finished')
-          yield* TestClock.adjust(2000)
+          const otherRun = yield* queuedRun(other)
+          yield* TestClock.adjust(defaults.runner.claimMs)
+          yield* awaitAttemptState(other, otherRun, 1, 'finished')
+          yield* beats.at(-1)?.settled ?? Effect.void
           assert.isTrue(
             beats.some((b) =>
-              b.attempts.some((a) => a.run === run && a.activeMs >= 1000),
+              b.attempts.some(
+                (a) => a.run === run && a.attempt === 1 && a.activeMs >= 1000,
+              ),
             ),
           )
-          assert.isFalse(interrupted)
-          if (end === 'cancel')
+          assert.isFalse(yield* Deferred.isDone(interrupted))
+          if (end === 'cancel') {
             yield* cancelTask({ task: id, writer: 'person', actor: alice })
-          else yield* TestClock.adjust(10000)
-          const task = yield* untilTask(
+            yield* TestClock.adjust(defaults.runner.heartbeatMs)
+          } else {
+            yield* TestClock.adjust(9999 - defaults.runner.claimMs)
+            assert.isFalse(yield* Deferred.isDone(interrupted))
+            yield* TestClock.adjust(1)
+          }
+          yield* awaiting(
+            `upload interrupted ${run}:1`,
+            Deferred.await(interrupted),
+          )
+          const task = yield* awaitTask(
             id,
-            (t) => interrupted && t.runs[run]?.over === true,
+            (t) => t.runs[run]?.attempt === 1 && t.runs[run]?.over === true,
           )
           if (end === 'deadline')
             assert.strictEqual(task.runs[run]?.reason, 'timeout')
           yield* stop
+          assert.deepInclude(sandboxes[0], { id: `${run}-1`, ended: true })
           assert.isFalse(
             (yield* eventsOf(id)).some((e) => e.type === 'artifact.added'),
           )
@@ -543,41 +649,37 @@ it.effect(
         const { id } = yield* createTask(newTask(project))
         const api = yield* inProcess
         const online = yield* Deferred.make<void>()
-        let waiting = false
-        let interrupted = false
+        const run = yield* queuedRun(id)
+        const { started, interrupted, hold } = heldPublication()
         const { stop } = yield* runWithFakes([], {
           provider,
           places: 1,
           overrides: {
-            claim: (input) => (waiting ? Effect.undefined : api.claim(input)),
+            claim: (input) =>
+              Deferred.isDoneUnsafe(started)
+                ? Effect.undefined
+                : api.claim(input),
             heartbeat: (input) =>
               Effect.andThen(Deferred.await(online), api.heartbeat(input)),
           },
           blobs: {
             ...memoryBlobs(),
-            checkSpace: () =>
-              Effect.gen(function* () {
-                waiting = true
-                return yield* Effect.never.pipe(
-                  Effect.onInterrupt(() =>
-                    Effect.sync(() => {
-                      interrupted = true
-                    }),
-                  ),
-                )
-              }),
+            checkSpace: () => hold,
           },
         })
-        yield* untilTask(id, () => waiting)
+        yield* awaiting(`space check ${run}:1`, Deferred.await(started))
         yield* passing('65 seconds')
         const expired = yield* eventsOf(id)
         assert.isTrue(
           expired.some((event) => event.type === 'run.lease_expired'),
         )
         assert.strictEqual(expired.at(-1)?.type, 'task.needs_decision')
-        assert.isFalse(interrupted)
+        assert.isFalse(yield* Deferred.isDone(interrupted))
         yield* Deferred.succeed(online, undefined)
-        yield* untilTask(id, () => interrupted)
+        yield* awaiting(
+          `space check interrupted ${run}:1`,
+          Deferred.await(interrupted),
+        )
         yield* stop
         assert.deepStrictEqual(yield* eventsOf(id), expired)
       }),
@@ -591,6 +693,7 @@ it.effect(
       Effect.gen(function* () {
         const { project } = yield* applyProcess(action)
         const { id } = yield* createTask(newTask(project))
+        const run = yield* queuedRun(id)
         const blobs = memoryBlobs()
         const api = yield* inProcess
         const cancel = cancelTask({ task: id, writer: 'person', actor: alice })
@@ -610,7 +713,7 @@ it.effect(
               }).pipe(Effect.provideContext(context)),
           },
         })
-        yield* untilTask(id, (t) => t.state === 'cancelled')
+        yield* awaitAttemptState(id, run, 1, 'cancelled')
         yield* stop
         assert.isTrue(staged)
         assert.isFalse(
@@ -628,6 +731,7 @@ it.effect(
       Effect.gen(function* () {
         const { project } = yield* applyProcess(action)
         const { id } = yield* createTask(newTask(project))
+        const run = yield* queuedRun(id)
         yield* runWithFakes([], {
           provider: (fake) => ({
             ...fake,
@@ -645,7 +749,7 @@ it.effect(
               })),
           }),
         })
-        yield* untilTask(id, (t) => t.state === 'needs_decision')
+        yield* awaitAttemptState(id, run, 1, 'needs_decision')
         const events = yield* eventsOf(id)
         assert.deepInclude(events.at(-1)?.payload, {
           files: [{ fault: 'unreported', paths: ['voice.wav'] }],
@@ -666,6 +770,7 @@ it.effect(
       Effect.gen(function* () {
         const { project } = yield* applyProcess(action)
         const { id } = yield* createTask(newTask(project))
+        const run = yield* queuedRun(id)
         const sizes: number[] = []
         const blobs = memoryBlobs()
         yield* runWithFakes([], {
@@ -684,7 +789,7 @@ it.effect(
             },
           },
         })
-        yield* untilTask(id, (t) => t.state === 'needs_decision')
+        yield* awaitAttemptState(id, run, 1, 'needs_decision')
         assert.deepStrictEqual(sizes, [15])
         const events = yield* eventsOf(id)
         assert.notInclude(JSON.stringify(events), 'private directory')
