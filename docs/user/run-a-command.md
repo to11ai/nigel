@@ -19,7 +19,7 @@ mkdir -m 700 print && mkdir print/environments &&
   printf '%s\n' 'sandbox: local' > print/environments/local.yaml
 ```
 
-Save this as `print/project.yaml`:
+Save this [project file](./reference/definitions.md#project-file) as `print/project.yaml`:
 
 ```yaml
 schema: v1

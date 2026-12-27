@@ -19,7 +19,7 @@ unset ANTHROPIC_API_KEY
 nigel doctor
 ```
 
-Look for `ok: the harness claude-code`. nigel uses its pinned optional Claude Code package, not a global `claude` command. If it’s missing, run `pnpm --dir nigel install --frozen-lockfile --prod --config.optimistic-repeat-install=false`, then `nigel doctor` again. It checks the installation, not credentials or model access.
+Look for `ok: the harness claude-code`. nigel uses its pinned optional Claude Code package, not a global `claude` command. If it’s missing, run `pnpm --dir nigel install --frozen-lockfile --prod --config.optimistic-repeat-install=false --config.optional=true`, then `nigel doctor` again. It checks the installation, not credentials or model access.
 
 ## Test the worker offline
 
@@ -29,7 +29,7 @@ Create a separate starter in `claude`. Its project name is still `notices`, from
 nigel init claude
 ```
 
-In `claude/agents/worker.md`, replace only `harness: { type: fake }` with this line. `auth` names a secret. Never put its value in the definition.
+In the [agent file](./reference/definitions.md#agents) `claude/agents/worker.md`, replace only `harness: { type: fake }` with this line. `auth` names a secret. Never put its value in the definition.
 
 ```yaml
 harness: { type: claude-code, auth: ANTHROPIC_API_KEY }
@@ -50,7 +50,7 @@ Everything below is **optional and live only**. Proceed only if all installation
 
 **Stopping nigel doesn’t cancel the task.** nigel remembers your consent, so the next `nigel up` can resume an unfinished draft without asking and charge you again. To prevent that, cancel the task before you stop nigel.
 
-**Open both terminals without `ANTHROPIC_API_KEY` set.** If your shell profile exports it, take it out first. `unset` stops nigel using the key, but an agent may still be able to read it from the terminal’s process.
+**Open both terminals without `ANTHROPIC_API_KEY` set.** If your shell profile exports it, take it out first. `unset` stops nigel using the key, but an agent may still be able to read it from the terminal’s process. Run `unset CI` again in each new terminal.
 
 **The local runner provides no isolation.** Every project using this data folder runs as your user. The harness receives the key. The agent can run commands, read and change files, access credentials and use the network. Anything it reads or prints can go to Anthropic, along with the task text, your instructions and your rejection reasons. Use only trusted files and made-up inputs, under a separate user account on your machine if you can. Approval happens **after** the model call, not before it.
 
