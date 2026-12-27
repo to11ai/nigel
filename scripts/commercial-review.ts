@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { writeFileSync } from 'node:fs'
+import { lstatSync, statSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { github, observe, type Page, printJson } from './eligibility.ts'
@@ -72,7 +72,9 @@ function candidate() {
   const { revision, reasons, reviewRequests } = observe(page, number)
   const repo = page.data.repository
   const pr = repo.pullRequest
+  const opened = Date.parse(pr.createdAt)
   if (
+    !Number.isFinite(opened) ||
     repo.nameWithOwner !== repository ||
     pr.headRepository?.nameWithOwner !== repository ||
     revision.branch !== 'main' ||
@@ -135,6 +137,7 @@ function candidate() {
     revision,
     run,
     attempts,
+    opened,
     retargeted,
     permission: repo.viewerPermission,
   }
@@ -189,6 +192,7 @@ function inspect(snapshot: ReturnType<typeof candidate>) {
     return matches.length === 1 &&
       result?.app.id === id &&
       current(result, result.started_at, snapshot.retargeted) &&
+      Date.parse(result.started_at) >= snapshot.opened &&
       Date.parse(result.started_at) > requested.last &&
       Date.parse(result.completed_at) >= Date.parse(result.started_at)
       ? 'complete'
@@ -242,12 +246,29 @@ function inspect(snapshot: ReturnType<typeof candidate>) {
     bugbot: check(
       'Cursor Bugbot',
       1210556,
-      requests('bugbot', /(^\s*|@)(cursor\s+review|bugbot\s+run)\b/im),
+      requests('bugbot', /(^\s*|@)(cursor|bugbot)\s+(review|run)\b/im),
     ),
   }
 }
 
 let reason = 'Invalid nomination'
+
+function claimPath(dir: string, vendor: string) {
+  return join(dir, `${number}-${vendor}`)
+}
+
+function claimStatus(vendor: string) {
+  const dir = process.env.NIGEL_REVIEW_QUEUE
+  try {
+    if (dir && isAbsolute(dir) && statSync(dir).isDirectory())
+      return lstatSync(claimPath(dir, vendor), { throwIfNoEntry: false })
+        ? 'claim kept'
+        : 'no claim'
+  } catch {
+    // Why: an unreadable queue cannot establish that the claim is absent.
+  }
+  return 'claim unknown'
+}
 
 function request(
   vendor: 'greptile' | 'bugbot',
@@ -276,7 +297,7 @@ function request(
   const body = `${trigger}\n\n<!-- nigel:${vendor}:${head} -->`
   reason = 'Not sent: cannot create the claim, reconcile any existing one'
   // Why: the comment can arrive even when the reply is lost. Keep the claim on any error.
-  writeFileSync(join(dir, `${number}-${vendor}`), body, {
+  writeFileSync(claimPath(dir, vendor), body, {
     flag: 'wx',
     mode: 0o600,
     flush: true,
@@ -340,7 +361,7 @@ try {
     comment,
     reason:
       vendor && !comment
-        ? 'Not sent: that review is not missing or a result is on hold'
+        ? `Not sent, ${claimStatus(vendor)}: that review is not missing or a result is on hold`
         : undefined,
     status: complete ? 'inspect' : 'hold',
   })

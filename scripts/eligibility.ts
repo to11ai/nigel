@@ -14,7 +14,7 @@ const query = `query($owner:String!, $name:String!, $number:Int!) {
   repository(owner:$owner, name:$name) {
     nameWithOwner defaultBranchRef { name } viewerPermission
     pullRequest(number:$number) {
-      number url updatedAt state isDraft mergeStateStatus baseRefName baseRefOid headRefOid changedFiles
+      number url createdAt updatedAt state isDraft mergeStateStatus baseRefName baseRefOid headRefOid changedFiles
       headRepository { nameWithOwner }
       labels(first:100) { totalCount nodes { name } }
       baseRef { target { oid } }
@@ -94,6 +94,7 @@ export type Page = {
       viewerPermission: string
       pullRequest: {
         number: number
+        createdAt: string
         updatedAt: string
         headRepository?: { nameWithOwner: string } | null
         headRef: {
