@@ -80,7 +80,12 @@ if (import.meta.main) {
     const outputs = JSON.parse(RESULTS ?? '{}')
     const results: Record<string, Result> = {}
     for (const name of parts) {
-      const value = name === 'affected' ? process.env.AFFECTED : outputs[name]
+      const value =
+        name === 'affected'
+          ? process.env.AFFECTED
+          : name === 'root'
+            ? (process.env.ROOT ?? outputs[name])
+            : outputs[name]
       if (!value) continue
       try {
         const result = JSON.parse(value)

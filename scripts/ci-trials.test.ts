@@ -28,6 +28,10 @@ test('fresh alternating checks report speed, availability, work and separate fau
   assert.equal(result.candidate.runner.perVerifiedIntegration, 484)
   assert.equal(result.extraSeconds, -70)
   assert.deepEqual(result.observations[5]?.failures, ['database'])
+  const legacy = replay()
+  legacy.jobs[2]!.name = 'root'
+  for (const row of legacy.samples) row.jobs[2]!.name = 'root'
+  assert.equal(trials(legacy).recommendation, 'qualified')
 })
 
 test('a faster candidate cannot trade a missed injected failure for speed', () => {
@@ -38,6 +42,60 @@ test('a faster candidate cannot trade a missed injected failure for speed', () =
   assert.deepEqual(result.observations[5]?.missed, ['database'])
   assert.equal(result.observations[4]?.attempt?.failure, true)
   assert.equal(result.observations[5]?.attempt?.failure, false)
+})
+
+test('a split root fault must fail root and the gate while ordinary stays green', () => {
+  const input = replay()
+  input.faults = ['root']
+  input.jobs[0] = { name: 'ordinary', step: 'Run ordinary checks' }
+  input.jobs[1] = {
+    name: 'check',
+    step: 'Verify ordinary, root and extended results',
+  }
+  const plan = {
+    name: 'root',
+    step: 'Verify root and definitions',
+    detects: { root: 'failure' },
+  }
+  input.jobs.push(plan)
+  for (const row of input.samples) {
+    const ordinary = row.jobs[0]!
+    const gate = row.jobs[1]!
+    row.fault = row.fault ? 'root' : null
+    row.failures = row.fault ? ['root'] : []
+    const root = {
+      ...structuredClone(ordinary),
+      id: ordinary.id + 3,
+      name: 'root',
+      failures: [...row.failures],
+    }
+    root.steps[0]!.name = 'Verify root and definitions'
+    row.jobs.push(root)
+    ordinary.steps[0]!.name = 'Run ordinary checks'
+    ordinary.conclusion = ordinary.steps[0]!.conclusion = 'success'
+    gate.steps[0]!.name = 'Verify ordinary, root and extended results'
+    row.report.status = 'passed'
+    row.report.exit = 0
+  }
+  assert.equal(trials(input).recommendation, 'qualified')
+  const both = structuredClone(input)
+  Object.assign(both.jobs[0]!, { detects: { root: 'failure' } })
+  for (const row of both.samples.filter((row) => row.fault)) {
+    const ordinary = row.jobs[0]!
+    Object.assign(ordinary, { failures: ['root'] })
+    ordinary.conclusion = ordinary.steps[0]!.conclusion = 'failure'
+    row.report.status = 'failed'
+    row.report.exit = 1
+  }
+  assert.equal(trials(both).recommendation, 'qualified')
+  const missing = structuredClone(input)
+  missing.jobs = missing.jobs.filter((job) => job.name !== 'root')
+  for (const row of missing.samples)
+    row.jobs = row.jobs.filter((job) => job.name !== 'root')
+  assert.equal(trials(missing).recommendation, 'inconclusive')
+  const root = input.samples[5]!.jobs[3]!
+  root.conclusion = root.steps[0]!.conclusion = 'success'
+  assert.equal(trials(input).recommendation, 'rejected')
 })
 
 test('a planned advisory detector must fail its step even when the job continues', () => {

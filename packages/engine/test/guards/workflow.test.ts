@@ -2,6 +2,13 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, test } from 'vitest'
 import { parse } from 'yaml'
+import { observe } from '../../../../scripts/eligibility.ts'
+import {
+  connection,
+  evidence,
+  page,
+  url,
+} from '../../../../scripts/fixtures/proposal.ts'
 import { repositoryRoot } from './source.ts'
 
 // Continuous integration installs exactly what the lock file names, adds or
@@ -605,9 +612,12 @@ test('only the attempt report uploads and a failed upload cannot change the chec
   const [verify, upload] = job.steps.slice(-2)
   expect(verify.id).toBe('verify')
   // Why: the CI baseline uses this step's completion time for successful feedback.
-  expect(verify.name).toBe('Run pnpm check')
+  expect(verify.name).toBe('Run ordinary checks')
+  expect(verify.if).toBeUndefined()
   expect(verify['continue-on-error']).toBeUndefined()
-  expect(verify.run).toContain('node scripts/check-report.ts --actions')
+  expect(verify.run).toContain(
+    'node scripts/check-report.ts --actions=ordinary',
+  )
   expect(upload.uses).toMatch(/^actions\/upload-artifact@/)
   expect(upload.if).toBe("!cancelled() && steps.verify.outputs.report != ''")
   expect(upload['continue-on-error']).toBe(true)
@@ -619,7 +629,7 @@ test('only the attempt report uploads and a failed upload cannot change the chec
   })
 })
 
-test('the comparison covers both engine projects and root checks without gating check', () => {
+test('root checks gate the verdict separately and only engine comparisons remain advisory', () => {
   const { jobs, on } = parse(
     readFileSync(join(repositoryRoot, '.github/workflows/check.yml'), 'utf8'),
   )
@@ -631,22 +641,66 @@ test('the comparison covers both engine projects and root checks without gating 
   })
   expect(jobs.ordinary.needs).toBeUndefined()
   expect(jobs.ordinary.if).toBeUndefined()
-  expect(jobs.selection.needs).toBeUndefined()
-  expect(jobs.extended.needs).toBe('selection')
-  expect(jobs.check.needs).toEqual(['ordinary', 'selection', 'extended'])
-  expect(jobs.check.if).toBe('always()')
-  for (const name of ['ordinary', 'selection', 'extended'])
-    expect(jobs[name]['continue-on-error']).toBeUndefined()
-  expect(jobs.extended.if).toBe("needs.selection.outputs.run == 'true'")
-  expect(jobs.extended.steps.at(-1).run).toContain(
-    'node scripts/extended.ts run',
+  expect(jobs.root.needs).toBeUndefined()
+  expect(jobs.root.if).toBeUndefined()
+  expect(jobs.root['timeout-minutes']).toBe(10)
+  expect(jobs.ordinary['timeout-minutes']).toBe(10)
+  expect(jobs.root.outputs.commit).toBe(`\${{ steps.checkout.outputs.commit }}`)
+  expect(jobs.root.steps[0].id).toBe('checkout')
+  expect(jobs.root.steps[0].with['persist-credentials']).toBe(false)
+  const root = jobs.root.steps.find(
+    (step: { id?: string }) => step.id === 'verify',
   )
-  expect(jobs.check.steps.at(-1)).toMatchObject({
+  expect(root).toMatchObject({
+    name: 'Verify root and definitions',
+    run: 'pnpm test',
+  })
+  expect(jobs.selection.needs).toBeUndefined()
+  expect(jobs.selection.if).toBeUndefined()
+  expect(jobs.selection.outputs).toMatchObject({
+    plan: `\${{ steps.select.outputs.plan }}`,
+    run: `\${{ steps.select.outputs.run }}`,
+  })
+  const select = jobs.selection.steps.at(-1)
+  expect(select).toMatchObject({
+    id: 'select',
+    run: 'node scripts/extended.ts select >> "$GITHUB_OUTPUT"',
+  })
+  expect(jobs.extended.needs).toBe('selection')
+  expect(jobs.check.needs).toEqual([
+    'ordinary',
+    'root',
+    'selection',
+    'extended',
+  ])
+  expect(jobs.check.if).toBe('always()')
+  const gate = jobs.check.steps.at(-1)
+  for (const name of jobs.check.needs) {
+    expect(jobs[name], `missing dependency ${name}`).toBeDefined()
+    expect(jobs[name]['continue-on-error']).toBeUndefined()
+    expect(gate.env[name.toUpperCase()]).toBe(`\${{ needs.${name}.result }}`)
+  }
+  expect(jobs.extended.if).toBe("needs.selection.outputs.run == 'true'")
+  expect(jobs.extended.outputs.receipt).toBe(
+    `\${{ steps.run.outputs.receipt }}`,
+  )
+  const extended = jobs.extended.steps.at(-1)
+  expect(extended).toMatchObject({
+    id: 'run',
+    env: { PLAN: `\${{ needs.selection.outputs.plan }}` },
+    run: 'node scripts/extended.ts run',
+  })
+  for (const step of [root, select, extended, gate]) {
+    expect(step.if).toBeUndefined()
+    expect(step['continue-on-error']).toBeUndefined()
+  }
+  expect(gate).toMatchObject({
     shell: 'bash',
-    run: expect.stringContaining('node scripts/extended.ts check'),
+    run: 'node scripts/extended.ts check | tee -a "$GITHUB_STEP_SUMMARY"',
     env: {
-      ORDINARY: `\${{ needs.ordinary.result }}`,
       ORDINARY_SHA: `\${{ needs.ordinary.outputs.commit }}`,
+      ROOT_SHA: `\${{ needs.root.outputs.commit }}`,
+      PLAN: `\${{ needs.selection.outputs.plan }}`,
       RECEIPT: `\${{ needs.extended.outputs.receipt }}`,
       CURRENT: `\${{ steps.current.outputs.pr }}`,
     },
@@ -661,13 +715,9 @@ test('the comparison covers both engine projects and root checks without gating 
     'persist-credentials': false,
     'fetch-depth': 2,
   })
-  expect(comparison.strategy.matrix.part).toEqual([
-    'static',
-    'root',
-    'pure',
-    'database',
-    'smoke',
-  ])
+  expect(comparison.strategy.matrix).toEqual({
+    part: ['static', 'pure', 'database', 'smoke'],
+  })
   const media = jobs.ordinary.steps.slice(2, 5)
   const home = `\${{ runner.temp }}/factory-cache`
   const plan = `\${{ steps.plan.outputs.path }}`
@@ -712,7 +762,6 @@ test('the comparison covers both engine projects and root checks without gating 
       if: "matrix.part == 'static'",
       run: 'pnpm exec turbo run lint typecheck --continue --force',
     },
-    { if: "matrix.part == 'root'", run: 'pnpm test' },
     {
       if: "matrix.part == 'pure' || matrix.part == 'database'",
       run: `pnpm --filter @nigel/engine test --project "\${{ matrix.part }}"`,
@@ -756,7 +805,7 @@ test('the comparison covers both engine projects and root checks without gating 
   expect(jobs.verdict.permissions).toBeUndefined()
   expect(jobs.verdict).toMatchObject({
     name: 'Compare verdict',
-    needs: ['check', 'compare', 'affected'],
+    needs: ['check', 'root', 'compare', 'affected'],
     if: 'always()',
     'continue-on-error': true,
     'timeout-minutes': 10,
@@ -764,6 +813,83 @@ test('the comparison covers both engine projects and root checks without gating 
   expect(jobs.verdict.steps.at(-1).run).toContain(
     'ci-verdict.ts | tee -a "$GITHUB_STEP_SUMMARY"',
   )
+  expect(jobs.verdict.steps.at(-1).env.ROOT).toBe(
+    `\${{ needs.root.outputs.root }}`,
+  )
+})
+
+test('advisory clearance matches every job name in the actual check workflow', () => {
+  const { jobs } = parse(
+    readFileSync(join(repositoryRoot, '.github/workflows/check.yml'), 'utf8'),
+  )
+  // Why: the matcher also accepts legacy Compare root, and a name swap preserves the set.
+  for (const id of ['check', 'crash', ...jobs.check.needs])
+    expect(jobs[id].name ?? id).toBe(id)
+  const names = Object.entries<{
+    name?: string
+    strategy?: { matrix: { part: string[] } }
+  }>(jobs).flatMap(([id, job]) =>
+    job.strategy
+      ? job.strategy.matrix.part.map((part) =>
+          job.name?.replace('${{ matrix.part }}', part),
+        )
+      : [job.name ?? id],
+  )
+  const repo = 'https://github.com/acme/api'
+  const runs = names.map((name, i) => ({
+    id: `job${i}`,
+    name,
+    conclusion:
+      name === 'Compare database' || name === 'Compare verdict'
+        ? 'FAILURE'
+        : 'SUCCESS',
+    url: `${repo}/runs/${i + 1}`,
+  }))
+  const suite = {
+    id: 'ci',
+    app: { databaseId: 15368 },
+    workflowRun: {
+      url: `${repo}/actions/runs/41`,
+      event: 'pull_request',
+      runAttempt: 1,
+      workflow: { databaseId: 42, url: `${repo}/actions/workflows/check.yml` },
+    },
+    checkRuns: connection(...runs),
+  }
+  const snapshot = page(
+    { mergeStateStatus: 'UNSTABLE' },
+    connection(
+      ...runs.map((run) => ({
+        ...run,
+        status: 'COMPLETED',
+        isRequired: run.name === 'check',
+        checkSuite: suite,
+      })),
+    ),
+  )
+  snapshot.data.repository.pullRequest.headRef.target.checkSuites =
+    connection(suite)
+  function failure(name: string) {
+    const run = runs.find((run) => run.name === name)
+    expect(run, `missing matcher job ${name}`).toBeDefined()
+    return { id: run?.id ?? '', name, conclusion: 'FAILURE' }
+  }
+  const advisory = {
+    workflowId: 42,
+    run: suite.workflowRun.url,
+    infrastructure: failure('Compare database'),
+    aggregate: failure('Compare verdict'),
+    attribution: `${repo}/issues/3#issuecomment-1`,
+    clearance: `${url}#issuecomment-2`,
+  }
+  const observation = observe(
+    JSON.parse(JSON.stringify(snapshot)),
+    7,
+    'eligibility',
+    { ...evidence, advisory },
+  )
+  expect(observation.reasons).toEqual([])
+  expect(observation.advisory).toEqual(advisory)
 })
 
 test('only PR events and manual refresh run the read-only observer on trusted code', () => {

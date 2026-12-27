@@ -2,7 +2,7 @@
   {
     "tier": "affected",
     "reason": "Starter file handling and offline machine checks use local paths and environment values without starting PostgreSQL.",
-    "fault": "A refused init overwrites an entry or doctor creates the data directory it inspects.",
+    "fault": "A refused init overwrites an entry, doctor creates the data directory it inspects or a failed start hides the missing package.",
     "cases": [
       "cli/doctor.test.ts > doctor checks the Node boundary without a client or credentials",
       "cli/doctor.test.ts > doctor keeps each diagnostic on one line and preserves the JSON path",
@@ -20,7 +20,8 @@
       "cli/init.test.ts > interrupted init rolls back only its own entries (concurrent save: false)",
       "cli/init.test.ts > interrupted init rolls back only its own entries (concurrent save: true)",
       "cli/init.test.ts > interrupted setup does not create a starter or report success",
-      "cli/init.test.ts > rollback keeps an in-place save made before the first write returns"
+      "cli/init.test.ts > rollback keeps an in-place save made before the first write returns",
+      "e2e/first-start.test.ts > installed doctor, up and init explain failures without creating data"
     ]
   },
   {

@@ -44,14 +44,14 @@ jobs:
           HIT: ${{ steps.media.outputs.cache-hit }}
         run: bash scripts/media-tools.sh install
       - run: pnpm install --frozen-lockfile
-      - name: Run pnpm check
+      - name: Run ordinary checks
         id: verify
         env:
           CHECK_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
           CHECK_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           result=0
-          report=$(node scripts/check-report.ts --actions) || result=$?
+          report=$(node scripts/check-report.ts --actions=ordinary) || result=$?
           printf '%s\n' "$report"
           if [ -n "$report" ] && dir=$(mktemp -d "$RUNNER_TEMP/check.XXXXXXXX") &&
              printf '%s\n' "$report" > "$dir/check.json" &&
@@ -69,6 +69,38 @@ jobs:
           if-no-files-found: error
           retention-days: ${{ steps.verify.outcome == 'success' && 7 || 30 }}
 
+  root:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      commit: ${{ steps.checkout.outputs.commit }}
+      root: ${{ steps.record.outputs.root }}
+    steps:
+      - &integration
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - &pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - &runtime
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - &install
+        run: pnpm install --frozen-lockfile
+      - name: Verify root and definitions
+        id: verify
+        run: pnpm test
+      - id: record
+        if: always()
+        env:
+          BASE: ${{ github.event.before }}
+          OUTCOME: ${{ steps.verify.outcome }}
+        run: node scripts/ci-verdict.ts root >> "$GITHUB_OUTPUT"
+
   compare:
     name: Compare ${{ matrix.part }}
     runs-on: ubuntu-latest
@@ -76,22 +108,16 @@ jobs:
     continue-on-error: true
     outputs:
       static: ${{ steps.record.outputs.static }}
-      root: ${{ steps.record.outputs.root }}
       pure: ${{ steps.record.outputs.pure }}
       database: ${{ steps.record.outputs.database }}
       smoke: ${{ steps.record.outputs.smoke }}
     strategy:
       fail-fast: false
       matrix:
-        part: [static, root, pure, database, smoke]
+        part: [static, pure, database, smoke]
     steps:
-      - &integration
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 2
-      - &pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - *integration
+      - *pnpm
       - name: Resolve factory packages
         if: matrix.part == 'database'
         id: plan
@@ -107,16 +133,11 @@ jobs:
         if: matrix.part == 'database'
         env: *packages
         run: bash scripts/media-tools.sh install
-      - &install
-        run: pnpm install --frozen-lockfile
+      - *install
       - name: Verify static
         id: static
         if: matrix.part == 'static'
         run: pnpm exec turbo run lint typecheck --continue --force
-      - name: Verify root and definitions
-        id: root
-        if: matrix.part == 'root'
-        run: pnpm test
       - name: Verify engine project
         id: engine
         if: matrix.part == 'pure' || matrix.part == 'database'
@@ -135,7 +156,7 @@ jobs:
         if: always()
         env:
           BASE: ${{ github.event.before }}
-          OUTCOME: ${{ matrix.part == 'static' && steps.static.outcome || matrix.part == 'root' && steps.root.outcome || matrix.part == 'smoke' && steps.smoke.outcome || steps.engine.outcome }}
+          OUTCOME: ${{ matrix.part == 'static' && steps.static.outcome || matrix.part == 'smoke' && steps.smoke.outcome || steps.engine.outcome }}
         run: node scripts/ci-verdict.ts "${{ matrix.part }}" >> "$GITHUB_OUTPUT"
 
   crash:
@@ -192,11 +213,7 @@ jobs:
       run: ${{ steps.select.outputs.run }}
     steps:
       - *integration
-      - &runtime
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
-          package-manager-cache: false
+      - *runtime
       - id: select
         run: node scripts/extended.ts select >> "$GITHUB_OUTPUT"
 
@@ -219,7 +236,7 @@ jobs:
         run: node scripts/extended.ts run
 
   check:
-    needs: [ordinary, selection, extended]
+    needs: [ordinary, root, selection, extended]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -238,12 +255,14 @@ jobs:
         run: |
           pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" --jq '{base:.base.sha,head:.head.sha,forced:any(.labels[]; (.name | ascii_downcase) == "test:extended")}')
           echo "pr=$pr" >> "$GITHUB_OUTPUT"
-      - name: Verify ordinary and extended results
+      - name: Verify ordinary, root and extended results
         shell: bash
         env:
           CURRENT: ${{ steps.current.outputs.pr }}
           ORDINARY: ${{ needs.ordinary.result }}
           ORDINARY_SHA: ${{ needs.ordinary.outputs.commit }}
+          ROOT: ${{ needs.root.result }}
+          ROOT_SHA: ${{ needs.root.outputs.commit }}
           SELECTION: ${{ needs.selection.result }}
           PLAN: ${{ needs.selection.outputs.plan }}
           EXTENDED: ${{ needs.extended.result }}
@@ -252,7 +271,7 @@ jobs:
 
   verdict:
     name: Compare verdict
-    needs: [check, compare, affected]
+    needs: [check, root, compare, affected]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -268,6 +287,7 @@ jobs:
           MATRIX: ${{ needs.compare.result }}
           EARLY: ${{ needs.affected.result }}
           RESULTS: ${{ toJSON(needs.compare.outputs) }}
+          ROOT: ${{ needs.root.outputs.root }}
           AFFECTED: ${{ needs.affected.outputs.affected }}
           EXCLUSION: ${{ github.event_name == 'push' && needs.affected.result == 'skipped' && 'Early feedback runs only on pull requests.' || '' }}
         shell: bash
