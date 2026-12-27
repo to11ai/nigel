@@ -31,7 +31,9 @@ const afterRelease = (url: string) =>
     ),
   )
 
-const shorten = (limits: Partial<Record<keyof typeof defaults.live, number>>) =>
+const setLimits = (
+  limits: Partial<Record<keyof typeof defaults.live, number>>,
+) =>
   Effect.acquireRelease(
     Effect.sync(() => {
       const saved = { ...defaults.live }
@@ -43,6 +45,13 @@ const shorten = (limits: Partial<Record<keyof typeof defaults.live, number>>) =>
         Object.assign(defaults.live, saved)
       }),
   )
+
+// Why above the suite ceiling: only a wake-up can end a case with these limits.
+const withoutPolling = setLimits({
+  waitMs: 120_000,
+  pollMs: 120_000,
+  heartbeatMs: 120_000,
+})
 
 it.effect(
   'keeps a terminal cutoff across pages and includes later writes on a fresh read',
@@ -78,7 +87,7 @@ it.effect(
   () =>
     withStore(({ app }) =>
       Effect.gen(function* () {
-        yield* shorten({ streams: 1, waits: 1, heartbeatMs: 60, pollMs: 100 })
+        yield* setLimits({ streams: 1, waits: 1, heartbeatMs: 60, pollMs: 100 })
         const { task } = yield* createProjectAndTask
         const ready = Promise.withResolvers<void>()
         const port = yield* listenForApi('local', {
@@ -133,7 +142,7 @@ it.effect(
   () =>
     withStore(({ app, owner }) =>
       Effect.gen(function* () {
-        yield* shorten({ streams: 1, writeMs: 150 })
+        yield* setLimits({ streams: 1, writeMs: 150 })
         const { task, project } = yield* createProjectAndTask
         const independent = yield* createTask(newTask(project))
         const { cursor: after } = yield* comment(task, 'start')
@@ -275,6 +284,7 @@ it.effect(
   () =>
     withStore(({ app }) =>
       Effect.gen(function* () {
+        yield* withoutPolling
         const messages: string[] = []
         const notified = Promise.withResolvers<void>()
         const { provide, starts } = yield* observeTimers((ms) => ms === 300)
@@ -333,7 +343,7 @@ it.effect(
   () =>
     withStore(({ app }) =>
       Effect.gen(function* () {
-        yield* shorten({ disconnectedMs: 20 })
+        yield* setLimits({ disconnectedMs: 20 })
         const { task } = yield* createProjectAndTask
         let checks = 0
         const port = yield* listenForApi('local', {
@@ -433,10 +443,45 @@ it.effect(
   () =>
     withStore(({ app }) =>
       Effect.gen(function* () {
+        yield* withoutPolling
         const { task } = yield* createProjectAndTask
         const run = yield* claimed
-        const port = yield* listenForApi('local', app)
+        const ready = Promise.withResolvers<void>()
+        const observed = Promise.withResolvers<void>()
+        const listen = app.listen
+        assert.isDefined(listen)
+        const port = yield* listenForApi('local', {
+          ...app,
+          listen: (wake, connected) =>
+            listen(wake, () => {
+              connected()
+              ready.resolve()
+            }),
+          transaction: (body) => {
+            let observes = false
+            return app
+              .transaction((tx) =>
+                body({
+                  query: (sql, params) => {
+                    observes ||= sql.includes('from questions')
+                    return tx.query(sql, params)
+                  },
+                }),
+              )
+              .pipe(
+                Effect.tap(() =>
+                  Effect.sync(() => {
+                    if (observes) observed.resolve()
+                  }),
+                ),
+              )
+          },
+        })
+        yield* Effect.promise(() => ready.promise)
         const client = apiClient(port, 'local')
+        const waiting = yield* Effect.forkChild(client.wait(task))
+        // The wait has read the open task, so only a later wake-up can end it.
+        yield* Effect.promise(() => observed.promise)
         const { streamCursor: after } = yield* client.task(task)
         const url = `http://127.0.0.1:${port}/tasks/${task}/events/stream?after=bad`
         const bad = yield* Effect.promise(() => fetch(url, { headers }))
@@ -447,6 +492,7 @@ it.effect(
         )
         yield* comment(task, 'between requests')
         yield* cancelTask({ task, writer: 'person', actor: alice })
+        assert.equal((yield* Fiber.join(waiting)).state, 'cancelled')
         assert.equal((yield* client.wait(task)).state, 'cancelled')
         const reply = yield* Effect.promise(() =>
           fetch(url, { headers: { ...headers, 'Last-Event-ID': after } }),

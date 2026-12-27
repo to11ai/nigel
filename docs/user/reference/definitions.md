@@ -60,7 +60,7 @@ Use UTF-8 text and one YAML document per file. Don’t use duplicate keys, alias
 
 **Inside those single quotes, use double quotes for text**, as in `'"rush" in task.labels'`, and double any apostrophe. YAML reads `''` as one apostrophe, so a comparison with empty text can change meaning, pass validation and skip an approval.
 
-Two more slips can do the same. In text, write a backslash as `\\` and a double quote as `\"`. Don’t put a `//` comment in an expression that spans lines: YAML joins the lines, so the comment hides the rest.
+Two more slips can do the same. In text, write a backslash as `\\` and a double quote as `\"`. Don’t put YAML double quotes around such an expression: YAML would remove a backslash. Don’t put a `//` comment in an expression that spans lines: YAML joins the lines, so the comment hides the rest.
 
 Write a duration as a positive whole number without leading zeros followed by `ms`, `s`, `m`, `h` or `d`, such as `45m`.
 
