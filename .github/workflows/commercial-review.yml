@@ -1,0 +1,46 @@
+name: Inspect commercial reviews
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Nominated pull request number
+        type: number
+        required: true
+      head:
+        description: Full head SHA after local verification
+        type: string
+        required: true
+
+permissions:
+  actions: read
+  contents: read
+  issues: read
+  pull-requests: read
+  checks: read
+  statuses: read
+
+jobs:
+  inspect:
+    if: github.repository == 'to11ai/nigel' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    concurrency:
+      group: commercial-review-${{ inputs.pr }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Check current results without requesting reviews
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+          HEAD_SHA: ${{ inputs.head }}
+        run: node scripts/commercial-review.ts "$PR" "$GITHUB_SHA" "$HEAD_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
