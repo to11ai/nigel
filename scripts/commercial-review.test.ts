@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process'
 import {
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -60,10 +61,12 @@ function queue(t: TestContext) {
     headRef: { target },
   })
   snapshot.data.repository.nameWithOwner = repo
+  // GitHub gives the pull request's present head and base, even on older runs.
   const binding = { number: 7, head: { sha: head }, base: { sha: base } }
   const ci = {
     path: '.github/workflows/check.yml',
     event: 'pull_request',
+    created_at: '2026-12-13T00:01:30Z',
     head_sha: head,
     status: 'completed',
     conclusion: 'success',
@@ -88,7 +91,6 @@ function queue(t: TestContext) {
   const comments = ['greptile_summary', 'greptile_security_summary:0'].map(
     (marker) => ({
       user: { id: 165735046, type: 'Bot' },
-      author_association: 'NONE',
       updated_at: '2026-12-13T00:02:30Z',
       body: `<!-- ${marker} -->\n\n<h2>Confidence Score: 5/5<a href="...">\n<sub>Reviews (1) · Last reviewed commit: ["example"](${root}/commit/${head}) · [Reviewed by Greptile](...)`,
     }),
@@ -98,8 +100,11 @@ function queue(t: TestContext) {
     ci,
     checks,
     comments,
+    events: [{ event: 'labeled', created_at: '2026-12-13T00:09:00Z' }],
+    late: [] as unknown[],
     lost: false,
-    race: false,
+    race: 0,
+    moved: 0,
     frozen: head,
   }
   const [summary] = comments
@@ -111,6 +116,11 @@ function queue(t: TestContext) {
 import fs from 'node:fs'
 const data=JSON.parse(fs.readFileSync(import.meta.dirname+'/data'))
 const args=process.argv.slice(2), path=args.find(x=>x.startsWith('repos/'))
+function call(kind) {
+  const file=import.meta.dirname+'/seen-'+kind
+  fs.appendFileSync(file,'x')
+  return fs.readFileSync(file,'utf8').length
+}
 if(args.includes('POST')) {
   if(path!=='repos/to11ai/nigel/issues/7/comments') process.exit(2)
   const field=args.find(x=>x.startsWith('body='))
@@ -121,9 +131,9 @@ if(args.includes('POST')) {
 }
 if(args[1]==='graphql') {
   const history=data.snapshot.data.repository.pullRequest.headRef.target.checkSuites
-  const seen=import.meta.dirname+'/seen'
-  if(data.race && fs.existsSync(seen)) data.checks.push({name:'Cursor Bugbot',app:{id:1210556},node_id:'new',conclusion:null})
-  fs.writeFileSync(seen,'')
+  const n=call('page')
+  if(n===data.moved) data.snapshot.data.repository.pullRequest.headRefOid='e'.repeat(40)
+  if(n===data.race) data.checks.push({name:'Cursor Bugbot',app:{id:1210556},node_id:'new',conclusion:null})
   for (const check of data.checks) {
     const job={id:check.node_id,name:check.name,conclusion:check.conclusion?.toUpperCase()??null,url:'https://github.com/to11ai/nigel/runs/1'}
     history.nodes.push({id:'suite-'+job.id,app:{databaseId:check.app.id},workflowRun:null,checkRuns:{nodes:[job],totalCount:1}})
@@ -134,14 +144,17 @@ const value = args[1]==='graphql'?data.snapshot:
   args.includes('user')?{id:123,type:'User'}:
   path==='repos/to11ai/nigel/actions/runs/42'?data.ci:
   path?.includes('/check-runs?')?{total_count:data.checks.length,check_runs:data.checks}:
-  path?.includes('/issues/7/comments?')?[data.comments]:null
+  path?.includes('/issues/7/timeline?')?[data.events]:
+  path?.includes('/issues/7/comments?')?[data.comments,call('comments')>1?data.late:[]]:null
 if (!value) process.exit(2)
 console.log(JSON.stringify(value))`,
     { mode: 0o700 },
   )
   writeFileSync(`${dir}/writes`, '')
+  const env: Record<string, string> = {}
   function inspect(...args: string[]) {
-    rmSync(`${dir}/seen`, { force: true })
+    for (const file of readdirSync(dir))
+      if (file.startsWith('seen-')) rmSync(`${dir}/${file}`)
     writeFileSync(`${dir}/data`, JSON.stringify(data))
     const result = spawnSync(
       process.execPath,
@@ -153,6 +166,7 @@ console.log(JSON.stringify(value))`,
           NIGEL_REVIEW_QUEUE: dir,
           NIGEL_REVIEW_REQUESTER: '123',
           NIGEL_REVIEW_FROZEN_HEAD: data.frozen,
+          ...env,
         },
       },
     )
@@ -164,7 +178,8 @@ console.log(JSON.stringify(value))`,
     checks,
     comments,
     ci,
-    binding,
+    suite,
+    env,
     summary,
     bugbot,
     data,
@@ -181,8 +196,36 @@ test('only current commercial evidence reaches inspection, never merge approval'
   assert.equal(q.inspect().code, 1)
   q.summary.body = q.summary.body.replace('4/5', '5/5').replace(head, base)
   assert.equal(q.inspect().code, 1)
+  q.summary.body = q.summary.body.replace(base, head)
+  q.summary.user.id = 999
+  assert.equal(q.inspect().greptile, 'hold')
+  q.summary.user.id = 165735046
+  const security = q.comments[1]
+  assert.ok(security)
+  security.body = security.body.replace(head, base)
+  assert.equal(q.inspect().greptile, 'hold')
+  security.body = security.body.replace(base, head)
+  assert.equal(q.inspect().status, 'inspect')
   q.checks.pop()
   assert.equal(q.inspect().code, 1)
+  assert.equal(q.writes(), '')
+})
+
+test('results from before a base change cannot pass for the new base', (t) => {
+  const q = queue(t)
+  const change = {
+    event: 'base_ref_changed',
+    created_at: '2026-12-13T00:01:45Z',
+  }
+  q.data.events.push(change)
+  assert.equal(q.inspect().code, 1)
+  q.ci.created_at = '2026-12-13T00:01:50Z'
+  assert.equal(q.inspect().status, 'inspect')
+  change.created_at = '2026-12-13T00:02:00Z'
+  q.ci.created_at = '2026-12-13T00:02:10Z'
+  assert.equal(q.inspect('--request', 'bugbot').bugbot, 'hold')
+  change.event = 'automatic_base_change_succeeded'
+  assert.equal(q.inspect().greptile, 'hold')
   assert.equal(q.writes(), '')
 })
 
@@ -220,9 +263,9 @@ test('the queue requests Greptile only for a fresh nomination after verified CI'
   q.ci.status = 'in_progress'
   assert.equal(request().code, 1)
   q.ci.status = 'completed'
-  q.binding.base.sha = revision.tree
+  q.ci.run_attempt = q.suite.workflowRun.runAttempt = 2
   assert.equal(request().code, 1)
-  q.binding.base.sha = base
+  q.ci.run_attempt = q.suite.workflowRun.runAttempt = 1
   const repo = q.snapshot.data.repository
   repo.viewerPermission = 'READ'
   assert.equal(request().code, 1)
@@ -245,7 +288,6 @@ test('the queue waits for a pending request but a previous head does not consume
   q.checks.pop()
   const prior = {
     user: { id: 123, type: 'User' },
-    author_association: 'MEMBER',
     updated_at: '2026-12-13T00:01:00Z',
     body: `cursor review\n\n<!-- nigel:bugbot:${head} -->`,
   }
@@ -267,6 +309,17 @@ test('an unfrozen head or an unresolved claim on another head prevents a send', 
   assert.match(q.inspect('--request', 'bugbot').reason, /^Not sent: .*frozen/)
   assert.equal(q.writes(), '')
   q.data.frozen = head
+  for (const [name, value] of [
+    ['GITHUB_ACTIONS', 'true'],
+    ['NIGEL_REVIEW_REQUESTER', '999'],
+  ] as const) {
+    q.env[name] = value
+    assert.match(
+      q.inspect('--request', 'bugbot').reason,
+      /^Not sent: .*requester/,
+    )
+    delete q.env[name]
+  }
   writeFileSync(
     `${q.dir}/7-bugbot`,
     `cursor review\n\n<!-- nigel:bugbot:${revision.tree} -->`,
@@ -285,18 +338,52 @@ test('duplicate summaries cannot turn ambiguous evidence into a paid request', (
 
 test('a check appearing during inspection invalidates both a pass and a request', (t) => {
   const q = queue(t)
-  q.data.race = true
+  q.data.race = 2
   assert.equal(q.inspect().status, 'hold')
   q.checks.pop()
   q.inspect('--request', 'bugbot')
   assert.equal(q.writes(), '')
 })
 
+test('a check or trigger that appears after the claim stops the send', (t) => {
+  const request = (prepare: (q: ReturnType<typeof queue>) => void) => {
+    const q = queue(t)
+    q.checks.pop()
+    prepare(q)
+    const { reason } = q.inspect('--request', 'bugbot')
+    return { reason, writes: q.writes() }
+  }
+  const kept = {
+    reason: 'Not sent, claim kept: refresh the nomination',
+    writes: '',
+  }
+  assert.deepEqual(
+    request((q) => {
+      q.data.race = 3
+    }),
+    kept,
+  )
+  assert.deepEqual(
+    request((q) => {
+      q.data.late.push({
+        user: { id: 999, type: 'User' },
+        updated_at: '2026-12-13T00:04:00Z',
+        body: 'cursor review',
+      })
+    }),
+    kept,
+  )
+  const sent = request((q) => {
+    q.data.moved = 4
+  })
+  assert.match(sent.reason, /^Request sent, claim kept/)
+  assert.match(sent.writes, /^body=cursor review/)
+})
+
 test('a fresh request needs a later attempt, even with successful checks', (t) => {
   const q = queue(t)
   const comment = {
     user: { id: 123, type: 'User' },
-    author_association: 'MEMBER',
     updated_at: '2026-12-13T00:04:00Z',
     body: 'cursor review',
   }
@@ -306,18 +393,41 @@ test('a fresh request needs a later attempt, even with successful checks', (t) =
   assert.equal(q.inspect().greptile, 'hold')
   comment.updated_at = '2026-12-13T00:01:00Z'
   assert.equal(q.inspect().status, 'inspect')
+  q.summary.updated_at = '2026-12-13T00:01:59Z'
+  assert.equal(q.inspect().greptile, 'hold')
+})
+
+test("the coordinator's request for an earlier head still needs a later attempt", (t) => {
+  const q = queue(t)
+  const comment = {
+    user: { id: 123, type: 'User' },
+    updated_at: '2026-12-13T00:01:00Z',
+    body: `cursor review\n\n<!-- nigel:bugbot:${revision.tree} -->`,
+  }
+  q.comments.push(comment)
+  assert.equal(q.inspect().status, 'inspect')
+  comment.updated_at = '2026-12-13T00:04:00Z'
+  assert.equal(q.inspect('--request', 'bugbot').bugbot, 'hold')
+  assert.equal(q.writes(), '')
 })
 
 test('a trigger from any commenter holds the queue, whatever head it claims', (t) => {
   const q = queue(t)
   const trigger = {
     user: { id: 999, type: 'User' },
-    author_association: 'NONE',
     updated_at: '2026-12-13T00:04:00Z',
     body: 'cursor review',
   }
   q.comments.push(trigger)
-  assert.equal(q.inspect().bugbot, 'hold')
+  for (const body of ['cursor review', '@cursor review', ' Bugbot run']) {
+    trigger.body = body
+    assert.equal(q.inspect().bugbot, 'hold', body)
+  }
+  const [bugbot] = q.checks.splice(2)
+  assert.ok(bugbot)
+  trigger.body = '@cursor review'
+  assert.match(q.inspect('--request', 'bugbot').reason, /^Not sent/)
+  q.checks.push(bugbot)
   trigger.body = 'Please look again @greptileai'
   assert.equal(q.inspect().greptile, 'hold')
   q.checks.splice(0, 2)

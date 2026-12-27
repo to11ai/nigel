@@ -19,11 +19,7 @@ type Run = {
   head_sha: string
   status: string
   conclusion: string | null
-  pull_requests: {
-    number: number
-    head: { sha: string }
-    base: { sha: string }
-  }[]
+  pull_requests: { number: number }[]
 }
 type Check = Run & {
   name: string
@@ -32,6 +28,7 @@ type Check = Run & {
   started_at: string
   completed_at: string
 }
+type TimelineEvent = { event: string; created_at: string }
 type Comment = {
   user: { id: number; type: string }
   body: string
@@ -49,13 +46,19 @@ function api(path: string, ...flags: string[]) {
   )
 }
 
-function current(run: Run) {
-  const [pr] = run.pull_requests
+function paged<T>(path: string): T[] {
+  const pages: T[][] = api(`${path}?per_page=100`, '--paginate', '--slurp')
+  if (!pages.length || !pages.every(Array.isArray))
+    throw Error('Incomplete pages')
+  return pages.flat()
+}
+
+// Why: a run lists the pull request's present base, so it cannot show the base it tested.
+function current(run: Run, started: string, retargeted: number) {
   return (
     run.pull_requests.length === 1 &&
-    pr?.number === number &&
-    pr.head.sha === head &&
-    pr.base.sha === base &&
+    run.pull_requests[0]?.number === number &&
+    Date.parse(started) > retargeted &&
     run.head_sha === head &&
     run.status === 'completed' &&
     run.conclusion === 'success'
@@ -103,6 +106,14 @@ function candidate() {
     if (jobs.length !== 1 || jobs[0]?.conclusion !== 'SUCCESS')
       throw Error('Incomplete CI')
   }
+  const retargeted = Math.max(
+    0,
+    ...paged<TimelineEvent>(`repos/${repository}/issues/${number}/timeline`)
+      .filter(({ event }) =>
+        ['base_ref_changed', 'automatic_base_change_succeeded'].includes(event),
+      )
+      .map(({ created_at }) => Date.parse(created_at)),
+  )
   const result = api(`repos/${repository}/actions/runs/${run}`)
   if (
     String(result.id) !== run ||
@@ -110,7 +121,7 @@ function candidate() {
     result.run_attempt !== 1 ||
     result.event !== 'pull_request' ||
     result.path !== '.github/workflows/check.yml' ||
-    !current(result)
+    !current(result, result.created_at, retargeted)
   )
     throw Error('Stale CI')
   const attempts = history
@@ -120,7 +131,13 @@ function candidate() {
         .map((job) => [job.id, job.name, job.conclusion, s.app?.databaseId]),
     )
     .sort()
-  return { revision, run, attempts, permission: repo.viewerPermission }
+  return {
+    revision,
+    run,
+    attempts,
+    retargeted,
+    permission: repo.viewerPermission,
+  }
 }
 
 function inspect(snapshot: ReturnType<typeof candidate>) {
@@ -143,16 +160,10 @@ function inspect(snapshot: ReturnType<typeof candidate>) {
     .sort()
   if (!isDeepStrictEqual(attempts, snapshot.attempts))
     throw Error('Conflicting check history')
-  const pages: Comment[][] = api(
-    `${issue}?per_page=100`,
-    '--paginate',
-    '--slurp',
-  )
-  if (!pages.length || !pages.every(Array.isArray))
-    throw Error('Incomplete comments')
-  const comments = pages.flat()
-  function latestRequest(vendor: string, trigger: RegExp) {
+  const comments = paged<Comment>(issue)
+  function requests(vendor: string, trigger: RegExp) {
     let last = 0
+    let open = false
     for (const { user, body, updated_at } of comments) {
       // Why: vendors can accept a trigger from anyone, and GitHub can hide membership.
       if (user.type !== 'User' || !trigger.test(body)) continue
@@ -160,24 +171,30 @@ function inspect(snapshot: ReturnType<typeof candidate>) {
       const marker = body.match(
         /^[^\n]+\n\n<!-- nigel:(greptile|bugbot):([a-f0-9]{40}) -->$/,
       )
-      if (coordinator && marker?.[1] === vendor && marker[2] !== head) continue
       last = Math.max(last, Date.parse(updated_at))
+      // Why: a request for an earlier head must not use up this nomination.
+      if (!coordinator || marker?.[1] !== vendor || marker[2] === head)
+        open = true
     }
-    return last
+    return { last, open }
   }
-  function check(name: string, id: number, requested: number) {
+  function check(
+    name: string,
+    id: number,
+    requested: ReturnType<typeof requests>,
+  ) {
     const matches = check_runs.filter((r) => r.name === name)
-    if (!matches.length) return requested === 0 ? 'missing' : 'hold'
+    if (!matches.length) return requested.open ? 'hold' : 'missing'
     const [result] = matches
     return matches.length === 1 &&
       result?.app.id === id &&
-      current(result) &&
-      Date.parse(result.started_at) > requested &&
+      current(result, result.started_at, snapshot.retargeted) &&
+      Date.parse(result.started_at) > requested.last &&
       Date.parse(result.completed_at) >= Date.parse(result.started_at)
       ? 'complete'
       : 'hold'
   }
-  function summary(marker: string) {
+  function summary(marker: string, name: string) {
     const found = comments.filter(
       (c) =>
         c.user.id === 165735046 &&
@@ -199,6 +216,9 @@ function inspect(snapshot: ReturnType<typeof candidate>) {
     )
     if (lines.length !== 1 || commits?.length !== 1) return 'hold'
     if (!commits[0]?.includes(`/commit/${head})`)) return 'missing'
+    const started = check_runs.find((r) => r.name === name)?.started_at ?? ''
+    if (!(Date.parse(found[0]?.updated_at ?? '') >= Date.parse(started)))
+      return 'hold'
     return marker === 'greptile_summary' &&
       !body.startsWith(
         '<!-- greptile_summary -->\n\n<h2>Confidence Score: 5/5<',
@@ -206,12 +226,12 @@ function inspect(snapshot: ReturnType<typeof candidate>) {
       ? 'hold'
       : 'complete'
   }
-  const requested = latestRequest('greptile', /(?<!\w)@greptile(ai)?\b/i)
+  const requested = requests('greptile', /(?<!\w)@greptile(ai)?\b/i)
   const greptile = [
     check('Greptile Review', 867647, requested),
     check('Greptile Security', 867647, requested),
-    summary('greptile_summary'),
-    summary('greptile_security_summary:0'),
+    summary('greptile_summary', 'Greptile Review'),
+    summary('greptile_security_summary:0', 'Greptile Security'),
   ]
   return {
     greptile: greptile.every((x) => x === 'missing')
@@ -222,7 +242,7 @@ function inspect(snapshot: ReturnType<typeof candidate>) {
     bugbot: check(
       'Cursor Bugbot',
       1210556,
-      latestRequest('bugbot', /^(cursor review|bugbot run)\b/im),
+      requests('bugbot', /(^\s*|@)(cursor\s+review|bugbot\s+run)\b/im),
     ),
   }
 }
@@ -318,6 +338,10 @@ try {
     head,
     ...results,
     comment,
+    reason:
+      vendor && !comment
+        ? 'Not sent: that review is not missing or a result is on hold'
+        : undefined,
     status: complete ? 'inspect' : 'hold',
   })
   if (!complete) process.exitCode = 1
