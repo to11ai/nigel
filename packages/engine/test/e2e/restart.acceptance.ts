@@ -59,7 +59,7 @@ test.each(['intact', 'missing'])(
       const start =
         /* performance probe: start the competing controllers */ performance.now()
       const a = starts.use(await launch(home.path))
-      const b = starts.use(await launch(home.path, { exclude: a.port }))
+      const b = starts.use(await launch(home.path))
       const [one, two] = await Promise.all([a.snapshot(), b.snapshot()])
       const restartMs =
         /* performance probe: both startup replies arrived */ performance.now() -

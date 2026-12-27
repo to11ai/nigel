@@ -8,9 +8,9 @@ import { Effect } from 'effect'
 import { expect } from 'vitest'
 import { foldTask } from '../../src/engine/fold.ts'
 import { withFolder } from '../../src/local/folder.ts'
-import { freePort } from '../../src/local/postgres.ts'
 import { Database } from '../../src/store/database.ts'
 import { driftOf } from '../helpers/fold.ts'
+import { reservePort } from '../local/startup.ts'
 
 export async function install(home: string) {
   const engine = fileURLToPath(new URL('../../', import.meta.url))
@@ -128,16 +128,14 @@ export async function launch(
   {
     folder = 'data',
     grantConsent,
-    exclude,
     preload,
   }: {
     folder?: string
     grantConsent?: boolean
-    exclude?: number
     preload?: URL
   } = {},
 ) {
-  const port = await freePort(0, exclude)
+  const port = await reservePort()
   const env = {
     HOME: home,
     PATH: `${home}/node_modules/.bin:${dirname(process.execPath)}:/usr/bin:/bin`,
