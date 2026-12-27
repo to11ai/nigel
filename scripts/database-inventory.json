@@ -1412,7 +1412,8 @@
       "runner/limits.test.ts > a blocked batch cannot hide an idle session",
       "runner/limits.test.ts > a failed interrupt during the interrupt wait preserves the budget stop",
       "runner/limits.test.ts > a failed interrupt during the interrupt wait preserves the kept result",
-      "runner/limits.test.ts > a failed redirect checks the remaining budget after cleanup",
+      "runner/limits.test.ts > a failed redirect checks the remaining budget after cleanup at 4999 ms",
+      "runner/limits.test.ts > a failed redirect checks the remaining budget after cleanup at 5000 ms",
       "runner/limits.test.ts > a failed stream during the interrupt wait preserves the budget stop",
       "runner/limits.test.ts > a failed stream during the interrupt wait preserves the kept result",
       "runner/limits.test.ts > a forced end awaits its notice receipt without charging for it",
@@ -1861,6 +1862,7 @@
       "api/recovery.test.ts > retry cannot spend more time until the new limit exceeds active time",
       "api/recovery.test.ts > returns the new run and both ends of the retry change",
       "api/recovery.test.ts > the CLI distinguishes accepted risk from a verified stop after restart",
+      "api/reference.test.ts > creates and recovers the documented task only with local authorization",
       "api/steering.test.ts > binds a redirect to a run across attempts but never across replacements",
       "api/steering.test.ts > distinguishes an unavailable database from a lost commit reply without retrying",
       "api/steering.test.ts > keeps the winning closure and identifies only the late answer as a comment",
@@ -1886,6 +1888,7 @@
       "cli/decision.test.ts > sends one decision and distinguishes a lost reply from watching: end",
       "cli/decision.test.ts > sends one decision and distinguishes a lost reply from watching: interrupt",
       "cli/decision.test.ts > sends one decision and distinguishes a lost reply from watching: lost",
+      "cli/definition-reference.test.ts > the reference quote needs fresh approval and cannot be two kinds of gate",
       "cli/journey.test.ts > downloads both versions of a binary after their workspaces disappear",
       "cli/journey.test.ts > publishes the reviewed revision and verifies the receipt through the executable",
       "cli/list.test.ts > lists the newest twenty creations across projects, breaking ties by id",
@@ -2170,6 +2173,14 @@
       "api/inspection.test.ts > requires authentication before rejecting unknown fields on inspection reads",
       "api/recovery.test.ts > authenticates every recovery action and refuses unexpected fields before execution",
       "api/steering.test.ts > refuses caller identity, trust and owner before reaching the engine"
+    ]
+  },
+  {
+    "tier": "affected",
+    "reason": "The HTTP reference check compares route registrations, schemas and source text with the page without querying PostgreSQL.",
+    "fault": "A public route or input field is absent from the HTTP reference.",
+    "cases": [
+      "api/reference.test.ts > has one HTTP reference entry per public method and path"
     ]
   },
   {
